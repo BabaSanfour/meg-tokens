@@ -76,8 +76,10 @@ from meg_tokens.behavior.trials import (
 )
 
 
-# Task timing: the tokens jump one by one every 200 ms, and decision time is
-# measured from the first jump, so the evidence step at jump k lands at 0.2 k.
+# Task timing: decision time is measured from the go cue (rawRT = tEnterTarget
+# - tGO, minus the hand's motor baseline). The task log puts the first token
+# about 214 ms after the go cue and one every 200 ms after that, so the evidence
+# step at jump k lands at about 0.2 k s on this clock.
 TOKEN_INTERVAL_S: Final[float] = 0.2
 
 # Low-pass filter time constant. Cisek et al. 2009 (model 6) fitted this task
@@ -230,12 +232,36 @@ def empirical_lead_paths(
     return tuple(path for path, _ in counts.most_common(n_paths))
 
 
+def _fit_settings() -> dict[str, object]:
+    """Module settings that a fit depends on and robustness_grid may change."""
+    return {
+        "FILTER_TAU_S": FILTER_TAU_S,
+        "SOLVER_STEP_S": SOLVER_STEP_S,
+        "EVIDENCE_AFTER_LAST": EVIDENCE_AFTER_LAST,
+        "PARAMETER_RANGES": dict(PARAMETER_RANGES),
+    }
+
+
+def _set_fit_settings(settings: Mapping[str, object]) -> None:
+    """Install the parent's fit settings in a worker process."""
+    global FILTER_TAU_S, SOLVER_STEP_S, EVIDENCE_AFTER_LAST
+    FILTER_TAU_S = settings["FILTER_TAU_S"]
+    SOLVER_STEP_S = settings["SOLVER_STEP_S"]
+    EVIDENCE_AFTER_LAST = settings["EVIDENCE_AFTER_LAST"]
+    PARAMETER_RANGES.clear()
+    PARAMETER_RANGES.update(settings["PARAMETER_RANGES"])
+
+
 def _evidence(t: float, lead_path: tuple[int, ...]) -> float:
     """Evaluate the token lead at one moment of one trial."""
-    jump = int(t / TOKEN_INTERVAL_S)
+    # floor with a tolerance: 0.6 / 0.2 is 2.9999999999999996 in binary, so a
+    # plain int() would deliver jumps 3, 6 and 12 one solver step late.
+    jump = int(np.floor(t / TOKEN_INTERVAL_S + 1e-9))
     if jump <= 0:
         return 0.0
-    if jump >= len(lead_path) and EVIDENCE_AFTER_LAST == "zero":
+    # Jump k (1-based) shows lead_path[k - 1]; only times after the last jump
+    # are past the horizon, so the 15th token itself is kept.
+    if jump > len(lead_path) and EVIDENCE_AFTER_LAST == "zero":
         return 0.0
     return float(lead_path[min(jump, len(lead_path)) - 1])
 
@@ -608,7 +634,14 @@ def _fit_all_cells(
         for index, model, frame in tasks:
             results[index][model] = _fit_one(model, frame, n_starts=n_starts, compute_uncertainty=compute_uncertainty)
         return results
-    with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
+    # robustness_grid changes these module settings before fitting. Workers
+    # started with spawn or forkserver (macOS, Python >= 3.14 on Linux) import
+    # the module afresh, so the settings are passed to every worker explicitly.
+    with ProcessPoolExecutor(
+        max_workers=None if n_jobs < 0 else n_jobs,
+        initializer=_set_fit_settings,
+        initargs=(_fit_settings(),),
+    ) as pool:
         submitted = {
             pool.submit(_fit_one, model, frame, n_starts=n_starts, compute_uncertainty=compute_uncertainty): (index, model)
             for index, model, frame in tasks

@@ -392,3 +392,39 @@ def test_the_exclusion_refit_is_compared_within_the_same_population():
     summary = exclusion_robustness_statistics(strict, primary)
     assert set(summary["model"]) == {"urgency"}
     assert summary.iloc[0]["mean"] == pytest.approx(-1.0)
+
+
+def test_evidence_steps_land_on_their_jump_and_keep_the_last_token(monkeypatch):
+    """Each jump arrives on its own grid step, and the 15th token is not dropped.
+
+    0.6 / 0.2 is 2.9999999999999996 in binary, so a plain int() put jumps 3, 6
+    and 12 one solver step late; and the post-horizon policy must zero only the
+    time after the last jump, not the last jump itself.
+    """
+    import meg_tokens.behavior.analyses.sequential_sampling as ss
+
+    lead_path = tuple(range(1, 16))
+    for jump in range(1, 16):
+        t = round(jump * TOKEN_INTERVAL_S, 2)
+        assert ss._evidence(t, lead_path) == float(jump)
+        assert ss._evidence(t - 0.01, lead_path) == float(jump - 1)
+    monkeypatch.setattr(ss, "EVIDENCE_AFTER_LAST", "zero")
+    assert ss._evidence(15 * TOKEN_INTERVAL_S, lead_path) == 15.0
+    assert ss._evidence(16 * TOKEN_INTERVAL_S, lead_path) == 0.0
+
+
+def test_worker_settings_carry_the_robustness_configuration(monkeypatch):
+    """A spawned worker gets the parent's changed settings, not the defaults."""
+    import meg_tokens.behavior.analyses.sequential_sampling as ss
+
+    monkeypatch.setattr(ss, "FILTER_TAU_S", 0.1)
+    monkeypatch.setattr(ss, "EVIDENCE_AFTER_LAST", "zero")
+    monkeypatch.setitem(ss.PARAMETER_RANGES, "bound", (0.1, 10.0))
+    settings = ss._fit_settings()
+    monkeypatch.setattr(ss, "FILTER_TAU_S", 0.2)
+    monkeypatch.setattr(ss, "EVIDENCE_AFTER_LAST", "hold")
+    monkeypatch.setitem(ss.PARAMETER_RANGES, "bound", (0.1, 5.0))
+    ss._set_fit_settings(settings)
+    assert ss.FILTER_TAU_S == 0.1
+    assert ss.EVIDENCE_AFTER_LAST == "zero"
+    assert ss.PARAMETER_RANGES["bound"] == (0.1, 10.0)
