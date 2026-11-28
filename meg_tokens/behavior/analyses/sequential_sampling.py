@@ -881,7 +881,7 @@ def fit_mechanistic_model_set(
     n_starts: int = 3,
     compute_uncertainty: bool = True,
 ) -> pd.DataFrame:
-    """Fit the prespecified four-model Thura et al. comparison.
+    """Fit the prespecified model set (MECHANISTIC_MODELS).
 
     ``n_starts=3`` is the default for
     the final analysis; it can be reduced only for a smoke test.
