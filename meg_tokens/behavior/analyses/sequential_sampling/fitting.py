@@ -8,7 +8,7 @@ boundary audits, and the Fast-versus-Slow urgency contrast.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, as_completed, wait
 import json
 
 import numpy as np
@@ -34,6 +34,7 @@ from .models import (
     MINIMUM_FIT_TRIALS,
     MODEL_PARAMETERS,
     PARAMETER_RANGES,
+    VARIABILITY_BASE,
     FitSettings,
     _build_model,
     _lead_path,
@@ -311,6 +312,23 @@ def _fit_one(
     )
 
 
+def _fit_cost(model: str, frame: pd.DataFrame) -> float:
+    """Rough relative cost of one fit, used only to order pool tasks.
+
+    A likelihood solves the diffusion once per distinct token sequence over
+    the trial horizon; differential evolution's population grows with the
+    number of parameters; a drift that depends on the state ``x`` is slower
+    to solve.
+    """
+    state_dependent = VARIABILITY_BASE.get(model, model) not in ("ddm", "collapsing")
+    return (
+        len(MODEL_PARAMETERS[model])
+        * (2.0 if state_dependent else 1.0)
+        * max(int(frame["lead_path"].nunique()), 1)
+        * float(np.ceil(frame["rt"].max() + 0.5))
+    )
+
+
 def _fit_many(
     tasks: Sequence[tuple[str, pd.DataFrame]],
     *,
@@ -321,32 +339,40 @@ def _fit_many(
 ) -> list[dict[str, float | str | int | bool]]:
     """Fit every ``(model, frame)`` task in a pool, one process task per start.
 
-    The slowest fit no longer runs its starts back to back: every seeded start
-    of every task is submitted at once, then one task per fit picks the best
-    start and computes the standard errors. Same seeds and tie rule as
-    :func:`_fit_one`, so the results equal the one-process fits. Results come
-    back in task order.
+    Every seeded start is its own pool task, submitted most expensive first
+    (:func:`_fit_cost`) so the CPUs stay busy to the end; as soon as a fit's
+    starts are back, one more task picks its best start and computes the
+    standard errors. Same seeds and tie rule as :func:`_fit_one`, so the
+    results equal the one-process fits. Results come back in task order.
     """
     n_starts = max(1, int(n_starts))
+    order = sorted(
+        range(len(tasks)), key=lambda position: -_fit_cost(*tasks[position])
+    )
+    results: list[dict] = [{} for _ in tasks]
+    collected: list[list[dict[str, object]]] = [[] for _ in tasks]
     with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
-        started = {
-            pool.submit(_fit_start, model, frame, start, settings=settings): position
-            for position, (model, frame) in enumerate(tasks)
+        pending = {
+            pool.submit(_fit_start, tasks[position][0], tasks[position][1], start, settings=settings):
+                ("start", position)
+            for position in order
             for start in range(n_starts)
         }
-        collected: list[list[dict[str, object]]] = [[] for _ in tasks]
-        for future in as_completed(started):
-            collected[started[future]].append(future.result())
-        finished = {
-            pool.submit(
-                _finish_fit, model, frame, collected[position],
-                n_starts=n_starts, compute_uncertainty=compute_uncertainty, settings=settings,
-            ): position
-            for position, (model, frame) in enumerate(tasks)
-        }
-        results: list[dict] = [{} for _ in tasks]
-        for future in as_completed(finished):
-            results[finished[future]] = future.result()
+        while pending:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                kind, position = pending.pop(future)
+                if kind == "finish":
+                    results[position] = future.result()
+                    continue
+                collected[position].append(future.result())
+                if len(collected[position]) == n_starts:
+                    model, frame = tasks[position]
+                    pending[pool.submit(
+                        _finish_fit, model, frame, collected[position],
+                        n_starts=n_starts, compute_uncertainty=compute_uncertainty,
+                        settings=settings,
+                    )] = ("finish", position)
     return results
 
 

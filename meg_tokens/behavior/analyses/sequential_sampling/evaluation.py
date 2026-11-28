@@ -27,6 +27,7 @@ from meg_tokens.behavior.trials import (
 
 from .fitting import (
     _decision_frame,
+    _fit_cost,
     _fit_one,
     _paired_contrast_from_differences,
     fit_mechanistic_model_set,
@@ -95,6 +96,8 @@ def _heldout_training_fits(splits, models, *, n_starts, settings, n_jobs):
             key: _fit_one(key[3], train, n_starts=n_starts, compute_uncertainty=False, settings=settings)
             for key, train in tasks
         }
+    # Most expensive first, so the workers stay busy to the end.
+    tasks.sort(key=lambda task: -_fit_cost(task[0][3], task[1]))
     with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
         submitted = {
             pool.submit(

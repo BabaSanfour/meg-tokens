@@ -544,3 +544,22 @@ def test_a_condition_subset_fits_only_those_cells(monkeypatch):
     assert set(fitted_conditions) == {"fast"} and set(table["condition"]) == {"fast"}
     with pytest.raises(ValueError):
         fit_sequential_sampling_models(features, conditions=["medium"])
+
+
+@requires_model_fits
+def test_the_pool_returns_every_fit_in_task_order():
+    """Pool fits come back in task order whatever order they finish in,
+    and equal the one-process fits."""
+    pytest.importorskip("pyddm")
+    from meg_tokens.behavior.analyses.sequential_sampling import fitting
+
+    rng = np.random.default_rng(1)
+    frame = pd.DataFrame({
+        "rt": rng.uniform(0.3, 1.5, 80),
+        "correct": rng.integers(0, 2, 80),
+        "lead_path": [(1, 2, 3)] * 40 + [(1, 0, 1)] * 40,
+    })
+    tasks = [("ddm", frame), ("collapsing", frame.iloc[:60].reset_index(drop=True))]
+    one = [fitting._fit_one(model, data, n_starts=2, compute_uncertainty=False) for model, data in tasks]
+    pooled = fitting._fit_many(tasks, n_jobs=2, n_starts=2, compute_uncertainty=False)
+    assert json.dumps(one, sort_keys=True) == json.dumps(pooled, sort_keys=True)
