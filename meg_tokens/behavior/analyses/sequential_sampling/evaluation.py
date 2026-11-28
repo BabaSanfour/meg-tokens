@@ -9,6 +9,7 @@ per-trial predictions.
 from __future__ import annotations
 
 from dataclasses import replace
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import hashlib
 from itertools import combinations
 import json
@@ -49,34 +50,13 @@ from .models import (
 )
 
 
-def heldout_model_evaluation(
-    features: pd.DataFrame,
-    *,
-    models: tuple[str, ...] = MECHANISTIC_MODELS,
-    folds: int = 2,
-    n_starts: int = 1,
-    return_predictions: bool = False,
-    settings: FitSettings | None = None,
-) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
-    """Fit each model on deterministic folds and score the held-out fold.
+def _heldout_splits(trials: pd.DataFrame, folds: int):
+    """Yield ``(subject, condition, fold, train, test)`` for every cell.
 
-    Fold assignment is deterministic and stratified by observed response
-    within each subject/condition cell.  The same primary-eligibility and
-    first-passage rules as the full fit are used.  The solver horizon is the
-    maximum RT in *both* train and held-out data.  Set ``return_predictions``
-    to receive ``(aggregate, per_trial)``; otherwise only the aggregate table
-    is returned. ``settings`` defaults to :data:`DEFAULT_SETTINGS`.
+    Fold assignment is deterministic and stratified by observed response: the
+    trials of each response are ordered by a hash of their identifier and
+    dealt round-robin into the folds.
     """
-    if folds < 2:
-        raise ValueError("folds must be at least 2")
-    settings = DEFAULT_SETTINGS if settings is None else settings
-    trials = task_trials(features)
-    require_columns(
-        trials,
-        ["dt_ms", "isCorrect", "token_directions", "nCorrectChoice", "trial_class_name", "trial_id", "subject", "condition"],
-    )
-    rows = []
-    trial_rows = []
     for subject, condition, selected in subject_condition_groups(trials):
         frame = _decision_frame(selected)
         frame = frame.copy()
@@ -99,73 +79,81 @@ def heldout_model_evaluation(
             else:
                 train = frame.loc[frame["fold"] != fold].drop(columns="fold")
                 test = frame.loc[frame["fold"] == fold].drop(columns="fold")
-            for model_name in models:
-                failure = None
-                fit = None
-                if len(train) < MINIMUM_FIT_TRIALS or test.empty:
-                    failure = "insufficient_train_or_test_trials"
-                else:
-                    fit = _fit_one(
-                        model_name,
-                        train,
-                        n_starts=n_starts,
-                        compute_uncertainty=False,
-                        settings=settings,
-                    )
-                    if not fit.get("optimizer_success", True):
-                        failure = fit.get("fit_error", "optimizer_failed")
-                if failure is not None:
-                    rows.append({
-                        "subject": subject,
-                        "condition": condition,
-                        "model": model_name,
-                        "fold": fold,
-                        "n_train": int(len(train)),
-                        "n_test": int(len(test)),
-                        "heldout_log_likelihood": float("nan"),
-                        "heldout_log_likelihood_per_trial": float("nan"),
-                        "observed_accuracy": float(test["correct"].mean()) if len(test) else float("nan"),
-                        "predicted_accuracy": float("nan"),
-                        "observed_mean_rt_s": float(test["rt"].mean()) if len(test) else float("nan"),
-                        "observed_q50_rt_s": float(np.quantile(test["rt"], 0.5)) if len(test) else float("nan"),
-                        "observed_q90_rt_s": float(np.quantile(test["rt"], 0.9)) if len(test) else float("nan"),
-                        "predicted_q50_rt_s": float("nan"),
-                        "predicted_q90_rt_s": float("nan"),
-                        "solver_horizon_s": float("nan"),
-                        "n_starts": int(fit.get("n_starts", n_starts)) if fit else int(n_starts),
-                        "best_start": int(fit.get("best_start", -1)) if fit else -1,
-                        "optimizer_success": False,
-                        "boundary_hit": bool(fit.get("boundary_hit", False)) if fit else False,
-                        "boundary_parameters": fit.get("boundary_parameters", "") if fit else "",
-                        "start_objectives": fit.get("start_objectives", "{}") if fit else "{}",
-                        "start_converged": fit.get("start_converged", "{}") if fit else "{}",
-                        "fit_error": str(failure),
-                        "converged": False,
-                    })
-                    continue
-                sample = __import__("pyddm").Sample.from_pandas_dataframe(
-                    test[["rt", "correct", "lead_path"]],
-                    rt_column_name="rt", choice_column_name="correct",
-                )
-                horizon = float(np.ceil(max(train["rt"].max(), test["rt"].max()) + 0.5))
-                fitted_model = _build_model(model_name, horizon, {
-                    name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]
-                }, settings=settings)
-                loss = float(__import__("pyddm").get_model_loss(
-                    fitted_model, sample, lossfunction=__import__("pyddm").LossLikelihood
-                ))
-                solution_by_path = {
-                    path: fitted_model.solve(conditions={"lead_path": path})
-                    for path in test["lead_path"].unique()
-                }
-                predicted_accuracy = np.array([
-                    solution_by_path[path].prob("correct")
-                    for path in test["lead_path"]
-                ], dtype=float)
-                observed_rt = test["rt"].to_numpy(dtype=float)
-                predicted_quantiles = _predicted_quantiles(
-                    fitted_model, test["lead_path"].value_counts(normalize=True).to_dict(), (0.5, 0.9)
-                )
+            yield subject, condition, fold, train, test
+
+
+def _heldout_training_fits(splits, models, *, n_starts, settings, n_jobs):
+    """Fit every model on every training fold large enough to fit."""
+    tasks = [
+        ((subject, condition, fold, model_name), train)
+        for subject, condition, fold, train, test in splits
+        for model_name in models
+        if len(train) >= MINIMUM_FIT_TRIALS and not test.empty
+    ]
+    if n_jobs == 1:
+        return {
+            key: _fit_one(key[3], train, n_starts=n_starts, compute_uncertainty=False, settings=settings)
+            for key, train in tasks
+        }
+    with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
+        submitted = {
+            pool.submit(
+                _fit_one, key[3], train, n_starts=n_starts,
+                compute_uncertainty=False, settings=settings,
+            ): key
+            for key, train in tasks
+        }
+        return {submitted[future]: future.result() for future in as_completed(submitted)}
+
+
+def heldout_model_evaluation(
+    features: pd.DataFrame,
+    *,
+    models: tuple[str, ...] = MECHANISTIC_MODELS,
+    folds: int = 2,
+    n_starts: int = 1,
+    return_predictions: bool = False,
+    settings: FitSettings | None = None,
+    n_jobs: int = 1,
+) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
+    """Fit each model on deterministic folds and score the held-out fold.
+
+    Fold assignment is deterministic and stratified by observed response
+    within each subject/condition cell.  The same primary-eligibility and
+    first-passage rules as the full fit are used.  The solver horizon is the
+    maximum RT in *both* train and held-out data.  Set ``return_predictions``
+    to receive ``(aggregate, per_trial)``; otherwise only the aggregate table
+    is returned. ``settings`` defaults to :data:`DEFAULT_SETTINGS`.
+    ``n_jobs`` worker processes fit the training folds (``1`` stays in this
+    process, a negative value uses every CPU); it changes the wall time only.
+    """
+    if folds < 2:
+        raise ValueError("folds must be at least 2")
+    if n_jobs == 0:
+        raise ValueError("n_jobs must not be zero")
+    settings = DEFAULT_SETTINGS if settings is None else settings
+    trials = task_trials(features)
+    require_columns(
+        trials,
+        ["dt_ms", "isCorrect", "token_directions", "nCorrectChoice", "trial_class_name", "trial_id", "subject", "condition"],
+    )
+    splits = list(_heldout_splits(trials, folds))
+    fits = _heldout_training_fits(
+        splits, models, n_starts=n_starts, settings=settings, n_jobs=n_jobs
+    )
+    rows = []
+    trial_rows = []
+    for subject, condition, fold, train, test in splits:
+        for model_name in models:
+            failure = None
+            fit = None
+            if len(train) < MINIMUM_FIT_TRIALS or test.empty:
+                failure = "insufficient_train_or_test_trials"
+            else:
+                fit = fits[(subject, condition, fold, model_name)]
+                if not fit.get("optimizer_success", True):
+                    failure = fit.get("fit_error", "optimizer_failed")
+            if failure is not None:
                 rows.append({
                     "subject": subject,
                     "condition": condition,
@@ -173,50 +161,101 @@ def heldout_model_evaluation(
                     "fold": fold,
                     "n_train": int(len(train)),
                     "n_test": int(len(test)),
-                    "heldout_log_likelihood": -loss,
-                    "heldout_log_likelihood_per_trial": -loss / len(test),
-                    "observed_accuracy": float(test["correct"].mean()),
-                    "predicted_accuracy": float(predicted_accuracy.mean()),
-                    "observed_mean_rt_s": float(observed_rt.mean()),
-                    "observed_q50_rt_s": float(np.quantile(observed_rt, 0.5)),
-                    "observed_q90_rt_s": float(np.quantile(observed_rt, 0.9)),
-                    "predicted_q50_rt_s": predicted_quantiles[0.5],
-                    "predicted_q90_rt_s": predicted_quantiles[0.9],
-                    "solver_horizon_s": horizon,
-                    "boundary_hit": bool(fit.get("boundary_hit", False)),
-                    "n_starts": int(fit.get("n_starts", n_starts)),
-                    "best_start": int(fit.get("best_start", -1)),
-                    "optimizer_success": bool(fit.get("optimizer_success", True)),
-                    "boundary_parameters": fit.get("boundary_parameters", ""),
-                    "start_objectives": fit.get("start_objectives", "{}"),
-                    "start_converged": fit.get("start_converged", "{}"),
-                    "fit_error": fit.get("fit_error", ""),
-                    "converged": True,
+                    "heldout_log_likelihood": float("nan"),
+                    "heldout_log_likelihood_per_trial": float("nan"),
+                    "observed_accuracy": float(test["correct"].mean()) if len(test) else float("nan"),
+                    "predicted_accuracy": float("nan"),
+                    "observed_mean_rt_s": float(test["rt"].mean()) if len(test) else float("nan"),
+                    "observed_q50_rt_s": float(np.quantile(test["rt"], 0.5)) if len(test) else float("nan"),
+                    "observed_q90_rt_s": float(np.quantile(test["rt"], 0.9)) if len(test) else float("nan"),
+                    "predicted_q50_rt_s": float("nan"),
+                    "predicted_q90_rt_s": float("nan"),
+                    "solver_horizon_s": float("nan"),
+                    "n_starts": int(fit.get("n_starts", n_starts)) if fit else int(n_starts),
+                    "best_start": int(fit.get("best_start", -1)) if fit else -1,
+                    "optimizer_success": False,
+                    "boundary_hit": bool(fit.get("boundary_hit", False)) if fit else False,
+                    "boundary_parameters": fit.get("boundary_parameters", "") if fit else "",
+                    "start_objectives": fit.get("start_objectives", "{}") if fit else "{}",
+                    "start_converged": fit.get("start_converged", "{}") if fit else "{}",
+                    "fit_error": str(failure),
+                    "converged": False,
                 })
-                for trial, pred_acc in zip(test.to_dict("records"), predicted_accuracy):
-                    solution = solution_by_path[trial["lead_path"]]
-                    choice = "correct" if int(trial["correct"]) else "error"
-                    density = float(
-                        np.interp(
-                            float(trial["rt"]),
-                            np.asarray(fitted_model.t_domain(), dtype=float),
-                            np.asarray(solution.pdf(choice), dtype=float),
-                            left=0.0,
-                            right=0.0,
-                        )
+                continue
+            sample = __import__("pyddm").Sample.from_pandas_dataframe(
+                test[["rt", "correct", "lead_path"]],
+                rt_column_name="rt", choice_column_name="correct",
+            )
+            horizon = float(np.ceil(max(train["rt"].max(), test["rt"].max()) + 0.5))
+            fitted_model = _build_model(model_name, horizon, {
+                name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]
+            }, settings=settings)
+            loss = float(__import__("pyddm").get_model_loss(
+                fitted_model, sample, lossfunction=__import__("pyddm").LossLikelihood
+            ))
+            solution_by_path = {
+                path: fitted_model.solve(conditions={"lead_path": path})
+                for path in test["lead_path"].unique()
+            }
+            predicted_accuracy = np.array([
+                solution_by_path[path].prob("correct")
+                for path in test["lead_path"]
+            ], dtype=float)
+            observed_rt = test["rt"].to_numpy(dtype=float)
+            predicted_quantiles = _predicted_quantiles(
+                fitted_model, test["lead_path"].value_counts(normalize=True).to_dict(), (0.5, 0.9)
+            )
+            rows.append({
+                "subject": subject,
+                "condition": condition,
+                "model": model_name,
+                "fold": fold,
+                "n_train": int(len(train)),
+                "n_test": int(len(test)),
+                "heldout_log_likelihood": -loss,
+                "heldout_log_likelihood_per_trial": -loss / len(test),
+                "observed_accuracy": float(test["correct"].mean()),
+                "predicted_accuracy": float(predicted_accuracy.mean()),
+                "observed_mean_rt_s": float(observed_rt.mean()),
+                "observed_q50_rt_s": float(np.quantile(observed_rt, 0.5)),
+                "observed_q90_rt_s": float(np.quantile(observed_rt, 0.9)),
+                "predicted_q50_rt_s": predicted_quantiles[0.5],
+                "predicted_q90_rt_s": predicted_quantiles[0.9],
+                "solver_horizon_s": horizon,
+                "boundary_hit": bool(fit.get("boundary_hit", False)),
+                "n_starts": int(fit.get("n_starts", n_starts)),
+                "best_start": int(fit.get("best_start", -1)),
+                "optimizer_success": bool(fit.get("optimizer_success", True)),
+                "boundary_parameters": fit.get("boundary_parameters", ""),
+                "start_objectives": fit.get("start_objectives", "{}"),
+                "start_converged": fit.get("start_converged", "{}"),
+                "fit_error": fit.get("fit_error", ""),
+                "converged": True,
+            })
+            for trial, pred_acc in zip(test.to_dict("records"), predicted_accuracy):
+                solution = solution_by_path[trial["lead_path"]]
+                choice = "correct" if int(trial["correct"]) else "error"
+                density = float(
+                    np.interp(
+                        float(trial["rt"]),
+                        np.asarray(fitted_model.t_domain(), dtype=float),
+                        np.asarray(solution.pdf(choice), dtype=float),
+                        left=0.0,
+                        right=0.0,
                     )
-                    trial_rows.append({
-                        "subject": subject,
-                        "condition": condition,
-                        "model": model_name,
-                        "fold": fold,
-                        "trial_id": trial["trial_id"],
-                        "dt_s": trial["rt"],
-                        "observed_correct": trial["correct"],
-                        "predicted_accuracy": float(pred_acc),
-                        "heldout_log_score": float(np.log(max(density, 1e-12))),
-                        "solver_horizon_s": horizon,
-                    })
+                )
+                trial_rows.append({
+                    "subject": subject,
+                    "condition": condition,
+                    "model": model_name,
+                    "fold": fold,
+                    "trial_id": trial["trial_id"],
+                    "dt_s": trial["rt"],
+                    "observed_correct": trial["correct"],
+                    "predicted_accuracy": float(pred_acc),
+                    "heldout_log_score": float(np.log(max(density, 1e-12))),
+                    "solver_horizon_s": horizon,
+                })
     aggregate = pd.DataFrame(rows)
     predictions = pd.DataFrame(trial_rows)
     return (aggregate, predictions) if return_predictions else aggregate

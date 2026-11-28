@@ -116,6 +116,10 @@ def build_parser() -> argparse.ArgumentParser:
     ssm_evaluate.add_argument("--subjects", nargs="+")
     ssm_evaluate.add_argument("--folds", type=int, default=3)
     ssm_evaluate.add_argument("--n-starts", dest="n_starts", type=int, default=1)
+    ssm_evaluate.add_argument(
+        "--n-jobs", dest="n_jobs", type=int, default=1,
+        help="Worker processes for the training-fold fits. Negative uses every CPU.",
+    )
     ssm_evaluate.add_argument("--recovery-repetitions", dest="recovery_repetitions", type=int, default=0)
     ssm_evaluate_aggregate = behavior_commands.add_parser(
         "ssm-evaluate-aggregate",
@@ -134,6 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
     # Three, to match the production fit's estimator; recovery is cited as
     # evidence about those fits.
     ssm_recovery.add_argument("--n-starts", dest="n_starts", type=int, default=3)
+    ssm_recovery.add_argument(
+        "--n-jobs", dest="n_jobs", type=int, default=1,
+        help="Worker processes for the recovery fits. Negative uses every CPU.",
+    )
     ssm_recovery.add_argument(
         "--repetition-index", type=int,
         help="Run one truth-design repetition for a restartable Slurm array task.",
@@ -720,6 +728,7 @@ def _behavior_ssm_evaluate(project: ProjectConfig, args: argparse.Namespace) -> 
         folds=args.folds,
         n_starts=args.n_starts,
         recovery_repetitions=args.recovery_repetitions,
+        n_jobs=args.n_jobs,
     )
 
 
@@ -743,6 +752,7 @@ def _behavior_ssm_recovery(project: ProjectConfig, args: argparse.Namespace) -> 
         repetitions=args.repetitions,
         n_starts=args.n_starts,
         repetition_index=args.repetition_index,
+        n_jobs=args.n_jobs,
     )
 
 

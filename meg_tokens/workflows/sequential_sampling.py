@@ -453,8 +453,12 @@ def evaluate_thura2012(
     folds: int = 3,
     n_starts: int = 1,
     recovery_repetitions: int = 0,
+    n_jobs: int = 1,
 ) -> WorkflowResult:
-    """Run held-out evaluation, diagnostics, matching, recovery and checks."""
+    """Run held-out evaluation, diagnostics, matching, recovery and checks.
+
+    ``n_jobs`` worker processes fit the training folds.
+    """
     layout = DerivativeLayout(project.bids_root, task=project.task)
     features, features_path, selected_subjects, excluded = _selected_features(project, subjects)
     fit_path = layout.behavior_analysis("ssmcomparison")
@@ -476,6 +480,7 @@ def evaluate_thura2012(
         folds=folds,
         n_starts=n_starts,
         return_predictions=True,
+        n_jobs=n_jobs,
     )
     _validate_heldout_coverage(aggregate, subjects=selected_subjects, folds=folds)
     matched = matched_sequence_diagnostic(features)
@@ -880,8 +885,11 @@ def run_recovery_stage(
     repetitions: int = 12,
     n_starts: int = 3,
     repetition_index: int | None = None,
+    n_jobs: int = 1,
 ) -> WorkflowResult:
     """Run one or all deterministic recovery truth points on a compute node.
+
+    ``n_jobs`` worker processes run the recovery fits.
 
     The Slurm array passes ``repetition_index`` so each task writes unique
     repetition-scoped derivatives.  ``aggregate_recovery_stage`` validates
@@ -919,6 +927,7 @@ def run_recovery_stage(
         repetition_indices=indices,
         truth_design_repetitions=repetitions,
         truth_fits=truth_fits,
+        n_jobs=n_jobs,
     )
     model = model_recovery(
         repetitions=repetitions,
@@ -928,6 +937,7 @@ def run_recovery_stage(
         repetition_indices=indices,
         truth_design_repetitions=repetitions,
         truth_fits=truth_fits,
+        n_jobs=n_jobs,
     )
     expected_parameter_rows = sum(
         len(MODEL_PARAMETERS[model_name]) for model_name in MECHANISTIC_MODELS

@@ -12,7 +12,7 @@ from scipy import stats
 
 from meg_tokens.behavior.trials import require_columns
 
-from .fitting import _fit_one
+from .fitting import _fit_many, _fit_one
 from .models import (
     DEFAULT_SETTINGS,
     FIT_SEED,
@@ -299,6 +299,18 @@ def _fit_diagnostics(estimate: Mapping[str, object]) -> dict:
     }
 
 
+def _recovery_fits(tasks, *, n_starts, settings, n_jobs):
+    """Fit the recovery tasks, in this process or in ``n_jobs`` workers."""
+    if n_jobs == 1:
+        return [
+            _fit_one(model, frame, n_starts=n_starts, compute_uncertainty=False, settings=settings)
+            for model, frame in tasks
+        ]
+    return _fit_many(
+        tasks, n_jobs=n_jobs, n_starts=n_starts, compute_uncertainty=False, settings=settings
+    )
+
+
 def parameter_recovery(
     *,
     models: tuple[str, ...] = MECHANISTIC_MODELS,
@@ -311,17 +323,19 @@ def parameter_recovery(
     truth_design_repetitions: int | None = None,
     truth_fits: pd.DataFrame | None = None,
     settings: FitSettings | None = None,
+    n_jobs: int = 1,
 ) -> pd.DataFrame:
     """Recover known parameters from simulated trial paths.
 
     See :func:`_truth_runs` for the repetition-indexed array contract and
     :func:`fitted_truth_values` for what ``truth_fits`` changes. ``settings``
     govern both the simulation and the fits, :data:`DEFAULT_SETTINGS` when
-    omitted.
+    omitted. ``n_jobs`` worker processes run the fits (``1`` stays in this
+    process); it changes the wall time only.
     """
     settings = DEFAULT_SETTINGS if settings is None else settings
     rows = []
-    for run in _truth_runs(
+    runs = list(_truth_runs(
         models=models,
         repetitions=repetitions,
         n_per_sequence=n_per_sequence,
@@ -331,11 +345,12 @@ def parameter_recovery(
         truth_design_repetitions=truth_design_repetitions,
         truth_fits=truth_fits,
         settings=settings,
-    ):
-        estimate = _fit_one(
-            run.true_model, run.frame, n_starts=n_starts, compute_uncertainty=False,
-            settings=settings,
-        )
+    ))
+    estimates = _recovery_fits(
+        [(run.true_model, run.frame) for run in runs],
+        n_starts=n_starts, settings=settings, n_jobs=n_jobs,
+    )
+    for run, estimate in zip(runs, estimates):
         for parameter in MODEL_PARAMETERS[run.true_model]:
             rows.append({
                 "analysis": "ssm_parameter_recovery",
@@ -371,17 +386,19 @@ def model_recovery(
     truth_design_repetitions: int | None = None,
     truth_fits: pd.DataFrame | None = None,
     settings: FitSettings | None = None,
+    n_jobs: int = 1,
 ) -> pd.DataFrame:
     """Fit every candidate to data simulated from every candidate model.
 
     See :func:`_truth_runs` for the repetition-indexed array contract and
     :func:`fitted_truth_values` for what ``truth_fits`` changes. ``settings``
     govern both the simulation and the fits, :data:`DEFAULT_SETTINGS` when
-    omitted.
+    omitted. ``n_jobs`` worker processes run the fits (``1`` stays in this
+    process); it changes the wall time only.
     """
     settings = DEFAULT_SETTINGS if settings is None else settings
     rows = []
-    for run in _truth_runs(
+    runs = list(_truth_runs(
         models=models,
         repetitions=repetitions,
         n_per_sequence=n_per_sequence,
@@ -391,32 +408,33 @@ def model_recovery(
         truth_design_repetitions=truth_design_repetitions,
         truth_fits=truth_fits,
         settings=settings,
-    ):
-        for fitted_model in models:
-            estimate = _fit_one(
-                fitted_model, run.frame, n_starts=n_starts, compute_uncertainty=False,
-                settings=settings,
-            )
-            ll = float(estimate.get("log_likelihood", np.nan))
-            rows.append({
-                "analysis": "ssm_model_recovery",
-                "repetition": run.repetition,
-                "true_model": run.true_model,
-                "fitted_model": fitted_model,
-                "truth_design_index": run.repetition,
-                "truth_design_repetitions": run.design_repetitions,
-                "truth_design_fraction": json.dumps(run.fractions, sort_keys=True),
-                "truth_source": run.truth_source,
-                "simulation_seed": run.simulation_seed,
-                "n_per_sequence": n_per_sequence,
-                "n_starts": n_starts,
-                "fit_seed": seed,
-                "log_likelihood": ll,
-                "bic": (
-                    len(MODEL_PARAMETERS[fitted_model]) * np.log(len(run.frame)) - 2 * ll
-                ) if np.isfinite(ll) else np.nan,
-                **_fit_diagnostics(estimate),
-            })
+    ))
+    pairs = [(run, fitted_model) for run in runs for fitted_model in models]
+    estimates = _recovery_fits(
+        [(fitted_model, run.frame) for run, fitted_model in pairs],
+        n_starts=n_starts, settings=settings, n_jobs=n_jobs,
+    )
+    for (run, fitted_model), estimate in zip(pairs, estimates):
+        ll = float(estimate.get("log_likelihood", np.nan))
+        rows.append({
+            "analysis": "ssm_model_recovery",
+            "repetition": run.repetition,
+            "true_model": run.true_model,
+            "fitted_model": fitted_model,
+            "truth_design_index": run.repetition,
+            "truth_design_repetitions": run.design_repetitions,
+            "truth_design_fraction": json.dumps(run.fractions, sort_keys=True),
+            "truth_source": run.truth_source,
+            "simulation_seed": run.simulation_seed,
+            "n_per_sequence": n_per_sequence,
+            "n_starts": n_starts,
+            "fit_seed": seed,
+            "log_likelihood": ll,
+            "bic": (
+                len(MODEL_PARAMETERS[fitted_model]) * np.log(len(run.frame)) - 2 * ll
+            ) if np.isfinite(ll) else np.nan,
+            **_fit_diagnostics(estimate),
+        })
     result = pd.DataFrame(rows)
     if result.empty:
         return result

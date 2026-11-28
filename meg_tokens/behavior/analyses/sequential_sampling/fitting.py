@@ -311,6 +311,45 @@ def _fit_one(
     )
 
 
+def _fit_many(
+    tasks: Sequence[tuple[str, pd.DataFrame]],
+    *,
+    n_jobs: int,
+    n_starts: int = 1,
+    compute_uncertainty: bool = True,
+    settings: FitSettings = DEFAULT_SETTINGS,
+) -> list[dict[str, float | str | int | bool]]:
+    """Fit every ``(model, frame)`` task in a pool, one process task per start.
+
+    The slowest fit no longer runs its starts back to back: every seeded start
+    of every task is submitted at once, then one task per fit picks the best
+    start and computes the standard errors. Same seeds and tie rule as
+    :func:`_fit_one`, so the results equal the one-process fits. Results come
+    back in task order.
+    """
+    n_starts = max(1, int(n_starts))
+    with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
+        started = {
+            pool.submit(_fit_start, model, frame, start, settings=settings): position
+            for position, (model, frame) in enumerate(tasks)
+            for start in range(n_starts)
+        }
+        collected: list[list[dict[str, object]]] = [[] for _ in tasks]
+        for future in as_completed(started):
+            collected[started[future]].append(future.result())
+        finished = {
+            pool.submit(
+                _finish_fit, model, frame, collected[position],
+                n_starts=n_starts, compute_uncertainty=compute_uncertainty, settings=settings,
+            ): position
+            for position, (model, frame) in enumerate(tasks)
+        }
+        results: list[dict] = [{} for _ in tasks]
+        for future in as_completed(finished):
+            results[finished[future]] = future.result()
+    return results
+
+
 def _fit_all_cells(
     cells: list[tuple[object, str, pd.DataFrame]],
     *,
@@ -361,30 +400,13 @@ def _fit_all_cells(
         for index, model, frame in tasks:
             results[index][model] = _fit_one(model, frame, n_starts=n_starts, compute_uncertainty=compute_uncertainty, settings=settings)
         return results
-    # One process task per seeded start, so the slowest fit no longer runs its
-    # starts back to back; then one task per fit to pick the best start and
-    # compute the standard errors.
-    n_starts = max(1, int(n_starts))
-    frames = {(index, model): frame for index, model, frame in tasks}
-    with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
-        started = {
-            pool.submit(_fit_start, model, frame, start, settings=settings): (index, model)
-            for index, model, frame in tasks
-            for start in range(n_starts)
-        }
-        collected: dict[tuple[int, str], list[dict[str, object]]] = {key: [] for key in frames}
-        for future in as_completed(started):
-            collected[started[future]].append(future.result())
-        finished = {
-            pool.submit(
-                _finish_fit, model, frames[(index, model)], collected[(index, model)],
-                n_starts=n_starts, compute_uncertainty=compute_uncertainty, settings=settings,
-            ): (index, model)
-            for (index, model) in frames
-        }
-        for future in as_completed(finished):
-            index, model = finished[future]
-            results[index][model] = future.result()
+    fits = _fit_many(
+        [(model, frame) for _, model, frame in tasks],
+        n_jobs=n_jobs, n_starts=n_starts,
+        compute_uncertainty=compute_uncertainty, settings=settings,
+    )
+    for (index, model, _), fit in zip(tasks, fits):
+        results[index][model] = fit
     return results
 
 
