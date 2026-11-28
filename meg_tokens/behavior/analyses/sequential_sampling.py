@@ -98,7 +98,11 @@ MIXTURE_COEF: Final[float] = 0.02
 # urgency differ only in the filter. At the edges they differ: collapsing can
 # be flat (rate 0, the ddm threshold), urgency can fall as 1 / t (onset 0).
 # urgency_free_tau lets the filter time constant vary (Trueblood et al. 2021,
-# leak L = 1 / tau); additive_urgency is a sensitivity model.
+# leak L = 1 / tau); additive_urgency is a sensitivity model. The two
+# *_variability models add trial-to-trial variability in starting point and
+# extra delay to the fixed-threshold integrator and to urgency, the comparison
+# Smith & Ratcliff (2022) and Hawkins et al. (2015) argue a fixed-threshold
+# model needs; it is added to both so neither gets an advantage.
 MECHANISTIC_MODELS: Final[tuple[str, ...]] = (
     "ddm",
     "collapsing",
@@ -106,6 +110,17 @@ MECHANISTIC_MODELS: Final[tuple[str, ...]] = (
     "urgency",
     "urgency_free_tau",
     "additive_urgency",
+    "ddm_variability",
+    "urgency_variability",
+)
+# A variability model uses its base model's drift and threshold.
+VARIABILITY_BASE: Final[dict[str, str]] = {
+    "ddm_variability": "ddm",
+    "urgency_variability": "urgency",
+}
+VARIABILITY_PARAMETERS: Final[tuple[str, ...]] = (
+    "start_fraction",
+    "nondecision_spread_s",
 )
 MODEL_PARAMETERS: Final[dict[str, tuple[str, ...]]] = {
     "ddm": ("drift_scale", "bound", "nondecision_s"),
@@ -139,6 +154,14 @@ MODEL_PARAMETERS: Final[dict[str, tuple[str, ...]]] = {
         "bound",
         "nondecision_s",
     ),
+    "ddm_variability": (
+        "drift_scale", "bound", "nondecision_s", "start_fraction",
+        "nondecision_spread_s",
+    ),
+    "urgency_variability": (
+        "drift_scale", "urgency_scale", "urgency_onset_s", "nondecision_s",
+        "start_fraction", "nondecision_spread_s",
+    ),
 }
 PARAMETER_RANGES: Final[dict[str, tuple[float, float]]] = {
     "drift_scale": (0.0, 5.0),
@@ -159,6 +182,10 @@ PARAMETER_RANGES: Final[dict[str, tuple[float, float]]] = {
     # the urgency it cannot express into non-decision time, and capping that
     # would hand the comparison to the urgency model by construction.
     "nondecision_s": (0.0, 1.0),
+    # Starting point uniform over +/- this fraction of the initial threshold.
+    "start_fraction": (0.0, 0.9),
+    # Extra delay uniform over nondecision_s +/- this half-width.
+    "nondecision_spread_s": (0.0, 0.3),
 }
 
 # Lower limit of the extra delay in the nondecision_below_zero robustness
@@ -444,23 +471,48 @@ def _build_model(model: str, t_dur: float, values: dict[str, float] | None = Non
             + _additive_drive(t, lead_path, additive_scale)
         )
 
-    if model == "ddm":
+    base = VARIABILITY_BASE.get(model, model)
+    if base == "ddm":
         drift, bound = integrator_drift, fixed_bound
-    elif model == "urgency":
+    elif base == "urgency":
         drift, bound = filter_drift, urgency_bound
-    elif model == "collapsing":
+    elif base == "collapsing":
         drift, bound = integrator_drift, collapsing_bound
-    elif model == "filtered_fixed":
+    elif base == "filtered_fixed":
         drift, bound = filter_drift, fixed_bound
-    elif model == "urgency_free_tau":
+    elif base == "urgency_free_tau":
         drift, bound = leak_drift, urgency_bound
     else:
         drift, bound = additive_drift, fixed_bound
+
+    def start_range(x, start_fraction):
+        # Uniform over |x| <= start_fraction * (initial threshold); the x
+        # grid spans the initial threshold, which is the largest here.
+        x = np.asarray(x, dtype=float)
+        density = (np.abs(x) <= start_fraction * np.max(np.abs(x)) + 1e-12).astype(float)
+        if density.sum() <= 1.0:
+            density = (np.arange(x.size) == np.argmin(np.abs(x))).astype(float)
+        return density / density.sum()
+
+    def delay_range(T, nondecision_s, nondecision_spread_s):
+        T = np.asarray(T, dtype=float)
+        low = nondecision_s - nondecision_spread_s - 1e-12
+        high = nondecision_s + nondecision_spread_s + 1e-12
+        density = ((T >= low) & (T <= high)).astype(float)
+        if density.sum() <= 1.0:
+            density = (np.arange(T.size) == np.argmin(np.abs(T - nondecision_s))).astype(float)
+        return density / density.sum()
+
+    if model in VARIABILITY_BASE:
+        start, nondecision = start_range, delay_range
+    else:
+        start, nondecision = 0, (lambda nondecision_s: nondecision_s)
     return pyddm.gddm(
         drift=drift,
         noise=1.0,
         bound=bound,
-        nondecision=lambda nondecision_s: nondecision_s,
+        starting_position=start,
+        nondecision=nondecision,
         parameters=parameters,
         conditions=["lead_path"],
         T_dur=t_dur,
@@ -3745,6 +3797,8 @@ def _mean_decision_variable(
     urgency model's is the low-pass filter of it, which is the contrast the
     trajectory figure exists to show.
     """
+    # Variability models share their base model's drift; the mean start is 0.
+    model = VARIABILITY_BASE.get(model, model)
     trajectory = np.empty(times.size)
     state = 0.0
     for index, time in enumerate(times):

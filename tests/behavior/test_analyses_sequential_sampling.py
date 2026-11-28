@@ -476,3 +476,25 @@ def test_the_free_filter_is_the_published_filter_at_200_ms_and_integrates_when_l
         assert integrator.get_drift(t=t, x=x, conditions=conditions) == pytest.approx(
             10.0 * _evidence(t, path), abs=1e-5
         )
+
+
+def test_variability_models_reduce_to_their_base_without_variability():
+    pytest.importorskip("pyddm")
+    path = (1, 2, 1, 2, 3, 4, 5, 4, 5, 6)
+    ddm = {"drift_scale": 1.5, "bound": 1.2, "nondecision_s": 0.1}
+    urgency = {"drift_scale": 1.5, "urgency_scale": 0.8, "urgency_onset_s": 0.4, "nondecision_s": 0.1}
+    none = {"start_fraction": 0.0, "nondecision_spread_s": 0.0}
+    for base, values in (("ddm", ddm), ("urgency", urgency)):
+        reference = _build_model(base, 3.0, values).solve(conditions={"lead_path": path})
+        same = _build_model(f"{base}_variability", 3.0, {**values, **none}).solve(
+            conditions={"lead_path": path}
+        )
+        assert np.allclose(same.pdf("correct"), reference.pdf("correct"), atol=1e-8)
+        # With variability the prediction changes but stays a distribution.
+        spread = _build_model(
+            f"{base}_variability", 3.0,
+            {**values, "start_fraction": 0.5, "nondecision_spread_s": 0.1},
+        ).solve(conditions={"lead_path": path})
+        assert not np.allclose(spread.pdf("correct"), reference.pdf("correct"), atol=1e-6)
+        total = spread.prob("correct") + spread.prob("error") + spread.prob_undecided()
+        assert total == pytest.approx(1.0, abs=1e-6)
