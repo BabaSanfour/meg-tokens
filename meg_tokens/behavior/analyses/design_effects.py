@@ -19,6 +19,7 @@ from meg_tokens.behavior.math.inference import (
     confidence_interval,
     one_sample_statistics,
     paired_subject_statistics,
+    departure_from_linearity,
     repeated_measures_anova,
 )
 from meg_tokens.behavior.schema import validate_boolean_values
@@ -791,20 +792,28 @@ def within_block_decile_statistics(profile: pd.DataFrame) -> pd.DataFrame:
         # from linearity rather than the linear trend the slope already reports.
         coefficients = np.linalg.lstsq(design, complete.T, rcond=None)[0]
         deviations = complete - (design @ coefficients).T
-        effect = repeated_measures_anova(deviations, (DECILE_COUNT,))[0]
+        # The residuals span DECILE_COUNT - 2 directions and the ordered bins
+        # are correlated, so the omnibus is Hotelling's T² on those directions
+        # rather than an RM-ANOVA on DECILE_COUNT - 1 df without sphericity.
+        bend = departure_from_linearity(complete, deciles)
         rows.append(
             {
                 "analysis": "within_block_decile",
                 "term": "nonlinearity_omnibus",
                 "measure": "dt_ms",
                 "condition": "all",
-                "test": "repeated_measures_anova",
-                "n_subjects": effect["n_subjects"],
-                "df_effect": effect["df_effect"],
-                "df_error": effect["df_error"],
-                "F": effect["F"],
-                "p": effect["p"],
-                "partial_eta_squared": effect["partial_eta_squared"],
+                "test": "hotelling_t2",
+                **bend["omnibus"],
+            }
+        )
+        rows.append(
+            {
+                "analysis": "within_block_decile",
+                "term": "curvature_ms_per_decile_squared",
+                "measure": "dt_ms",
+                "condition": "all",
+                "test": "one_sample_vs_zero",
+                **bend["curvature"],
             }
         )
         threshold = 0.05 / DECILE_COUNT

@@ -31,6 +31,7 @@ from meg_tokens.behavior.math.inference import (
     equivalence_bound,
     one_sample_statistics,
     paired_subject_statistics,
+    departure_from_linearity,
     repeated_measures_anova,
     subject_bootstrap,
 )
@@ -1970,18 +1971,21 @@ def criterion_scale_comparison_statistics(
         if complete.shape[0] >= 2 and complete.shape[1] >= 3:
             centres = complete.columns.to_numpy(dtype=float)
             matrix = complete.to_numpy(dtype=float)
-            design = np.column_stack([np.ones_like(centres), centres])
-            coefficients = np.linalg.lstsq(design, matrix.T, rcond=None)[0]
-            deviations = matrix - (design @ coefficients).T
-            effect = repeated_measures_anova(deviations, (complete.shape[1],))[0]
+            # Hotelling's T² on the n_bins - 2 directions left after removing
+            # each subject's line (an RM-ANOVA there overstated df and assumed
+            # sphericity), plus the quadratic curvature as a readable effect.
+            bend = departure_from_linearity(matrix, centres)
             rows.append({
                 "analysis": "criterion_scale", "scale": scale,
                 "term": "nonlinearity_omnibus", "condition": "all",
-                "test": "repeated_measures_anova",
-                "n_subjects": effect["n_subjects"], "n_bins": complete.shape[1],
-                "df_effect": effect["df_effect"], "df_error": effect["df_error"],
-                "F": effect["F"], "p": effect["p"],
-                "partial_eta_squared": effect["partial_eta_squared"],
+                "test": "hotelling_t2", "n_bins": complete.shape[1],
+                **bend["omnibus"],
+            })
+            rows.append({
+                "analysis": "criterion_scale", "scale": scale,
+                "term": "curvature_per_s_squared", "condition": "all",
+                "test": "one_sample_vs_zero", "n_bins": complete.shape[1],
+                **bend["curvature"],
             })
 
     # The comparison the merged figure exists to make.
