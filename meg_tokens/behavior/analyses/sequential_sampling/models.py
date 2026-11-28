@@ -116,9 +116,9 @@ PARAMETER_RANGES: Final[Mapping[str, tuple[float, float]]] = MappingProxyType({
     # leak_gain = drift_scale / tau in the filter form, so 25 matches the
     # drift_scale limit of 5 at the published 200 ms.
     "leak_gain": (0.0, 25.0),
-    # 50 ms (a quarter of a token interval) to 10 s (longer than any trial,
+    # 20 ms (two solver steps) to 10 s (longer than any trial,
     # where the filter acts as an integrator).
-    "filter_tau_s": (0.05, 10.0),
+    "filter_tau_s": (0.02, 10.0),
     # Wide enough for the integrator to buy all the dead time it wants. Decision
     # times already have each subject's motor baseline subtracted, so 1 s is far
     # beyond anything plausible -- but the integrator fits this task by absorbing

@@ -7,6 +7,7 @@ boundary audits, and the Fast-versus-Slow urgency contrast.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
 
@@ -157,6 +158,130 @@ def _standard_errors(
     }
 
 
+def _fit_start(
+    model: str,
+    frame: pd.DataFrame,
+    start: int,
+    *,
+    seed: int = FIT_SEED,
+    settings: FitSettings = DEFAULT_SETTINGS,
+) -> dict[str, object]:
+    """Run one seeded differential-evolution start.
+
+    One start is the unit of parallel work: the starts of one fit are
+    independent, so running them in separate processes changes the wall time
+    and nothing else. The result holds the objective (negative
+    log-likelihood) and the estimates, or the error that stopped the start.
+    """
+    import pyddm
+
+    sample = pyddm.Sample.from_pandas_dataframe(
+        frame[["rt", "correct", "lead_path"]],
+        rt_column_name="rt",
+        choice_column_name="correct",
+    )
+    t_dur = float(np.ceil(frame["rt"].max() + 0.5))
+    try:
+        fitted = pyddm.fit_adjust_model(
+            sample,
+            _build_model(model, t_dur, settings=settings),
+            lossfunction=pyddm.LossLikelihood,
+            fitparams={"seed": int(seed + start)},
+            verbose=False,
+        )
+    except Exception as error:  # pragma: no cover - solver-specific failures
+        return {
+            "start": int(start), "objective": None, "estimates": None,
+            "error": f"start_{start}:{type(error).__name__}:{error}",
+        }
+    return {
+        "start": int(start),
+        "objective": float(fitted.fitresult.value()),
+        "estimates": {
+            name: float(value)
+            for name, value in zip(
+                fitted.get_model_parameter_names(), fitted.get_model_parameters()
+            )
+        },
+        "error": "",
+    }
+
+
+def _finish_fit(
+    model: str,
+    frame: pd.DataFrame,
+    starts: list[dict[str, object]],
+    *,
+    n_starts: int,
+    compute_uncertainty: bool = True,
+    settings: FitSettings = DEFAULT_SETTINGS,
+) -> dict[str, float | str | int | bool]:
+    """Keep the best start and add standard errors and diagnostics.
+
+    ``starts`` are the results of :func:`_fit_start` in start order; the
+    lowest objective wins and the earliest start breaks a tie.
+    """
+    import pyddm
+
+    t_dur = float(np.ceil(frame["rt"].max() + 0.5))
+    starts = sorted(starts, key=lambda result: result["start"])
+    candidates = [result for result in starts if result["objective"] is not None]
+    fit_errors = [result["error"] for result in starts if result["error"]]
+    if not candidates:
+        return {
+            "log_likelihood": float("nan"),
+            "t_dur_s": t_dur,
+            "n_starts": n_starts,
+            "best_start": -1,
+            "optimizer_success": False,
+            "boundary_hit": False,
+            "boundary_parameters": "",
+            "start_objectives": json.dumps({}, sort_keys=True),
+            "start_converged": json.dumps({}, sort_keys=True),
+            "fit_error": " | ".join(fit_errors),
+        }
+    best = min(candidates, key=lambda result: result["objective"])
+    estimates = dict(best["estimates"])
+    if compute_uncertainty:
+        sample = pyddm.Sample.from_pandas_dataframe(
+            frame[["rt", "correct", "lead_path"]],
+            rt_column_name="rt",
+            choice_column_name="correct",
+        )
+        standard_errors = _standard_errors(model, sample, estimates, t_dur, settings=settings)
+    else:
+        standard_errors = {name: float("nan") for name in MODEL_PARAMETERS[model]}
+    ranges = settings.parameter_ranges
+    boundary_parameters = [
+        name
+        for name in MODEL_PARAMETERS[model]
+        if (
+            abs(estimates[name] - ranges[name][0])
+            <= 0.01 * max(ranges[name][1] - ranges[name][0], 1e-12)
+            or abs(ranges[name][1] - estimates[name])
+            <= 0.01 * max(ranges[name][1] - ranges[name][0], 1e-12)
+        )
+    ]
+    start_objectives = {str(result["start"]): float(result["objective"]) for result in candidates}
+    start_converged = {
+        str(result["start"]): bool(np.isfinite(result["objective"])) for result in candidates
+    }
+    return {
+        "log_likelihood": -float(best["objective"]),
+        "t_dur_s": t_dur,
+        "n_starts": n_starts,
+        "best_start": int(best["start"]),
+        "optimizer_success": True,
+        "boundary_hit": bool(boundary_parameters),
+        "boundary_parameters": ",".join(boundary_parameters),
+        "start_objectives": json.dumps(start_objectives, sort_keys=True),
+        "start_converged": json.dumps(start_converged, sort_keys=True),
+        "fit_error": " | ".join(fit_errors),
+        **estimates,
+        **{f"{name}_se": value for name, value in standard_errors.items()},
+    }
+
+
 def _fit_one(
     model: str,
     frame: pd.DataFrame,
@@ -172,84 +297,18 @@ def _fit_one(
     small, explicitly seeded start set makes the result auditable and exposes
     whether the reported solution is reproducible across starts.  The best
     objective value is retained; all starts and boundary hits are persisted in
-    the returned diagnostics rather than silently discarded.
+    the returned diagnostics rather than silently discarded. The starts run
+    one after another here; :func:`_fit_all_cells` runs them in parallel.
     """
-    import pyddm
-
-    sample = pyddm.Sample.from_pandas_dataframe(
-        frame[["rt", "correct", "lead_path"]],
-        rt_column_name="rt",
-        choice_column_name="correct",
-    )
-    t_dur = float(np.ceil(frame["rt"].max() + 0.5))
     n_starts = max(1, int(n_starts))
-    candidates = []
-    fit_errors = []
-    for start in range(n_starts):
-        try:
-            fitted = pyddm.fit_adjust_model(
-                sample,
-                _build_model(model, t_dur, settings=settings),
-                lossfunction=pyddm.LossLikelihood,
-                fitparams={"seed": int(seed + start)},
-                verbose=False,
-            )
-            objective = float(fitted.fitresult.value())
-            candidates.append((objective, fitted, start))
-        except Exception as error:  # pragma: no cover - solver-specific failures
-            fit_errors.append(f"start_{start}:{type(error).__name__}:{error}")
-    if not candidates:
-        return {
-            "log_likelihood": float("nan"),
-            "t_dur_s": t_dur,
-            "n_starts": n_starts,
-            "best_start": -1,
-            "optimizer_success": False,
-            "boundary_hit": False,
-            "boundary_parameters": "",
-            "start_objectives": json.dumps({}, sort_keys=True),
-            "start_converged": json.dumps({}, sort_keys=True),
-            "fit_error": " | ".join(fit_errors),
-        }
-    _, fitted, best_start = min(candidates, key=lambda value: value[0])
-    estimates = {
-        name: float(value)
-        for name, value in zip(
-            fitted.get_model_parameter_names(), fitted.get_model_parameters()
-        )
-    }
-    standard_errors = (
-        _standard_errors(model, sample, estimates, t_dur, settings=settings)
-        if compute_uncertainty
-        else {name: float("nan") for name in MODEL_PARAMETERS[model]}
-    )
-    ranges = settings.parameter_ranges
-    boundary_parameters = [
-        name
-        for name in MODEL_PARAMETERS[model]
-        if (
-            abs(estimates[name] - ranges[name][0])
-            <= 0.01 * max(ranges[name][1] - ranges[name][0], 1e-12)
-            or abs(ranges[name][1] - estimates[name])
-            <= 0.01 * max(ranges[name][1] - ranges[name][0], 1e-12)
-        )
+    starts = [
+        _fit_start(model, frame, start, seed=seed, settings=settings)
+        for start in range(n_starts)
     ]
-    start_objectives = {str(start): float(objective) for objective, _, start in candidates}
-    start_converged = {str(start): bool(np.isfinite(objective)) for objective, _, start in candidates}
-    return {
-        "log_likelihood": -float(fitted.fitresult.value()),
-        "t_dur_s": t_dur,
-        "n_starts": n_starts,
-        "best_start": int(best_start),
-        "optimizer_success": True,
-        "boundary_hit": bool(boundary_parameters),
-        "boundary_parameters": ",".join(boundary_parameters),
-        "start_objectives": json.dumps(start_objectives, sort_keys=True),
-        "start_converged": json.dumps(start_converged, sort_keys=True),
-        "fit_error": " | ".join(fit_errors),
-        **estimates,
-        **{f"{name}_se": value for name, value in standard_errors.items()},
-    }
+    return _finish_fit(
+        model, frame, starts, n_starts=n_starts,
+        compute_uncertainty=compute_uncertainty, settings=settings,
+    )
 
 
 def _fit_all_cells(
@@ -302,13 +361,29 @@ def _fit_all_cells(
         for index, model, frame in tasks:
             results[index][model] = _fit_one(model, frame, n_starts=n_starts, compute_uncertainty=compute_uncertainty, settings=settings)
         return results
+    # One process task per seeded start, so the slowest fit no longer runs its
+    # starts back to back; then one task per fit to pick the best start and
+    # compute the standard errors.
+    n_starts = max(1, int(n_starts))
+    frames = {(index, model): frame for index, model, frame in tasks}
     with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
-        submitted = {
-            pool.submit(_fit_one, model, frame, n_starts=n_starts, compute_uncertainty=compute_uncertainty, settings=settings): (index, model)
+        started = {
+            pool.submit(_fit_start, model, frame, start, settings=settings): (index, model)
             for index, model, frame in tasks
+            for start in range(n_starts)
         }
-        for future in as_completed(submitted):
-            index, model = submitted[future]
+        collected: dict[tuple[int, str], list[dict[str, object]]] = {key: [] for key in frames}
+        for future in as_completed(started):
+            collected[started[future]].append(future.result())
+        finished = {
+            pool.submit(
+                _finish_fit, model, frames[(index, model)], collected[(index, model)],
+                n_starts=n_starts, compute_uncertainty=compute_uncertainty, settings=settings,
+            ): (index, model)
+            for (index, model) in frames
+        }
+        for future in as_completed(finished):
+            index, model = finished[future]
             results[index][model] = future.result()
     return results
 
@@ -321,6 +396,7 @@ def fit_sequential_sampling_models(
     n_starts: int = 1,
     compute_uncertainty: bool = True,
     settings: FitSettings | None = None,
+    conditions: Sequence[str] | None = None,
 ) -> pd.DataFrame:
     """Fit the urgency-gating and bounded-integrator models per subject.
 
@@ -347,6 +423,9 @@ def fit_sequential_sampling_models(
     settings
         Filter time constant, solver step and parameter ranges;
         :data:`DEFAULT_SETTINGS` when omitted.
+    conditions
+        Cells to fit, from ``"all"``, ``"fast"`` and ``"slow"``; every cell
+        when omitted. Lets a cluster job fit one condition.
 
     Returns
     -------
@@ -421,9 +500,14 @@ def fit_sequential_sampling_models(
         "start_converged",
         "fit_error",
     )
+    if conditions is not None:
+        unknown_conditions = set(conditions).difference({"all", "fast", "slow"})
+        if not conditions or unknown_conditions:
+            raise ValueError(f"conditions must be from all/fast/slow, got {list(conditions)}")
     cells = [
         (subject, condition, _decision_frame(selected))
         for subject, condition, selected in subject_condition_groups(trials)
+        if conditions is None or condition in conditions
     ]
     fitted = _fit_all_cells(
         cells,

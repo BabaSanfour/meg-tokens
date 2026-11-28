@@ -218,6 +218,7 @@ def fit_subject_sequential_sampling(
     n_jobs: int = 1,
     models: tuple[str, ...] = ("ddm", "urgency"),
     n_starts: int = 1,
+    conditions: Optional[Sequence[str]] = None,
 ) -> WorkflowResult:
     """Fit the sequential-sampling models and write one table per subject.
 
@@ -238,6 +239,13 @@ def fit_subject_sequential_sampling(
         conditions by two models), so a batch of subjects is what fills a node
         with more cores than that.
 
+    conditions
+        Fit only these cells (``"all"``, ``"fast"``, ``"slow"``). Each is then
+        written to its own table, named with the condition appended (for
+        example ``ssmcomparisonfast``), so one array task per subject and
+        condition never shares a path; :func:`aggregate_mechanistic_fits`
+        merges them.
+
     Returns
     -------
     WorkflowResult
@@ -253,7 +261,8 @@ def fit_subject_sequential_sampling(
     layout = DerivativeLayout(project.bids_root, task=project.task)
     features, features_path, _, excluded = _selected_features(project, subjects)
     fits = fit_sequential_sampling_models(
-        features, n_jobs=n_jobs, models=models, n_starts=n_starts
+        features, n_jobs=n_jobs, models=models, n_starts=n_starts,
+        conditions=conditions,
     )
     time_courses, trial_predictions = fitted_predictions(features, fits)
 
@@ -270,14 +279,23 @@ def fit_subject_sequential_sampling(
         excluded=set(excluded),
     )
     outputs = []
+    # Whole-subject runs write one table per analysis; condition runs write one
+    # per analysis and condition.
+    parts = [None] if conditions is None else sorted(set(conditions))
     for subject in sorted(fits["subject"].astype(str).unique()):
-        for name, table in written.items():
+        for (name, table), part in ((item, part) for item in written.items() for part in parts):
             # A cell too small to fit produces no prediction rows at all, and an
             # empty table is not worth a file.
             if table.empty:
                 continue
             rows = table.loc[table["subject"].astype(str) == subject]
-            output_path = layout.behavior_subject_analysis(subject, name)
+            if part is not None:
+                rows = rows.loc[rows["condition"].astype(str) == part]
+                if rows.empty:
+                    continue
+            output_path = layout.behavior_subject_analysis(
+                subject, name if part is None else f"{name}{part}"
+            )
             save_table(
                 output_path,
                 rows.reset_index(drop=True),
@@ -301,6 +319,7 @@ def fit_subject_sequential_sampling(
             "n_jobs": n_jobs,
             "models": list(models),
             "n_starts": n_starts,
+            "conditions": None if conditions is None else sorted(set(conditions)),
             "n_converged_fits": int(fits["converged"].sum()),
         },
     )
@@ -744,12 +763,25 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
     inputs = [features_path]
     missing = []
     subject_provenance: dict[str, tuple[str, str]] = {}
+    def subject_tables(subject: str, name: str) -> tuple[list[Path], Optional[pd.DataFrame]]:
+        """One subject's table: the whole-subject file, or its three condition files."""
+        whole = layout.behavior_subject_analysis(subject, name)
+        if whole.is_file():
+            return [whole], load_table(whole)
+        parts = [
+            layout.behavior_subject_analysis(subject, f"{name}{condition}")
+            for condition in ("all", "fast", "slow")
+        ]
+        found = [path for path in parts if path.is_file()]
+        if not found:
+            return [], None
+        return found, pd.concat([load_table(path) for path in found], ignore_index=True)
+
     for subject in subjects:
-        fit_path = layout.behavior_subject_analysis(subject, "ssmcomparison")
-        if not fit_path.is_file():
+        fit_paths, fit_table = subject_tables(subject, "ssmcomparison")
+        if fit_table is None:
             missing.append(subject)
             continue
-        fit_table = load_table(fit_path)
         expected = len(("all", "fast", "slow")) * len(MECHANISTIC_MODELS)
         expected_keys = {
             (condition, model)
@@ -763,13 +795,16 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
         ):
             raise ValueError(f"incomplete mechanistic fit for {subject}: expected {expected} rows")
         _validate_primary_fit_diagnostics(fit_table, subject=subject, required_n_starts=3)
-        subject_provenance[subject] = _subject_fit_provenance(fit_path, subject=subject)
+        identities = {_subject_fit_provenance(path, subject=subject) for path in fit_paths}
+        if len(identities) != 1:
+            raise ValueError(f"condition fits for {subject} come from different source trees: {identities}")
+        subject_provenance[subject] = next(iter(identities))
         for name in names:
-            path = layout.behavior_subject_analysis(subject, name)
-            if not path.is_file():
-                raise FileNotFoundError(f"missing {name} for {subject}: {path}")
-            pooled[name].append(load_table(path))
-            inputs.append(path)
+            paths, table = subject_tables(subject, name)
+            if table is None:
+                raise FileNotFoundError(f"missing {name} for {subject}")
+            pooled[name].append(table)
+            inputs.extend(paths)
     if missing:
         raise ValueError(f"subject fit array incomplete; missing subjects: {missing}")
     tables = {name: pd.concat(values, ignore_index=True) for name, values in pooled.items()}

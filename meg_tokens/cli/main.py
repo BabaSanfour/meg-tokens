@@ -88,6 +88,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ssm_fit.add_argument("--subjects", nargs="+")
     ssm_fit.add_argument(
+        "--conditions",
+        nargs="+",
+        choices=("all", "fast", "slow"),
+        help=(
+            "Fit only these cells and write one table per condition, so a "
+            "cluster array can run one task per subject and condition. "
+            "'behavior ssm-aggregate' merges them."
+        ),
+    )
+    ssm_fit.add_argument(
         "--n-jobs",
         dest="n_jobs",
         type=int,
@@ -697,6 +707,7 @@ def _behavior_ssm_fit(project: ProjectConfig, args: argparse.Namespace) -> objec
         n_jobs=args.n_jobs,
         models=MECHANISTIC_MODELS,
         n_starts=args.n_starts,
+        conditions=args.conditions,
     )
 
 

@@ -14,6 +14,7 @@ scoring rule, for instance, is one behaviour whether it is read through the
 baseline comparison, the pairwise comparison, or the per-subject differences.
 """
 
+import json
 import os
 import pickle
 
@@ -501,3 +502,45 @@ def test_variability_models_reduce_to_their_base_without_variability():
         assert not np.allclose(spread.pdf("correct"), reference.pdf("correct"), atol=1e-6)
         total = spread.prob("correct") + spread.prob("error") + spread.prob_undecided()
         assert total == pytest.approx(1.0, abs=1e-6)
+
+
+def test_parallel_starts_give_the_sequential_fit(monkeypatch):
+    """Each seeded start runs as its own worker task; the best start, the
+    estimates and the diagnostics must equal the one-process fit."""
+    from meg_tokens.behavior.analyses.sequential_sampling import fitting
+
+    def _start(model, frame, start, *, seed=0, settings=None):
+        # Start 1 is best, start 2 failed; deterministic stand-ins for PyDDM.
+        if start == 2:
+            return {"start": 2, "objective": None, "estimates": None, "error": "start_2:Boom:x"}
+        value = {0: 12.0, 1: 10.0}[start]
+        return {"start": start, "objective": value,
+                "estimates": {name: float(start + 1) for name in MODEL_PARAMETERS[model]},
+                "error": ""}
+
+    monkeypatch.setattr(fitting, "_fit_start", _start)
+    frame = pd.DataFrame({"rt": [0.6, 0.9], "correct": [1, 0], "lead_path": [(1,), (1,)]})
+    one = fitting._fit_one("ddm", frame, n_starts=3, compute_uncertainty=False)
+    starts = [_start("ddm", frame, start) for start in (2, 0, 1)]
+    finished = fitting._finish_fit("ddm", frame, starts, n_starts=3, compute_uncertainty=False)
+    # NaN standard errors compare equal only as serialised text.
+    assert json.dumps(one, sort_keys=True) == json.dumps(finished, sort_keys=True)
+    assert one["best_start"] == 1 and one["log_likelihood"] == -10.0
+    assert one["bound"] == 2.0 and "start_2:Boom" in one["fit_error"]
+
+
+def test_a_condition_subset_fits_only_those_cells(monkeypatch):
+    from meg_tokens.behavior.analyses.sequential_sampling import fitting
+
+    fitted_conditions = []
+
+    def _cells(cells, **kwargs):
+        fitted_conditions.extend(condition for _, condition, _ in cells)
+        return [{model: None for model in kwargs["models"]} for _ in cells]
+
+    monkeypatch.setattr(fitting, "_fit_all_cells", _cells)
+    features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
+    table = fit_sequential_sampling_models(features, conditions=["fast"])
+    assert set(fitted_conditions) == {"fast"} and set(table["condition"]) == {"fast"}
+    with pytest.raises(ValueError):
+        fit_sequential_sampling_models(features, conditions=["medium"])
