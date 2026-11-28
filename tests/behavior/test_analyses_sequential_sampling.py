@@ -347,7 +347,7 @@ def test_both_recovery_studies_read_the_same_truth_for_a_repetition(monkeypatch)
     internally consistent whichever truth it used, and they are published as
     separate tables. The check is here because it is the only place it fits.
     """
-    import meg_tokens.behavior.analyses.sequential_sampling as sequential_sampling
+    from meg_tokens.behavior.analyses.sequential_sampling import recovery
 
     simulated = []
 
@@ -355,9 +355,9 @@ def test_both_recovery_studies_read_the_same_truth_for_a_repetition(monkeypatch)
         simulated.append((model, dict(values), seed))
         return pd.DataFrame({"rt": [0.5] * 20})
 
-    monkeypatch.setattr(sequential_sampling, "_synthetic_frame", _record)
+    monkeypatch.setattr(recovery, "_synthetic_frame", _record)
     monkeypatch.setattr(
-        sequential_sampling, "_fit_one",
+        recovery, "_fit_one",
         lambda model, frame, **kwargs: {
             **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
             "log_likelihood": -10.0, "optimizer_success": True, "boundary_hit": False,
@@ -404,6 +404,7 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
     are untouched afterwards and a worker process receives them by pickling.
     """
     import meg_tokens.behavior.analyses.sequential_sampling as ss
+    from meg_tokens.behavior.analyses.sequential_sampling import fitting
 
     received = []
 
@@ -414,7 +415,7 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
             "log_likelihood": -10.0, "t_dur_s": 2.0, "optimizer_success": True,
         }
 
-    monkeypatch.setattr(ss, "_fit_one", _record)
+    monkeypatch.setattr(fitting, "_fit_one", _record)
     features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
     table = robustness_grid(
         features, configurations=("solver_20ms", "nondecision_below_zero")

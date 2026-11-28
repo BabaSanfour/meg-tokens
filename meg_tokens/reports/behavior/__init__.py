@@ -136,7 +136,7 @@ REGISTRY: tuple[FigureSpec, ...] = (
     # --- Act 3: mechanistic adjudication (F13-F15) ---
     # Formal comparison of urgency gating, bounded integration,
     # collapsing/adaptive bounds, and plausible urgency variants.
-    # (behavior/analyses/sequential_sampling.py)
+    # (behavior/analyses/sequential_sampling/)
     FigureSpec(
         key="ssmcomparison-model", analysis="ssmcomparison", view="model",
         title="Model comparison: mechanism and adjudication",
