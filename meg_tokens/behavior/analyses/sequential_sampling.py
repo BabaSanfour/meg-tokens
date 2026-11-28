@@ -90,10 +90,21 @@ TOKEN_INTERVAL_S: Final[float] = 0.2
 FILTER_TAU_S: Final[float] = 0.2
 MIXTURE_COEF: Final[float] = 0.02
 
+# The first four form a 2 x 2: evidence summed (integrator) or low-pass
+# filtered over 200 ms, against a fixed or a falling threshold. The collapsing
+# threshold bound / (1 + rate t) and the urgency threshold
+# scale / (t + onset) are the same hyperbola (scale = bound / rate,
+# onset = 1 / rate), so where their parameter ranges overlap collapsing and
+# urgency differ only in the filter. At the edges they differ: collapsing can
+# be flat (rate 0, the ddm threshold), urgency can fall as 1 / t (onset 0).
+# urgency_free_tau lets the filter time constant vary (Trueblood et al. 2021,
+# leak L = 1 / tau); additive_urgency is a sensitivity model.
 MECHANISTIC_MODELS: Final[tuple[str, ...]] = (
     "ddm",
-    "urgency",
     "collapsing",
+    "filtered_fixed",
+    "urgency",
+    "urgency_free_tau",
     "additive_urgency",
 )
 MODEL_PARAMETERS: Final[dict[str, tuple[str, ...]]] = {
@@ -107,6 +118,19 @@ MODEL_PARAMETERS: Final[dict[str, tuple[str, ...]]] = {
     # A hyperbolically collapsing bound is the simplest adaptive-bound
     # alternative that remains identifiable with the available trial counts.
     "collapsing": ("drift_scale", "bound", "collapse_rate", "nondecision_s"),
+    # Low-pass filtered evidence against a fixed threshold: the urgency model
+    # without urgency, the missing cell of the 2 x 2.
+    "filtered_fixed": ("drift_scale", "bound", "nondecision_s"),
+    # Urgency with the filter time constant fitted. Written in leak form,
+    # drift = leak_gain * evidence - x / filter_tau_s, so that a long time
+    # constant tends to the integrator with a finite gain.
+    "urgency_free_tau": (
+        "leak_gain",
+        "filter_tau_s",
+        "urgency_scale",
+        "urgency_onset_s",
+        "nondecision_s",
+    ),
     # Additive urgency is deliberately a sensitivity model: a time-dependent
     # drive is added to the leaky evidence estimate before a fixed threshold.
     "additive_urgency": (
@@ -123,6 +147,12 @@ PARAMETER_RANGES: Final[dict[str, tuple[float, float]]] = {
     "urgency_onset_s": (0.0, 2.0),
     "collapse_rate": (0.0, 5.0),
     "additive_scale": (0.0, 2.0),
+    # leak_gain = drift_scale / tau in the filter form, so 25 matches the
+    # drift_scale limit of 5 at the published 200 ms.
+    "leak_gain": (0.0, 25.0),
+    # 50 ms (a quarter of a token interval) to 10 s (longer than any trial,
+    # where the filter acts as an integrator).
+    "filter_tau_s": (0.05, 10.0),
     # Wide enough for the integrator to buy all the dead time it wants. Decision
     # times already have each subject's motor baseline subtracted, so 1 s is far
     # beyond anything plausible -- but the integrator fits this task by absorbing
@@ -130,6 +160,10 @@ PARAMETER_RANGES: Final[dict[str, tuple[float, float]]] = {
     # would hand the comparison to the urgency model by construction.
     "nondecision_s": (0.0, 1.0),
 }
+
+# Lower limit of the extra delay in the nondecision_below_zero robustness
+# refit.
+NONDECISION_FLOOR_S: Final[float] = -0.3
 
 # Explicit fitting policies. The solver step is both the diffusion grid and the
 # bin width of the likelihood, and a four-parameter accumulator is not
@@ -147,6 +181,7 @@ ROBUSTNESS_CONFIGURATIONS: Final[tuple[str, ...]] = (
     "solver_20ms",
     "post_horizon_evidence_zero",
     "expanded_bounds",
+    "nondecision_below_zero",
 )
 
 # Plotting resolution for the fitted time courses. Coarser than the solver step
@@ -335,7 +370,10 @@ def _build_model(model: str, t_dur: float, values: dict[str, float] | None = Non
     model
         ``"ddm"`` for the bounded integrator, ``"urgency"`` for the primary
         Thura et al. model, ``"collapsing"`` for a collapsing-bound integrator,
-        or ``"additive_urgency"`` for the additive-urgency sensitivity model.
+        ``"filtered_fixed"`` for low-pass filtered evidence against a fixed
+        threshold, ``"urgency_free_tau"`` for the urgency model with a fitted
+        filter time constant (leak form), or ``"additive_urgency"`` for the
+        additive-urgency sensitivity model.
     t_dur
         Integration horizon in seconds; it must exceed every decision time.
     values
@@ -392,6 +430,9 @@ def _build_model(model: str, t_dur: float, values: dict[str, float] | None = Non
     def collapsing_bound(t, bound, collapse_rate):
         return bound / (1.0 + collapse_rate * max(float(t), 0.0))
 
+    def leak_drift(t, x, lead_path, leak_gain, filter_tau_s):
+        return leak_gain * _evidence(t, lead_path) - x / filter_tau_s
+
     def additive_drift(t, x, lead_path, drift_scale, additive_scale):
         # A common additive drive cancels in the signed difference of two race
         # channels.  The only defensible scalar sensitivity is therefore a
@@ -409,6 +450,10 @@ def _build_model(model: str, t_dur: float, values: dict[str, float] | None = Non
         drift, bound = filter_drift, urgency_bound
     elif model == "collapsing":
         drift, bound = integrator_drift, collapsing_bound
+    elif model == "filtered_fixed":
+        drift, bound = filter_drift, fixed_bound
+    elif model == "urgency_free_tau":
+        drift, bound = leak_drift, urgency_bound
     else:
         drift, bound = additive_drift, fixed_bound
     return pyddm.gddm(
@@ -3063,6 +3108,11 @@ def robustness_grid(
         # separate overshoot correction is applied.
         ("post_horizon_evidence_zero", 0.2, 0.01, "zero", 1.0),
         ("expanded_bounds", 0.2, 0.01, "hold", 2.0),
+        # Decision time already has simple RT removed. If that removes more
+        # than the task's sensory and motor delays, the fitted extra delay
+        # would want to be negative; at the baseline lower limit of 0 it
+        # cannot say so. Here it may go to -0.3 s.
+        ("nondecision_below_zero", 0.2, 0.01, "hold", 1.0),
     )
     wanted = set(configurations or ROBUSTNESS_CONFIGURATIONS)
     unknown = wanted.difference(name for name, *_ in configuration_specs)
@@ -3079,6 +3129,10 @@ def robustness_grid(
                 if name == "expanded_bounds" and parameter not in {"urgency_scale", "urgency_onset_s", "collapse_rate"}:
                     continue
                 PARAMETER_RANGES[parameter] = (lower, upper * bound_multiplier)
+            if name == "nondecision_below_zero":
+                PARAMETER_RANGES["nondecision_s"] = (
+                    NONDECISION_FLOOR_S, baseline_ranges["nondecision_s"][1]
+                )
             fits = fit_mechanistic_model_set(
                 features,
                 n_jobs=n_jobs,
@@ -3694,10 +3748,18 @@ def _mean_decision_variable(
     trajectory = np.empty(times.size)
     state = 0.0
     for index, time in enumerate(times):
+        if model == "urgency_free_tau":
+            rate = (
+                values["leak_gain"] * _evidence(float(time), lead_path)
+                - state / values["filter_tau_s"]
+            )
+            state += rate * SOLVER_STEP_S
+            trajectory[index] = state
+            continue
         evidence = values["drift_scale"] * _evidence(float(time), lead_path)
         if model in ("ddm", "collapsing"):
             rate = evidence
-        elif model == "urgency":
+        elif model in ("urgency", "filtered_fixed"):
             rate = (evidence - state) / FILTER_TAU_S
         else:
             rate = (evidence - state) / FILTER_TAU_S + _additive_drive(

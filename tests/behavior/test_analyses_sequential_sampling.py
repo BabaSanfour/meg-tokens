@@ -428,3 +428,51 @@ def test_worker_settings_carry_the_robustness_configuration(monkeypatch):
     assert ss.FILTER_TAU_S == 0.1
     assert ss.EVIDENCE_AFTER_LAST == "zero"
     assert ss.PARAMETER_RANGES["bound"] == (0.1, 10.0)
+
+
+def test_the_two_by_two_cells_share_their_drift_or_their_threshold():
+    pytest.importorskip("pyddm")
+    path = (1, 2, 3, 2, 3, 4)
+
+    def bound(model, values, t):
+        built = _build_model(model, 3.0, values)
+        return built.get_dependence("bound").get_bound(t=t, conditions={})
+
+    # The collapsing threshold bound / (1 + rate t) is the urgency threshold
+    # scale / (t + onset) with scale = bound / rate and onset = 1 / rate.
+    collapsing = {"drift_scale": 1.0, "bound": 1.5, "collapse_rate": 1.0, "nondecision_s": 0.0}
+    urgency = {"drift_scale": 1.0, "urgency_scale": 1.5, "urgency_onset_s": 1.0, "nondecision_s": 0.0}
+    for t in (0.0, 0.4, 1.3, 2.7):
+        assert bound("collapsing", collapsing, t) == pytest.approx(bound("urgency", urgency, t))
+
+    # filtered_fixed is the urgency drift against the ddm threshold.
+    filtered = {"drift_scale": 1.0, "bound": 1.5, "nondecision_s": 0.0}
+    assert bound("filtered_fixed", filtered, 2.0) == pytest.approx(1.5)
+    drift = _build_model("filtered_fixed", 3.0, filtered).get_dependence("drift")
+    reference = _build_model("urgency", 3.0, urgency).get_dependence("drift")
+    for t, x in ((0.5, 0.3), (1.1, -0.2)):
+        assert drift.get_drift(t=t, x=x, conditions={"lead_path": path}) == pytest.approx(
+            reference.get_drift(t=t, x=x, conditions={"lead_path": path})
+        )
+
+
+def test_the_free_filter_is_the_published_filter_at_200_ms_and_integrates_when_long():
+    pytest.importorskip("pyddm")
+    path = (1, 2, 3, 2, 3, 4)
+    urgency = {"drift_scale": 2.0, "urgency_scale": 1.0, "urgency_onset_s": 0.5, "nondecision_s": 0.0}
+    # Leak form at tau = 0.2 s with gain = drift_scale / tau is the filter form.
+    free = {"leak_gain": 10.0, "filter_tau_s": 0.2, "urgency_scale": 1.0,
+            "urgency_onset_s": 0.5, "nondecision_s": 0.0}
+    long = dict(free, filter_tau_s=1e6)
+    fixed = _build_model("urgency", 3.0, urgency).get_dependence("drift")
+    leak = _build_model("urgency_free_tau", 3.0, free).get_dependence("drift")
+    integrator = _build_model("urgency_free_tau", 3.0, long).get_dependence("drift")
+    for t, x in ((0.5, 0.3), (1.1, -0.2)):
+        conditions = {"lead_path": path}
+        assert leak.get_drift(t=t, x=x, conditions=conditions) == pytest.approx(
+            fixed.get_drift(t=t, x=x, conditions=conditions)
+        )
+        # A very long time constant leaves gain * evidence: an integrator.
+        assert integrator.get_drift(t=t, x=x, conditions=conditions) == pytest.approx(
+            10.0 * _evidence(t, path), abs=1e-5
+        )

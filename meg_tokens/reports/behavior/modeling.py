@@ -87,6 +87,8 @@ def _compact_effect(value: float) -> str:
 _SHORT_MODEL_LABELS = {
     "urgency": "Urgency",
     "collapsing": "Collapsing",
+    "filtered_fixed": "Filtered",
+    "urgency_free_tau": "Urgency (free filter)",
     "additive_urgency": "Additive",
     "ddm": "Fixed bound",
 }
@@ -225,7 +227,10 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
     model_colors = style.MODEL_COLORS
     model_labels = style.MODEL_LABELS
     models = [
-        model for model in ("ddm", "urgency", "collapsing", "additive_urgency")
+        model for model in (
+            "ddm", "collapsing", "filtered_fixed", "urgency",
+            "urgency_free_tau", "additive_urgency",
+        )
         if model in set(fits["model"])
     ]
 

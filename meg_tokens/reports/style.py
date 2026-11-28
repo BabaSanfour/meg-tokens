@@ -46,19 +46,26 @@ CONDITION_COLORS: Final[Mapping[str, str]] = {
 # CVD dE 22.7 PASS - normal-vision dE 33.6 PASS - both >= 3:1 contrast
 
 MODEL_ORDER: Final[tuple[str, ...]] = (
-    "urgency", "collapsing", "additive_urgency", "ddm",
+    "urgency", "urgency_free_tau", "filtered_fixed", "collapsing",
+    "additive_urgency", "ddm",
 )
 MODEL_COLORS: Final[Mapping[str, str]] = {
     "urgency": "#008300",  # green
+    "urgency_free_tau": "#5aa02c",  # light green (same family, free tau)
+    "filtered_fixed": "#4a6fa5",  # blue
     "collapsing": "#7a5c3e",  # brown
     "additive_urgency": "#008c95",  # teal
     "ddm": "#e87ba4",  # magenta
 }
+# The two new colours are placeholders: run validate_palette.js on the six
+# before the figures are used.
 MODEL_LABELS: Final[Mapping[str, str]] = {
     "urgency": "Urgency gating",
-    "collapsing": "Collapsing bound",
+    "urgency_free_tau": "Urgency gating, free filter",
+    "filtered_fixed": "Filtered evidence, fixed threshold",
+    "collapsing": "Collapsing threshold",
     "additive_urgency": "Additive urgency",
-    "ddm": "Fixed-bound integrator",
+    "ddm": "Fixed-threshold integrator",
 }
 # CVD dE 17.6 PASS - normal-vision dE 35.9 PASS
 # ddm (#e87ba4) is 2.62:1 on white -> relief rule applies here too: always a
