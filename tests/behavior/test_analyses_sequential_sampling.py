@@ -15,12 +15,14 @@ baseline comparison, the pairwise comparison, or the per-subject differences.
 """
 
 import os
+import pickle
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from meg_tokens.behavior.analyses.sequential_sampling import (
+    FitSettings,
     MECHANISTIC_MODELS,
     MODEL_PARAMETERS,
     PARAMETER_RANGES,
@@ -41,6 +43,7 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     heldout_pairwise_subject_differences,
     parameter_recovery,
     model_recovery,
+    robustness_grid,
 )
 from meg_tokens.workflows.sequential_sampling import (
     _analysis_scope,
@@ -348,7 +351,7 @@ def test_both_recovery_studies_read_the_same_truth_for_a_repetition(monkeypatch)
 
     simulated = []
 
-    def _record(model, values, *, n_per_sequence, seed, lead_paths):
+    def _record(model, values, *, n_per_sequence, seed, lead_paths, settings):
         simulated.append((model, dict(values), seed))
         return pd.DataFrame({"rt": [0.5] * 20})
 
@@ -395,18 +398,38 @@ def test_evidence_steps_land_on_their_jump_and_hold_after_the_last():
         assert _evidence(t, lead_path) == 15.0
 
 
-def test_worker_settings_carry_the_robustness_configuration(monkeypatch):
-    """A spawned worker gets the parent's changed settings, not the defaults."""
+def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
+    """Each refit runs under its own configuration's settings, which are
+    passed to the fit rather than installed as module state, so the defaults
+    are untouched afterwards and a worker process receives them by pickling.
+    """
     import meg_tokens.behavior.analyses.sequential_sampling as ss
 
-    monkeypatch.setattr(ss, "SOLVER_STEP_S", 0.02)
-    monkeypatch.setitem(ss.PARAMETER_RANGES, "bound", (0.1, 10.0))
-    settings = ss._fit_settings()
-    monkeypatch.setattr(ss, "SOLVER_STEP_S", 0.01)
-    monkeypatch.setitem(ss.PARAMETER_RANGES, "bound", (0.1, 5.0))
-    ss._set_fit_settings(settings)
-    assert ss.SOLVER_STEP_S == 0.02
-    assert ss.PARAMETER_RANGES["bound"] == (0.1, 10.0)
+    received = []
+
+    def _record(model, frame, *, settings, **kwargs):
+        received.append(settings)
+        return {
+            **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
+            "log_likelihood": -10.0, "t_dur_s": 2.0, "optimizer_success": True,
+        }
+
+    monkeypatch.setattr(ss, "_fit_one", _record)
+    features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
+    table = robustness_grid(
+        features, configurations=("solver_20ms", "nondecision_below_zero")
+    )
+
+    assert len(received) == int(table["converged"].sum()) > 0
+    assert {
+        (settings.solver_step_s, settings.parameter_ranges["nondecision_s"])
+        for settings in received
+    } == {(0.02, (0.0, 1.0)), (0.01, (-0.3, 1.0))}
+    floors = table.groupby("configuration")["nondecision_s_lower_bound"].unique()
+    assert list(floors["nondecision_below_zero"]) == [-0.3]
+    assert ss.DEFAULT_SETTINGS == FitSettings()
+    assert ss.DEFAULT_SETTINGS.parameter_ranges["nondecision_s"] == (0.0, 1.0)
+    assert pickle.loads(pickle.dumps(received[-1])) == received[-1]
 
 
 def test_the_two_by_two_cells_share_their_drift_or_their_threshold():

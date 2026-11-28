@@ -52,9 +52,11 @@ from __future__ import annotations
 
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass, field, replace
 import hashlib
 from itertools import combinations
 import json
+from types import MappingProxyType
 from typing import Final, Iterator, Mapping, NamedTuple, Sequence
 
 import numpy as np
@@ -163,7 +165,7 @@ MODEL_PARAMETERS: Final[dict[str, tuple[str, ...]]] = {
         "start_fraction", "nondecision_spread_s",
     ),
 }
-PARAMETER_RANGES: Final[dict[str, tuple[float, float]]] = {
+PARAMETER_RANGES: Final[Mapping[str, tuple[float, float]]] = MappingProxyType({
     "drift_scale": (0.0, 5.0),
     "bound": (0.1, 5.0),
     "urgency_scale": (0.01, 2.0),
@@ -186,7 +188,7 @@ PARAMETER_RANGES: Final[dict[str, tuple[float, float]]] = {
     "start_fraction": (0.0, 0.9),
     # Extra delay uniform over nondecision_s +/- this half-width.
     "nondecision_spread_s": (0.0, 0.3),
-}
+})
 
 # Lower limit of the extra delay in the nondecision_below_zero robustness
 # refit.
@@ -196,6 +198,34 @@ NONDECISION_FLOOR_S: Final[float] = -0.3
 # bin width of the likelihood, and a four-parameter accumulator is not
 # identifiable from a handful of trials.
 SOLVER_STEP_S: Final[float] = 0.01
+
+
+@dataclass(frozen=True)
+class FitSettings:
+    """Fitting choices that a robustness refit may vary.
+
+    Parameters
+    ----------
+    filter_tau_s
+        Time constant, in seconds, of the low-pass filter in the models that
+        hold it fixed (``urgency``, ``filtered_fixed``, ``additive_urgency``
+        and ``urgency_variability``).
+    solver_step_s
+        Solver time step in seconds. The same number is the step of the
+        decision-variable grid, in noise units, and the bin width of the
+        likelihood.
+    parameter_ranges
+        Optimizer bounds for every parameter in :data:`MODEL_PARAMETERS`.
+    """
+
+    filter_tau_s: float = FILTER_TAU_S
+    solver_step_s: float = SOLVER_STEP_S
+    parameter_ranges: Mapping[str, tuple[float, float]] = field(
+        default_factory=lambda: dict(PARAMETER_RANGES)
+    )
+
+
+DEFAULT_SETTINGS: Final[FitSettings] = FitSettings()
 
 # Configuration names are stable derivative/provenance identifiers.  The
 # cluster workflow runs one subject × one configuration per array task so the
@@ -290,24 +320,6 @@ def empirical_lead_paths(
     return tuple(path for path, _ in counts.most_common(n_paths))
 
 
-def _fit_settings() -> dict[str, object]:
-    """Module settings that a fit depends on and robustness_grid may change."""
-    return {
-        "FILTER_TAU_S": FILTER_TAU_S,
-        "SOLVER_STEP_S": SOLVER_STEP_S,
-        "PARAMETER_RANGES": dict(PARAMETER_RANGES),
-    }
-
-
-def _set_fit_settings(settings: Mapping[str, object]) -> None:
-    """Install the parent's fit settings in a worker process."""
-    global FILTER_TAU_S, SOLVER_STEP_S
-    FILTER_TAU_S = settings["FILTER_TAU_S"]
-    SOLVER_STEP_S = settings["SOLVER_STEP_S"]
-    PARAMETER_RANGES.clear()
-    PARAMETER_RANGES.update(settings["PARAMETER_RANGES"])
-
-
 def _evidence(t: float, lead_path: tuple[int, ...]) -> float:
     """Evaluate the token lead at one moment of one trial.
 
@@ -383,7 +395,13 @@ def _decision_frame(trials: pd.DataFrame) -> pd.DataFrame:
     return frame.astype({"correct": int}).reset_index(drop=True)
 
 
-def _build_model(model: str, t_dur: float, values: dict[str, float] | None = None):
+def _build_model(
+    model: str,
+    t_dur: float,
+    values: dict[str, float] | None = None,
+    *,
+    settings: FitSettings = DEFAULT_SETTINGS,
+):
     """Construct one accumulator, either free for fitting or held at values.
 
     Parameters
@@ -399,7 +417,9 @@ def _build_model(model: str, t_dur: float, values: dict[str, float] | None = Non
         Integration horizon in seconds; it must exceed every decision time.
     values
         Parameter values to hold fixed. When omitted every parameter is left
-        free within :data:`PARAMETER_RANGES`.
+        free within ``settings.parameter_ranges``.
+    settings
+        Filter time constant, solver step and parameter ranges.
 
     Returns
     -------
@@ -410,7 +430,7 @@ def _build_model(model: str, t_dur: float, values: dict[str, float] | None = Non
     Notes
     -----
     The urgency model's drift is the low-pass filter written as a
-    state-dependent drift, ``(drift_scale * evidence - x) / FILTER_TAU_S``,
+    state-dependent drift, ``(drift_scale * evidence - x) / filter_tau_s``,
     and its criterion is ``urgency_scale / (t + urgency_onset_s)``, the
     threshold divided by a linear urgency signal ``u(t) = t +
     urgency_onset_s``. Only the threshold-to-slope ratio and the
@@ -432,15 +452,16 @@ def _build_model(model: str, t_dur: float, values: dict[str, float] | None = Non
         raise ValueError(f"unknown sequential-sampling model: {model!r}")
 
     parameters = {
-        name: PARAMETER_RANGES[name] if values is None else float(values[name])
+        name: settings.parameter_ranges[name] if values is None else float(values[name])
         for name in MODEL_PARAMETERS[model]
     }
+    filter_tau_s = settings.filter_tau_s
 
     def integrator_drift(t, lead_path, drift_scale):
         return drift_scale * _evidence(t, lead_path)
 
     def filter_drift(t, x, lead_path, drift_scale):
-        return (drift_scale * _evidence(t, lead_path) - x) / FILTER_TAU_S
+        return (drift_scale * _evidence(t, lead_path) - x) / filter_tau_s
 
     def fixed_bound(bound):
         return bound
@@ -461,7 +482,7 @@ def _build_model(model: str, t_dur: float, values: dict[str, float] | None = Non
         # post-hoc correct-target direction.  ``_additive_drive`` is odd under
         # target relabelling, which is tested below and recorded as a caveat.
         return (
-            (drift_scale * _evidence(t, lead_path) - x) / FILTER_TAU_S
+            (drift_scale * _evidence(t, lead_path) - x) / filter_tau_s
             + _additive_drive(t, lead_path, additive_scale)
         )
 
@@ -510,8 +531,8 @@ def _build_model(model: str, t_dur: float, values: dict[str, float] | None = Non
         parameters=parameters,
         conditions=["lead_path"],
         T_dur=t_dur,
-        dt=SOLVER_STEP_S,
-        dx=SOLVER_STEP_S,
+        dt=settings.solver_step_s,
+        dx=settings.solver_step_s,
         mixture_coef=MIXTURE_COEF,
     )
 
@@ -521,6 +542,8 @@ def _standard_errors(
     sample,
     estimates: dict[str, float],
     t_dur: float,
+    *,
+    settings: FitSettings = DEFAULT_SETTINGS,
 ) -> dict[str, float]:
     """Derive parameter standard errors from the observed information matrix.
 
@@ -534,6 +557,8 @@ def _standard_errors(
         Maximum-likelihood parameter values.
     t_dur
         Integration horizon used for the fit.
+    settings
+        Settings the model was fitted under.
 
     Returns
     -------
@@ -556,7 +581,7 @@ def _standard_errors(
     def loss(values: np.ndarray) -> float:
         return float(
             pyddm.get_model_loss(
-                _build_model(model, t_dur, dict(zip(names, values))),
+                _build_model(model, t_dur, dict(zip(names, values)), settings=settings),
                 sample,
                 lossfunction=pyddm.LossLikelihood,
             )
@@ -593,6 +618,7 @@ def _fit_one(
     n_starts: int = 1,
     seed: int = FIT_SEED,
     compute_uncertainty: bool = True,
+    settings: FitSettings = DEFAULT_SETTINGS,
 ) -> dict[str, float | str | int | bool]:
     """Fit one accumulator with deterministic multi-start maximum likelihood.
 
@@ -617,7 +643,7 @@ def _fit_one(
         try:
             fitted = pyddm.fit_adjust_model(
                 sample,
-                _build_model(model, t_dur),
+                _build_model(model, t_dur, settings=settings),
                 lossfunction=pyddm.LossLikelihood,
                 fitparams={"seed": int(seed + start)},
                 verbose=False,
@@ -647,18 +673,19 @@ def _fit_one(
         )
     }
     standard_errors = (
-        _standard_errors(model, sample, estimates, t_dur)
+        _standard_errors(model, sample, estimates, t_dur, settings=settings)
         if compute_uncertainty
         else {name: float("nan") for name in MODEL_PARAMETERS[model]}
     )
+    ranges = settings.parameter_ranges
     boundary_parameters = [
         name
         for name in MODEL_PARAMETERS[model]
         if (
-            abs(estimates[name] - PARAMETER_RANGES[name][0])
-            <= 0.01 * max(PARAMETER_RANGES[name][1] - PARAMETER_RANGES[name][0], 1e-12)
-            or abs(PARAMETER_RANGES[name][1] - estimates[name])
-            <= 0.01 * max(PARAMETER_RANGES[name][1] - PARAMETER_RANGES[name][0], 1e-12)
+            abs(estimates[name] - ranges[name][0])
+            <= 0.01 * max(ranges[name][1] - ranges[name][0], 1e-12)
+            or abs(ranges[name][1] - estimates[name])
+            <= 0.01 * max(ranges[name][1] - ranges[name][0], 1e-12)
         )
     ]
     start_objectives = {str(start): float(objective) for objective, _, start in candidates}
@@ -686,6 +713,7 @@ def _fit_all_cells(
     models: tuple[str, ...] = MECHANISTIC_MODELS,
     n_starts: int = 1,
     compute_uncertainty: bool = True,
+    settings: FitSettings = DEFAULT_SETTINGS,
 ) -> list[dict[str, dict[str, float] | None]]:
     """Fit both models in every cell, optionally in worker processes.
 
@@ -696,6 +724,9 @@ def _fit_all_cells(
     n_jobs
         Worker processes to use; ``1`` stays in this process and a negative
         value uses every available CPU.
+    settings
+        Settings every fit runs under. Worker processes receive them with
+        each task.
 
     Returns
     -------
@@ -723,18 +754,11 @@ def _fit_all_cells(
     ]
     if n_jobs == 1:
         for index, model, frame in tasks:
-            results[index][model] = _fit_one(model, frame, n_starts=n_starts, compute_uncertainty=compute_uncertainty)
+            results[index][model] = _fit_one(model, frame, n_starts=n_starts, compute_uncertainty=compute_uncertainty, settings=settings)
         return results
-    # robustness_grid changes these module settings before fitting. Workers
-    # started with spawn or forkserver (macOS, Python >= 3.14 on Linux) import
-    # the module afresh, so the settings are passed to every worker explicitly.
-    with ProcessPoolExecutor(
-        max_workers=None if n_jobs < 0 else n_jobs,
-        initializer=_set_fit_settings,
-        initargs=(_fit_settings(),),
-    ) as pool:
+    with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
         submitted = {
-            pool.submit(_fit_one, model, frame, n_starts=n_starts, compute_uncertainty=compute_uncertainty): (index, model)
+            pool.submit(_fit_one, model, frame, n_starts=n_starts, compute_uncertainty=compute_uncertainty, settings=settings): (index, model)
             for index, model, frame in tasks
         }
         for future in as_completed(submitted):
@@ -750,6 +774,7 @@ def fit_sequential_sampling_models(
     models: tuple[str, ...] = MECHANISTIC_MODELS,
     n_starts: int = 1,
     compute_uncertainty: bool = True,
+    settings: FitSettings | None = None,
 ) -> pd.DataFrame:
     """Fit the urgency-gating and bounded-integrator models per subject.
 
@@ -771,6 +796,11 @@ def fit_sequential_sampling_models(
         relative to it.
     n_starts
         Number of independently seeded differential-evolution fits per cell.
+    compute_uncertainty
+        Whether to compute observed-information standard errors.
+    settings
+        Filter time constant, solver step and parameter ranges;
+        :data:`DEFAULT_SETTINGS` when omitted.
 
     Returns
     -------
@@ -855,6 +885,7 @@ def fit_sequential_sampling_models(
         models=models,
         n_starts=n_starts,
         compute_uncertainty=compute_uncertainty,
+        settings=DEFAULT_SETTINGS if settings is None else settings,
     )
     rows = []
     for (subject, condition, frame), fits in zip(cells, fitted):
@@ -926,11 +957,13 @@ def fit_mechanistic_model_set(
     n_jobs: int = 1,
     n_starts: int = 3,
     compute_uncertainty: bool = True,
+    settings: FitSettings | None = None,
 ) -> pd.DataFrame:
     """Fit the prespecified model set (MECHANISTIC_MODELS).
 
     ``n_starts=3`` is the default for
-    the final analysis; it can be reduced only for a smoke test.
+    the final analysis; it can be reduced only for a smoke test. The other
+    arguments are those of :func:`fit_sequential_sampling_models`.
     """
     return fit_sequential_sampling_models(
         features,
@@ -938,6 +971,7 @@ def fit_mechanistic_model_set(
         models=MECHANISTIC_MODELS,
         n_starts=n_starts,
         compute_uncertainty=compute_uncertainty,
+        settings=settings,
     )
 
 
@@ -1099,6 +1133,7 @@ def heldout_model_evaluation(
     folds: int = 2,
     n_starts: int = 1,
     return_predictions: bool = False,
+    settings: FitSettings | None = None,
 ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
     """Fit each model on deterministic folds and score the held-out fold.
 
@@ -1107,10 +1142,11 @@ def heldout_model_evaluation(
     first-passage rules as the full fit are used.  The solver horizon is the
     maximum RT in *both* train and held-out data.  Set ``return_predictions``
     to receive ``(aggregate, per_trial)``; otherwise only the aggregate table
-    is returned.
+    is returned. ``settings`` defaults to :data:`DEFAULT_SETTINGS`.
     """
     if folds < 2:
         raise ValueError("folds must be at least 2")
+    settings = DEFAULT_SETTINGS if settings is None else settings
     trials = task_trials(features)
     require_columns(
         trials,
@@ -1151,6 +1187,7 @@ def heldout_model_evaluation(
                         train,
                         n_starts=n_starts,
                         compute_uncertainty=False,
+                        settings=settings,
                     )
                     if not fit.get("optimizer_success", True):
                         failure = fit.get("fit_error", "optimizer_failed")
@@ -1190,7 +1227,7 @@ def heldout_model_evaluation(
                 horizon = float(np.ceil(max(train["rt"].max(), test["rt"].max()) + 0.5))
                 fitted_model = _build_model(model_name, horizon, {
                     name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]
-                })
+                }, settings=settings)
                 loss = float(__import__("pyddm").get_model_loss(
                     fitted_model, sample, lossfunction=__import__("pyddm").LossLikelihood
                 ))
@@ -1892,6 +1929,8 @@ def matched_sequence_model_predictions(
     features: pd.DataFrame,
     fits: pd.DataFrame,
     matched: pd.DataFrame,
+    *,
+    settings: FitSettings | None = None,
 ) -> pd.DataFrame:
     """Predict behavior for the exact retained matched histories.
 
@@ -1899,9 +1938,12 @@ def matched_sequence_model_predictions(
     correct probability and mean decision time are conditioned on first
     passage after the prespecified convergence jump.  No new matching occurs
     here: this table is keyed to the already retained stimulus-only pairs.
+    ``settings`` are those the fits were made under, :data:`DEFAULT_SETTINGS`
+    when omitted.
     """
     if matched.empty or fits.empty:
         return pd.DataFrame()
+    settings = DEFAULT_SETTINGS if settings is None else settings
     require_columns(matched, ["subject", "condition", "pair_id", "early_bias", "lead_path", "convergence_jump"])
     rows = []
     for fit in fits.loc[fits["converged"].fillna(False).astype(bool)].to_dict("records"):
@@ -1917,7 +1959,9 @@ def matched_sequence_model_predictions(
         if selected.empty:
             continue
         values = {name: float(fit[name]) for name in MODEL_PARAMETERS[str(fit["model"])]}
-        model = _build_model(str(fit["model"]), float(fit["t_dur_s"]), values)
+        model = _build_model(
+            str(fit["model"]), float(fit["t_dur_s"]), values, settings=settings
+        )
         for record in selected.to_dict("records"):
             path = _matched_path(record["lead_path"])
             solution = model.solve(conditions={"lead_path": path})
@@ -2359,6 +2403,7 @@ def _synthetic_frame(
     n_per_sequence: int,
     seed: int,
     lead_paths: tuple[tuple[int, ...], ...] | None = None,
+    settings: FitSettings = DEFAULT_SETTINGS,
 ) -> pd.DataFrame:
     """Generate a small synthetic frame from one known model.
 
@@ -2382,7 +2427,7 @@ def _synthetic_frame(
         for path in lead_paths
     ):
         raise TypeError("lead_paths must be non-empty tuples of integer leads")
-    model = _build_model(model_name, 4.0, values)
+    model = _build_model(model_name, 4.0, values, settings=settings)
     rows = []
     for sequence_index, path in enumerate(lead_paths):
         solution = model.solve(conditions={"lead_path": path})
@@ -2405,6 +2450,7 @@ def _recovery_truth_values(
     repetition: int,
     repetitions: int,
     seed: int,
+    settings: FitSettings = DEFAULT_SETTINGS,
 ) -> tuple[dict[str, float], dict[str, float]]:
     """Construct deterministic interior, Latin-hypercube-like truths."""
     n_design = max(int(repetitions), 1)
@@ -2424,7 +2470,7 @@ def _recovery_truth_values(
         permutation = np.random.default_rng(permutation_seed).permutation(n_design)
         position = int(permutation[repetition])
         fraction = 0.2 + 0.6 * ((position + 0.5) / n_design)
-        lower, upper = PARAMETER_RANGES[parameter]
+        lower, upper = settings.parameter_ranges[parameter]
         values[parameter] = float(lower + fraction * (upper - lower))
         fractions[parameter] = float(fraction)
     return values, fractions
@@ -2539,6 +2585,7 @@ def _truth_runs(
     repetition_indices: Sequence[int] | None,
     truth_design_repetitions: int | None,
     truth_fits: pd.DataFrame | None,
+    settings: FitSettings,
 ) -> Iterator[_TruthRun]:
     """Yield one simulated dataset per requested repetition and true model.
 
@@ -2580,6 +2627,7 @@ def _truth_runs(
                     repetition=repetition,
                     repetitions=design_repetitions,
                     seed=seed,
+                    settings=settings,
                 )
                 truth_source = {"truth_region": "parameter_range_hypercube"}
             else:
@@ -2606,6 +2654,7 @@ def _truth_runs(
                     n_per_sequence=n_per_sequence,
                     seed=simulation_seed,
                     lead_paths=representative_paths,
+                    settings=settings,
                 ),
             )
 
@@ -2633,12 +2682,16 @@ def parameter_recovery(
     repetition_indices: Sequence[int] | None = None,
     truth_design_repetitions: int | None = None,
     truth_fits: pd.DataFrame | None = None,
+    settings: FitSettings | None = None,
 ) -> pd.DataFrame:
     """Recover known parameters from simulated trial paths.
 
     See :func:`_truth_runs` for the repetition-indexed array contract and
-    :func:`fitted_truth_values` for what ``truth_fits`` changes.
+    :func:`fitted_truth_values` for what ``truth_fits`` changes. ``settings``
+    govern both the simulation and the fits, :data:`DEFAULT_SETTINGS` when
+    omitted.
     """
+    settings = DEFAULT_SETTINGS if settings is None else settings
     rows = []
     for run in _truth_runs(
         models=models,
@@ -2649,9 +2702,11 @@ def parameter_recovery(
         repetition_indices=repetition_indices,
         truth_design_repetitions=truth_design_repetitions,
         truth_fits=truth_fits,
+        settings=settings,
     ):
         estimate = _fit_one(
-            run.true_model, run.frame, n_starts=n_starts, compute_uncertainty=False
+            run.true_model, run.frame, n_starts=n_starts, compute_uncertainty=False,
+            settings=settings,
         )
         for parameter in MODEL_PARAMETERS[run.true_model]:
             rows.append({
@@ -2687,12 +2742,16 @@ def model_recovery(
     repetition_indices: Sequence[int] | None = None,
     truth_design_repetitions: int | None = None,
     truth_fits: pd.DataFrame | None = None,
+    settings: FitSettings | None = None,
 ) -> pd.DataFrame:
     """Fit every candidate to data simulated from every candidate model.
 
     See :func:`_truth_runs` for the repetition-indexed array contract and
-    :func:`fitted_truth_values` for what ``truth_fits`` changes.
+    :func:`fitted_truth_values` for what ``truth_fits`` changes. ``settings``
+    govern both the simulation and the fits, :data:`DEFAULT_SETTINGS` when
+    omitted.
     """
+    settings = DEFAULT_SETTINGS if settings is None else settings
     rows = []
     for run in _truth_runs(
         models=models,
@@ -2703,10 +2762,12 @@ def model_recovery(
         repetition_indices=repetition_indices,
         truth_design_repetitions=truth_design_repetitions,
         truth_fits=truth_fits,
+        settings=settings,
     ):
         for fitted_model in models:
             estimate = _fit_one(
-                fitted_model, run.frame, n_starts=n_starts, compute_uncertainty=False
+                fitted_model, run.frame, n_starts=n_starts, compute_uncertainty=False,
+                settings=settings,
             )
             ll = float(estimate.get("log_likelihood", np.nan))
             rows.append({
@@ -2948,6 +3009,7 @@ def fitted_distribution_checks(
     fits: pd.DataFrame,
     *,
     timecourse: pd.DataFrame | None = None,
+    settings: FitSettings | None = None,
 ) -> pd.DataFrame:
     """Compare observed and fitted correct/error RT quantiles by cell/class.
 
@@ -2958,8 +3020,10 @@ def fitted_distribution_checks(
     derivative is supplied, its already-computed density rows are integrated
     and no PyDDM paths are solved again.  Raw decision-time quantiles always
     come directly from the trial features.  Without ``timecourse`` the legacy
-    model-solving fallback remains available for small standalone uses.
+    model-solving fallback remains available for small standalone uses; it
+    solves under ``settings``, :data:`DEFAULT_SETTINGS` when omitted.
     """
+    settings = DEFAULT_SETTINGS if settings is None else settings
     trials = task_trials(features)
     require_columns(trials, ["subject", "condition", "isCorrect", "dt_ms"])
     frames = {
@@ -3000,7 +3064,9 @@ def fitted_distribution_checks(
         solutions = {}
         if timecourse is None:
             values = {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]}
-            model = _build_model(model_name, float(fit["t_dur_s"]), values)
+            model = _build_model(
+                model_name, float(fit["t_dur_s"]), values, settings=settings
+            )
         for trial_class, group in _class_groups(frame):
             if group.empty:
                 continue
@@ -3076,9 +3142,6 @@ def robustness_grid(
     returned table retains every subject × condition × model fit row and its
     active parameter bounds; group summaries are derived separately.
     """
-    global SOLVER_STEP_S
-    baseline_step = SOLVER_STEP_S
-    baseline_ranges = dict(PARAMETER_RANGES)
     configuration_specs = (
         ("baseline", 0.01, 1.0),
         ("solver_20ms", 0.02, 1.0),
@@ -3094,47 +3157,45 @@ def robustness_grid(
     if unknown:
         raise ValueError(f"unknown robustness configurations: {sorted(unknown)}")
     rows = []
-    try:
-        for name, step, bound_multiplier in configuration_specs:
-            if name not in wanted:
+    for name, step, bound_multiplier in configuration_specs:
+        if name not in wanted:
+            continue
+        ranges = dict(PARAMETER_RANGES)
+        for parameter, (lower, upper) in PARAMETER_RANGES.items():
+            if name == "expanded_bounds" and parameter not in {"urgency_scale", "urgency_onset_s", "collapse_rate"}:
                 continue
-            SOLVER_STEP_S = step
-            PARAMETER_RANGES.update(baseline_ranges)
-            for parameter, (lower, upper) in baseline_ranges.items():
-                if name == "expanded_bounds" and parameter not in {"urgency_scale", "urgency_onset_s", "collapse_rate"}:
-                    continue
-                PARAMETER_RANGES[parameter] = (lower, upper * bound_multiplier)
-            if name == "nondecision_below_zero":
-                PARAMETER_RANGES["nondecision_s"] = (
-                    NONDECISION_FLOOR_S, baseline_ranges["nondecision_s"][1]
-                )
-            fits = fit_mechanistic_model_set(
-                features,
-                n_jobs=n_jobs,
-                n_starts=n_starts,
-                compute_uncertainty=False,
+            ranges[parameter] = (lower, upper * bound_multiplier)
+        if name == "nondecision_below_zero":
+            ranges["nondecision_s"] = (
+                NONDECISION_FLOOR_S, PARAMETER_RANGES["nondecision_s"][1]
             )
-            fits = fits.copy()
-            fits.insert(0, "analysis", "ssm_robustness_grid")
-            fits.insert(1, "configuration", name)
-            fits["solver_step_s"] = step
-            fits["bound_multiplier"] = bound_multiplier
-            fits["parameter_ranges"] = json.dumps(
-                {parameter: list(bounds) for parameter, bounds in PARAMETER_RANGES.items()},
-                sort_keys=True,
-            )
-            for parameter, (lower, upper) in PARAMETER_RANGES.items():
-                fits[f"{parameter}_lower_bound"] = lower
-                fits[f"{parameter}_upper_bound"] = upper
-            # PyDDM's absorbing boundary handles crossings numerically on the
-            # grid; no separate overshoot correction is applied.
-            fits["boundary_crossing"] = "absorbing_numerical_grid"
-            fits["overshoot_correction"] = "none"
-            rows.append(fits)
-    finally:
-        SOLVER_STEP_S = baseline_step
-        PARAMETER_RANGES.clear()
-        PARAMETER_RANGES.update(baseline_ranges)
+        settings = replace(
+            DEFAULT_SETTINGS, solver_step_s=step, parameter_ranges=ranges
+        )
+        fits = fit_mechanistic_model_set(
+            features,
+            n_jobs=n_jobs,
+            n_starts=n_starts,
+            compute_uncertainty=False,
+            settings=settings,
+        )
+        fits = fits.copy()
+        fits.insert(0, "analysis", "ssm_robustness_grid")
+        fits.insert(1, "configuration", name)
+        fits["solver_step_s"] = step
+        fits["bound_multiplier"] = bound_multiplier
+        fits["parameter_ranges"] = json.dumps(
+            {parameter: list(bounds) for parameter, bounds in ranges.items()},
+            sort_keys=True,
+        )
+        for parameter, (lower, upper) in ranges.items():
+            fits[f"{parameter}_lower_bound"] = lower
+            fits[f"{parameter}_upper_bound"] = upper
+        # PyDDM's absorbing boundary handles crossings numerically on the
+        # grid; no separate overshoot correction is applied.
+        fits["boundary_crossing"] = "absorbing_numerical_grid"
+        fits["overshoot_correction"] = "none"
+        rows.append(fits)
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
 
@@ -3325,6 +3386,8 @@ def urgency_condition_contrast(fits: pd.DataFrame) -> pd.DataFrame:
 def fitted_predictions(
     features: pd.DataFrame,
     fits: pd.DataFrame,
+    *,
+    settings: FitSettings | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Evaluate each fitted model, for plotting and for reuse as a regressor.
 
@@ -3335,6 +3398,9 @@ def fitted_predictions(
     fits
         Output of :func:`fit_sequential_sampling_models`, including
         ``t_dur_s``.
+    settings
+        Settings the fits were made under; :data:`DEFAULT_SETTINGS` when
+        omitted.
 
     Returns
     -------
@@ -3361,6 +3427,7 @@ def fitted_predictions(
     as a regressor joined against source-space features. Cells that were not
     fitted contribute no rows.
     """
+    settings = DEFAULT_SETTINGS if settings is None else settings
     trials = task_trials(features)
     frames = {
         (subject, condition): _decision_frame(selected)
@@ -3372,17 +3439,23 @@ def fitted_predictions(
         frame = frames.get((fit["subject"], fit["condition"]))
         if frame is None or frame.empty:
             continue
-        courses, predictions = _cell_predictions(fit, frame)
+        courses, predictions = _cell_predictions(fit, frame, settings=settings)
         time_course_rows.extend(courses)
         trial_rows.extend(predictions)
     return pd.DataFrame(time_course_rows), pd.DataFrame(trial_rows)
 
 
-def _cell_predictions(fit: dict, frame: pd.DataFrame) -> tuple[list[dict], list[dict]]:
+def _cell_predictions(
+    fit: dict,
+    frame: pd.DataFrame,
+    *,
+    settings: FitSettings = DEFAULT_SETTINGS,
+) -> tuple[list[dict], list[dict]]:
     """Evaluate one fitted subject, condition and model over its own trials."""
     model_name = str(fit["model"])
     values = {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]}
-    model = _build_model(model_name, float(fit["t_dur_s"]), values)
+    model = _build_model(model_name, float(fit["t_dur_s"]), values, settings=settings)
+    step = settings.solver_step_s
     times = np.asarray(model.t_domain(), dtype=float)
     bound = model.get_dependence("bound")
     criterion = np.array(
@@ -3393,10 +3466,12 @@ def _cell_predictions(fit: dict, frame: pd.DataFrame) -> tuple[list[dict], list[
     trajectories = {}
     for path in frame["lead_path"].unique():
         solutions[path] = model.solve(conditions={"lead_path": path})
-        trajectories[path] = _mean_decision_variable(model_name, values, path, times)
+        trajectories[path] = _mean_decision_variable(
+            model_name, values, path, times, settings=settings
+        )
 
-    stride = max(1, int(round(TIME_COURSE_STEP_S / SOLVER_STEP_S)))
-    edges = np.append(times, times[-1] + SOLVER_STEP_S)
+    stride = max(1, int(round(TIME_COURSE_STEP_S / step)))
+    edges = np.append(times, times[-1] + step)
     keys = {"subject": fit["subject"], "condition": fit["condition"], "model": model_name}
     course_rows = []
     for trial_class, group in _class_groups(frame):
@@ -3417,7 +3492,7 @@ def _cell_predictions(fit: dict, frame: pd.DataFrame) -> tuple[list[dict], list[
                 group.loc[group["correct"] == wanted, "rt"].to_numpy(dtype=float),
                 bins=edges,
             )
-            observed[choice] = counted / (len(group) * SOLVER_STEP_S)
+            observed[choice] = counted / (len(group) * step)
         for index in range(0, times.size, stride):
             course_rows.append(
                 {
@@ -3436,7 +3511,7 @@ def _cell_predictions(fit: dict, frame: pd.DataFrame) -> tuple[list[dict], list[
 
     trial_rows = []
     for trial in frame.to_dict("records"):
-        index = min(int(trial["rt"] / SOLVER_STEP_S), times.size - 1)
+        index = min(int(trial["rt"] / step), times.size - 1)
         trial_rows.append(
             {
                 "trial_id": trial["trial_id"],
@@ -3467,6 +3542,8 @@ def _mean_decision_variable(
     values: dict[str, float],
     lead_path: tuple[int, ...],
     times: np.ndarray,
+    *,
+    settings: FitSettings = DEFAULT_SETTINGS,
 ) -> np.ndarray:
     """Integrate one model's noise-free decision variable over the time grid.
 
@@ -3479,6 +3556,7 @@ def _mean_decision_variable(
     """
     # Variability models share their base model's drift; the mean start is 0.
     model = VARIABILITY_BASE.get(model, model)
+    step, filter_tau_s = settings.solver_step_s, settings.filter_tau_s
     trajectory = np.empty(times.size)
     state = 0.0
     for index, time in enumerate(times):
@@ -3487,18 +3565,18 @@ def _mean_decision_variable(
                 values["leak_gain"] * _evidence(float(time), lead_path)
                 - state / values["filter_tau_s"]
             )
-            state += rate * SOLVER_STEP_S
+            state += rate * step
             trajectory[index] = state
             continue
         evidence = values["drift_scale"] * _evidence(float(time), lead_path)
         if model in ("ddm", "collapsing"):
             rate = evidence
         elif model in ("urgency", "filtered_fixed"):
-            rate = (evidence - state) / FILTER_TAU_S
+            rate = (evidence - state) / filter_tau_s
         else:
-            rate = (evidence - state) / FILTER_TAU_S + _additive_drive(
+            rate = (evidence - state) / filter_tau_s + _additive_drive(
                 float(time), lead_path, values["additive_scale"]
             )
-        state += rate * SOLVER_STEP_S
+        state += rate * step
         trajectory[index] = state
     return trajectory
