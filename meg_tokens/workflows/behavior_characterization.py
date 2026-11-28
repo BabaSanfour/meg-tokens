@@ -207,7 +207,7 @@ def analyze_behavior_characterization(
     history = choice_history(features)
     profile = individual_profile(
         summary,
-        urgency=urgency,
+        criterion_scale=criterion_scale,
         criterion=criterion,
         evidence=evidence,
         lapses=lapses,

@@ -26,7 +26,7 @@ DEFAULT_PROFILE_MEASURES: Final[tuple[str, ...]] = (
     "mean_dt_ms",
     "percent_correct",
     "sat_adjustment_ms",
-    "urgency_slope_per_second",
+    "criterion_slope_log_odds_per_second",
     "criterion_slope_sum_log_lr_per_second",
     "accuracy_log_odds_per_unit",
     "lapse_rate",
@@ -36,7 +36,7 @@ DEFAULT_PROFILE_MEASURES: Final[tuple[str, ...]] = (
 def individual_profile(
     subject_summary: pd.DataFrame,
     *,
-    urgency: pd.DataFrame | None = None,
+    criterion_scale: pd.DataFrame | None = None,
     criterion: pd.DataFrame | None = None,
     evidence: pd.DataFrame | None = None,
     evidence_predictor: str = "sp_design_early",
@@ -53,10 +53,16 @@ def individual_profile(
         Subjects must be unique. Fast and Slow mean decision times are
         required; supported accuracy, class, SPD, and motor columns are copied
         when present.
-    urgency
-        Optional subject-level criterion fits using decision time as predictor.
-        The pooled ``logged_spd`` slope becomes
-        ``urgency_slope_per_second``.
+    criterion_scale
+        Optional output of
+        :func:`~meg_tokens.behavior.analyses.evidence.criterion_scale_comparison`.
+        The pooled slope of the exact-posterior log odds against decision time
+        (``logged_spd_log_odds``, complete 15-row logs with a commitment after
+        the first token) becomes ``criterion_slope_log_odds_per_second``. It is
+        a criterion slope, not a fitted urgency parameter. Before 2026-11-28
+        this column was the raw ``logged_spd`` slope on all trials, named
+        ``urgency_slope_per_second``; raw SPD is bounded at 1 and is not
+        reported.
     criterion
         Optional subject-level first-order chosen-target SumLogLR fits using
         decision time as predictor. The pooled slope becomes
@@ -116,12 +122,12 @@ def individual_profile(
     profile["mean_dt_ms"] = profile[["mean_fast_dt_ms", "mean_slow_dt_ms"]].mean(axis=1)
     profile["sat_adjustment_ms"] = profile["mean_slow_dt_ms"] - profile["mean_fast_dt_ms"]
 
-    if urgency is not None and len(urgency):
+    if criterion_scale is not None and len(criterion_scale):
         profile = _merge_condition_value(
             profile,
-            _one_response(urgency),
+            _one_response(criterion_scale, "logged_spd_log_odds"),
             "slope",
-            "urgency_slope_per_second",
+            "criterion_slope_log_odds_per_second",
         )
     if criterion is not None and len(criterion):
         profile = _merge_condition_value(
@@ -152,7 +158,7 @@ def individual_profile(
     return profile
 
 
-def _one_response(table: pd.DataFrame, response: str = "logged_spd") -> pd.DataFrame:
+def _one_response(table: pd.DataFrame, response: str) -> pd.DataFrame:
     """Select one declared evidence scale from a criterion-fit table.
 
     Parameters

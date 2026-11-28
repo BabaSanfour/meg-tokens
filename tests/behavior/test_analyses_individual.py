@@ -90,3 +90,22 @@ def test_the_criterion_slope_uses_first_order_sum_log_lr():
 
     assert row["n_subjects"] == 4
     assert row["mean"] == pytest.approx(np.mean([-0.5, -0.4, -0.3, -0.1]))
+
+
+def test_the_log_odds_slope_comes_from_the_exact_posterior_scale():
+    """The profile reads the log-odds criterion slope, never the raw SPD slope."""
+    scale = pd.concat(
+        [
+            _condition_table("slope", [0.1, 0.2, 0.3, 0.4], response="logged_spd_log_odds"),
+            _condition_table(
+                "slope",
+                [9.0, 9.0, 9.0, 9.0],
+                response="chosen_sum_log_lr_first_order_at_decision",
+            ),
+            _condition_table("slope", [5.0, 5.0, 5.0, 5.0], response="logged_spd"),
+        ],
+        ignore_index=True,
+    )
+    profile = individual_profile(_subject_summary(), criterion_scale=scale)
+    assert profile["criterion_slope_log_odds_per_second"].tolist() == [0.1, 0.2, 0.3, 0.4]
+    assert "urgency_slope_per_second" not in profile

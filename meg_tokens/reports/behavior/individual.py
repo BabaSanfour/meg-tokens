@@ -16,7 +16,7 @@ from meg_tokens.reports.behavior._tables import BehaviorTableSet
 from meg_tokens.reports.panels import correlation_heatmap, scatter_fit
 
 _PROFILE_MEASURES = (
-    "mean_dt_ms", "sat_adjustment_ms", "urgency_slope_per_second",
+    "mean_dt_ms", "sat_adjustment_ms", "criterion_slope_log_odds_per_second",
     "criterion_slope_sum_log_lr_per_second", "accuracy_log_odds_per_unit",
     "percent_correct", "lapse_rate",
 )
@@ -38,7 +38,7 @@ _PROFILE_MEASURES = (
 _MEASURE_LABELS = {
     "mean_dt_ms": "Mean DT",
     "sat_adjustment_ms": "SAT adj.",
-    "urgency_slope_per_second": "Urgency slope",
+    "criterion_slope_log_odds_per_second": "Log-odds slope",
     "criterion_slope_sum_log_lr_per_second": "Criterion slope",
     "accuracy_log_odds_per_unit": "Evidence sens.",
     "percent_correct": "Accuracy",
@@ -51,7 +51,7 @@ _MEASURE_LABELS = {
 _MEASURE_UNITS = {
     "mean_dt_ms": "ms",
     "sat_adjustment_ms": "ms",
-    "urgency_slope_per_second": "/s",
+    "criterion_slope_log_odds_per_second": "log odds/s",
     "criterion_slope_sum_log_lr_per_second": "SumLogLR/s",
     "accuracy_log_odds_per_unit": "log odds",
     "percent_correct": "%",
