@@ -1789,7 +1789,8 @@ CRITERION_TIME_BIN_S: Final[float] = 0.2
 # bins thin to single-digit trial counts -- the 3.3 s bin is 16 trials across
 # 7 subjects -- so a per-subject mean there is noise, not a criterion.
 DISPLAY_BIN_SUBJECT_FRACTION: Final[float] = 0.5
-# The omnibus is a repeated-measures ANOVA and so is listwise: a subject
+# The omnibus (Hotelling's T² on the profile above a straight line) is
+# listwise: a subject
 # missing any tested bin drops out entirely. At the display rule that costs
 # 22 of 32 subjects and keeps only those with unusually wide decision-time
 # distributions, which is a worse bias than the narrower window. Requiring

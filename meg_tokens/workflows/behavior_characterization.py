@@ -99,15 +99,23 @@ def _pooled_sequential_sampling_fits(
     of Stage 2b and are run separately by
     :func:`~meg_tokens.workflows.sequential_sampling.fit_subject_sequential_sampling`;
     the characterization only pools them, so a partly finished array job
-    still yields every other derivative.
+    still yields every other derivative. A subject fitted one condition at a
+    time (``ssm-fit --conditions``) has a table per condition, named with the
+    condition appended; those are pooled the same way.
     """
     subjects = sorted(features["subject"].astype(str).unique())
     tables = []
     missing = []
     for subject in subjects:
         path = layout.behavior_subject_analysis(subject, name)
+        parts = [
+            layout.behavior_subject_analysis(subject, f"{name}{condition}")
+            for condition in ("all", "fast", "slow")
+        ]
         if path.is_file():
             tables.append(load_table(path))
+        elif any(part.is_file() for part in parts):
+            tables.extend(load_table(part) for part in parts if part.is_file())
         else:
             missing.append(subject)
     fits = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()

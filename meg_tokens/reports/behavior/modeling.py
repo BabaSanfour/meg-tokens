@@ -572,7 +572,7 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
 
     Six panels. **A-D are the four urgency-model parameters**, Fast against
     Slow, one narrow paired panel each. **E and F interrogate the one that
-    moves**: its effect size, and the six robustness refits that answer the
+    moves**: its effect size, and the robustness refits that answer the
     censoring objection A-D raise.
 
     These were two figures, and the criterion-scale panel was in both -- the

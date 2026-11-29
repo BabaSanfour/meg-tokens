@@ -718,10 +718,13 @@ def within_block_decile_statistics(profile: pd.DataFrame) -> pd.DataFrame:
 
     Notes
     -----
-    Linearity is tested on *deviations*: each subject's decile means have their
-    own least-squares line in decile number removed, and the residual profile
-    is submitted to a one-factor repeated-measures ANOVA. A plain ANOVA on the
-    means would reject on the linear trend itself, which is not in question.
+    Linearity is tested on the part of each subject's decile profile that a
+    straight line in decile number cannot explain: the profiles are projected
+    on the orthogonal polynomials above the line and tested with Hotelling's
+    T² (:func:`~meg_tokens.behavior.math.inference.departure_from_linearity`),
+    with a per-subject quadratic as the curvature summary. A plain ANOVA on
+    the means would reject on the linear trend itself, which is not in
+    question.
 
     Per-decile deviation tests carry a Bonferroni threshold for
     ``DECILE_COUNT`` comparisons in ``p_threshold``; the ``p`` column is
