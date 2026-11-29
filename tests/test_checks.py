@@ -179,21 +179,20 @@ def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_mar
         assert group.attrs["kept_random_dss"] == group.attrs["kept_random_ica"]
 
 
-def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker_version(tmp_path):
+def cohort_checks(tmp_path, *, old_schema=False):
+    """Two subjects' check files, neither of the nine with tonic muscle: five R peaks each (fewer than a curve
+    needs) and no crossfit windows for H05. Returns the project and its layout."""
     h5py = pytest.importorskip("h5py")
-    import json
-
     from meg_tokens.core import ProjectConfig
     from meg_tokens.io import DerivativeLayout, save_table
-    from meg_tokens.io.contract import sidecar_path
     from meg_tokens.meg.checks import INVERSE_VARIANTS
-    from meg_tokens.workflows.checks import FLICKER_VERSIONS, LOCKED_KINDS, checks_group
+    from meg_tokens.workflows.checks import FLICKER_VERSIONS, LOCKED_KINDS
 
     project = ProjectConfig(data_root=tmp_path)
     layout = DerivativeLayout(project.bids_root, task=project.task)
     line_freqs, freqs, times = np.arange(50.0, 130.0, 0.1), np.arange(1.0, 150.0, 0.5), np.linspace(-0.5, 0.8, 27)
     flicker_freqs = np.arange(1.0, 45.0, 0.5)
-    for subject in ("H01", "H05"):
+    for subject in ("H05", "H06"):
         path = layout.checks(subject=subject, check="cleaning")
         path.parent.mkdir(parents=True, exist_ok=True)
         with h5py.File(path, "w") as handle:
@@ -204,13 +203,16 @@ def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker
                                  **{f"locked/{k}/{v}": np.ones(times.size) for k in LOCKED_KINDS for v in ("trunk", "dss", "ica")},
                                  }.items():
                 group[name] = values
-            # Five R peaks kept, fewer than the ten a curve needs, in every version.
-            group.attrs.update({f"kept_{k}_{v}": 5 if k == "ecg" else 20 for k in LOCKED_KINDS for v in ("trunk", "dss", "ica")})
+            if old_schema:
+                group.attrs.update({f"kept_{k}": 20 for k in LOCKED_KINDS})
+            else:
+                group.attrs.update({f"kept_{k}_{v}": 5 if k == "ecg" else 20 for k in LOCKED_KINDS
+                                    for v in ("trunk", "dss", "ica")})
         for stream in ("dss", "ica"):
             with h5py.File(layout.checks(subject=subject, check="flicker", stream=stream), "w") as handle:
                 handle["freqs"] = flicker_freqs
                 for version in FLICKER_VERSIONS:
-                    if subject == "H01" and version == "crossfit":
+                    if subject == "H05" and version == "crossfit":
                         continue  # no window survived
                     handle[f"{version}/tokens"] = np.full((3, flicker_freqs.size), 2.0)
                     handle[f"{version}/no_tokens"] = np.ones((3, flicker_freqs.size))
@@ -219,15 +221,42 @@ def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker
                      "visual_share": 0.1, "occipital_chance": 0.08, "motor_beta_li": 0.05, "motor_field_li": 0.3,
                      "own:Left-Caudate": 0.2, "cortex:Left-Caudate": 0.5} for variant in INVERSE_VARIANTS]
             save_table(layout.checks(subject=subject, check="inverses", stream=stream, extension=".tsv"), pd.DataFrame(rows))
+    return project, layout
 
-    checks_group(project, subjects=["H01", "H05"])
 
-    cleaning = json.loads(sidecar_path(layout.checks(subject="group", check="cleaning")).read_text())
-    assert cleaning["numbers"]["artifact_peak_db"]["ecg"] is None
-    assert cleaning["numbers"]["artifact_peak_db"]["blink"]["dss"] == 0.0
-    flicker = json.loads(sidecar_path(layout.checks(subject="group", check="flicker")).read_text())
-    assert flicker["excess_over_neighbours"]["crossfit_dss_5hz"]["n"] == 1
-    assert flicker["excess_over_neighbours"]["original_dss_5hz"]["n"] == 2
+def _strict_json(path):
+    import json
+
+    def refuse(constant):
+        raise ValueError(f"{path.name} holds {constant}, which JSON does not allow")
+
+    return json.loads(path.read_text(), parse_constant=refuse)
+
+
+def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker_version(tmp_path):
+    from meg_tokens.io.contract import sidecar_path
+    from meg_tokens.workflows.checks import checks_group
+
+    project, layout = cohort_checks(tmp_path)
+    checks_group(project, subjects=["H05", "H06"])
+
+    sidecars = {check: _strict_json(sidecar_path(layout.checks(subject="group", check=check, extension=extension)))
+                for check, extension in (("cleaning", ".h5"), ("flicker", ".h5"), ("inverses", ".tsv"))}
+    numbers = sidecars["cleaning"]["numbers"]
+    assert numbers["artifact_peak_db"]["ecg"] is None
+    assert numbers["artifact_peak_db"]["blink"]["dss"] == 0.0
+    assert numbers["stream_change_db"]["median_dss_alpha"] == {"the_23": 0.0, "the_nine": None}
+    flicker = sidecars["flicker"]["excess_over_neighbours"]
+    assert flicker["crossfit_dss_5hz"]["n"] == 1 and flicker["crossfit_dss_5hz"]["t"] is None
+    assert flicker["original_dss_5hz"]["n"] == 2
+
+
+def test_the_cohort_summary_refuses_cleaning_checks_kept_per_kind_only(tmp_path):
+    from meg_tokens.workflows.checks import checks_group
+
+    project, _ = cohort_checks(tmp_path, old_schema=True)
+    with pytest.raises(ValueError, match="rerun `meg checks --check cleaning`"):
+        checks_group(project, subjects=["H05", "H06"])
 
 
 def test_an_identity_resolution_matrix_has_no_peak_error_or_spread():
