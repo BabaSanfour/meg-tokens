@@ -32,8 +32,8 @@ def build_timing_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, An
     """
     cells = tables.analysis("conditionclass")
     with style.apply_publication_style():
-        fig = Figure(figsize=(7.4, 6.4), layout="constrained")
-        (ax_dt, ax_acc), (ax_quant, ax_class_quant) = fig.subplots(2, 2)
+        fig = Figure(figsize=(10.0, 3.3), layout="constrained")
+        ax_dt, ax_acc, ax_quant, ax_class_quant = fig.subplots(1, 4)
         _condition_class_panel(ax_dt, cells, "mean_dt_ms", "Decision time (ms)")
         _condition_class_panel(ax_acc, cells, "accuracy", "Accuracy")
         ax_acc.legend(loc="upper right", frameon=False)

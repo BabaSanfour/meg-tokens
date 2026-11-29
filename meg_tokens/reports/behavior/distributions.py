@@ -173,7 +173,7 @@ def class_quantile_panel(ax, tables: BehaviorTableSet) -> None:
         ax.text(x_right + 30, probability, marker_or_missing(stat_from_row(row.iloc[0], label=metric).p),
                 ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
     # Past 2000 ms so the q90 whiskers and marker clear the edge.
-    ax.set_xlim(500, 2250)
+    ax.set_xlim(500, 2350)
     ax.set_xticks([500, 1000, 1500, 2000])
     ax.set_xlabel("Decision time (ms)")
     ax.legend(loc="lower right", frameon=False, handlelength=1.3, handletextpad=0.4, labelspacing=0.3)
