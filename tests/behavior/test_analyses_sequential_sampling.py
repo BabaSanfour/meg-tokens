@@ -278,13 +278,14 @@ def test_matched_sequences_are_paired_on_stimulus_alone_never_on_outcome():
         isCorrect=[True, False] * 5,
     )
 
-    matched = matched_sequence_diagnostic(features, early_jumps=3, min_trials=1)
+    matched = matched_sequence_diagnostic(features, early_jumps=3)
 
     assert set(matched["early_bias"]) == {"for", "against"}
-    assert matched["n_trials"].min() >= 1
+    assert matched.groupby("pair_id")["early_bias"].nunique().eq(2).all()
     assert matched["pair_id"].nunique() == 5
     assert matched["convergence_jump"].eq(6).all()
-    assert matched["decision_after_convergence"].eq(matched["post_convergence_eligible"]).all()
+    # Matched pairs share the stimulus keys by construction.
+    assert matched.groupby("pair_id")[["early_lead_abs", "convergence_lead"]].nunique().eq(1).all().all()
     assert matched["decision_token_index"].isna().any()
     assert matched["matching_rule"].str.startswith("stimulus_only").all()
     assert matched_sequence_statistics(matched)["n_subjects"].eq(1).all()
@@ -777,3 +778,30 @@ def test_the_pooling_check_compares_heldout_advantages_on_the_same_trials():
     assert pooling.loc["urgency", "mean"] == pytest.approx(0.05)
     assert pooling.loc["collapsing", "mean"] == pytest.approx(0.0)
     assert pooling.loc["urgency", "mean_within_condition_advantage"] == pytest.approx(0.20)
+
+
+def test_fitted_predictions_check_each_cell_against_its_own_trials():
+    """The distribution check reads the fitted model's full-resolution
+    densities: predicted masses are probabilities, quantiles are ordered, and
+    the observed quantiles are the cell's own decision times."""
+    pytest.importorskip("pyddm")
+    from meg_tokens.behavior.analyses.sequential_sampling import fitted_predictions
+
+    rng = np.random.default_rng(2)
+    features = trial_features(
+        dt_ms=rng.uniform(300.0, 2000.0, 60).round(1).tolist(),
+        isCorrect=rng.integers(0, 2, 60).astype(bool).tolist(),
+        token_directions=["121121122112212", "111211121112111"] * 30,
+    )
+    values = {"drift_scale": 0.3, "bound": 1.0, "nondecision_s": 0.1}
+    fits = pd.DataFrame([{"subject": "H01", "condition": "all", "model": "ddm",
+                          "converged": True, **values}])
+    courses, trials, checks = fitted_predictions(features, fits)
+    assert len(trials) == 60 and not courses.empty
+    pooled = checks.loc[checks["trial_class"] == "all"]
+    assert pooled["predicted_decision_mass"].iloc[0] == pytest.approx(1.0, abs=0.01)
+    for outcome, rows in pooled.groupby("outcome"):
+        assert rows.sort_values("quantile")["predicted_rt_s"].is_monotonic_increasing
+    observed = (features.loc[features["isCorrect"], "dt_ms"] / 1000.0).quantile(0.5)
+    median = pooled.loc[(pooled["outcome"] == "correct") & (pooled["quantile"] == 0.5)]
+    assert median["observed_rt_s"].iloc[0] == pytest.approx(observed)

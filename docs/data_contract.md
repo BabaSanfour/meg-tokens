@@ -554,13 +554,15 @@ derivatives/sub-H01/beh/sub-H01_task-tokens_desc-ssmcomparisonfast_beh.tsv
 | `ssmcomparisonstats` | analysis | `ssm_mechanistic_model_comparison` (each candidate against `ddm`, by AIC and BIC) and `ssm_urgency_condition_contrast`, distinguished by the `analysis` column |
 | `ssmtimecourse` | subject, condition, model, trial class, time point (20 ms grid) | `criterion`, `mean_decision_variable`, `predicted_density_correct`/`_error`, `observed_density_correct`/`_error` |
 | `ssmtrialpredictions` | trial, model, keyed by `trial_id` | `criterion_at_decision`, `decision_variable_at_decision`, `predicted_accuracy` |
+| `ssmdistributionchecks`, `ssmdistributioncheckstats` | subject, condition, model, trial class, outcome, quantile / condition, model, trial class, outcome, quantile | observed and fitted decision-time quantiles (10th, 50th, 90th) from the full-resolution first-passage densities, and their subject-level residual statistics |
 | `ssmrobustness<configuration>` | subject, configuration, condition, model | one subject's refit under one robustness configuration (`ssmrobustnessbaseline`, `ssmrobustnesssolver20ms`, `ssmrobustnessexpandedbounds`, `ssmrobustnessnondecisionbelowzero`), written by `behavior ssm-robustness --subjects <id> --configuration <name>` |
 | `ssmrobustness`, `ssmrobustnessstats` | configuration, condition, model (per subject) / analysis | the merged refits and their group statistics, written by `behavior ssm-robustness-aggregate` |
 
-`ssmtimecourse` and `ssmtrialpredictions` are written by `ssm-fit` from the
-same fitted models, because refitting to draw a curve costs half an hour.
-`ssm-evaluate` (held-out folds, matched sequences, fitted-distribution checks)
-and `ssm-recovery` take `--n-jobs`; the number of workers changes the wall time
+`ssmtimecourse`, `ssmtrialpredictions` and `ssmdistributionchecks` are
+written by `ssm-fit` from the same fitted models, because refitting to draw a
+curve costs half an hour; `ssm-aggregate` pools them and writes
+`ssmdistributioncheckstats`. `ssm-evaluate` (held-out folds, matched
+sequences) and `ssm-recovery` take `--n-jobs`; the number of workers changes the wall time
 only, and the results are the same.
 
 | Model | Parameters |

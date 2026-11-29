@@ -57,10 +57,8 @@ recovery). Every public name is importable from the package itself.
 
 from .evaluation import (
     fitted_distribution_check_statistics,
-    fitted_distribution_checks,
     fitted_predictions,
     heldout_contrast_robustness,
-    heldout_fold_audit,
     heldout_model_evaluation,
     heldout_model_statistics,
     heldout_pairwise_model_statistics,
@@ -120,10 +118,8 @@ from .recovery import (
 # tests that import them; they are not part of the public API.
 __all__ = [
     "fitted_distribution_check_statistics",
-    "fitted_distribution_checks",
     "fitted_predictions",
     "heldout_contrast_robustness",
-    "heldout_fold_audit",
     "heldout_model_evaluation",
     "heldout_model_statistics",
     "heldout_pairwise_model_statistics",

@@ -36,10 +36,8 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     eligibility_audit,
     fit_sequential_sampling_models,
     fitted_distribution_check_statistics,
-    fitted_distribution_checks,
     fitted_predictions,
     heldout_model_evaluation,
-    heldout_fold_audit,
     heldout_model_statistics,
     heldout_contrast_robustness,
     heldout_pairwise_model_statistics,
@@ -279,12 +277,13 @@ def fit_subject_sequential_sampling(
         features, n_jobs=n_jobs, models=models, n_starts=n_starts,
         conditions=conditions,
     )
-    time_courses, trial_predictions = fitted_predictions(features, fits)
+    time_courses, trial_predictions, distribution_checks = fitted_predictions(features, fits)
 
     written = {
         "ssmcomparison": fits,
         "ssmtimecourse": time_courses,
         "ssmtrialpredictions": trial_predictions,
+        "ssmdistributionchecks": distribution_checks,
     }
     provenance = _ssm_fit_metadata(
         models=models,
@@ -374,11 +373,11 @@ def _write(
         if subject_level and len(subjects) == 1
         else layout.behavior_analysis(name)
     )
-    n_starts = (
-        sorted(pd.to_numeric(table["n_starts"], errors="coerce").dropna().unique().tolist())
-        if "n_starts" in table
-        else []
-    )
+    def values(column: str) -> list:
+        if column not in table:
+            return []
+        return sorted(pd.to_numeric(table[column], errors="coerce").dropna().astype(int).unique().tolist())
+
     stage, eligibility_scope = _analysis_scope(name)
     metadata = {
         "stage": stage,
@@ -388,23 +387,9 @@ def _write(
         "input_files": [str(value) for value in inputs],
         "models": list(MECHANISTIC_MODELS),
         **_model_provenance(),
-        "simulation_seeds": sorted(
-            pd.to_numeric(table["simulation_seed"], errors="coerce")
-            .dropna().astype(int).unique().tolist()
-        ) if "simulation_seed" in table else [],
-        "recovery_repetition_indices": sorted(
-            pd.to_numeric(table["repetition"], errors="coerce")
-            .dropna().astype(int).unique().tolist()
-        ) if "repetition" in table else [],
-        "table_parameter_ranges": sorted(
-            table["parameter_ranges"].dropna().astype(str).unique().tolist()
-        ) if "parameter_ranges" in table else [],
-        "recovery_truths": (
-            "accepted condition-specific fits; each simulated on its source "
-            "cell's own trials and token paths"
-            if "truth_source" in table else None
-        ),
-        "n_starts": n_starts,
+        "n_starts": values("n_starts"),
+        "simulation_seeds": values("simulation_seed"),
+        "recovery_repetition_indices": values("repetition"),
         "uncertainty": "observed-information finite-difference Hessian for final full-data fits; disabled for held-out/recovery/robustness candidates",
         "eligibility": eligibility_scope,
         "source": "Thura et al. (2012), doi:10.1152/jn.01071.2011",
@@ -425,7 +410,7 @@ def _validate_heldout_coverage(
     subjects: Sequence[str],
     folds: int,
 ) -> None:
-    """Require one explicit held-out row for every subject/cell/model/fold."""
+    """Require exactly one held-out row for every subject/cell/model/fold."""
     required = {"subject", "condition", "model", "fold"}
     missing_columns = sorted(required.difference(heldout.columns))
     if missing_columns:
@@ -447,7 +432,7 @@ def _validate_heldout_coverage(
             malformed += 1
             continue
         observed.add((str(row.subject), str(row.condition).lower(), str(row.model), fold))
-    if malformed or observed != expected:
+    if malformed or observed != expected or len(heldout) != len(expected):
         missing = sorted(expected - observed)
         extra = sorted(observed - expected)
         raise ValueError(
@@ -455,6 +440,17 @@ def _validate_heldout_coverage(
             f"expected {len(expected)} keys, observed {len(observed)}, "
             f"malformed={malformed}, missing={missing[:8]}, extra={extra[:8]}"
         )
+
+
+def _complete_fits(layout: DerivativeLayout, subjects: Sequence[str]) -> tuple[pd.DataFrame, Path]:
+    """The pooled fit table for ``subjects``, required to hold every cell."""
+    path = layout.behavior_analysis("ssmcomparison")
+    fits = load_table(require_file(path, purpose="complete mechanistic model fits"))
+    fits = fits.loc[fits["subject"].astype(str).isin(subjects)].copy()
+    expected = len(subjects) * 3 * len(MECHANISTIC_MODELS)
+    if len(fits) != expected:
+        raise ValueError(f"expected {expected} complete fit rows, found {len(fits)}")
+    return fits, path
 
 
 def evaluate_thura2012(
@@ -471,19 +467,7 @@ def evaluate_thura2012(
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
     features, features_path, selected_subjects, excluded = _selected_features(project, subjects)
-    fit_path = layout.behavior_analysis("ssmcomparison")
-    fits = load_table(require_file(fit_path, purpose="complete mechanistic model fits"))
-    fits = fits.loc[fits["subject"].astype(str).isin(selected_subjects)].copy()
-    expected = len(selected_subjects) * 3 * len(MECHANISTIC_MODELS)
-    if len(fits) != expected:
-        raise ValueError(f"expected {expected} complete fit rows for selected subjects, found {len(fits)}")
-    timecourse_path = layout.behavior_analysis("ssmtimecourse")
-    primary_timecourse = load_table(
-        require_file(timecourse_path, purpose="primary fitted time courses")
-    )
-    primary_timecourse = primary_timecourse.loc[
-        primary_timecourse["subject"].astype(str).isin(selected_subjects)
-    ].copy()
+    fits, fit_path = _complete_fits(layout, selected_subjects)
     aggregate, predictions = heldout_model_evaluation(
         features,
         models=MECHANISTIC_MODELS,
@@ -507,12 +491,8 @@ def evaluate_thura2012(
         "ssmeligibilityaudit": eligibility,
         "ssmboundaryaudit": boundary,
         "ssmheldout": aggregate,
-        "ssmheldoutfoldaudit": heldout_fold_audit(aggregate, expected_folds=folds),
         "ssmheldoutstats": heldout_model_statistics(aggregate),
         "ssmheldoutpredictions": predictions,
-        "ssmdistributionchecks": fitted_distribution_checks(
-            features, fits, timecourse=primary_timecourse
-        ),
         "ssmmatchedsequence": matched,
         "ssmmatchedsequenceaudit": matched_sequence_audit(matched, features),
         "ssmmatchedsequencestats": matched_sequence_statistics(matched),
@@ -525,7 +505,7 @@ def evaluate_thura2012(
                 layout,
                 name,
                 table,
-                inputs=[features_path, fit_path, timecourse_path],
+                inputs=[features_path, fit_path],
                 subjects=selected_subjects,
                 excluded=excluded,
                 subject_level=subjects is not None,
@@ -533,7 +513,7 @@ def evaluate_thura2012(
         )
     return WorkflowResult(
         stage="thura2012_mechanistic_evaluation",
-        inputs=(features_path, fit_path, timecourse_path),
+        inputs=(features_path, fit_path),
         outputs=tuple(outputs),
         settings={
             "subjects": selected_subjects,
@@ -546,20 +526,14 @@ def evaluate_thura2012(
     )
 
 
+# Raw per-subject evaluation tables that the aggregation pools; every group
+# statistic is recomputed from them.
 _EVALUATION_TABLES = (
     "ssmeligibilityaudit",
-    "ssmboundaryaudit",
     "ssmheldout",
-    "ssmheldoutfoldaudit",
-    "ssmheldoutstats",
-    "ssmheldoutpairwise",
     "ssmheldoutpredictions",
-    "ssmdistributionchecks",
     "ssmmatchedsequence",
-    "ssmmatchedsequenceaudit",
-    "ssmmatchedsequencestats",
     "ssmmatchedsequencepredictions",
-    "ssmmatchedsequencepredstats",
 )
 
 
@@ -568,48 +542,24 @@ def aggregate_mechanistic_evaluation(
     *,
     folds: int = 3,
 ) -> WorkflowResult:
-    """Merge subject-array diagnostics and recompute group-level statistics."""
+    """Merge subject-array diagnostics and recompute group-level statistics.
+
+    Only the raw per-subject tables are pooled; group statistics are
+    recomputed, so single-subject inferential rows are never concatenated as
+    if they were group results. A subject without matched pairs has an empty
+    prediction table, which is kept as an input but adds no rows.
+    """
     layout = DerivativeLayout(project.bids_root, task=project.task)
     features, features_path, subjects, excluded = _selected_features(project, None)
-    fit_path = layout.behavior_analysis("ssmcomparison")
-    fits = load_table(require_file(fit_path, purpose="complete mechanistic model fits"))
-    fits = fits.loc[fits["subject"].astype(str).isin(subjects)].copy()
-    expected = len(subjects) * 3 * len(MECHANISTIC_MODELS)
-    if len(fits) != expected:
-        raise ValueError(f"expected {expected} complete fit rows, found {len(fits)}")
-    timecourse_path = layout.behavior_analysis("ssmtimecourse")
-    primary_timecourse = load_table(
-        require_file(timecourse_path, purpose="primary fitted time courses")
-    )
-    primary_timecourse = primary_timecourse.loc[
-        primary_timecourse["subject"].astype(str).isin(subjects)
-    ].copy()
-    # Pool only subject-level raw records.  Group summaries are recomputed
-    # below so single-subject inferential rows are never concatenated as if
-    # they were group results.  Some subjects legitimately have no retained
-    # post-convergence matched pairs, and their prediction TSV is empty; those
-    # empty inputs remain provenance inputs but contribute no rows.
-    recomputed = {
-        "ssmboundaryaudit",
-            "ssmheldoutfoldaudit",
-        "ssmheldoutstats",
-        "ssmheldoutpairwise",
-        "ssmdistributionchecks",
-        "ssmmatchedsequenceaudit",
-        "ssmmatchedsequencestats",
-        "ssmmatchedsequencepredstats",
-    }
-    pooled: dict[str, list[pd.DataFrame]] = {
-        name: [] for name in _EVALUATION_TABLES if name not in recomputed
-    }
-    inputs = [features_path, fit_path, timecourse_path]
+    fits, fit_path = _complete_fits(layout, subjects)
+    pooled: dict[str, list[pd.DataFrame]] = {name: [] for name in _EVALUATION_TABLES}
+    inputs = [features_path, fit_path]
     for subject in subjects:
         for name in _EVALUATION_TABLES:
-            if name in recomputed:
-                continue
-            path = layout.behavior_subject_analysis(subject, name)
-            if not path.is_file():
-                raise FileNotFoundError(f"missing subject evaluation derivative: {path}")
+            path = require_file(
+                layout.behavior_subject_analysis(subject, name),
+                purpose="subject evaluation derivative",
+            )
             try:
                 table = load_table(path)
             except pd.errors.EmptyDataError:
@@ -617,56 +567,31 @@ def aggregate_mechanistic_evaluation(
             inputs.append(path)
             if table.empty:
                 continue
-            if "subject" not in table and name in {"ssmeligibilityaudit", "ssmboundaryaudit"}:
+            if "subject" not in table:
                 table.insert(0, "subject", subject)
             pooled[name].append(table)
     tables = {
-        name: (
-            pd.concat(values, ignore_index=True)
-            if values
-            else pd.DataFrame()
-        )
+        name: pd.concat(values, ignore_index=True) if values else pd.DataFrame()
         for name, values in pooled.items()
     }
-    expected_heldout_rows = len(subjects) * 3 * len(MECHANISTIC_MODELS) * folds
-    if len(tables["ssmheldout"]) != expected_heldout_rows:
-        raise ValueError(
-            f"expected {expected_heldout_rows} held-out fold/model rows, "
-            f"found {len(tables['ssmheldout'])}"
-        )
-    _validate_heldout_coverage(
-        tables["ssmheldout"], subjects=subjects, folds=folds
-    )
-    tables["ssmboundaryaudit"] = boundary_convergence_audit(fits)
-    tables["ssmdistributionchecks"] = fitted_distribution_checks(
-        features,
-        fits,
-        timecourse=primary_timecourse,
-    )
-    tables["ssmheldoutfoldaudit"] = heldout_fold_audit(
-        tables["ssmheldout"], expected_folds=folds
-    )
-    tables["ssmheldoutstats"] = heldout_model_statistics(tables["ssmheldout"])
-    tables["ssmheldoutpairwise"] = heldout_pairwise_model_statistics(tables["ssmheldout"])
-    tables["ssmheldoutrobustness"] = heldout_contrast_robustness(
-        tables["ssmheldout"], fits
-    )
-    tables["ssmdistributioncheckstats"] = fitted_distribution_check_statistics(
-        tables["ssmdistributionchecks"]
-    )
-    tables["ssmmatchedsequencestats"] = matched_sequence_statistics(tables["ssmmatchedsequence"])
-    tables["ssmmatchedsequenceaudit"] = matched_sequence_audit(
-        tables["ssmmatchedsequence"], features
-    )
-    tables["ssmmatchedsequencepredstats"] = matched_sequence_model_statistics(
-        tables["ssmmatchedsequencepredictions"]
-    )
-    tables["ssmmatchedsequenceppc"] = matched_sequence_posterior_predictive(
-        tables["ssmmatchedsequencepredictions"], tables["ssmmatchedsequence"]
-    )
-    outputs = []
-    for name, table in tables.items():
-        outputs.append(_write(layout, name, table, inputs=inputs, subjects=subjects, excluded=excluded))
+    heldout = tables["ssmheldout"]
+    _validate_heldout_coverage(heldout, subjects=subjects, folds=folds)
+    matched = tables["ssmmatchedsequence"]
+    matched_predictions = tables["ssmmatchedsequencepredictions"]
+    tables.update({
+        "ssmboundaryaudit": boundary_convergence_audit(fits),
+        "ssmheldoutstats": heldout_model_statistics(heldout),
+        "ssmheldoutpairwise": heldout_pairwise_model_statistics(heldout),
+        "ssmheldoutrobustness": heldout_contrast_robustness(heldout, fits),
+        "ssmmatchedsequencestats": matched_sequence_statistics(matched),
+        "ssmmatchedsequenceaudit": matched_sequence_audit(matched, features),
+        "ssmmatchedsequencepredstats": matched_sequence_model_statistics(matched_predictions),
+        "ssmmatchedsequenceppc": matched_sequence_posterior_predictive(matched_predictions, matched),
+    })
+    outputs = [
+        _write(layout, name, table, inputs=inputs, subjects=subjects, excluded=excluded)
+        for name, table in tables.items()
+    ]
     return WorkflowResult(
         stage="thura2012_mechanistic_evaluation_aggregation",
         inputs=tuple(inputs),
@@ -676,7 +601,6 @@ def aggregate_mechanistic_evaluation(
             "tables": list(tables),
             "models": list(MECHANISTIC_MODELS),
             "folds": folds,
-            "expected_heldout_rows": expected_heldout_rows,
         },
     )
 
@@ -754,7 +678,7 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
     """Pool only complete subject SSM outputs; never rewrite other analyses."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
     _, features_path, subjects, excluded = _selected_features(project, None)
-    names = ("ssmcomparison", "ssmtimecourse", "ssmtrialpredictions")
+    names = ("ssmcomparison", "ssmtimecourse", "ssmtrialpredictions", "ssmdistributionchecks")
     pooled: dict[str, list[pd.DataFrame]] = {name: [] for name in names}
     inputs = [features_path]
     missing = []
@@ -778,18 +702,16 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
         if fit_table is None:
             missing.append(subject)
             continue
-        expected = len(("all", "fast", "slow")) * len(MECHANISTIC_MODELS)
         expected_keys = {
             (condition, model)
             for condition in ("all", "fast", "slow")
             for model in MECHANISTIC_MODELS
         }
         observed_keys = set(zip(fit_table.get("condition", []), fit_table.get("model", [])))
-        if (
-            len(fit_table) != expected
-            or observed_keys != expected_keys
-        ):
-            raise ValueError(f"incomplete mechanistic fit for {subject}: expected {expected} rows")
+        if len(fit_table) != len(expected_keys) or observed_keys != expected_keys:
+            raise ValueError(
+                f"incomplete mechanistic fit for {subject}: expected {len(expected_keys)} rows"
+            )
         _validate_primary_fit_diagnostics(fit_table, subject=subject, required_n_starts=3)
         identities = {_subject_fit_provenance(path, subject=subject) for path in fit_paths}
         if len(identities) != 1:
@@ -805,9 +727,6 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
         raise ValueError(f"subject fit array incomplete; missing subjects: {missing}")
     tables = {name: pd.concat(values, ignore_index=True) for name, values in pooled.items()}
     fits = tables["ssmcomparison"]
-    expected_total = len(subjects) * 3 * len(MECHANISTIC_MODELS)
-    if len(fits) != expected_total:
-        raise ValueError(f"expected {expected_total} fit rows, found {len(fits)}")
     provenance_values = set(subject_provenance.values())
     if len(provenance_values) != 1:
         raise ValueError(
@@ -832,11 +751,12 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
         [mechanistic_model_statistics(fits), urgency_condition_contrast(fits)],
         ignore_index=True,
     )
-    outputs.append(
-        write(
-            "ssmcomparisonstats", stats_table, provenance=accepted_provenance
-        )
-    )
+    outputs.append(write("ssmcomparisonstats", stats_table, provenance=accepted_provenance))
+    outputs.append(write(
+        "ssmdistributioncheckstats",
+        fitted_distribution_check_statistics(tables["ssmdistributionchecks"]),
+        provenance=accepted_provenance,
+    ))
     return WorkflowResult(
         stage="thura2012_mechanistic_fit_aggregation",
         inputs=tuple(inputs),

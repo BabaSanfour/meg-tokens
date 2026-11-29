@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import hashlib
-from itertools import combinations
+from itertools import combinations, permutations
 import json
 
 import numpy as np
@@ -25,11 +25,14 @@ from meg_tokens.behavior.trials import (
 )
 
 from .fitting import (
+    _DIAGNOSTIC_COLUMNS,
+    _NO_FIT,
     _decision_frame,
     _fit_tasks,
     _paired_contrast_from_differences,
     _sample,
     fit_sequential_sampling_models,
+    near_limit,
     near_upper_bound,
     urgency_condition_contrast,
 )
@@ -55,31 +58,17 @@ def _heldout_splits(trials: pd.DataFrame, folds: int):
 
     Fold assignment is deterministic and stratified by observed response: the
     trials of each response are ordered by a hash of their identifier and
-    dealt round-robin into the folds.
+    dealt round-robin into the folds, so a trial's fold does not depend on
+    row order or on which other subjects are in the table.
     """
     for subject, condition, selected in subject_condition_groups(trials):
         frame = _decision_frame(selected)
-        frame = frame.copy()
-        if not frame.empty:
-            fold_values = np.full(len(frame), -1, dtype=int)
-            for _, response_group in frame.groupby("correct", sort=True):
-                ordered = sorted(
-                    response_group.index,
-                    key=lambda index: hashlib.sha1(
-                        str(frame.loc[index, "trial_id"]).encode("utf-8")
-                    ).hexdigest(),
-                )
-                for rank, index in enumerate(ordered):
-                    fold_values[frame.index.get_loc(index)] = rank % folds
-            frame["fold"] = fold_values
+        digest = frame["trial_id"].map(
+            lambda trial: hashlib.sha1(trial.encode("utf-8")).hexdigest()
+        )
+        fold_of = (digest.groupby(frame["correct"]).rank(method="first") - 1).astype(int) % folds
         for fold in range(folds):
-            if frame.empty:
-                train = frame.copy()
-                test = frame.copy()
-            else:
-                train = frame.loc[frame["fold"] != fold].drop(columns="fold")
-                test = frame.loc[frame["fold"] == fold].drop(columns="fold")
-            yield subject, condition, fold, train, test
+            yield subject, condition, fold, frame.loc[fold_of != fold], frame.loc[fold_of == fold]
 
 
 def _heldout_training_fits(splits, models, *, n_starts, settings, n_jobs):
@@ -96,6 +85,25 @@ def _heldout_training_fits(splits, models, *, n_starts, settings, n_jobs):
     return dict(zip(keys, fits))
 
 
+def _density_quantiles(times, density, dt: float, quantiles) -> list[float]:
+    """Quantiles of a first-passage density on the solver grid."""
+    density = np.asarray(density, dtype=float)
+    mass = float(np.sum(density) * dt)
+    if mass <= 0:
+        return [float("nan")] * len(quantiles)
+    cumulative = np.cumsum(density) * dt / mass
+    return [float(np.interp(q, cumulative, times)) for q in quantiles]
+
+
+_HELDOUT_COLUMNS = (
+    "subject", "condition", "model", "fold", "n_train", "n_test",
+    "heldout_log_likelihood", "heldout_log_likelihood_per_trial",
+    "observed_accuracy", "predicted_accuracy", "observed_mean_rt_s",
+    "observed_q50_rt_s", "observed_q90_rt_s", "predicted_q50_rt_s",
+    "predicted_q90_rt_s", *_DIAGNOSTIC_COLUMNS, "converged",
+)
+
+
 def heldout_model_evaluation(
     features: pd.DataFrame,
     *,
@@ -109,190 +117,124 @@ def heldout_model_evaluation(
     """Fit each model on deterministic folds and score the held-out fold.
 
     Fold assignment is deterministic and stratified by observed response
-    within each subject/condition cell.  The same primary-eligibility and
-    first-passage rules as the full fit are used, and the held-out fold is
-    scored under the fit's own horizon ``settings.t_dur_s``.  Set ``return_predictions``
-    to receive ``(aggregate, per_trial)``; otherwise only the aggregate table
-    is returned. ``settings`` defaults to :data:`DEFAULT_SETTINGS`.
-    ``n_jobs`` worker processes fit the training folds (``1`` stays in this
-    process, a negative value uses every CPU); it changes the wall time only.
+    within each subject/condition cell (:func:`_heldout_splits`). The same
+    primary-eligibility and first-passage rules as the full fit are used, and
+    the held-out fold is scored under the fit's own horizon
+    ``settings.t_dur_s``. Each trial's score is PyDDM's density at its
+    decision time and choice (``Solution.evaluate``, the lookup its likelihood
+    uses), and a fold's log-likelihood is the sum of its trial scores. A fold
+    whose training fit did not converge is reported with missing scores. Set
+    ``return_predictions`` to receive ``(aggregate, per_trial)``; otherwise
+    only the aggregate table is returned. ``settings`` defaults to
+    :data:`DEFAULT_SETTINGS`. ``n_jobs`` worker processes fit the training
+    folds (``1`` stays in this process, a negative value uses every CPU); it
+    changes the wall time only.
     """
     if folds < 2:
         raise ValueError("folds must be at least 2")
-    if n_jobs == 0:
-        raise ValueError("n_jobs must not be zero")
     settings = DEFAULT_SETTINGS if settings is None else settings
     trials = task_trials(features)
     require_columns(
         trials,
-        ["dt_ms", "isCorrect", "token_directions", "nCorrectChoice", "trial_class_name", "trial_id", "subject", "condition"],
+        ["dt_ms", "isCorrect", "token_directions", "nCorrectChoice", "trial_class_name",
+         "trial_id", "subject", "condition"],
     )
     splits = list(_heldout_splits(trials, folds))
     fits = _heldout_training_fits(
         splits, models, n_starts=n_starts, settings=settings, n_jobs=n_jobs
     )
-    rows = []
-    trial_rows = []
+    rows, trial_rows = [], []
     for subject, condition, fold, train, test in splits:
+        observed = test["rt"].to_numpy(dtype=float)
+        cell = {
+            "subject": subject,
+            "condition": condition,
+            "fold": fold,
+            "n_train": int(len(train)),
+            "n_test": int(len(test)),
+            "observed_accuracy": float(test["correct"].mean()) if observed.size else np.nan,
+            "observed_mean_rt_s": float(observed.mean()) if observed.size else np.nan,
+            "observed_q50_rt_s": float(np.quantile(observed, 0.5)) if observed.size else np.nan,
+            "observed_q90_rt_s": float(np.quantile(observed, 0.9)) if observed.size else np.nan,
+        }
         for model_name in models:
-            failure = None
-            fit = None
-            if len(train) < MINIMUM_FIT_TRIALS or test.empty:
-                failure = "insufficient_train_or_test_trials"
-            else:
-                fit = fits[(subject, condition, fold, model_name)]
-                if not fit.get("optimizer_success", True):
-                    failure = fit.get("fit_error", "optimizer_failed")
-            if failure is not None:
-                rows.append({
-                    "subject": subject,
-                    "condition": condition,
-                    "model": model_name,
-                    "fold": fold,
-                    "n_train": int(len(train)),
-                    "n_test": int(len(test)),
-                    "heldout_log_likelihood": float("nan"),
-                    "heldout_log_likelihood_per_trial": float("nan"),
-                    "observed_accuracy": float(test["correct"].mean()) if len(test) else float("nan"),
-                    "predicted_accuracy": float("nan"),
-                    "observed_mean_rt_s": float(test["rt"].mean()) if len(test) else float("nan"),
-                    "observed_q50_rt_s": float(np.quantile(test["rt"], 0.5)) if len(test) else float("nan"),
-                    "observed_q90_rt_s": float(np.quantile(test["rt"], 0.9)) if len(test) else float("nan"),
-                    "predicted_q50_rt_s": float("nan"),
-                    "predicted_q90_rt_s": float("nan"),
-                    "n_starts": int(fit.get("n_starts", n_starts)) if fit else int(n_starts),
-                    "best_start": int(fit.get("best_start", -1)) if fit else -1,
-                    "optimizer_success": False,
-                    "boundary_hit": bool(fit.get("boundary_hit", False)) if fit else False,
-                    "boundary_parameters": fit.get("boundary_parameters", "") if fit else "",
-                    "start_objectives": fit.get("start_objectives", "{}") if fit else "{}",
-                    "start_converged": fit.get("start_converged", "{}") if fit else "{}",
-                    "fit_error": str(failure),
-                    "converged": False,
-                })
+            fit = fits.get((subject, condition, fold, model_name))
+            row = {**_NO_FIT, "n_starts": n_starts, **(fit or {}), **cell,
+                   "model": model_name, "converged": False}
+            if fit is None:
+                rows.append({**row, "fit_error": "insufficient_train_or_test_trials"})
+                continue
+            if not fit["optimizer_success"]:
+                rows.append({**row, "fit_error": fit["fit_error"] or "optimizer_not_converged"})
                 continue
             _sample(test, settings)  # the horizon check
-            fitted_model = _build_model(model_name, {
-                name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]
-            }, settings=settings)
-            solution_by_path = {
-                path: fitted_model.solve(conditions={"lead_path": path})
+            model = _build_model(
+                model_name,
+                {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]},
+                settings=settings,
+            )
+            solutions = {
+                path: model.solve(conditions={"lead_path": path})
                 for path in test["lead_path"].unique()
             }
-            # PyDDM's own density lookup (the bin nearest the decision time),
-            # the rule its likelihood uses, so the trial scores sum to the fold
-            # log-likelihood.
             with np.errstate(divide="ignore"):
                 log_scores = np.log([
-                    solution_by_path[path].evaluate(rt, "correct" if correct else "error")
+                    solutions[path].evaluate(rt, "correct" if correct else "error")
                     for path, rt, correct in zip(test["lead_path"], test["rt"], test["correct"])
                 ])
-            log_likelihood = float(log_scores.sum())
-            predicted_accuracy = np.array([
-                solution_by_path[path].prob("correct")
-                for path in test["lead_path"]
-            ], dtype=float)
-            observed_rt = test["rt"].to_numpy(dtype=float)
-            predicted_quantiles = _predicted_quantiles(
-                fitted_model, test["lead_path"].value_counts(normalize=True).to_dict(), (0.5, 0.9)
+            accuracy = np.array([solutions[path].prob("correct") for path in test["lead_path"]])
+            density = sum(
+                weight * (np.asarray(solutions[path].pdf("correct"))
+                          + np.asarray(solutions[path].pdf("error")))
+                for path, weight in test["lead_path"].value_counts(normalize=True).items()
             )
+            q50, q90 = _density_quantiles(model.t_domain(), density, model.dt, (0.5, 0.9))
             rows.append({
-                "subject": subject,
-                "condition": condition,
-                "model": model_name,
-                "fold": fold,
-                "n_train": int(len(train)),
-                "n_test": int(len(test)),
-                "heldout_log_likelihood": log_likelihood,
-                "heldout_log_likelihood_per_trial": log_likelihood / len(test),
-                "observed_accuracy": float(test["correct"].mean()),
-                "predicted_accuracy": float(predicted_accuracy.mean()),
-                "observed_mean_rt_s": float(observed_rt.mean()),
-                "observed_q50_rt_s": float(np.quantile(observed_rt, 0.5)),
-                "observed_q90_rt_s": float(np.quantile(observed_rt, 0.9)),
-                "predicted_q50_rt_s": predicted_quantiles[0.5],
-                "predicted_q90_rt_s": predicted_quantiles[0.9],
-                "boundary_hit": bool(fit.get("boundary_hit", False)),
-                "n_starts": int(fit.get("n_starts", n_starts)),
-                "best_start": int(fit.get("best_start", -1)),
-                "optimizer_success": bool(fit.get("optimizer_success", True)),
-                "boundary_parameters": fit.get("boundary_parameters", ""),
-                "start_objectives": fit.get("start_objectives", "{}"),
-                "start_converged": fit.get("start_converged", "{}"),
-                "fit_error": fit.get("fit_error", ""),
+                **row,
+                "heldout_log_likelihood": float(log_scores.sum()),
+                "heldout_log_likelihood_per_trial": float(log_scores.sum() / len(test)),
+                "predicted_accuracy": float(accuracy.mean()),
+                "predicted_q50_rt_s": q50,
+                "predicted_q90_rt_s": q90,
                 "converged": True,
             })
-            for trial, pred_acc, log_score in zip(
-                test.to_dict("records"), predicted_accuracy, log_scores
-            ):
-                trial_rows.append({
+            trial_rows.extend(
+                {
                     "subject": subject,
                     "condition": condition,
                     "model": model_name,
                     "fold": fold,
-                    "trial_id": trial["trial_id"],
-                    "dt_s": trial["rt"],
-                    "observed_correct": trial["correct"],
-                    "predicted_accuracy": float(pred_acc),
-                    "heldout_log_score": float(log_score),
-                })
-    aggregate = pd.DataFrame(rows)
+                    "trial_id": trial_id,
+                    "dt_s": rt,
+                    "observed_correct": correct,
+                    "predicted_accuracy": float(predicted),
+                    "heldout_log_score": float(score),
+                }
+                for trial_id, rt, correct, predicted, score in zip(
+                    test["trial_id"], test["rt"], test["correct"], accuracy, log_scores
+                )
+            )
+    aggregate = pd.DataFrame(rows, columns=list(_HELDOUT_COLUMNS))
     predictions = pd.DataFrame(trial_rows)
     return (aggregate, predictions) if return_predictions else aggregate
 
 
 def _heldout_subject_scores(heldout: pd.DataFrame) -> pd.DataFrame:
-    """Return weighted subject × condition × model held-out scores.
+    """Held-out score per subject, condition and model.
 
-    Fold log likelihoods are summed and divided by the total held-out trial
-    count within subject × condition × model (equivalently, fold means are
-    weighted by ``n_test``).  The inferential unit is therefore a subject, not
-    a fold or a trial.  Legacy tables without summed likelihood/count columns
-    fall back to an unweighted fold mean.  Shared by every held-out
-    comparison so the weighting can only be defined once.
+    The score is the summed fold log-likelihood over the summed held-out
+    trial count, that is fold means weighted by ``n_test``. Every held-out
+    comparison uses it, so the inferential unit is the subject, not a fold or
+    a trial.
     """
-    required = {
-        "subject", "condition", "model", "fold",
-        "heldout_log_likelihood_per_trial",
-    }
-    require_columns(heldout, sorted(required))
-    if heldout.empty:
-        return pd.DataFrame(columns=["subject", "condition", "model", "score"])
-    scored = heldout.assign(
-        score=pd.to_numeric(
-            heldout["heldout_log_likelihood_per_trial"], errors="coerce"
-        )
+    require_columns(heldout, ["subject", "condition", "model", "heldout_log_likelihood", "n_test"])
+    frame = heldout.assign(
+        ll=pd.to_numeric(heldout["heldout_log_likelihood"], errors="coerce"),
+        n=pd.to_numeric(heldout["n_test"], errors="coerce"),
     )
-    if {"heldout_log_likelihood", "n_test"}.issubset(scored.columns):
-        # A fold's per-trial score is not an equally weighted subject
-        # estimate when folds have different sizes.  Reconstruct the
-        # subject-level score from summed held-out log likelihood and trial
-        # count; this is the same as weighting fold means by n_test.
-        scored["heldout_ll"] = pd.to_numeric(
-            scored["heldout_log_likelihood"], errors="coerce"
-        )
-        scored["n_test_numeric"] = pd.to_numeric(
-            scored["n_test"], errors="coerce"
-        )
-        scored = scored.loc[
-            np.isfinite(scored["heldout_ll"])
-            & np.isfinite(scored["n_test_numeric"])
-            & (scored["n_test_numeric"] > 0)
-        ]
-        folded = (
-            scored.groupby(["subject", "condition", "model"], as_index=False)
-            .agg(
-                heldout_ll=("heldout_ll", "sum"),
-                n_test_numeric=("n_test_numeric", "sum"),
-            )
-        )
-        folded["score"] = folded["heldout_ll"] / folded["n_test_numeric"]
-    else:
-        folded = (
-            scored.groupby(["subject", "condition", "model"], as_index=False)["score"]
-            .mean()
-        )
-    return folded[["subject", "condition", "model", "score"]]
+    frame = frame.loc[np.isfinite(frame["ll"]) & (frame["n"] > 0)]
+    totals = frame.groupby(["subject", "condition", "model"], as_index=False)[["ll", "n"]].sum()
+    return totals.assign(score=totals["ll"] / totals["n"])[["subject", "condition", "model", "score"]]
 
 
 def heldout_pairwise_subject_differences(
@@ -300,128 +242,50 @@ def heldout_pairwise_subject_differences(
 ) -> pd.DataFrame:
     """Per-subject held-out score differences for every ordered model pair.
 
-    One row per subject x ordered pair, with ``difference`` = ``model_a``
-    minus ``model_b`` in per-trial held-out log likelihood, so positive
-    favours ``model_a``.
-
-    This exists so that a figure drawing per-subject dots under a registered
-    pairwise interval computes neither. Subject scores come from
-    :func:`_heldout_subject_scores`, the same ``n_test``-weighted definition
-    :func:`heldout_pairwise_model_statistics` tests -- an unweighted fold mean
-    is a *different* estimator, and dots built that way sit under an interval
-    that was never fitted to them.
+    One row per subject and ordered pair, with ``difference`` = ``model_a``
+    minus ``model_b`` in per-trial held-out log-likelihood (positive favours
+    ``model_a``), from the same subject scores the group tests use
+    (:func:`_heldout_subject_scores`).
     """
     scores = _heldout_subject_scores(heldout)
-    scores = scores.loc[scores["condition"].astype(str) == condition]
-    if scores.empty:
-        return pd.DataFrame(
-            columns=["subject", "condition", "model_a", "model_b", "difference"]
-        )
-    wide = scores.pivot(index="subject", columns="model", values="score")
+    wide = scores.loc[scores["condition"].astype(str) == condition].pivot(
+        index="subject", columns="model", values="score"
+    )
+    return pd.DataFrame(
+        [
+            {"subject": subject, "condition": condition, "model_a": model_a,
+             "model_b": model_b, "difference": float(value)}
+            for model_a, model_b in permutations(sorted(wide.columns), 2)
+            for subject, value in (wide[model_a] - wide[model_b]).items()
+        ],
+        columns=["subject", "condition", "model_a", "model_b", "difference"],
+    )
+
+
+def heldout_pairwise_model_statistics(
+    heldout: pd.DataFrame, *, baseline: str | None = None
+) -> pd.DataFrame:
+    """Compare held-out scores between models, one paired test per pair.
+
+    Every unordered pair of models is tested, or, with ``baseline``, every
+    model against it. The difference is ``model_a`` minus ``model_b`` in
+    per-trial held-out log-likelihood per subject, so positive favours
+    ``model_a``; each test is one-sample against zero, per condition.
+    """
+    scores = _heldout_subject_scores(heldout)
+    wide = scores.pivot_table(index=["condition", "subject"], columns="model", values="score")
     models = sorted(wide.columns)
+    if baseline is None:
+        pairs = list(combinations(models, 2))
+    else:
+        pairs = [(model, baseline) for model in models if model != baseline and baseline in models]
     rows = []
-    for model_a in models:
-        for model_b in models:
-            if model_a == model_b:
+    for model_a, model_b in pairs:
+        for condition, group in wide.groupby(level="condition", sort=True):
+            differences = (group[model_a] - group[model_b]).replace([np.inf, -np.inf], np.nan).dropna()
+            if differences.empty:
                 continue
-            difference = wide[model_a] - wide[model_b]
-            for subject, value in difference.items():
-                rows.append({
-                    "subject": subject,
-                    "condition": condition,
-                    "model_a": model_a,
-                    "model_b": model_b,
-                    "difference": float(value),
-                })
-    return pd.DataFrame(rows)
-
-
-def _paired_score_contrast(
-    a_scores: pd.Series, b_scores: pd.Series, condition: str
-) -> dict[str, object] | None:
-    """One-sample paired contrast (a − b) for one condition, or ``None``.
-
-    ``None`` is returned when no subject has both scores after alignment.
-    Shared by every held-out comparison so the CI/favouring-count logic is
-    defined once regardless of what "a" and "b" represent.
-    """
-    a_condition = a_scores.loc[a_scores.index.get_level_values("condition") == condition]
-    b_condition = b_scores.loc[b_scores.index.get_level_values("condition") == condition]
-    common = a_condition.index.intersection(b_condition.index)
-    if common.empty:
-        return None
-    differences = (
-        a_condition.loc[common] - b_condition.loc[common]
-    ).replace([np.inf, -np.inf], np.nan).dropna()
-    if differences.empty:
-        return None
-    return _paired_contrast_from_differences(differences)
-
-
-def heldout_model_statistics(heldout: pd.DataFrame) -> pd.DataFrame:
-    """Compare held-out candidate scores with the fixed-bound baseline.
-
-    The inferential unit is a subject, not a fold or a trial (see
-    :func:`_heldout_subject_scores`), and the output remains
-    condition-stratified.  Positive candidate-minus-DDM values favour the
-    candidate.
-    """
-    folded = _heldout_subject_scores(heldout)
-    if folded.empty:
-        return pd.DataFrame()
-    indexed = folded.set_index(["subject", "condition"])
-    baseline = indexed.loc[indexed["model"] == "ddm", "score"]
-    rows = []
-    for model in sorted(set(folded["model"]) - {"ddm"}):
-        candidate = indexed.loc[indexed["model"] == model, "score"]
-        for condition in sorted(set(candidate.index.get_level_values("condition"))):
-            contrast = _paired_score_contrast(candidate, baseline, condition)
-            if contrast is None:
-                continue
-            rows.append({
-                "analysis": "ssm_heldout_model_comparison",
-                "model": model,
-                "condition": condition,
-                "criterion": "heldout_log_likelihood_per_trial",
-                "test": "one_sample_vs_zero",
-                "direction": "candidate_minus_ddm_positive_favors_candidate",
-                "n_subjects_favoring_candidate": contrast.pop("n_subjects_favoring_a"),
-                "n_subjects_favoring_ddm": contrast.pop("n_subjects_favoring_b"),
-                **contrast,
-            })
-    return pd.DataFrame(rows)
-
-
-def heldout_pairwise_model_statistics(heldout: pd.DataFrame) -> pd.DataFrame:
-    """Compare every pair of candidates' held-out scores directly.
-
-    :func:`heldout_model_statistics` only contrasts each candidate against
-    the fixed-bound baseline.  Two candidates that both beat ``ddm`` are not
-    thereby shown to differ from each other — e.g. urgency gating and the
-    collapsing bound must be compared directly, not inferred by eye from two
-    separate baseline contrasts.  Reuses the identical weighted subject-level
-    score and one-sample-vs-zero paired contrast as
-    :func:`heldout_model_statistics`, for every unordered pair of models
-    present (including the pairs already covered against ``ddm``, so this
-    table is a complete pairwise view on its own).
-    """
-    folded = _heldout_subject_scores(heldout)
-    if folded.empty:
-        return pd.DataFrame()
-    indexed = folded.set_index(["subject", "condition"])
-    models = sorted(set(folded["model"]))
-    rows = []
-    for model_a, model_b in combinations(models, 2):
-        a_scores = indexed.loc[indexed["model"] == model_a, "score"]
-        b_scores = indexed.loc[indexed["model"] == model_b, "score"]
-        conditions = sorted(
-            set(a_scores.index.get_level_values("condition"))
-            & set(b_scores.index.get_level_values("condition"))
-        )
-        for condition in conditions:
-            contrast = _paired_score_contrast(a_scores, b_scores, condition)
-            if contrast is None:
-                continue
+            contrast = _paired_contrast_from_differences(differences)
             rows.append({
                 "analysis": "ssm_heldout_pairwise_comparison",
                 "model_a": model_a,
@@ -437,69 +301,32 @@ def heldout_pairwise_model_statistics(heldout: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def heldout_fold_audit(
-    heldout: pd.DataFrame,
-    *,
-    expected_folds: int | None = None,
-) -> pd.DataFrame:
-    """Persist fold/count completeness for each subject-cell-model fit."""
-    require_columns(
-        heldout,
-        ["subject", "condition", "model", "fold", "n_train", "n_test"],
+def heldout_model_statistics(heldout: pd.DataFrame) -> pd.DataFrame:
+    """Compare every candidate's held-out score with the fixed-bound ``ddm``.
+
+    The ``ddm`` rows of :func:`heldout_pairwise_model_statistics`, with the
+    candidate in ``model``. Positive candidate-minus-``ddm`` values favour the
+    candidate.
+    """
+    table = heldout_pairwise_model_statistics(heldout, baseline="ddm")
+    if table.empty:
+        return table
+    return table.drop(columns="model_b").rename(columns={
+        "model_a": "model",
+        "n_subjects_favoring_model_a": "n_subjects_favoring_candidate",
+        "n_subjects_favoring_model_b": "n_subjects_favoring_ddm",
+    }).assign(
+        analysis="ssm_heldout_model_comparison",
+        direction="candidate_minus_ddm_positive_favors_candidate",
     )
-    if heldout.empty:
-        return pd.DataFrame()
-    rows = []
-    for keys, group in heldout.groupby(
-        ["subject", "condition", "model"], sort=True
-    ):
-        observed = int(group["fold"].nunique())
-        rows.append({
-            "analysis": "ssm_heldout_fold_audit",
-            "subject": keys[0],
-            "condition": keys[1],
-            "model": keys[2],
-            "expected_folds": int(expected_folds) if expected_folds is not None else np.nan,
-            "n_folds_observed": observed,
-            "folds_complete": bool(
-                expected_folds is None or observed == int(expected_folds)
-            ),
-            "n_converged": int(group["converged"].fillna(False).astype(bool).sum())
-            if "converged" in group else 0,
-            "n_failed": int((~group["converged"].fillna(False).astype(bool)).sum())
-            if "converged" in group else int(len(group)),
-            "n_cells_observed": int(len(group)),
-            "n_test_total": int(pd.to_numeric(group["n_test"], errors="coerce").sum()),
-            "n_train_min": int(pd.to_numeric(group["n_train"], errors="coerce").min()),
-            "n_train_max": int(pd.to_numeric(group["n_train"], errors="coerce").max()),
-            "fold_ids": json.dumps(sorted(pd.to_numeric(group["fold"], errors="coerce").dropna().astype(int).unique().tolist())),
-        })
-    return pd.DataFrame(rows)
 
 
-def _predicted_quantiles(
-    model,
-    path_weights: dict[tuple[int, ...], float],
-    quantiles: tuple[float, ...],
-    choice: str = "both",
-) -> dict[float, float]:
-    """Compute mixture quantiles from model first-passage densities."""
-    times = np.asarray(model.t_domain(), dtype=float)
-    density = np.zeros(times.size, dtype=float)
-    for path, weight in path_weights.items():
-        solution = model.solve(conditions={"lead_path": path})
-        if choice == "both":
-            density += float(weight) * (
-                np.asarray(solution.pdf("correct"), dtype=float)
-                + np.asarray(solution.pdf("error"), dtype=float)
-            )
-        else:
-            density += float(weight) * np.asarray(solution.pdf(choice), dtype=float)
-    mass = float(np.sum(density) * model.dt)
-    if mass <= 0:
-        return {q: float("nan") for q in quantiles}
-    cumulative = np.cumsum(density) * model.dt / mass
-    return {q: float(np.interp(q, cumulative, times)) for q in quantiles}
+_MATCHING_RULE = "stimulus_only_equal_early_abs_and_jump6_lead_greedy_rmse"
+
+
+def _number(value: object) -> float:
+    """A table value as a float, ``NaN`` when it is missing or not numeric."""
+    return float(pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0])
 
 
 def matched_sequence_diagnostic(
@@ -508,23 +335,27 @@ def matched_sequence_diagnostic(
     early_jumps: int = 3,
     convergence_jump: int = 6,
     max_late_trajectory_distance: float = 2.0,
-    min_trials: int = 5,
 ) -> pd.DataFrame:
     """Match opposite early histories after a prespecified convergence point.
 
     Exact suffix matching immediately after the early window is impossible for
     this fixed-length design when both paths end at the same correct-target
     lead: opposite early signs cannot have the same intervening evidence and
-    still converge.  The primary diagnostic therefore matches stimulus-only
-    paths on (i) opposite early signs with equal absolute lead, (ii) equal
-    running lead at jump 6 (600 ms, three filter time constants after the
-    early window), and (iii) a maximum absolute late lead-trajectory distance
-    of two tokens.  A deterministic greedy one-to-one match minimizes the
-    trajectory RMSE, breaking ties by trial ID.  Both decisions must occur
-    strictly after jump 6.  Response, correctness, and final outcome are
-    never used to select pairs. ``min_trials`` is retained for compatibility
-    with the earlier exact-suffix prototype but is not a selection gate;
-    :func:`matched_sequence_audit` reports cell-level retention instead.
+    still converge. The diagnostic therefore matches stimulus-only paths on
+    (i) opposite early signs with equal absolute lead, (ii) equal running lead
+    at jump 6 (600 ms, three filter time constants after the early window),
+    and (iii) a maximum absolute late lead-trajectory distance of two tokens.
+    A deterministic greedy one-to-one match minimizes the trajectory RMSE,
+    breaking ties by trial ID. Response, correctness and final outcome are
+    never used to select pairs; ``post_convergence_eligible`` marks the pairs
+    whose two decisions both come strictly after jump 6, which the tests use.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per matched trial (two per pair), with the pair, its early
+        bias (``for``/``against`` the correct target), the trial's decision
+        time (``mean_dt_ms``), accuracy (``mean_accuracy``) and lead path.
     """
     if early_jumps < 1:
         raise ValueError("early_jumps must be positive")
@@ -535,149 +366,72 @@ def matched_sequence_diagnostic(
     trials = task_trials(features)
     require_columns(
         trials,
-        ["token_directions", "nCorrectChoice", "dt_ms", "decision_token_index", "isCorrect", "subject", "condition", "trial_id"],
+        ["token_directions", "nCorrectChoice", "dt_ms", "decision_token_index",
+         "isCorrect", "subject", "condition", "trial_id"],
     )
     rows = []
     for (subject, condition), group in trials.groupby(["subject", "condition"], sort=True):
         records = []
         for trial in group.to_dict("records"):
-            directions = str(trial["token_directions"])
-            target = int(trial["nCorrectChoice"])
-            path = _lead_path(directions, target)
-            if len(path) < convergence_jump:
+            path = _lead_path(str(trial["token_directions"]), int(trial["nCorrectChoice"]))
+            if len(path) < convergence_jump or path[early_jumps - 1] == 0:
                 continue
-            decision_token_index = pd.to_numeric(
-                pd.Series([trial["decision_token_index"]]), errors="coerce"
-            ).iloc[0]
-            early_lead = int(path[early_jumps - 1])
-            if early_lead == 0:
-                continue
-            late_trajectory = tuple(path[convergence_jump - 1 :])
             records.append({
-                **trial,
-                "early_lead": early_lead,
-                "early_bias": "for" if early_lead > 0 else "against",
-                "match_key": (abs(early_lead), int(path[convergence_jump - 1])),
-                "convergence_lead": int(path[convergence_jump - 1]),
-                "late_trajectory": late_trajectory,
-                "late_lead": int(path[-1]),
-                "decision_token_index": float(decision_token_index)
-                if np.isfinite(decision_token_index) else float("nan"),
-                "lead_path": path,
+                "trial": trial,
+                "id": str(trial["trial_id"]),
+                "path": path,
+                "late": np.asarray(path[convergence_jump - 1:], dtype=float),
+                "key": (abs(path[early_jumps - 1]), path[convergence_jump - 1]),
+                "bias": "for" if path[early_jumps - 1] > 0 else "against",
             })
-        frame = pd.DataFrame(records)
-        if frame.empty:
-            continue
-        # Greedy 1:1 matching uses only stimulus-derived fields and trial IDs.
-        # ``min_trials`` is retained for API compatibility but is not used as
-        # a stimulus-selection gate; retention is reported at cell level.
-        pair_counter = 0
-        n_for_total = int((frame["early_bias"] == "for").sum())
-        n_against_total = int((frame["early_bias"] == "against").sum())
-        for match_key, candidates in frame.groupby("match_key", sort=True):
-            for_records = sorted(
-                candidates.loc[candidates["early_bias"] == "for"].to_dict("records"),
-                key=lambda row: str(row["trial_id"]),
-            )
-            against_records = sorted(
-                candidates.loc[candidates["early_bias"] == "against"].to_dict("records"),
-                key=lambda row: str(row["trial_id"]),
-            )
-            if not for_records or not against_records:
-                continue
-            pair_candidates = []
-            for biased_for in for_records:
-                distances = []
-                for biased_against in against_records:
-                    left = np.asarray(biased_for["late_trajectory"], dtype=float)
-                    right = np.asarray(biased_against["late_trajectory"], dtype=float)
-                    if left.shape != right.shape:
+        pair_index = 0
+        for key in sorted({record["key"] for record in records}):
+            candidates = [record for record in records if record["key"] == key]
+            edges = []
+            for biased_for in (record for record in candidates if record["bias"] == "for"):
+                for biased_against in (record for record in candidates if record["bias"] == "against"):
+                    if biased_for["late"].shape != biased_against["late"].shape:
                         continue
-                    absolute_distance = float(np.max(np.abs(left - right)))
-                    if absolute_distance <= max_late_trajectory_distance:
-                        rmse = float(np.sqrt(np.mean((left - right) ** 2)))
-                        distances.append((rmse, str(biased_against["trial_id"]), absolute_distance, biased_against))
-                if distances:
-                    for rmse, against_id, absolute_distance, biased_against in distances:
-                        pair_candidates.append(
-                            (rmse, absolute_distance, str(biased_for["trial_id"]), against_id, biased_for, biased_against)
-                        )
-            # Sort all possible edges globally.  Tracking IDs, rather than
-            # mutable list positions, makes the greedy result stable after a
-            # prior against trial has been accepted.
-            used_for: set[str] = set()
-            used_against: set[str] = set()
-            accepted_pairs = []
-            for rmse, absolute_distance, for_id, against_id, biased_for, biased_against in sorted(
-                pair_candidates, key=lambda row: (row[0], row[1], row[2], row[3])
+                    gap = biased_for["late"] - biased_against["late"]
+                    distance = float(np.max(np.abs(gap)))
+                    if distance <= max_late_trajectory_distance:
+                        rmse = float(np.sqrt(np.mean(gap**2)))
+                        edges.append((rmse, distance, biased_for["id"], biased_against["id"],
+                                      biased_for, biased_against))
+            used: set[tuple[str, str]] = set()
+            for rmse, distance, for_id, against_id, biased_for, biased_against in sorted(
+                edges, key=lambda edge: edge[:4]
             ):
-                if for_id in used_for or against_id in used_against:
+                if ("for", for_id) in used or ("against", against_id) in used:
                     continue
-                used_for.add(for_id)
-                used_against.add(against_id)
-                accepted_pairs.append((rmse, absolute_distance, biased_for, biased_against))
-            n_stimulus_pairs = len(accepted_pairs)
-            n_post_pairs = sum(
-                int(
-                    np.isfinite(biased_for["decision_token_index"])
-                    and np.isfinite(biased_against["decision_token_index"])
-                    and biased_for["decision_token_index"] > convergence_jump
-                    and biased_against["decision_token_index"] > convergence_jump
+                used |= {("for", for_id), ("against", against_id)}
+                pair_id = f"{subject}-{str(condition).lower()}-p{pair_index:05d}"
+                pair_index += 1
+                after = all(
+                    _number(record["trial"]["decision_token_index"]) > convergence_jump
+                    for record in (biased_for, biased_against)
                 )
-                for _, _, biased_for, biased_against in accepted_pairs
-            )
-            for rmse, absolute_distance, biased_for, biased_against in accepted_pairs:
-                pair_id = (
-                    f"{subject}-{str(condition).lower()}-"
-                    f"p{pair_counter:05d}"
-                )
-                pair_counter += 1
-                post_convergence = bool(
-                    np.isfinite(biased_for["decision_token_index"])
-                    and np.isfinite(biased_against["decision_token_index"])
-                    and biased_for["decision_token_index"] > convergence_jump
-                    and biased_against["decision_token_index"] > convergence_jump
-                )
-                matching_retention = float(2 * n_stimulus_pairs / len(frame)) if len(frame) else float("nan")
                 for bias, record in (("for", biased_for), ("against", biased_against)):
-                    dt = float(pd.to_numeric(pd.Series([record["dt_ms"]]), errors="coerce").iloc[0])
-                    accuracy = float(pd.to_numeric(pd.Series([record["isCorrect"]]), errors="coerce").iloc[0])
                     rows.append({
                         "subject": subject,
                         "condition": condition,
                         "pair_id": pair_id,
-                        "match_suffix": json.dumps(list(record["late_trajectory"])),
-                        "early_lead_abs": int(match_key[0]),
+                        "early_bias": bias,
                         "early_jumps": early_jumps,
                         "convergence_jump": convergence_jump,
-                        "convergence_lead": int(match_key[1]),
-                        "early_bias": bias,
-                        "n_trials": 1,
-                        "mean_dt_ms": dt,
-                        "mean_accuracy": accuracy,
-                        "mean_early_lead": float(record["early_lead"]),
-                        "mean_late_lead": float(record["late_lead"]),
-                        "n_for": 1,
-                        "n_against": 1,
-                        "matching_retention": matching_retention,
-                        "post_convergence_eligible": post_convergence,
-                        "n_stimulus_pairs_subject_condition": n_stimulus_pairs,
-                        "n_post_convergence_pairs_subject_condition": n_post_pairs,
-                        "post_convergence_pair_fraction": float(n_post_pairs / n_stimulus_pairs)
-                        if n_stimulus_pairs else float("nan"),
-                        "n_candidates_for": int(len(for_records)),
-                        "n_candidates_against": int(len(against_records)),
-                        "n_candidates_for_total": n_for_total,
-                        "n_candidates_against_total": n_against_total,
-                        "n_input_trials_subject_condition": int(len(frame)),
-                        "matched_trial_id": str(record["trial_id"]),
-                        "decision_token_index": record["decision_token_index"],
-                        "lead_path": json.dumps(list(record["lead_path"])),
+                        "early_lead_abs": int(key[0]),
+                        "convergence_lead": int(key[1]),
+                        "matched_trial_id": record["id"],
+                        "decision_token_index": _number(record["trial"]["decision_token_index"]),
+                        "mean_dt_ms": _number(record["trial"]["dt_ms"]),
+                        "mean_accuracy": _number(record["trial"]["isCorrect"]),
+                        "lead_path": json.dumps(list(record["path"])),
                         "trajectory_rmse": rmse,
-                        "late_trajectory_max_distance": absolute_distance,
+                        "late_trajectory_max_distance": distance,
                         "max_late_trajectory_distance": max_late_trajectory_distance,
-                        "matching_rule": "stimulus_only_equal_early_abs_and_jump6_lead_greedy_rmse",
-                        "decision_after_convergence": post_convergence,
+                        "post_convergence_eligible": after,
+                        "n_input_trials_subject_condition": len(records),
+                        "matching_rule": _MATCHING_RULE,
                     })
     return pd.DataFrame(rows)
 
@@ -686,152 +440,97 @@ def matched_sequence_audit(
     matched: pd.DataFrame,
     features: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Collapse matched-pair retention/balance diagnostics by cell."""
-    if matched.empty and features is None:
-        return pd.DataFrame()
-    input_counts: dict[tuple[object, object], int] = {}
-    if features is not None:
-        trials = task_trials(features)
-        input_counts = {
-            (subject, condition): int(len(group))
-            for (subject, condition), group in trials.groupby(
-                ["subject", "condition"], sort=True
-            )
-        }
-    matched_groups = {
-        key: group for key, group in matched.groupby(
-            ["subject", "condition"], sort=True
-        )
-    } if not matched.empty else {}
+    """Matched-pair retention per subject and condition.
+
+    With ``features``, every task cell is listed, including those without a
+    pair. Retention is the share of a cell's candidate trials that were
+    paired, for all pairs and for pairs decided after convergence.
+    """
+    counts = (
+        {} if features is None
+        else task_trials(features).groupby(["subject", "condition"]).size().to_dict()
+    )
+    groups = dict(tuple(matched.groupby(["subject", "condition"]))) if not matched.empty else {}
     rows = []
-    for key in sorted(set(input_counts) | set(matched_groups), key=lambda item: (str(item[0]), str(item[1]))):
-        subject, condition = key
-        group = matched_groups.get(key, pd.DataFrame())
-        if group.empty:
-            rows.append({
-                "analysis": "ssm_matched_sequence_audit",
-                "subject": subject,
-                "condition": condition,
-                "early_jumps": 3,
-                "convergence_jump": 6,
-                "max_late_trajectory_distance": 2.0,
-                "n_input_trials": input_counts[key],
-                "n_stimulus_pairs": 0,
-                "n_post_convergence_pairs": 0,
-                "post_convergence_pair_fraction": float("nan"),
-                "n_post_convergence_trials": 0,
-                "stimulus_pair_retention": 0.0,
-                "post_convergence_pair_retention": 0.0,
-                "paired_bias_count_ratio": float("nan"),
-                "early_lead_abs_mean_difference": float("nan"),
-                "convergence_lead_mean_difference": float("nan"),
-                "trajectory_rmse_mean": float("nan"),
-                "trajectory_rmse_max": float("nan"),
-                "late_trajectory_max_distance_max": float("nan"),
-                "matching_rule": "stimulus_only_equal_early_abs_and_jump6_lead_greedy_rmse",
-            })
+    for key in sorted(set(counts) | set(groups), key=lambda item: (str(item[0]), str(item[1]))):
+        row = {"analysis": "ssm_matched_sequence_audit", "subject": key[0], "condition": key[1]}
+        group = groups.get(key)
+        if group is None:
+            rows.append({**row, "n_input_trials": counts[key], "n_stimulus_pairs": 0,
+                         "n_post_convergence_pairs": 0, "stimulus_pair_retention": 0.0,
+                         "post_convergence_pair_retention": 0.0})
             continue
         pairs = group.drop_duplicates("pair_id")
-        row = pairs.iloc[0]
-        n_stimulus_pairs = int(len(pairs))
-        n_post_pairs = int(
-            pairs["post_convergence_eligible"].fillna(False).astype(bool).sum()
-        )
-        pair_pivot = group.pivot_table(
-            index="pair_id", columns="early_bias",
-            values=["early_lead_abs", "convergence_lead"], aggfunc="first",
-        )
-        early_difference = (
-            pair_pivot[("early_lead_abs", "against")]
-            - pair_pivot[("early_lead_abs", "for")]
-        ).dropna() if ("early_lead_abs", "against") in pair_pivot and ("early_lead_abs", "for") in pair_pivot else pd.Series(dtype=float)
-        convergence_difference = (
-            pair_pivot[("convergence_lead", "against")]
-            - pair_pivot[("convergence_lead", "for")]
-        ).dropna() if ("convergence_lead", "against") in pair_pivot and ("convergence_lead", "for") in pair_pivot else pd.Series(dtype=float)
+        n_pairs = len(pairs)
+        n_post = int(pairs["post_convergence_eligible"].astype(bool).sum())
+        n_input = max(int(pairs["n_input_trials_subject_condition"].iloc[0]), 1)
+        rmse = pd.to_numeric(pairs["trajectory_rmse"], errors="coerce")
         rows.append({
-            "analysis": "ssm_matched_sequence_audit",
-            "subject": subject,
-            "condition": condition,
-            "early_jumps": int(row.get("early_jumps", 3)),
-            "convergence_jump": int(row["convergence_jump"]),
-            "max_late_trajectory_distance": float(row["max_late_trajectory_distance"]),
-            "n_input_trials": int(row["n_input_trials_subject_condition"]),
-            "n_stimulus_pairs": n_stimulus_pairs,
-            "n_post_convergence_pairs": n_post_pairs,
-            "post_convergence_pair_fraction": float(n_post_pairs / n_stimulus_pairs)
-            if n_stimulus_pairs else float("nan"),
-            "n_post_convergence_trials": int(n_post_pairs * 2),
-            "stimulus_pair_retention": float(
-                2 * n_stimulus_pairs / max(int(row["n_input_trials_subject_condition"]), 1)
-            ),
-            "post_convergence_pair_retention": float(
-                2 * n_post_pairs / max(int(row["n_input_trials_subject_condition"]), 1)
-            ),
-            "paired_bias_count_ratio": float(
-                len(group.loc[group["early_bias"] == "against"])
-                / max(len(group.loc[group["early_bias"] == "for"]), 1)
-            ),
-            "early_lead_abs_mean_difference": float(early_difference.mean()) if len(early_difference) else float("nan"),
-            "convergence_lead_mean_difference": float(convergence_difference.mean()) if len(convergence_difference) else float("nan"),
-            "trajectory_rmse_mean": float(
-                pd.to_numeric(pairs["trajectory_rmse"], errors="coerce").mean()
-            ),
-            "trajectory_rmse_max": float(
-                pd.to_numeric(pairs["trajectory_rmse"], errors="coerce").max()
-            ),
+            **row,
+            "early_jumps": int(pairs["early_jumps"].iloc[0]),
+            "convergence_jump": int(pairs["convergence_jump"].iloc[0]),
+            "max_late_trajectory_distance": float(pairs["max_late_trajectory_distance"].iloc[0]),
+            "n_input_trials": n_input,
+            "n_stimulus_pairs": n_pairs,
+            "n_post_convergence_pairs": n_post,
+            "post_convergence_pair_fraction": n_post / n_pairs,
+            "stimulus_pair_retention": 2 * n_pairs / n_input,
+            "post_convergence_pair_retention": 2 * n_post / n_input,
+            "trajectory_rmse_mean": float(rmse.mean()),
+            "trajectory_rmse_max": float(rmse.max()),
             "late_trajectory_max_distance_max": float(
                 pd.to_numeric(pairs["late_trajectory_max_distance"], errors="coerce").max()
             ),
-            "matching_rule": row["matching_rule"],
+            "matching_rule": pairs["matching_rule"].iloc[0],
         })
     return pd.DataFrame(rows)
 
 
+def _against_minus_for(
+    frame: pd.DataFrame, measures
+) -> dict[str, tuple[pd.Series, int]]:
+    """Per-subject mean against-minus-for difference over matched pairs.
+
+    Returns
+    -------
+    dict
+        For each measure present for both biases: the per-subject mean
+        difference, and the number of pairs behind it.
+    """
+    pivot = frame.pivot_table(
+        index=["subject", "pair_id"], columns="early_bias", values=list(measures), aggfunc="mean"
+    )
+    differences = {}
+    for measure in measures:
+        if (measure, "for") in pivot and (measure, "against") in pivot:
+            pairs = (pivot[(measure, "against")] - pivot[(measure, "for")]).dropna()
+            differences[measure] = (pairs.groupby(level="subject").mean(), len(pairs))
+    return differences
+
+
+def _post_convergence(matched: pd.DataFrame) -> pd.DataFrame:
+    """The matched rows whose pair was decided after the convergence jump."""
+    return matched.loc[matched["post_convergence_eligible"].fillna(False).astype(bool)]
+
+
 def matched_sequence_statistics(matched: pd.DataFrame) -> pd.DataFrame:
-    """Test early-bias differences on subject-level matched summaries."""
-    if matched.empty:
-        return pd.DataFrame()
-    if "post_convergence_eligible" in matched:
-        matched = matched.loc[matched["post_convergence_eligible"].fillna(False).astype(bool)]
+    """Test the observed against-minus-for differences across subjects."""
     if matched.empty:
         return pd.DataFrame()
     rows = []
-    for condition, group in matched.groupby("condition", sort=True):
-        pivot = group.pivot_table(
-            index=["subject", "pair_id"],
-            columns="early_bias",
-            values=["mean_dt_ms", "mean_accuracy"],
-            aggfunc="mean",
-        )
-        for measure in ("mean_dt_ms", "mean_accuracy"):
-            if (measure, "for") not in pivot or (measure, "against") not in pivot:
-                continue
-            pair_differences = (pivot[(measure, "against")] - pivot[(measure, "for")]).dropna()
-            differences = pair_differences.groupby(level="subject").mean()
+    for condition, group in _post_convergence(matched).groupby("condition", sort=True):
+        for measure, (differences, n_pairs) in _against_minus_for(
+            group, ("mean_dt_ms", "mean_accuracy")
+        ).items():
             rows.append({
                 "analysis": "matched_sequence",
                 "condition": condition,
                 "measure": measure,
-                "n_subjects": int(differences.index.get_level_values("subject").nunique()),
-                "n_pairs": int(len(pair_differences)),
-                "mean_against_minus_for": float(differences.mean()) if len(differences) else float("nan"),
+                "n_pairs": n_pairs,
+                "mean_against_minus_for": float(differences.mean()) if len(differences) else np.nan,
                 **one_sample_statistics(differences),
             })
     return pd.DataFrame(rows)
-
-
-def _matched_path(value: object) -> tuple[int, ...]:
-    """Decode the JSON path persisted by the matched-sequence derivative."""
-    if isinstance(value, tuple):
-        return tuple(int(item) for item in value)
-    if isinstance(value, list):
-        return tuple(int(item) for item in value)
-    try:
-        decoded = json.loads(str(value))
-    except (TypeError, ValueError, json.JSONDecodeError) as error:
-        raise ValueError(f"invalid matched lead path: {value!r}") from error
-    return tuple(int(item) for item in decoded)
 
 
 def matched_sequence_model_predictions(
@@ -843,17 +542,22 @@ def matched_sequence_model_predictions(
 ) -> pd.DataFrame:
     """Predict behavior for the exact retained matched histories.
 
-    For each fitted subject × condition × model × pair × early-bias row, the
+    For each fitted subject x condition x model x pair x early-bias row, the
     correct probability and mean decision time are conditioned on first
-    passage after the prespecified convergence jump.  No new matching occurs
-    here: this table is keyed to the already retained stimulus-only pairs.
+    passage after the prespecified convergence jump. No new matching occurs
+    here: this table is keyed to the retained stimulus-only pairs.
     ``settings`` are those the fits were made under, :data:`DEFAULT_SETTINGS`
     when omitted.
     """
     if matched.empty or fits.empty:
         return pd.DataFrame()
     settings = DEFAULT_SETTINGS if settings is None else settings
-    require_columns(matched, ["subject", "condition", "pair_id", "early_bias", "lead_path", "convergence_jump"])
+    require_columns(
+        matched,
+        ["subject", "condition", "pair_id", "early_bias", "lead_path", "convergence_jump",
+         "post_convergence_eligible"],
+    )
+    matched = _post_convergence(matched)
     rows = []
     for fit in fits.loc[fits["converged"].fillna(False).astype(bool)].to_dict("records"):
         fit_condition = str(fit["condition"]).lower()
@@ -861,27 +565,20 @@ def matched_sequence_model_predictions(
             (matched["subject"].astype(str) == str(fit["subject"]))
             & (matched["condition"].astype(str).str.lower() == fit_condition)
         ]
-        if "post_convergence_eligible" in selected:
-            selected = selected.loc[
-                selected["post_convergence_eligible"].fillna(False).astype(bool)
-            ]
         if selected.empty:
             continue
         values = {name: float(fit[name]) for name in MODEL_PARAMETERS[str(fit["model"])]}
         model = _build_model(str(fit["model"]), values, settings=settings)
+        times = np.asarray(model.t_domain(), dtype=float)
         for record in selected.to_dict("records"):
-            path = _matched_path(record["lead_path"])
+            path = tuple(int(lead) for lead in json.loads(str(record["lead_path"])))
             solution = model.solve(conditions={"lead_path": path})
-            times = np.asarray(model.t_domain(), dtype=float)
             after = times >= float(record["convergence_jump"]) * TOKEN_INTERVAL_S
-            correct_density = np.asarray(solution.pdf("correct"), dtype=float)
-            error_density = np.asarray(solution.pdf("error"), dtype=float)
-            total_density = correct_density + error_density
-            total_mass = float(np.sum(total_density[after]) * model.dt)
-            correct_mass = float(np.sum(correct_density[after]) * model.dt)
-            mean_time = float(
-                np.sum(times[after] * total_density[after]) * model.dt / total_mass
-            ) if total_mass > 0 else float("nan")
+            correct = np.asarray(solution.pdf("correct"), dtype=float)[after]
+            total = correct + np.asarray(solution.pdf("error"), dtype=float)[after]
+            total_mass = float(np.sum(total) * model.dt)
+            correct_mass = float(np.sum(correct) * model.dt)
+            positive = total_mass > 0
             rows.append({
                 "analysis": "ssm_matched_sequence_model_prediction",
                 "subject": fit["subject"],
@@ -891,38 +588,34 @@ def matched_sequence_model_predictions(
                 "early_bias": record["early_bias"],
                 "convergence_jump": int(record["convergence_jump"]),
                 "lead_path": json.dumps(list(path)),
-                "n_trials": int(record["n_trials"]),
                 "predicted_survival_after_convergence": total_mass,
-                "predicted_accuracy_after_convergence": correct_mass / total_mass if total_mass > 0 else float("nan"),
-                "predicted_mean_rt_after_convergence_s": mean_time,
+                "predicted_accuracy_after_convergence": (
+                    correct_mass / total_mass if positive else np.nan
+                ),
+                "predicted_mean_rt_after_convergence_s": (
+                    float(np.sum(times[after] * total) * model.dt / total_mass)
+                    if positive else np.nan
+                ),
             })
     return pd.DataFrame(rows)
 
 
 def matched_sequence_model_statistics(predictions: pd.DataFrame) -> pd.DataFrame:
     """Summarize against-minus-for predictions on retained matched pairs."""
-    if predictions.empty:
-        return pd.DataFrame()
     rows = []
-    for (condition, model), group in predictions.groupby(["condition", "model"], sort=True):
-        pivot = group.pivot_table(
-            index=["subject", "pair_id"], columns="early_bias",
-            values=["predicted_accuracy_after_convergence", "predicted_mean_rt_after_convergence_s"],
-            aggfunc="mean",
-        )
-        for measure in ("predicted_accuracy_after_convergence", "predicted_mean_rt_after_convergence_s"):
-            if (measure, "for") not in pivot or (measure, "against") not in pivot:
-                continue
-            pair_differences = (pivot[(measure, "against")] - pivot[(measure, "for")]).dropna()
-            differences = pair_differences.groupby(level="subject").mean()
+    for (condition, model), group in (
+        predictions.groupby(["condition", "model"], sort=True) if not predictions.empty else []
+    ):
+        for measure, (differences, n_pairs) in _against_minus_for(
+            group, [name for name, _ in _MATCHED_PREDICTED_MEASURES.values()]
+        ).items():
             rows.append({
                 "analysis": "ssm_matched_sequence_model",
                 "condition": condition,
                 "model": model,
                 "measure": measure,
-                "n_subjects": int(differences.index.nunique()),
-                "n_pairs": int(len(pair_differences)),
-                "mean_against_minus_for": float(differences.mean()) if len(differences) else float("nan"),
+                "n_pairs": n_pairs,
+                "mean_against_minus_for": float(differences.mean()) if len(differences) else np.nan,
                 **one_sample_statistics(differences),
             })
     return pd.DataFrame(rows)
@@ -961,48 +654,23 @@ def matched_sequence_posterior_predictive(
     """
     if predictions.empty or matched.empty:
         return pd.DataFrame()
-    if "post_convergence_eligible" in matched:
-        matched = matched.loc[
-            matched["post_convergence_eligible"].fillna(False).astype(bool)
-        ]
-    if matched.empty:
-        return pd.DataFrame()
-
-    def _subject_contrasts(
-        frame: pd.DataFrame, values: list[str]
-    ) -> pd.DataFrame:
-        pivot = frame.pivot_table(
-            index=["subject", "pair_id"], columns="early_bias",
-            values=values, aggfunc="mean",
-        )
-        out = {}
-        for measure in values:
-            if (measure, "for") not in pivot or (measure, "against") not in pivot:
-                continue
-            differences = (pivot[(measure, "against")] - pivot[(measure, "for")]).dropna()
-            out[measure] = differences.groupby(level="subject").mean()
-        return pd.DataFrame(out)
-
     rows = []
-    for condition, observed_group in matched.groupby("condition", sort=True):
-        observed = _subject_contrasts(
-            observed_group, list(_MATCHED_PREDICTED_MEASURES)
-        )
+    for condition, observed_group in _post_convergence(matched).groupby("condition", sort=True):
+        observed = _against_minus_for(observed_group, list(_MATCHED_PREDICTED_MEASURES))
         # Conditions are cased differently in the two tables ("Fast"/"fast").
         predicted_group = predictions.loc[
-            predictions["condition"].astype(str).str.lower()
-            == str(condition).lower()
+            predictions["condition"].astype(str).str.lower() == str(condition).lower()
         ]
         for model, model_group in predicted_group.groupby("model", sort=True):
-            predicted = _subject_contrasts(
+            predicted = _against_minus_for(
                 model_group, [name for name, _ in _MATCHED_PREDICTED_MEASURES.values()]
             )
             for measure, (predicted_name, scale) in _MATCHED_PREDICTED_MEASURES.items():
                 if measure not in observed or predicted_name not in predicted:
                     continue
                 aligned = pd.DataFrame({
-                    "observed": observed[measure],
-                    "predicted": predicted[predicted_name] * scale,
+                    "observed": observed[measure][0],
+                    "predicted": predicted[predicted_name][0] * scale,
                 }).dropna()
                 if aligned.empty:
                     continue
@@ -1283,222 +951,25 @@ def fitted_distribution_check_statistics(checks: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _integrate_timecourse_density(times: np.ndarray, density: np.ndarray) -> float:
-    """Integrate a downsampled time-course density in seconds."""
-    finite = np.isfinite(times) & np.isfinite(density)
-    times = np.asarray(times[finite], dtype=float)
-    density = np.clip(np.asarray(density[finite], dtype=float), 0.0, None)
-    if not len(times):
-        return float("nan")
-    order = np.argsort(times)
-    times = times[order]
-    density = density[order]
-    unique, inverse = np.unique(times, return_inverse=True)
-    if len(unique) != len(times):
-        density = np.asarray(
-            [density[inverse == index].mean() for index in range(len(unique))],
-            dtype=float,
-        )
-        times = unique
-    if len(times) == 1:
-        return float(density[0] * TIME_COURSE_STEP_S)
-    return float(np.sum(0.5 * (density[:-1] + density[1:]) * np.diff(times)))
+def _robustness_settings(configuration: str) -> FitSettings:
+    """Settings of one robustness configuration.
 
-
-def _timecourse_density_quantiles(
-    times: np.ndarray,
-    density: np.ndarray,
-    quantiles: tuple[float, ...] = (0.1, 0.5, 0.9),
-) -> tuple[float, dict[float, float]]:
-    """Return mass and outcome-conditional quantiles from time-course rows."""
-    finite = np.isfinite(times) & np.isfinite(density)
-    times = np.asarray(times[finite], dtype=float)
-    density = np.clip(np.asarray(density[finite], dtype=float), 0.0, None)
-    if not len(times):
-        return float("nan"), {quantile: float("nan") for quantile in quantiles}
-    order = np.argsort(times)
-    times = times[order]
-    density = density[order]
-    unique, inverse = np.unique(times, return_inverse=True)
-    if len(unique) != len(times):
-        density = np.asarray(
-            [density[inverse == index].mean() for index in range(len(unique))],
-            dtype=float,
-        )
-        times = unique
-    mass = _integrate_timecourse_density(times, density)
-    if not np.isfinite(mass) or mass <= 0:
-        return mass, {quantile: float("nan") for quantile in quantiles}
-    if len(times) == 1:
-        cumulative = np.asarray([mass], dtype=float)
-    else:
-        increments = 0.5 * (density[:-1] + density[1:]) * np.diff(times)
-        cumulative = np.concatenate(([0.0], np.cumsum(increments)))
-        cumulative[-1] = mass
-    return mass, {
-        quantile: float(np.interp(quantile * mass, cumulative, times))
-        for quantile in quantiles
-    }
-
-
-def _distribution_metrics_from_timecourse(course: pd.DataFrame) -> dict[str, object]:
-    """Compute masses and conditional quantiles from one time-course cell."""
-    grouped = (
-        course.assign(_time=pd.to_numeric(course["time_s"], errors="coerce"))
-        .groupby("_time", as_index=False)[
-            ["predicted_density_correct", "predicted_density_error"]
-        ]
-        .mean()
-        .dropna(subset=["_time"])
-    )
-    times = grouped["_time"].to_numpy(dtype=float)
-    correct_mass, correct_quantiles = _timecourse_density_quantiles(
-        times,
-        pd.to_numeric(grouped["predicted_density_correct"], errors="coerce").to_numpy(dtype=float),
-    )
-    error_mass, error_quantiles = _timecourse_density_quantiles(
-        times,
-        pd.to_numeric(grouped["predicted_density_error"], errors="coerce").to_numpy(dtype=float),
-    )
-    return {
-        "predicted_correct_mass": correct_mass,
-        "predicted_error_mass": error_mass,
-        "predicted_decision_mass": (
-            float(correct_mass + error_mass)
-            if np.isfinite(correct_mass) and np.isfinite(error_mass)
-            else float("nan")
-        ),
-        # This preserves the existing PyDDM convention: ``prob('correct')``
-        # is the probability of a correct first passage, rather than a
-        # renormalization conditional on a decision within the finite horizon.
-        "predicted_accuracy": correct_mass,
-        "predicted_quantiles": {
-            "correct": correct_quantiles,
-            "error": error_quantiles,
-        },
-    }
-
-
-def fitted_distribution_checks(
-    features: pd.DataFrame,
-    fits: pd.DataFrame,
-    *,
-    timecourse: pd.DataFrame | None = None,
-    settings: FitSettings | None = None,
-) -> pd.DataFrame:
-    """Compare observed and fitted correct/error RT quantiles by cell/class.
-
-    ``features`` retain their acquisition labels (``Fast``/``Slow``), while
-    fitted tables use normalized labels (``all``/``fast``/``slow``).  The
-    shared subject/condition grouping helper is therefore used for both the
-    pooled and condition-specific frames.  When the primary ``ssmtimecourse``
-    derivative is supplied, its already-computed density rows are integrated
-    and no PyDDM paths are solved again.  Raw decision-time quantiles always
-    come directly from the trial features.  Without ``timecourse`` the legacy
-    model-solving fallback remains available for small standalone uses; it
-    solves under ``settings``, :data:`DEFAULT_SETTINGS` when omitted.
+    ``solver_20ms`` doubles the solver step; ``expanded_bounds`` doubles the
+    upper limits of ``urgency_scale``, ``urgency_onset_s`` and
+    ``collapse_rate``; ``nondecision_below_zero`` lowers the limit of
+    ``nondecision_s`` to :data:`NONDECISION_FLOOR_S` (decision time already
+    has the simple RT removed, so the remaining delay may want to be
+    negative); ``baseline`` is the primary fit's settings.
     """
-    settings = DEFAULT_SETTINGS if settings is None else settings
-    trials = task_trials(features)
-    require_columns(trials, ["subject", "condition", "isCorrect", "dt_ms"])
-    frames = {
-        (str(subject), str(condition).lower()): _decision_frame(selected)
-        for subject, condition, selected in subject_condition_groups(trials)
-    }
-    timecourse_lookup: dict[tuple[str, str, str, str], pd.DataFrame] = {}
-    if timecourse is not None:
-        require_columns(
-            timecourse,
-            [
-                "subject", "condition", "model", "trial_class", "time_s",
-                "predicted_density_correct", "predicted_density_error",
-            ],
-        )
-        normalized = timecourse.copy()
-        normalized["_subject"] = normalized["subject"].astype(str)
-        normalized["_condition"] = normalized["condition"].astype(str).str.lower()
-        normalized["_model"] = normalized["model"].astype(str)
-        normalized["_trial_class"] = normalized["trial_class"].astype(str)
-        timecourse_lookup = {
-            (str(subject), str(condition), str(model), str(trial_class)): group
-            for (subject, condition, model, trial_class), group in normalized.groupby(
-                ["_subject", "_condition", "_model", "_trial_class"], sort=False
-            )
-        }
-
-    rows = []
-    quantiles = (0.1, 0.5, 0.9)
-    for fit in fits.loc[fits["converged"].fillna(False).astype(bool)].to_dict("records"):
-        subject = str(fit["subject"])
-        condition = str(fit["condition"]).lower()
-        frame = frames.get((subject, condition))
-        if frame is None or frame.empty:
-            continue
-        model_name = str(fit["model"])
-        model = None
-        solutions = {}
-        if timecourse is None:
-            values = {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]}
-            model = _build_model(model_name, values, settings=settings)
-        for trial_class, group in _class_groups(frame):
-            if group.empty:
-                continue
-            source = "ssmtimecourse" if timecourse is not None else "model_solve"
-            metrics = None
-            if timecourse is not None:
-                course = timecourse_lookup.get(
-                    (subject, condition, model_name, str(trial_class))
-                )
-                if course is None or course.empty:
-                    continue
-                metrics = _distribution_metrics_from_timecourse(course)
-            else:
-                weights = group["lead_path"].value_counts(normalize=True).to_dict()
-                solutions = {
-                    path: model.solve(conditions={"lead_path": path})
-                    for path in weights
-                }
-                correct_mass = float(
-                    sum(weight * solutions[path].prob("correct") for path, weight in weights.items())
-                )
-                error_mass = float(
-                    sum(weight * solutions[path].prob("error") for path, weight in weights.items())
-                )
-                metrics = {
-                    "predicted_correct_mass": correct_mass,
-                    "predicted_error_mass": error_mass,
-                    "predicted_decision_mass": correct_mass + error_mass,
-                    "predicted_accuracy": correct_mass,
-                    "predicted_quantiles": {
-                        "correct": _predicted_quantiles(model, weights, quantiles, choice="correct"),
-                        "error": _predicted_quantiles(model, weights, quantiles, choice="error"),
-                    },
-                }
-            for outcome, code in (("correct", 1), ("error", 0)):
-                observed = group.loc[group["correct"] == code, "rt"].to_numpy(dtype=float)
-                observed = observed[np.isfinite(observed)]
-                for quantile in quantiles:
-                    rows.append({
-                        "analysis": "ssm_fitted_distribution_check",
-                        "subject": subject,
-                        "condition": condition,
-                        "model": model_name,
-                        "trial_class": trial_class,
-                        "outcome": outcome,
-                        "quantile": quantile,
-                        "n_observed": int(len(observed)),
-                        "observed_rt_s": (
-                            float(np.quantile(observed, quantile))
-                            if len(observed) else float("nan")
-                        ),
-                        "predicted_rt_s": metrics["predicted_quantiles"][outcome][quantile],
-                        "predicted_correct_mass": metrics["predicted_correct_mass"],
-                        "predicted_error_mass": metrics["predicted_error_mass"],
-                        "predicted_decision_mass": metrics["predicted_decision_mass"],
-                        "predicted_accuracy": metrics["predicted_accuracy"],
-                        "prediction_source": source,
-                    })
-    return pd.DataFrame(rows)
+    ranges = dict(PARAMETER_RANGES)
+    if configuration == "expanded_bounds":
+        for parameter in ("urgency_scale", "urgency_onset_s", "collapse_rate"):
+            lower, upper = ranges[parameter]
+            ranges[parameter] = (lower, 2.0 * upper)
+    if configuration == "nondecision_below_zero":
+        ranges["nondecision_s"] = (NONDECISION_FLOOR_S, ranges["nondecision_s"][1])
+    step = 2 * DEFAULT_SETTINGS.solver_step_s if configuration == "solver_20ms" else DEFAULT_SETTINGS.solver_step_s
+    return replace(DEFAULT_SETTINGS, solver_step_s=step, parameter_ranges=ranges)
 
 
 def robustness_grid(
@@ -1508,68 +979,35 @@ def robustness_grid(
     n_starts: int = 1,
     configurations: tuple[str, ...] | None = None,
 ) -> pd.DataFrame:
-    """Run the prespecified solver-grid and parameter-bound robustness refits.
+    """Refit the model set under each robustness configuration.
 
-    ``configurations`` is optional for backwards-compatible local use.  The
-    cluster workflow supplies one configuration per subject-array task.  The
-    returned table retains every subject × condition × model fit row and its
-    active parameter bounds; group summaries are derived separately.
+    ``configurations`` defaults to all of :data:`ROBUSTNESS_CONFIGURATIONS`
+    (see :func:`_robustness_settings`); the cluster workflow runs one per
+    subject-array task. Every subject x condition x model row is kept with its
+    solver step and the parameter ranges it was fitted under
+    (``<parameter>_lower_bound``/``_upper_bound``).
     """
-    configuration_specs = (
-        ("baseline", 0.01, 1.0),
-        ("solver_20ms", 0.02, 1.0),
-        ("expanded_bounds", 0.01, 2.0),
-        # Decision time already has simple RT removed. If that removes more
-        # than the task's sensory and motor delays, the fitted extra delay
-        # would want to be negative; at the baseline lower limit of 0 it
-        # cannot say so. Here it may go to -0.3 s.
-        ("nondecision_below_zero", 0.01, 1.0),
-    )
-    wanted = set(configurations or ROBUSTNESS_CONFIGURATIONS)
-    unknown = wanted.difference(name for name, *_ in configuration_specs)
+    wanted = tuple(configurations or ROBUSTNESS_CONFIGURATIONS)
+    unknown = set(wanted).difference(ROBUSTNESS_CONFIGURATIONS)
     if unknown:
         raise ValueError(f"unknown robustness configurations: {sorted(unknown)}")
-    rows = []
-    for name, step, bound_multiplier in configuration_specs:
+    tables = []
+    for name in ROBUSTNESS_CONFIGURATIONS:
         if name not in wanted:
             continue
-        ranges = dict(PARAMETER_RANGES)
-        for parameter, (lower, upper) in PARAMETER_RANGES.items():
-            if name == "expanded_bounds" and parameter not in {"urgency_scale", "urgency_onset_s", "collapse_rate"}:
-                continue
-            ranges[parameter] = (lower, upper * bound_multiplier)
-        if name == "nondecision_below_zero":
-            ranges["nondecision_s"] = (
-                NONDECISION_FLOOR_S, PARAMETER_RANGES["nondecision_s"][1]
-            )
-        settings = replace(
-            DEFAULT_SETTINGS, solver_step_s=step, parameter_ranges=ranges
-        )
+        settings = _robustness_settings(name)
         fits = fit_sequential_sampling_models(
-            features,
-            n_jobs=n_jobs,
-            n_starts=n_starts,
-            compute_uncertainty=False,
-            settings=settings,
+            features, n_jobs=n_jobs, n_starts=n_starts,
+            compute_uncertainty=False, settings=settings,
         )
-        fits = fits.copy()
         fits.insert(0, "analysis", "ssm_robustness_grid")
         fits.insert(1, "configuration", name)
-        fits["solver_step_s"] = step
-        fits["bound_multiplier"] = bound_multiplier
-        fits["parameter_ranges"] = json.dumps(
-            {parameter: list(bounds) for parameter, bounds in ranges.items()},
-            sort_keys=True,
-        )
-        for parameter, (lower, upper) in ranges.items():
+        fits["solver_step_s"] = settings.solver_step_s
+        for parameter, (lower, upper) in settings.parameter_ranges.items():
             fits[f"{parameter}_lower_bound"] = lower
             fits[f"{parameter}_upper_bound"] = upper
-        # PyDDM's absorbing boundary handles crossings numerically on the
-        # grid; no separate overshoot correction is applied.
-        fits["boundary_crossing"] = "absorbing_numerical_grid"
-        fits["overshoot_correction"] = "none"
-        rows.append(fits)
-    return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+        tables.append(fits)
+    return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
 
 
 def robustness_statistics(
@@ -1577,47 +1015,34 @@ def robustness_statistics(
     *,
     baseline_configuration: str = "baseline",
 ) -> pd.DataFrame:
-    """Summarize full robustness rows and paired changes from baseline."""
-    required = {
-        "configuration", "subject", "condition", "model", "delta_bic",
-        "converged", "boundary_hit",
-    }
-    require_columns(robustness, sorted(required))
-    if robustness.empty:
-        return pd.DataFrame()
+    """Summarize the robustness refits.
+
+    Returns
+    -------
+    pandas.DataFrame
+        ``ssm_robustness_summary``: per configuration, condition and model,
+        convergence and limit counts and the one-sample test of
+        ``delta_bic``. ``ssm_robustness_paired_sensitivity``: the per-subject
+        change of ``delta_bic`` from the baseline configuration.
+        ``ssm_robustness_parameter_contrast``: the Fast-minus-Slow urgency
+        parameter contrast under each configuration, with the number of cells
+        at the upper limit (``expanded_bounds`` removes that censoring).
+    """
+    require_columns(
+        robustness,
+        ["configuration", "subject", "condition", "model", "delta_bic", "converged", "boundary_hit"],
+    )
     rows = []
     for (configuration, condition, model), group in robustness.groupby(
         ["configuration", "condition", "model"], sort=True
     ):
-        values = pd.to_numeric(group["delta_bic"], errors="coerce")
-        contrast = _paired_contrast_from_differences(values)
-        targeted_near_upper = {}
-        targeted_flags = []
-        for parameter in ("urgency_scale", "urgency_onset_s", "collapse_rate"):
-            near_upper = near_upper_bound(group, parameter)
-            targeted_near_upper[parameter] = int(near_upper.sum())
-            targeted_flags.append(near_upper)
-        ndt = pd.to_numeric(
-            group.get("nondecision_s", pd.Series(np.nan, index=group.index)),
-            errors="coerce",
-        )
-        ndt_lower = pd.to_numeric(
-            group.get(
-                "nondecision_s_lower_bound",
-                pd.Series(PARAMETER_RANGES["nondecision_s"][0], index=group.index),
-            ),
-            errors="coerce",
-        )
-        ndt_upper = pd.to_numeric(
-            group.get(
-                "nondecision_s_upper_bound",
-                pd.Series(PARAMETER_RANGES["nondecision_s"][1], index=group.index),
-            ),
-            errors="coerce",
-        )
-        ndt_near_lower = (ndt - ndt_lower).le(
-            0.01 * (ndt_upper - ndt_lower)
-        ) & ndt.notna()
+        contrast = _paired_contrast_from_differences(pd.to_numeric(group["delta_bic"], errors="coerce"))
+        censored = {
+            parameter: near_upper_bound(group, parameter)
+            for parameter in ("urgency_scale", "urgency_onset_s", "collapse_rate")
+        }
+        converged = group["converged"].fillna(False).astype(bool)
+        boundary = group["boundary_hit"].fillna(False).astype(bool)
         rows.append({
             "analysis": "ssm_robustness_summary",
             "configuration": configuration,
@@ -1625,36 +1050,30 @@ def robustness_statistics(
             "model": model,
             "criterion": "delta_bic",
             "n_subjects": int(group["subject"].nunique()),
-            "n_converged": int(group["converged"].fillna(False).astype(bool).sum()),
-            "convergence_rate": float(group["converged"].fillna(False).astype(bool).mean()),
-            "n_boundary_hit": int(group["boundary_hit"].fillna(False).astype(bool).sum()),
-            "boundary_rate": float(group["boundary_hit"].fillna(False).astype(bool).mean()),
-            **{f"{parameter}_near_upper": count for parameter, count in targeted_near_upper.items()},
-            "n_targeted_near_upper": int(
-                np.logical_or.reduce([flag.to_numpy(dtype=bool) for flag in targeted_flags]).sum()
-            ) if targeted_flags else 0,
-            "nondecision_s_near_lower": int(ndt_near_lower.sum()),
+            "n_converged": int(converged.sum()),
+            "convergence_rate": float(converged.mean()),
+            "n_boundary_hit": int(boundary.sum()),
+            "boundary_rate": float(boundary.mean()),
+            **{f"{parameter}_near_upper": int(flag.sum()) for parameter, flag in censored.items()},
+            "n_targeted_near_upper": int(pd.concat(censored, axis=1).any(axis=1).sum()),
+            "nondecision_s_near_lower": int(near_limit(group, "nondecision_s", "lower").sum()),
             "n_subjects_favoring_candidate": contrast.pop("n_subjects_favoring_b"),
             "n_subjects_favoring_ddm": contrast.pop("n_subjects_favoring_a"),
             **contrast,
         })
+    keys = ["subject", "condition", "model"]
     baseline = robustness.loc[
-        robustness["configuration"] == baseline_configuration,
-        ["subject", "condition", "model", "delta_bic"],
-    ].rename(columns={"delta_bic": "baseline_delta_bic"})
-    alternatives = robustness.loc[
-        robustness["configuration"] != baseline_configuration,
-        ["configuration", "subject", "condition", "model", "delta_bic"],
+        robustness["configuration"] == baseline_configuration, [*keys, "delta_bic"]
     ]
-    paired = alternatives.merge(
-        baseline, on=["subject", "condition", "model"], how="inner"
-    )
+    paired = robustness.loc[
+        robustness["configuration"] != baseline_configuration, ["configuration", *keys, "delta_bic"]
+    ].merge(baseline, on=keys, suffixes=("", "_baseline"))
     for (configuration, condition, model), group in paired.groupby(
         ["configuration", "condition", "model"], sort=True
     ):
         differences = (
             pd.to_numeric(group["delta_bic"], errors="coerce")
-            - pd.to_numeric(group["baseline_delta_bic"], errors="coerce")
+            - pd.to_numeric(group["delta_bic_baseline"], errors="coerce")
         ).replace([np.inf, -np.inf], np.nan).dropna()
         contrast = _paired_contrast_from_differences(differences)
         rows.append({
@@ -1664,36 +1083,20 @@ def robustness_statistics(
             "model": model,
             "criterion": "delta_bic_change_vs_baseline",
             "n_subjects": int(len(differences)),
-            "n_converged": np.nan,
-            "convergence_rate": np.nan,
-            "n_boundary_hit": np.nan,
-            "boundary_rate": np.nan,
-            "n_near_upper_or_boundary": np.nan,
             "n_subjects_favoring_candidate": contrast.pop("n_subjects_favoring_b"),
             "n_subjects_favoring_ddm": contrast.pop("n_subjects_favoring_a"),
             **contrast,
         })
-    # The Fast-minus-Slow urgency contrast under every configuration. Without
-    # this the grid answers only "does the winning model change?", and the
-    # figure that draws the parameter contrast has no registered defence
-    # against the objection that its estimates are censored: `urgency_scale`
-    # sits on its upper bound in a minority of cells, and asymmetrically by
-    # condition. `expanded_bounds` is the configuration that answers it, since
-    # it removes the censoring outright.
-    # Robustness tables that carry only the criterion columns -- a grid run
-    # for delta BIC alone, or a fixture -- get no parameter rows rather than a
-    # KeyError on the first missing parameter.
+    # A table without the urgency parameters (criterion columns only) has no
+    # parameter contrast.
     has_parameters = set(MODEL_PARAMETERS["urgency"]).issubset(robustness.columns)
     for configuration, group in (
         robustness.groupby("configuration", sort=True) if has_parameters else []
     ):
-        contrast = urgency_condition_contrast(group)
-        if contrast.empty:
-            continue
-        paired_cells = group.loc[
+        urgency_cells = group.loc[
             (group["model"] == "urgency") & group["condition"].isin(["fast", "slow"])
         ]
-        for _, row in contrast.iterrows():
+        for row in urgency_condition_contrast(group).to_dict("records"):
             parameter = str(row["parameter"])
             rows.append({
                 "analysis": "ssm_robustness_parameter_contrast",
@@ -1702,13 +1105,9 @@ def robustness_statistics(
                 "model": "urgency",
                 "criterion": parameter,
                 "parameter": parameter,
-                "n_cells_near_upper_bound": int(
-                    near_upper_bound(paired_cells, parameter).sum()
-                ) if parameter in PARAMETER_RANGES else np.nan,
-                **{
-                    key: value for key, value in row.items()
-                    if key not in {"analysis", "parameter", "test"}
-                },
+                "n_cells_near_upper_bound": int(near_upper_bound(urgency_cells, parameter).sum()),
+                **{key: value for key, value in row.items()
+                   if key not in {"analysis", "parameter", "test"}},
             })
     return pd.DataFrame(rows)
 
@@ -1718,8 +1117,8 @@ def fitted_predictions(
     fits: pd.DataFrame,
     *,
     settings: FitSettings | None = None,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Evaluate each fitted model, for plotting and for reuse as a regressor.
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Evaluate each fitted model: time courses, trial predictions, fit checks.
 
     Parameters
     ----------
@@ -1741,6 +1140,11 @@ def fitted_predictions(
         One row per trial and model, holding the criterion and decision
         variable the fitted model puts at that trial's decision time, and the
         accuracy it predicts for that trial's token sequence.
+    distribution_checks
+        One row per subject, condition, model, trial class, outcome and
+        quantile (10th, 50th, 90th), holding the observed decision-time
+        quantile and the fitted one, computed from the full-resolution
+        first-passage densities, and the predicted correct and error masses.
 
     Notes
     -----
@@ -1762,16 +1166,14 @@ def fitted_predictions(
         (subject, condition): _decision_frame(selected)
         for subject, condition, selected in subject_condition_groups(trials)
     }
-    time_course_rows = []
-    trial_rows = []
+    tables: tuple[list, list, list] = ([], [], [])
     for fit in fits.loc[fits["converged"].astype(bool)].to_dict("records"):
         frame = frames.get((fit["subject"], fit["condition"]))
         if frame is None or frame.empty:
             continue
-        courses, predictions = _cell_predictions(fit, frame, settings=settings)
-        time_course_rows.extend(courses)
-        trial_rows.extend(predictions)
-    return pd.DataFrame(time_course_rows), pd.DataFrame(trial_rows)
+        for rows, cell_rows in zip(tables, _cell_predictions(fit, frame, settings=settings)):
+            rows.extend(cell_rows)
+    return tuple(pd.DataFrame(rows) for rows in tables)
 
 
 def _cell_predictions(
@@ -1779,7 +1181,7 @@ def _cell_predictions(
     frame: pd.DataFrame,
     *,
     settings: FitSettings = DEFAULT_SETTINGS,
-) -> tuple[list[dict], list[dict]]:
+) -> tuple[list[dict], list[dict], list[dict]]:
     """Evaluate one fitted subject, condition and model over its own trials."""
     model_name = str(fit["model"])
     values = {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]}
@@ -1800,7 +1202,7 @@ def _cell_predictions(
     stride = max(1, int(round(TIME_COURSE_STEP_S / step)))
     edges = np.append(times, times[-1] + step)
     keys = {"subject": fit["subject"], "condition": fit["condition"], "model": model_name}
-    course_rows = []
+    course_rows, check_rows = [], []
     for trial_class, group in _class_groups(frame):
         weights = group["lead_path"].value_counts() / len(group)
         predicted = {
@@ -1835,6 +1237,25 @@ def _cell_predictions(
                     "observed_density_error": float(observed["error"][index]),
                 }
             )
+        masses = {choice: float(np.sum(predicted[choice]) * step) for choice in predicted}
+        for outcome, code in (("correct", 1), ("error", 0)):
+            rts = group.loc[group["correct"] == code, "rt"].to_numpy(dtype=float)
+            fitted = _density_quantiles(times, predicted[outcome], step, _CHECK_QUANTILES)
+            for quantile, value in zip(_CHECK_QUANTILES, fitted):
+                check_rows.append({
+                    "analysis": "ssm_fitted_distribution_check",
+                    **keys,
+                    "trial_class": trial_class,
+                    "outcome": outcome,
+                    "quantile": quantile,
+                    "n_observed": int(rts.size),
+                    "observed_rt_s": float(np.quantile(rts, quantile)) if rts.size else np.nan,
+                    "predicted_rt_s": value,
+                    "predicted_correct_mass": masses["correct"],
+                    "predicted_error_mass": masses["error"],
+                    "predicted_decision_mass": masses["correct"] + masses["error"],
+                    "predicted_accuracy": masses["correct"],
+                })
 
     trial_rows = []
     for trial in frame.to_dict("records"):
@@ -1854,7 +1275,10 @@ def _cell_predictions(
                 ),
             }
         )
-    return course_rows, trial_rows
+    return course_rows, trial_rows, check_rows
+
+
+_CHECK_QUANTILES = (0.1, 0.5, 0.9)
 
 
 def _class_groups(frame: pd.DataFrame):
