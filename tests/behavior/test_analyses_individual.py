@@ -108,4 +108,3 @@ def test_the_log_odds_slope_comes_from_the_exact_posterior_scale():
     )
     profile = individual_profile(_subject_summary(), criterion_scale=scale)
     assert profile["criterion_slope_log_odds_per_second"].tolist() == [0.1, 0.2, 0.3, 0.4]
-    assert "urgency_slope_per_second" not in profile

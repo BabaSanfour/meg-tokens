@@ -15,6 +15,9 @@ def _fits(subject, conditions):
 
 
 def test_condition_tables_are_pooled_like_a_whole_subject_table(tmp_path):
+    """The pooling helper decides which subject fit tables enter the group
+    analyses, so it is tested directly: one whole-subject table and one table
+    per condition give the same rows, and a subject with neither is missing."""
     layout = DerivativeLayout(tmp_path)
     save_table(layout.behavior_subject_analysis("H01", "ssmcomparison"), _fits("H01", ["all", "fast", "slow"]))
     for condition in ("all", "fast", "slow"):

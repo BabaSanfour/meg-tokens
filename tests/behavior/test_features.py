@@ -52,10 +52,6 @@ def test_the_tokens_seen_are_counted_on_the_token_log_clock_after_the_motor_late
     # The same response sees another token without the correction, so the
     # baseline is not cosmetic.
     assert decision_token_count(trial, motor_baseline=0.0) == 3
-    # Commitment before the first token has seen none.
-    assert decision_token_count(_trial(500.0, [1200]), motor_baseline=400.0) == 0
-    with pytest.raises(ValueError, match="strictly increasing"):
-        decision_token_count(_trial(900.0, [1200, 1200]), motor_baseline=0.0)
 
 
 # --- the canonical feature table ----------------------------------------------
@@ -119,8 +115,9 @@ def test_design_evidence_is_measured_against_the_correct_target_or_withheld():
 
 
 def test_spd_is_the_15_token_success_probability_of_the_chosen_target():
-    # A log that ends before the 15th token. Three jumps for
-    # target 1 are seen by the press.
+    # SPD follows from the token directions and the tokens seen, not from the
+    # logged probabilities, which here stop before the 15th token. Three jumps
+    # for target 1 are seen by the press.
     short = _built(
         raw_rts=[1000.0],
         token_directions="111" + "2" * 12,

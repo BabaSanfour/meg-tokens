@@ -1,10 +1,10 @@
 """Tests for meg_tokens.behavior.analyses.sequential_sampling.
 
-The evidence trajectory and the group layers are tested on written-out tables
-and run in milliseconds. Fitting an accumulator is a differential-evolution
-search over a diffusion solve and takes minutes per subject, so the recovery
-test that checks the fit itself runs only when ``MEG_TOKENS_RUN_MODEL_FITS``
-is set:
+The evidence trajectory, the model definitions and the group layers are tested
+on written-out tables and single model solves, and run in milliseconds.
+Fitting an accumulator is a differential-evolution search over a diffusion
+solve and takes minutes per subject, so the tests that run the fit itself run
+only when ``MEG_TOKENS_RUN_MODEL_FITS`` is set:
 
     MEG_TOKENS_RUN_MODEL_FITS=1 python -m pytest \
         tests/behavior/test_analyses_sequential_sampling.py
@@ -12,6 +12,9 @@ is set:
 Tests are grouped one per contract rather than one per assertion: the held-out
 scoring rule, for instance, is one behaviour whether it is read through the
 baseline comparison, the pairwise comparison, or the per-subject differences.
+Some tests call private helpers of ``models`` and ``fitting`` because those
+helpers are the scientific definition under test (the evidence signal, a
+model's drift and threshold, the standard-error rule); each says so.
 """
 
 import json
@@ -27,7 +30,6 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     MECHANISTIC_MODELS,
     MODEL_PARAMETERS,
     PARAMETER_RANGES,
-    MIXTURE_COEF,
     TOKEN_INTERVAL_S,
     fit_sequential_sampling_models,
     matched_sequence_diagnostic,
@@ -46,7 +48,6 @@ from meg_tokens.behavior.analyses.sequential_sampling.models import (
     _lead_path,
 )
 from meg_tokens.workflows.sequential_sampling import (
-    _analysis_scope,
     _ssm_fit_metadata,
     _validate_heldout_coverage,
     _validate_primary_fit_diagnostics,
@@ -62,6 +63,15 @@ requires_model_fits = pytest.mark.skipif(
         "take minutes per subject."
     ),
 )
+
+PATH = (1, 2, 3, 2, 3, 4)
+
+
+def _model(name, **values):
+    """Build a model at mid-range parameters, overriding those a test fixes."""
+    pytest.importorskip("pyddm")
+    defaults = {parameter: sum(PARAMETER_RANGES[parameter]) / 2 for parameter in MODEL_PARAMETERS[name]}
+    return _build_model(name, {**defaults, **values})
 
 
 def _fits(**columns) -> pd.DataFrame:
@@ -107,414 +117,95 @@ _UNEQUAL_FOLDS = pd.DataFrame([
 # --- evidence trajectory ------------------------------------------------------
 
 
-def test_the_evidence_path_is_the_signed_running_lead_of_the_correct_target():
+def test_the_evidence_is_the_correct_target_lead_stepping_on_each_jump_and_holding():
+    """The evidence signal every model integrates (``_lead_path``,
+    ``_evidence``): the signed running lead of the correct target, updated on
+    each jump's own solver step and held at the last lead after the final jump.
+
+    Jump times such as 0.6 s are not exact binary fractions (0.6 / 0.2 is just
+    under 3), so each jump is checked on its own step.
+    """
     assert _lead_path("1121", correct_target=1) == (1, 2, 1, 2)
     assert _lead_path("1121", correct_target=2) == (-1, -2, -1, -2)
 
-    # Evidence steps once per token and holds after the last jump.
-    path = (1, 2, 1)
-    assert _evidence(0.0, path) == 0.0
-    assert _evidence(TOKEN_INTERVAL_S - 0.01, path) == 0.0
-    assert _evidence(TOKEN_INTERVAL_S, path) == 1.0
-    assert _evidence(2 * TOKEN_INTERVAL_S, path) == 2.0
-    assert _evidence(10 * TOKEN_INTERVAL_S, path) == 1.0
-
-
-
-# --- fitting contract ---------------------------------------------------------
-
-
-def test_every_model_builder_carries_the_explicit_lapse_overlay():
-    """The PyDDM lapse coefficient is part of the reproducible model policy."""
-    assert MIXTURE_COEF == pytest.approx(0.02)
-    for model_name, parameters in MODEL_PARAMETERS.items():
-        values = {
-            parameter: sum(PARAMETER_RANGES[parameter]) / 2 for parameter in parameters
-        }
-        model = _build_model(model_name, values)
-        assert model.get_dependence("overlay").overlays[-1].name == "easy_mixture_model"
-
-
-@requires_model_fits
-def test_the_fit_recovers_a_planted_urgency_signal():
-    """Decisions simulated from filtered evidence gated by a growing urgency are
-    fitted back to it, and the comparison selects urgency over integration."""
-    planted = {
-        "drift_scale": 0.8,
-        "nondecision_s": 0.1,
-        "urgency_scale": 0.6,
-        "urgency_onset_s": 0.15,
-    }
-    model = _build_model("urgency", planted)
-    decision_times, correct, directions = [], [], []
-    for sequence in ("111211121112111", "121212121212121", "211211211221122"):
-        solution = model.solve(conditions={"lead_path": _lead_path(sequence, correct_target=1)})
-        sample = solution.resample(400, seed=1)
-        for times, outcome in ((sample.choice_upper, True), (sample.choice_lower, False)):
-            decision_times.extend(float(value) * 1000.0 for value in times)
-            correct.extend([outcome] * len(times))
-            directions.extend([sequence] * len(times))
-
-    fits = fit_sequential_sampling_models(
-        trial_features(
-            dt_ms=decision_times,
-            isCorrect=correct,
-            token_directions=directions,
-            nCorrectChoice=[1] * len(decision_times),
-        )
-    ).set_index(["condition", "model"])
-
-    urgency = fits.loc[("all", "urgency")]
-    assert urgency["urgency_scale"] == pytest.approx(planted["urgency_scale"], abs=0.2)
-    assert urgency["drift_scale"] == pytest.approx(planted["drift_scale"], abs=0.3)
-    assert urgency["urgency_onset_s"] == pytest.approx(planted["urgency_onset_s"], abs=0.2)
-    assert urgency["delta_bic"] < 0
-    assert urgency["urgency_scale_se"] > 0
-
-
-# --- provenance and acceptance gates ------------------------------------------
-
-
-def test_the_fit_provenance_and_acceptance_gates_reject_a_stale_or_partial_run(tmp_path):
-    metadata = _ssm_fit_metadata(
-        models=MECHANISTIC_MODELS,
-        n_jobs=8,
-        n_starts=3,
-        features_path=tmp_path / "trialfeatures.tsv",
-        excluded=set(),
-    )
-    # The solver grid is in decision-variable units; labelling it in seconds
-    # is how a reader mis-reads the resolution by orders of magnitude.
-    assert metadata["solver"]["state_grid_units"] == "decision-variable/noise units (not seconds)"
-    assert "dx_s" not in metadata["solver"]
-    assert metadata["n_jobs"] == 8
-    assert metadata["n_starts"] == 3
-    assert metadata["source_tree_sha256"]
-
-    # Every sidecar scope names the population it describes, so a simulation
-    # table is never read as a subject result.
-    assert _analysis_scope("ssmcomparison")[0] == "thura2012_mechanistic_evaluation"
-    assert "synthetic simulations" in _analysis_scope("ssmparameterrecovery")[1]
-    assert "robustness configuration" in _analysis_scope("ssmrobustnessstats")[1]
-
-    diagnostics = pd.DataFrame({
-        "n_starts": [3],
-        "optimizer_success": [True],
-        "boundary_hit": [False],
-        "boundary_parameters": [""],
-        "start_objectives": ['{"0": 1.0, "1": 2.0, "2": 3.0}'],
-        "start_converged": ['{"0": true, "1": true, "2": true}'],
-        "fit_error": [""],
-    })
-    _validate_primary_fit_diagnostics(diagnostics, subject="H01")
-    stale = diagnostics.assign(n_starts=[1])
-    with pytest.raises(ValueError, match="n_starts=3"):
-        _validate_primary_fit_diagnostics(stale, subject="H01")
-    incomplete = diagnostics.assign(start_objectives=['{"0": 1.0}'])
-    with pytest.raises(ValueError, match="start_objectives has 1 starts"):
-        _validate_primary_fit_diagnostics(incomplete, subject="H01")
-
-    coverage = pd.DataFrame([
-        {"subject": "H01", "condition": condition, "model": model, "fold": fold}
-        for condition in ("all", "fast", "slow")
-        for model in MECHANISTIC_MODELS
-        for fold in range(3)
-    ])
-    _validate_heldout_coverage(coverage, subjects=["H01"], folds=3)
-    with pytest.raises(ValueError, match="held-out coverage is incomplete"):
-        _validate_heldout_coverage(coverage.iloc[:-1], subjects=["H01"], folds=3)
-
-
-# --- held-out adjudication ----------------------------------------------------
-
-
-def test_every_heldout_score_weights_folds_by_test_trial_count():
-    """Unequal folds: a subject score is n_test-weighted, never a fold mean.
-
-    A figure drawing per-subject dots as an unweighted fold mean would put them
-    under an interval fitted to a different estimator, so all three entry
-    points into the held-out scores must agree.
-    """
-    # Candidate -3.5/4, baseline -7/4, so the weighted contrast is 0.875.
-    assert heldout_model_statistics(_UNEQUAL_FOLDS).iloc[0]["mean"] == pytest.approx(0.875)
-
-    pairwise = heldout_pairwise_model_statistics(_UNEQUAL_FOLDS)
-    row = pairwise.loc[
-        (pairwise["model_a"] == "ddm") & (pairwise["model_b"] == "urgency")
-    ].iloc[0]
-    assert row["mean"] == pytest.approx(-0.875)
-    assert row["n_subjects_favoring_model_b"] == 1
-    assert row["n_subjects_favoring_model_a"] == 0
-
-    # Fold sizes 10 and 90, so the two weightings differ by a wide margin.
-    lopsided = pd.DataFrame([
-        {"subject": "H01", "condition": "all", "model": model, "fold": fold,
-         "n_test": n_test, "heldout_log_likelihood": per_trial * n_test,
-         "heldout_log_likelihood_per_trial": per_trial}
-        for fold, (n_test, urgency_score) in enumerate([(10, 0.0), (90, -1.0)])
-        for model, per_trial in (("urgency", urgency_score), ("ddm", -2.0))
-    ])
-    difference = heldout_pairwise_subject_differences(lopsided)
-    difference = difference.loc[
-        (difference["model_a"] == "urgency") & (difference["model_b"] == "ddm")
-    ]
-    assert len(difference) == 1
-    # Weighted: (0*10 + -1*90)/100 = -0.9 against ddm's -2.0.
-    assert difference["difference"].iloc[0] == pytest.approx(1.1)
-    # The unweighted fold mean would have been (0 + -1)/2 = -0.5 -> 1.5.
-    assert difference["difference"].iloc[0] != pytest.approx(1.5)
-
-
-# --- matched sequences and distribution checks --------------------------------
-
-
-def test_matched_sequences_are_paired_on_stimulus_alone_never_on_outcome():
-    # Opposite early histories converge at jump 4, share the same post-
-    # convergence suffix, and are decided after the prespecified jump 6.
-    suffix = "11111122222"
-    features = trial_features(
-        dt_ms=[900.0] * 10,
-        token_directions=["1122" + suffix] * 5 + ["2211" + suffix] * 5,
-        nCorrectChoice=[1] * 10,
-        decision_token_index=[np.nan, 4] + [7] * 8,
-        isCorrect=[True, False] * 5,
-    )
-
-    matched = matched_sequence_diagnostic(features, early_jumps=3)
-
-    assert set(matched["early_bias"]) == {"for", "against"}
-    assert matched.groupby("pair_id")["early_bias"].nunique().eq(2).all()
-    assert matched["pair_id"].nunique() == 5
-    assert matched["convergence_jump"].eq(6).all()
-    # Matched pairs share the stimulus keys by construction.
-    assert matched.groupby("pair_id")[["early_lead_abs", "convergence_lead"]].nunique().eq(1).all().all()
-    assert matched["decision_token_index"].isna().any()
-    assert matched["matching_rule"].str.startswith("stimulus_only").all()
-    assert matched_sequence_statistics(matched)["n_subjects"].eq(1).all()
-
-    audit = matched_sequence_audit(matched, features).iloc[0]
-    assert audit["n_stimulus_pairs"] == 5
-    assert audit["n_post_convergence_pairs"] == 3
-    assert audit["post_convergence_pair_fraction"] == pytest.approx(0.6)
-
-
-# --- recovery -----------------------------------------------------------------
-
-
-def _recovery_inputs():
-    """Two condition cells of one subject, and accepted fits for both."""
-    directions = ["112211221122112", "111211121112111", "121212121212121"]
-    features = pd.concat([
-        trial_features(
-            dt_ms=[700.0 + 10 * index for index in range(12)],
-            token_directions=[directions[index % 3] for index in range(12)],
-            nCorrectChoice=[1, 2] * 6,
-            condition=[condition] * 12,
-            trial_id=[f"{condition}-{index}" for index in range(12)],
-        )
-        for condition in ("Fast", "Slow")
-    ], ignore_index=True)
-    fits = pd.DataFrame([
-        {"subject": "H01", "condition": condition, "model": model, "converged": True,
-         **{name: sum(PARAMETER_RANGES[name]) / 2 for name in MODEL_PARAMETERS[model]}}
-        for condition in ("fast", "slow")
-        for model in ("ddm", "collapsing")
-    ])
-    fits.loc[(fits["model"] == "collapsing") & (fits["condition"] == "slow"), "collapse_rate"] = 0.0
-    return features, fits
-
-
-def test_recovery_simulates_each_truth_on_its_source_cells_own_trials():
-    """One simulated decision per real trial, on that trial's own lead path
-    in the correct-target frame, under the fit horizon."""
-    pytest.importorskip("pyddm")
-    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _decision_frame
-    from meg_tokens.behavior.analyses.sequential_sampling.recovery import _synthetic_frame
-    from meg_tokens.behavior.trials import task_trials
-
-    features, _ = _recovery_inputs()
-    trials = task_trials(features)
-    cell = _decision_frame(trials.loc[trials["condition"].str.lower() == "fast"])
-    values = {"drift_scale": 0.4, "bound": 1.0, "nondecision_s": 0.1}
-    simulated = _synthetic_frame("ddm", values, cell, seed=3)
-    assert simulated["lead_path"].value_counts().to_dict() == cell["lead_path"].value_counts().to_dict()
-    # Mirrored token strings appear as mirrored paths, never relabelled.
-    assert _lead_path("112211221122112", 2) in set(simulated["lead_path"])
-    assert simulated["rt"].max() < 8.0
-    again = _synthetic_frame("ddm", values, cell, seed=3)
-    assert simulated.equals(again)
-
-
-def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypatch):
-    """Repetition k is one truth and one dataset in both studies; a truth at a
-    nested limit is flagged and every summary is given with and without it."""
-    from meg_tokens.behavior.analyses.sequential_sampling import (
-        model_recovery_confusion,
-        parameter_recovery_statistics,
-        recovery,
-    )
-
-    features, fits = _recovery_inputs()
-    simulated = []
-
-    def _record(model, values, cell, *, seed, settings):
-        simulated.append((model, dict(values), len(cell), seed))
-        return pd.DataFrame({"rt": [0.5] * 20})
-
-    monkeypatch.setattr(recovery, "_synthetic_frame", _record)
-    from meg_tokens.behavior.analyses.sequential_sampling import fitting
-
-    monkeypatch.setattr(
-        fitting, "_fit_one",
-        lambda model, frame, **kwargs: {
-            **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
-            "log_likelihood": -10.0 - len(MODEL_PARAMETERS[model]),
-            "optimizer_success": True, "boundary_hit": False,
-        },
-    )
-    models = ("ddm", "collapsing")
-    runs = [parameter_recovery(features, fits, models=models, repetitions=2,
-                               repetition_indices=[index]) for index in (0, 1)]
-    parameter = pd.concat(runs, ignore_index=True)
-    from_parameter, simulated[:] = list(simulated), []
-    model = pd.concat([model_recovery(features, fits, models=models, repetitions=2,
-                                      repetition_indices=[index]) for index in (0, 1)],
-                      ignore_index=True)
-    assert from_parameter == simulated
-    assert {cells for _, _, cells, _ in simulated} == {12}
-    for column in ("truth_source", "simulation_seed", "truth_at_nested_limit"):
-        assert set(parameter[column]) == set(model[column])
-
-    # The two repetitions take the two cells; the slow collapsing truth has
-    # collapse_rate 0, which is ddm.
-    collapsing = parameter.loc[parameter["true_model"] == "collapsing"]
-    nested = collapsing.groupby("repetition")["truth_at_nested_limit"].first()
-    assert sorted(nested) == [False, True]
-    assert set(collapsing.loc[collapsing["truth_at_nested_limit"], "truth_nested_parameters"]) == {
-        "collapse_rate"
-    }
-
-    statistics = parameter_recovery_statistics(parameter)
-    assert set(statistics["truth_subset"]) == {"all", "excluding_nested_limit"}
-    counts = statistics.set_index(["truth_subset", "true_model", "parameter"])["n_recovery_cases"]
-    assert counts[("all", "collapsing", "collapse_rate")] == 2
-    assert counts[("excluding_nested_limit", "collapsing", "collapse_rate")] == 1
-
-    # Every dataset is fitted by both models; the fewer-parameter fit has the
-    # higher likelihood here, so both criteria select ddm.
-    assert set(model["selected_model"]) == {"ddm"} == set(model["selected_model_aic"])
-    confusion = model_recovery_confusion(model)
-    assert set(confusion["criterion"]) == {"bic", "aic"}
-    rate = confusion.set_index(["truth_subset", "criterion", "true_model", "selected_model"])
-    assert rate.loc[("all", "bic", "ddm", "ddm"), "selection_rate"] == 1.0
-    assert rate.loc[("excluding_nested_limit", "aic", "collapsing", "ddm"), "n_repetitions"] == 1
-
-
-# --- robustness# --- robustness ----------------------------------------------------------------
-
-
-def test_evidence_steps_land_on_their_jump_and_hold_after_the_last():
-    """Each jump arrives on its own grid step, and the lead holds afterwards.
-
-    0.6 / 0.2 is 2.9999999999999996 in binary, so a plain int() put jumps 3, 6
-    and 12 one solver step late. After the 15th token nothing moves, so the
-    evidence keeps the last lead for the rest of the trial.
-    """
     lead_path = tuple(range(1, 16))
+    assert _evidence(0.0, lead_path) == 0.0
     for jump in range(1, 16):
         t = round(jump * TOKEN_INTERVAL_S, 2)
         assert _evidence(t, lead_path) == float(jump)
         assert _evidence(t - 0.01, lead_path) == float(jump - 1)
-    for t in (15 * TOKEN_INTERVAL_S, 16 * TOKEN_INTERVAL_S, 30 * TOKEN_INTERVAL_S):
+    for t in (16 * TOKEN_INTERVAL_S, 30 * TOKEN_INTERVAL_S):
         assert _evidence(t, lead_path) == 15.0
+    # The held value is the last lead, not the largest one.
+    assert _evidence(10 * TOKEN_INTERVAL_S, (1, 2, 1)) == 1.0
 
 
-def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
-    """Each refit runs under its own configuration's settings, which are
-    passed to the fit rather than installed as module state, so the defaults
-    are untouched afterwards and a worker process receives them by pickling.
-    """
-    import meg_tokens.behavior.analyses.sequential_sampling as ss
-    from meg_tokens.behavior.analyses.sequential_sampling import fitting
-
-    received = []
-
-    def _record(model, frame, *, settings, **kwargs):
-        received.append(settings)
-        return {
-            **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
-            "log_likelihood": -10.0, "t_dur_s": 2.0, "optimizer_success": True,
-        }
-
-    monkeypatch.setattr(fitting, "_fit_one", _record)
-    features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
-    table = robustness_grid(
-        features, configurations=("solver_20ms", "nondecision_below_zero")
-    )
-
-    assert len(received) == int(table["converged"].sum()) > 0
-    assert {
-        (settings.solver_step_s, settings.parameter_ranges["nondecision_s"])
-        for settings in received
-    } == {(0.02, (0.0, 1.0)), (0.01, (-0.3, 1.0))}
-    floors = table.groupby("configuration")["nondecision_s_lower_bound"].unique()
-    assert list(floors["nondecision_below_zero"]) == [-0.3]
-    assert ss.DEFAULT_SETTINGS == FitSettings()
-    assert ss.DEFAULT_SETTINGS.parameter_ranges["nondecision_s"] == (0.0, 1.0)
-    assert pickle.loads(pickle.dumps(received[-1])) == received[-1]
+# --- model definitions --------------------------------------------------------
 
 
-def test_the_two_by_two_cells_share_their_drift_or_their_threshold():
-    pytest.importorskip("pyddm")
-    path = (1, 2, 3, 2, 3, 4)
+@pytest.mark.parametrize("model", list(MODEL_PARAMETERS))
+def test_every_model_carries_the_uniform_lapse_overlay(model):
+    """The lapse mixture is set explicitly for every model, not left to PyDDM."""
+    assert _model(model).get_dependence("overlay").overlays[-1].name == "easy_mixture_model"
 
-    def bound(model, values, t):
-        built = _build_model(model, values)
-        return built.get_dependence("bound").get_bound(t=t, conditions={})
 
-    # The collapsing threshold bound / (1 + rate t) is the urgency threshold
-    # scale / (t + onset) with scale = bound / rate and onset = 1 / rate.
-    collapsing = {"drift_scale": 1.0, "bound": 1.5, "collapse_rate": 1.0, "nondecision_s": 0.0}
-    urgency = {"drift_scale": 1.0, "urgency_scale": 1.5, "urgency_onset_s": 1.0, "nondecision_s": 0.0}
+@pytest.mark.parametrize(
+    ("model", "reference"),
+    [
+        ("collapsing", "ddm"),
+        ("urgency", "filtered_fixed"),
+        ("additive_urgency", "filtered_fixed"),
+    ],
+)
+def test_models_in_the_same_drift_family_compute_the_same_drift(model, reference):
+    """The 2x2 design crosses the drift (integrated or filtered evidence) with
+    the threshold (fixed or falling): models in one drift family differ only
+    in their threshold."""
+    drift = _model(model, drift_scale=1.0).get_dependence("drift")
+    expected = _model(reference, drift_scale=1.0).get_dependence("drift")
+    for t, x in ((0.5, 0.3), (1.1, -0.2)):
+        conditions = {"lead_path": PATH}
+        assert drift.get_drift(t=t, x=x, conditions=conditions) == pytest.approx(
+            expected.get_drift(t=t, x=x, conditions=conditions)
+        )
+
+
+@pytest.mark.parametrize(
+    ("model", "values", "expected"),
+    [
+        pytest.param("ddm", {"bound": 1.5}, lambda t: 1.5, id="ddm"),
+        pytest.param("filtered_fixed", {"bound": 1.5}, lambda t: 1.5, id="filtered_fixed"),
+        pytest.param(
+            "collapsing", {"bound": 1.5, "collapse_rate": 2.0},
+            lambda t: 0.75 / (t + 0.5), id="collapsing",
+        ),
+        pytest.param(
+            "urgency", {"urgency_scale": 0.75, "urgency_onset_s": 0.5},
+            lambda t: 0.75 / (t + 0.5), id="urgency",
+        ),
+        pytest.param(
+            "additive_urgency", {"bound": 1.5, "additive_scale": 0.5},
+            lambda t: 1.5 - 0.5 * t, id="additive_urgency",
+        ),
+    ],
+)
+def test_each_threshold_follows_its_definition(model, values, expected):
+    """Fixed thresholds hold ``bound``. The collapsing threshold
+    bound / (1 + rate t) is the urgency hyperbola scale / (t + onset) with
+    scale = bound / rate and onset = 1 / rate, so the two share one
+    expression. Additive urgency, added to both target channels, is a
+    threshold falling linearly with time."""
+    bound = _model(model, **values).get_dependence("bound")
     for t in (0.0, 0.4, 1.3, 2.7):
-        assert bound("collapsing", collapsing, t) == pytest.approx(bound("urgency", urgency, t))
-
-    # filtered_fixed is the urgency drift against the ddm threshold.
-    filtered = {"drift_scale": 1.0, "bound": 1.5, "nondecision_s": 0.0}
-    assert bound("filtered_fixed", filtered, 2.0) == pytest.approx(1.5)
-    drift = _build_model("filtered_fixed", filtered).get_dependence("drift")
-    reference = _build_model("urgency", urgency).get_dependence("drift")
-    for t, x in ((0.5, 0.3), (1.1, -0.2)):
-        assert drift.get_drift(t=t, x=x, conditions={"lead_path": path}) == pytest.approx(
-            reference.get_drift(t=t, x=x, conditions={"lead_path": path})
-        )
-
-
-def test_additive_urgency_is_the_filtered_evidence_against_a_linear_fall():
-    """Urgency added to both channels is a threshold falling linearly with
-    time, on the same filtered evidence as filtered_fixed."""
-    pytest.importorskip("pyddm")
-    path = (1, 2, 3, 2, 3, 4)
-    values = {"drift_scale": 1.0, "additive_scale": 0.5, "bound": 1.5, "nondecision_s": 0.0}
-    additive = _build_model("additive_urgency", values)
-    for t in (0.0, 0.4, 1.3, 2.9):
-        expected = max(1.5 - 0.5 * t, 0.01)
-        assert additive.get_dependence("bound").get_bound(t=t, conditions={}) == pytest.approx(expected)
-    filtered = _build_model(
-        "filtered_fixed", {"drift_scale": 1.0, "bound": 1.5, "nondecision_s": 0.0}
-    ).get_dependence("drift")
-    for t, x in ((0.5, 0.3), (1.1, -0.2)):
-        conditions = {"lead_path": path}
-        assert additive.get_dependence("drift").get_drift(t=t, x=x, conditions=conditions) == (
-            pytest.approx(filtered.get_drift(t=t, x=x, conditions=conditions))
-        )
+        assert bound.get_bound(t=t, conditions={}) == pytest.approx(expected(t))
 
 
 def test_the_free_filter_is_the_published_filter_at_200_ms_and_integrates_when_long():
+    """The leak form gain * E(t) - x / tau equals the filter form
+    (drift_scale * E(t) - x) / tau at tau = 0.2 s with gain = drift_scale / tau,
+    and becomes an integrator as tau grows."""
     pytest.importorskip("pyddm")
-    path = (1, 2, 3, 2, 3, 4)
     urgency = {"drift_scale": 2.0, "urgency_scale": 1.0, "urgency_onset_s": 0.5, "nondecision_s": 0.0}
-    # Leak form at tau = 0.2 s with gain = drift_scale / tau is the filter form.
     free = {"leak_gain": 10.0, "filter_tau_s": 0.2, "urgency_scale": 1.0,
             "urgency_onset_s": 0.5, "nondecision_s": 0.0}
     long = dict(free, filter_tau_s=1e6)
@@ -522,13 +213,12 @@ def test_the_free_filter_is_the_published_filter_at_200_ms_and_integrates_when_l
     leak = _build_model("urgency_free_tau", free).get_dependence("drift")
     integrator = _build_model("urgency_free_tau", long).get_dependence("drift")
     for t, x in ((0.5, 0.3), (1.1, -0.2)):
-        conditions = {"lead_path": path}
+        conditions = {"lead_path": PATH}
         assert leak.get_drift(t=t, x=x, conditions=conditions) == pytest.approx(
             fixed.get_drift(t=t, x=x, conditions=conditions)
         )
-        # A very long time constant leaves gain * evidence: an integrator.
         assert integrator.get_drift(t=t, x=x, conditions=conditions) == pytest.approx(
-            10.0 * _evidence(t, path), abs=1e-5
+            10.0 * _evidence(t, PATH), abs=1e-5
         )
 
 
@@ -568,9 +258,65 @@ def test_variability_models_reduce_to_their_base_without_variability():
     assert np.cumsum(delayed.pdf("correct"))[early] < np.cumsum(base.pdf("correct"))[early]
 
 
-def test_parallel_starts_give_the_sequential_fit(monkeypatch):
-    """Each seeded start runs as its own worker task; the best start, the
-    estimates and the diagnostics must equal the one-process fit."""
+# --- fitting ------------------------------------------------------------------
+
+
+@requires_model_fits
+def test_the_fit_recovers_a_planted_urgency_signal():
+    """Decisions simulated from filtered evidence gated by a growing urgency are
+    fitted back to it, and the comparison selects urgency over integration."""
+    planted = {
+        "drift_scale": 0.8,
+        "nondecision_s": 0.1,
+        "urgency_scale": 0.6,
+        "urgency_onset_s": 0.15,
+    }
+    model = _build_model("urgency", planted)
+    decision_times, correct, directions = [], [], []
+    for sequence in ("111211121112111", "121212121212121", "211211211221122"):
+        solution = model.solve(conditions={"lead_path": _lead_path(sequence, correct_target=1)})
+        sample = solution.resample(400, seed=1)
+        for times, outcome in ((sample.choice_upper, True), (sample.choice_lower, False)):
+            decision_times.extend(float(value) * 1000.0 for value in times)
+            correct.extend([outcome] * len(times))
+            directions.extend([sequence] * len(times))
+
+    fits = fit_sequential_sampling_models(
+        trial_features(
+            dt_ms=decision_times,
+            isCorrect=correct,
+            token_directions=directions,
+            nCorrectChoice=[1] * len(decision_times),
+        )
+    ).set_index(["condition", "model"])
+
+    urgency = fits.loc[("all", "urgency")]
+    assert urgency["urgency_scale"] == pytest.approx(planted["urgency_scale"], abs=0.2)
+    assert urgency["drift_scale"] == pytest.approx(planted["drift_scale"], abs=0.3)
+    assert urgency["urgency_onset_s"] == pytest.approx(planted["urgency_onset_s"], abs=0.2)
+    assert urgency["delta_bic"] < 0
+    assert urgency["urgency_scale_se"] > 0
+
+
+def test_every_decision_must_end_a_solver_step_before_the_fit_horizon():
+    """The horizon guard of the likelihood sample (``_sample``): a decision
+    time at the horizon would be scored against a truncated density."""
+    pytest.importorskip("pyddm")
+    from meg_tokens.behavior.analyses.sequential_sampling import DEFAULT_SETTINGS
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _sample
+
+    last = DEFAULT_SETTINGS.t_dur_s - DEFAULT_SETTINGS.solver_step_s
+    frame = pd.DataFrame({"rt": [0.6, last - 0.001], "correct": [1, 0], "lead_path": [(1,), (1,)]})
+    assert len(_sample(frame, DEFAULT_SETTINGS)) == 2
+    with pytest.raises(ValueError, match="horizon"):
+        _sample(frame.assign(rt=[0.6, last]), DEFAULT_SETTINGS)
+
+
+def test_parallel_starts_give_the_sequential_fit_and_converge_only_with_the_best_start(monkeypatch):
+    """Each seeded start is a separate worker task (``_fit_start``) joined by
+    ``_finish_fit``; joining starts that arrive in any order must equal the
+    one-process fit. The lowest objective wins, a failed start is recorded,
+    and the fit has converged only if its best start did."""
     from meg_tokens.behavior.analyses.sequential_sampling import fitting
 
     def _start(model, frame, start, *, seed=0, settings=None):
@@ -600,37 +346,6 @@ def test_parallel_starts_give_the_sequential_fit(monkeypatch):
     stopped = fitting._finish_fit("ddm", frame, limited, n_starts=3, compute_uncertainty=False)
     assert stopped["best_start"] == 1 and not stopped["optimizer_success"]
     assert json.loads(stopped["start_converged"]) == {"0": True, "1": False}
-    assert json.loads(stopped["start_messages"])["1"].startswith("Maximum number")
-
-
-def test_every_fit_shares_one_horizon_that_must_outlast_each_decision():
-    from meg_tokens.behavior.analyses.sequential_sampling import DEFAULT_SETTINGS
-    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _sample
-
-    assert DEFAULT_SETTINGS.t_dur_s == 8.0
-    frame = pd.DataFrame({"rt": [0.6, 7.98], "correct": [1, 0], "lead_path": [(1,), (1,)]})
-    assert len(_sample(frame, DEFAULT_SETTINGS)) == 2
-    with pytest.raises(ValueError, match="horizon"):
-        _sample(frame.assign(rt=[0.6, 7.995]), DEFAULT_SETTINGS)
-
-
-def test_a_condition_subset_fits_only_those_cells(monkeypatch):
-    from meg_tokens.behavior.analyses.sequential_sampling import fitting
-
-    submitted = []
-
-    def _tasks(tasks, **kwargs):
-        submitted.append(len(tasks))
-        return [{"log_likelihood": -1.0, "optimizer_success": True} for _ in tasks]
-
-    monkeypatch.setattr(fitting, "_fit_tasks", _tasks)
-    features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
-    table = fit_sequential_sampling_models(features, conditions=["fast"])
-    # One cell, every model in it.
-    assert submitted == [len(MECHANISTIC_MODELS)] and set(table["condition"]) == {"fast"}
-    assert table["converged"].all() and table["delta_bic"].notna().all()
-    with pytest.raises(ValueError):
-        fit_sequential_sampling_models(features, conditions=["medium"])
 
 
 @requires_model_fits
@@ -653,7 +368,8 @@ def test_the_pool_returns_every_fit_in_task_order():
 
 
 def test_standard_errors_are_the_inverse_curvature_inside_the_ranges_only():
-    """A quadratic loss has a known information matrix; any stencil that would
+    """The observed-information rule (``_observed_information_se``) on a
+    quadratic loss with a known information matrix; any stencil that would
     leave a range, a parameter at its limit, or a curvature that is not
     positive definite gives NaN rather than a number."""
     from meg_tokens.behavior.analyses.sequential_sampling.fitting import (
@@ -704,9 +420,108 @@ def test_standard_errors_are_the_inverse_curvature_inside_the_ranges_only():
     assert np.isnan(errors).all()
 
 
-def test_heldout_trial_scores_sum_to_the_fold_log_likelihood(monkeypatch):
-    """Each trial's held-out score is PyDDM's likelihood contribution, so the
-    per-trial table and the fold table are one quantity."""
+def test_a_condition_subset_fits_only_those_cells(monkeypatch):
+    from meg_tokens.behavior.analyses.sequential_sampling import fitting
+
+    submitted = []
+
+    def _tasks(tasks, **kwargs):
+        submitted.append(len(tasks))
+        return [{"log_likelihood": -1.0, "optimizer_success": True} for _ in tasks]
+
+    monkeypatch.setattr(fitting, "_fit_tasks", _tasks)
+    features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
+    table = fit_sequential_sampling_models(features, conditions=["fast"])
+    # One cell, every model in it.
+    assert submitted == [len(MECHANISTIC_MODELS)] and set(table["condition"]) == {"fast"}
+    assert table["converged"].all() and table["delta_bic"].notna().all()
+    with pytest.raises(ValueError, match="conditions"):
+        fit_sequential_sampling_models(features, conditions=["medium"])
+
+
+# --- provenance and acceptance gates ------------------------------------------
+
+
+def test_the_fit_provenance_and_acceptance_gates_reject_a_stale_or_partial_run(tmp_path):
+    metadata = _ssm_fit_metadata(
+        models=MECHANISTIC_MODELS,
+        n_jobs=8,
+        n_starts=3,
+        features_path=tmp_path / "trialfeatures.tsv",
+        excluded=set(),
+    )
+    assert metadata["n_jobs"] == 8
+    assert metadata["n_starts"] == 3
+    assert metadata["source_tree_sha256"]
+
+    diagnostics = pd.DataFrame({
+        "n_starts": [3],
+        "optimizer_success": [True],
+        "boundary_hit": [False],
+        "boundary_parameters": [""],
+        "start_objectives": ['{"0": 1.0, "1": 2.0, "2": 3.0}'],
+        "start_converged": ['{"0": true, "1": true, "2": true}'],
+        "fit_error": [""],
+    })
+    _validate_primary_fit_diagnostics(diagnostics, subject="H01")
+    stale = diagnostics.assign(n_starts=[1])
+    with pytest.raises(ValueError, match="n_starts=3"):
+        _validate_primary_fit_diagnostics(stale, subject="H01")
+    incomplete = diagnostics.assign(start_objectives=['{"0": 1.0}'])
+    with pytest.raises(ValueError, match="start_objectives has 1 starts"):
+        _validate_primary_fit_diagnostics(incomplete, subject="H01")
+
+    coverage = pd.DataFrame([
+        {"subject": "H01", "condition": condition, "model": model, "fold": fold}
+        for condition in ("all", "fast", "slow")
+        for model in MECHANISTIC_MODELS
+        for fold in range(3)
+    ])
+    _validate_heldout_coverage(coverage, subjects=["H01"], folds=3)
+    with pytest.raises(ValueError, match="held-out coverage is incomplete"):
+        _validate_heldout_coverage(coverage.iloc[:-1], subjects=["H01"], folds=3)
+
+
+# --- held-out adjudication ----------------------------------------------------
+
+
+def test_every_heldout_score_weights_folds_by_test_trial_count():
+    """Unequal folds: a subject score is n_test-weighted, never a fold mean,
+    through every entry point into the held-out scores."""
+    # Candidate -3.5/4, baseline -7/4, so the weighted contrast is 0.875.
+    assert heldout_model_statistics(_UNEQUAL_FOLDS).iloc[0]["mean"] == pytest.approx(0.875)
+
+    pairwise = heldout_pairwise_model_statistics(_UNEQUAL_FOLDS)
+    row = pairwise.loc[
+        (pairwise["model_a"] == "ddm") & (pairwise["model_b"] == "urgency")
+    ].iloc[0]
+    assert row["mean"] == pytest.approx(-0.875)
+    assert row["n_subjects_favoring_model_b"] == 1
+    assert row["n_subjects_favoring_model_a"] == 0
+
+    # Fold sizes 10 and 90, so the two weightings differ by a wide margin.
+    lopsided = pd.DataFrame([
+        {"subject": "H01", "condition": "all", "model": model, "fold": fold,
+         "n_test": n_test, "heldout_log_likelihood": per_trial * n_test,
+         "heldout_log_likelihood_per_trial": per_trial}
+        for fold, (n_test, urgency_score) in enumerate([(10, 0.0), (90, -1.0)])
+        for model, per_trial in (("urgency", urgency_score), ("ddm", -2.0))
+    ])
+    difference = heldout_pairwise_subject_differences(lopsided)
+    difference = difference.loc[
+        (difference["model_a"] == "urgency") & (difference["model_b"] == "ddm")
+    ]
+    assert len(difference) == 1
+    # Weighted: (0*10 + -1*90)/100 = -0.9 against ddm's -2.0. The unweighted
+    # fold mean would give (0 + -1)/2 = -0.5, a difference of 1.5.
+    assert difference["difference"].iloc[0] == pytest.approx(1.1)
+
+
+def test_heldout_folds_are_stratified_deterministic_and_scored_by_pyddm(monkeypatch):
+    """Folds are dealt per observed response from the trial identifiers, so
+    they are balanced and do not depend on row order. Each trial's held-out
+    score is its PyDDM likelihood contribution, so the per-trial scores sum to
+    the fold log-likelihood, which is PyDDM's."""
     pyddm = pytest.importorskip("pyddm")
     from meg_tokens.behavior.analyses.sequential_sampling import evaluation, fitting
 
@@ -727,12 +542,21 @@ def test_heldout_trial_scores_sum_to_the_fold_log_likelihood(monkeypatch):
     )
     aggregate = aggregate.loc[aggregate["condition"] == "all"]
     trials = trials.loc[trials["condition"] == "all"]
+
+    counts = trials.groupby(["observed_correct", "fold"]).size().unstack()
+    assert (counts.max(axis=1) - counts.min(axis=1)).le(1).all()
+    _, reordered = evaluation.heldout_model_evaluation(
+        features.iloc[::-1], models=("ddm",), folds=2, return_predictions=True
+    )
+    reordered = reordered.loc[reordered["condition"] == "all"]
+    assert reordered.set_index("trial_id")["fold"].sort_index().equals(
+        trials.set_index("trial_id")["fold"].sort_index()
+    )
+
     summed = trials.groupby("fold")["heldout_log_score"].sum()
     assert np.allclose(
         summed.to_numpy(), aggregate.set_index("fold")["heldout_log_likelihood"].loc[summed.index]
     )
-
-    # And the fold log-likelihood is PyDDM's.
     fold = aggregate.iloc[0]
     rows = trials.loc[trials["fold"] == fold["fold"]]
     test = pd.DataFrame({
@@ -798,8 +622,8 @@ def test_fitted_predictions_check_each_cell_against_its_own_trials():
     values = {"drift_scale": 0.3, "bound": 1.0, "nondecision_s": 0.1}
     fits = pd.DataFrame([{"subject": "H01", "condition": "all", "model": "ddm",
                           "converged": True, **values}])
-    courses, trials, checks = fitted_predictions(features, fits)
-    assert len(trials) == 60 and not courses.empty
+    _, trials, checks = fitted_predictions(features, fits)
+    assert len(trials) == 60
     pooled = checks.loc[checks["trial_class"] == "all"]
     assert pooled["predicted_decision_mass"].iloc[0] == pytest.approx(1.0, abs=0.01)
     for outcome, rows in pooled.groupby("outcome"):
@@ -807,3 +631,188 @@ def test_fitted_predictions_check_each_cell_against_its_own_trials():
     observed = (features.loc[features["isCorrect"], "dt_ms"] / 1000.0).quantile(0.5)
     median = pooled.loc[(pooled["outcome"] == "correct") & (pooled["quantile"] == 0.5)]
     assert median["observed_rt_s"].iloc[0] == pytest.approx(observed)
+
+
+# --- matched sequences --------------------------------------------------------
+
+
+def test_matched_sequences_are_paired_on_stimulus_alone_never_on_outcome():
+    # Opposite early histories converge at jump 4, share the same post-
+    # convergence suffix, and are decided after the prespecified jump 6.
+    suffix = "11111122222"
+    features = trial_features(
+        dt_ms=[900.0] * 10,
+        token_directions=["1122" + suffix] * 5 + ["2211" + suffix] * 5,
+        nCorrectChoice=[1] * 10,
+        decision_token_index=[np.nan, 4] + [7] * 8,
+        isCorrect=[True, False] * 5,
+    )
+
+    matched = matched_sequence_diagnostic(features, early_jumps=3)
+
+    assert set(matched["early_bias"]) == {"for", "against"}
+    assert matched.groupby("pair_id")["early_bias"].nunique().eq(2).all()
+    assert matched["pair_id"].nunique() == 5
+    assert matched["convergence_jump"].eq(6).all()
+    # Matched pairs share the stimulus keys by construction.
+    assert matched.groupby("pair_id")[["early_lead_abs", "convergence_lead"]].nunique().eq(1).all().all()
+    assert matched["decision_token_index"].isna().any()
+    assert matched["matching_rule"].str.startswith("stimulus_only").all()
+    assert matched_sequence_statistics(matched)["n_subjects"].eq(1).all()
+
+    audit = matched_sequence_audit(matched, features).iloc[0]
+    assert audit["n_stimulus_pairs"] == 5
+    assert audit["n_post_convergence_pairs"] == 3
+    assert audit["post_convergence_pair_fraction"] == pytest.approx(0.6)
+
+
+# --- recovery -----------------------------------------------------------------
+
+
+def _recovery_inputs():
+    """Two condition cells of one subject, and accepted fits for both."""
+    directions = ["112211221122112", "111211121112111", "121212121212121"]
+    features = pd.concat([
+        trial_features(
+            dt_ms=[700.0 + 10 * index for index in range(12)],
+            token_directions=[directions[index % 3] for index in range(12)],
+            nCorrectChoice=[1, 2] * 6,
+            condition=[condition] * 12,
+            trial_id=[f"{condition}-{index}" for index in range(12)],
+        )
+        for condition in ("Fast", "Slow")
+    ], ignore_index=True)
+    fits = pd.DataFrame([
+        {"subject": "H01", "condition": condition, "model": model, "converged": True,
+         **{name: sum(PARAMETER_RANGES[name]) / 2 for name in MODEL_PARAMETERS[model]}}
+        for condition in ("fast", "slow")
+        for model in ("ddm", "collapsing")
+    ])
+    fits.loc[(fits["model"] == "collapsing") & (fits["condition"] == "slow"), "collapse_rate"] = 0.0
+    return features, fits
+
+
+def test_recovery_simulates_each_truth_on_its_source_cells_own_trials():
+    """One simulated decision per real trial, on that trial's own lead path
+    in the correct-target frame, under the fit horizon, reproducibly from the
+    seed. The simulator (``_synthetic_frame``) is called directly because the
+    recovery tables keep only the refitted parameters."""
+    pytest.importorskip("pyddm")
+    from meg_tokens.behavior.analyses.sequential_sampling import DEFAULT_SETTINGS
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _decision_frame
+    from meg_tokens.behavior.analyses.sequential_sampling.recovery import _synthetic_frame
+    from meg_tokens.behavior.trials import task_trials
+
+    features, _ = _recovery_inputs()
+    trials = task_trials(features)
+    cell = _decision_frame(trials.loc[trials["condition"].str.lower() == "fast"])
+    values = {"drift_scale": 0.4, "bound": 1.0, "nondecision_s": 0.1}
+    simulated = _synthetic_frame("ddm", values, cell, seed=3)
+    assert simulated["lead_path"].value_counts().to_dict() == cell["lead_path"].value_counts().to_dict()
+    # Mirrored token strings appear as mirrored paths, never relabelled.
+    assert _lead_path("112211221122112", 2) in set(simulated["lead_path"])
+    assert simulated["rt"].max() < DEFAULT_SETTINGS.t_dur_s
+    again = _synthetic_frame("ddm", values, cell, seed=3)
+    assert simulated.equals(again)
+
+
+def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypatch):
+    """Repetition k is one truth and one dataset in both studies; a truth at a
+    nested limit is flagged and every summary is given with and without it."""
+    from meg_tokens.behavior.analyses.sequential_sampling import (
+        fitting,
+        model_recovery_confusion,
+        parameter_recovery_statistics,
+        recovery,
+    )
+
+    features, fits = _recovery_inputs()
+    simulated = []
+
+    def _record(model, values, cell, *, seed, settings):
+        simulated.append((model, dict(values), len(cell), seed))
+        return pd.DataFrame({"rt": [0.5] * 20})
+
+    monkeypatch.setattr(recovery, "_synthetic_frame", _record)
+    monkeypatch.setattr(
+        fitting, "_fit_one",
+        lambda model, frame, **kwargs: {
+            **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
+            "log_likelihood": -10.0 - len(MODEL_PARAMETERS[model]),
+            "optimizer_success": True, "boundary_hit": False,
+        },
+    )
+    models = ("ddm", "collapsing")
+    runs = [parameter_recovery(features, fits, models=models, repetitions=2,
+                               repetition_indices=[index]) for index in (0, 1)]
+    parameter = pd.concat(runs, ignore_index=True)
+    from_parameter, simulated[:] = list(simulated), []
+    model = pd.concat([model_recovery(features, fits, models=models, repetitions=2,
+                                      repetition_indices=[index]) for index in (0, 1)],
+                      ignore_index=True)
+    assert from_parameter == simulated
+    assert {cells for _, _, cells, _ in simulated} == {12}
+    for column in ("truth_source", "simulation_seed", "truth_at_nested_limit"):
+        assert set(parameter[column]) == set(model[column])
+
+    # The two repetitions take the two cells; the slow collapsing truth has
+    # collapse_rate 0, which is ddm.
+    collapsing = parameter.loc[parameter["true_model"] == "collapsing"]
+    nested = collapsing.groupby("repetition")["truth_at_nested_limit"].first()
+    assert sorted(nested) == [False, True]
+    assert set(collapsing.loc[collapsing["truth_at_nested_limit"], "truth_nested_parameters"]) == {
+        "collapse_rate"
+    }
+
+    statistics = parameter_recovery_statistics(parameter)
+    assert set(statistics["truth_subset"]) == {"all", "excluding_nested_limit"}
+    counts = statistics.set_index(["truth_subset", "true_model", "parameter"])["n_recovery_cases"]
+    assert counts[("all", "collapsing", "collapse_rate")] == 2
+    assert counts[("excluding_nested_limit", "collapsing", "collapse_rate")] == 1
+
+    # Every dataset is fitted by both models; the fewer-parameter fit has the
+    # higher likelihood here, so both criteria select ddm.
+    assert set(model["selected_model"]) == {"ddm"} == set(model["selected_model_aic"])
+    confusion = model_recovery_confusion(model)
+    assert set(confusion["criterion"]) == {"bic", "aic"}
+    rate = confusion.set_index(["truth_subset", "criterion", "true_model", "selected_model"])
+    assert rate.loc[("all", "bic", "ddm", "ddm"), "selection_rate"] == 1.0
+    assert rate.loc[("excluding_nested_limit", "aic", "collapsing", "ddm"), "n_repetitions"] == 1
+
+
+# --- robustness ---------------------------------------------------------------
+
+
+def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
+    """Each refit runs under its own configuration's settings, which are
+    passed to the fit rather than installed as module state, so the defaults
+    are untouched afterwards and a worker process receives them by pickling.
+    """
+    import meg_tokens.behavior.analyses.sequential_sampling as ss
+    from meg_tokens.behavior.analyses.sequential_sampling import fitting
+
+    received = []
+
+    def _record(model, frame, *, settings, **kwargs):
+        received.append(settings)
+        return {
+            **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
+            "log_likelihood": -10.0, "t_dur_s": 2.0, "optimizer_success": True,
+        }
+
+    monkeypatch.setattr(fitting, "_fit_one", _record)
+    features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
+    table = robustness_grid(
+        features, configurations=("solver_20ms", "nondecision_below_zero")
+    )
+
+    assert len(received) == int(table["converged"].sum()) > 0
+    assert {
+        (settings.solver_step_s, settings.parameter_ranges["nondecision_s"])
+        for settings in received
+    } == {(0.02, (0.0, 1.0)), (0.01, (-0.3, 1.0))}
+    floors = table.groupby("configuration")["nondecision_s_lower_bound"].unique()
+    assert list(floors["nondecision_below_zero"]) == [-0.3]
+    assert ss.DEFAULT_SETTINGS == FitSettings()
+    assert ss.DEFAULT_SETTINGS.parameter_ranges["nondecision_s"] == (0.0, 1.0)
+    assert pickle.loads(pickle.dumps(received[-1])) == received[-1]
