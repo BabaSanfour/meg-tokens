@@ -685,7 +685,7 @@ def _profile_matrix(profile: pd.DataFrame, scale: str):
     return wide.columns.to_numpy(dtype=float), wide.to_numpy(dtype=float)
 
 
-def criterion_profile_panel(ax, tables: BehaviorTableSet, scale: str, *, legend: bool = False) -> None:
+def criterion_profile_panel(ax, tables: BehaviorTableSet, scale: str) -> None:
     """Evidence at commitment against decision time on one scale: observed bin
     means (within-subject 95% CI) and the mean of the per-subject trial-level
     fits (dashed). The slope tests and Fast - Slow bounds are in
@@ -714,8 +714,13 @@ def criterion_profile_panel(ax, tables: BehaviorTableSet, scale: str, *, legend:
         ax.set_ylim(0.15, 4.95)
         ax.set_yticks([1, 2, 3, 4])
     ax.set_xticks([1, 2, 3])
-    if legend:
-        ax.legend(loc="upper left", frameon=False)
+
+
+def criterion_legend(fig, ax) -> None:
+    """One legend for the two criterion panels, under the figure: inside a
+    panel it covers the late, wide confidence band."""
+    handles, labels = ax.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="outside lower center", ncol=2, frameon=False)
 
 
 def criterion_slope_panel(ax, tables: BehaviorTableSet) -> None:
@@ -760,8 +765,9 @@ def build_criterionscale_comparison(
     with style.apply_publication_style():
         fig, axes = style.figure_grid(1, 3, width="double", panel_height_in=3.4)
         criterion_profile_panel(axes[0, 0], tables, "first_order")
-        criterion_profile_panel(axes[0, 1], tables, "exact_log_odds", legend=True)
+        criterion_profile_panel(axes[0, 1], tables, "exact_log_odds")
         criterion_slope_panel(axes[0, 2], tables)
+        criterion_legend(fig, axes[0, 0])
         for index, letter in enumerate("ABC"):
             style.panel_label(axes[0, index], letter)
 

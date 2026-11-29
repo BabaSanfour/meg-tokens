@@ -21,7 +21,7 @@ from meg_tokens.reports.behavior.distributions import (
     condition_quantile_panel,
     spd_cumulative_panel,
 )
-from meg_tokens.reports.behavior.evidence import criterion_profile_panel, criterion_slope_panel
+from meg_tokens.reports.behavior.evidence import criterion_legend, criterion_profile_panel, criterion_slope_panel
 
 
 def build_timing_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
@@ -64,12 +64,13 @@ def build_commitment_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str
     criterion against decision time on the first-order and exact-posterior
     scales with each participant's slope on both (F09)."""
     with style.apply_publication_style():
-        fig = Figure(figsize=(8.6, 3.5), layout="constrained")
+        fig = Figure(figsize=(8.6, 3.8), layout="constrained")
         axes = fig.subplots(1, 4, gridspec_kw={"width_ratios": (1.15, 1, 1, 1)})
         spd_cumulative_panel(axes[0], tables, linestyle_legend=False)
         criterion_profile_panel(axes[1], tables, "first_order")
-        criterion_profile_panel(axes[2], tables, "exact_log_odds", legend=True)
+        criterion_profile_panel(axes[2], tables, "exact_log_odds")
         criterion_slope_panel(axes[3], tables)
+        criterion_legend(fig, axes[1])
         for ax, letter in zip(axes, "ABCD"):
             style.panel_label(ax, letter)
 

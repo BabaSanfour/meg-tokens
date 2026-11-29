@@ -61,7 +61,7 @@ def condition_quantile_panel(ax, tables: BehaviorTableSet) -> None:
     }
     colors = {style.CONDITION_LABELS[c]: style.CONDITION_COLORS[c] for c in style.CONDITION_ORDER}
     # A little past 2000 ms so the q90 marker stays inside the panel.
-    display_range = (500, 2150)
+    display_range = (500, 2200)
     quantile_function(ax, probabilities=_QUANTILE_PROBABILITIES,
                       subject_quantiles=subject_quantiles, colors=colors)
     for probability, metric in (0.10, "q10"), (0.50, "q50"), (0.90, "q90"):
@@ -69,8 +69,13 @@ def condition_quantile_panel(ax, tables: BehaviorTableSet) -> None:
         if not len(row):
             continue
         column = _QUANTILE_COLUMNS.index(metric)
-        x_right = max(np.nanmean(matrix[:, column]) for matrix in subject_quantiles.values())
-        ax.text(x_right + 50, probability,
+        # Just past the end of the rightmost SEM bar, so the marker never sits on it.
+        x_right = max(
+            np.nanmean(matrix[:, column])
+            + np.nanstd(matrix[:, column], ddof=1) / np.sqrt(np.sum(np.isfinite(matrix[:, column])))
+            for matrix in subject_quantiles.values()
+        )
+        ax.text(x_right + 30, probability,
                 marker_or_missing(stat_from_row(row.iloc[0], label=metric).p),
                 ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
     ax.set_xlim(*display_range)
