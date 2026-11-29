@@ -3,7 +3,9 @@
 Each :class:`FigureSpec` names the derivative(s) it reads (`requires`), the
 group(s) it belongs to for `--figures` selection, and the builder function
 that draws it. Figure-module names mirror `meg_tokens/behavior/analyses/`
-one-for-one, so the figure for an analysis is found by module name.
+one-for-one, so the figure for an analysis is found by module name; the
+exception is `composites`, which assembles report figures from other modules'
+panels.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from typing import Callable
 from matplotlib.figure import Figure
 
 from meg_tokens.reports.behavior._tables import BehaviorTableSet
-from meg_tokens.reports.behavior import design, distributions, evidence, individual, modeling, sequential
+from meg_tokens.reports.behavior import composites, design, distributions, evidence, individual, modeling, sequential
 
 Builder = Callable[[BehaviorTableSet], tuple[Figure, dict[str, object]]]
 
@@ -221,6 +223,21 @@ REGISTRY: tuple[FigureSpec, ...] = (
         kind="design_checks_summary", groups=("design", "report"),
         requires=("conditionorder", "conditionorderstats", "choiceside", "choicesidestats", "withinblockdecile"),
         builder=design.build_designchecks_summary,
+    ),
+    # F20-F21: Section 2 of written reports, from the F05-F09 panels.
+    FigureSpec(
+        key="timing-summary", analysis="timing", view="summary",
+        title="Decision time and accuracy by condition and trial class",
+        kind="timing_summary", groups=("distributions", "report"),
+        requires=("conditionclass", "dtdistribution", "dtdistributionstats"),
+        builder=composites.build_timing_summary,
+    ),
+    FigureSpec(
+        key="commitment-summary", analysis="commitment", view="summary",
+        title="Success probability and evidence at commitment",
+        kind="commitment_summary", groups=("evidence", "report"),
+        requires=("spdcumulative", "criterionscale", "criterionscaleprofile", "criterionscalestats"),
+        builder=composites.build_commitment_summary,
     ),
 )
 

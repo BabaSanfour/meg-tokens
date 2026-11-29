@@ -43,6 +43,9 @@ CONDITION_COLORS: Final[Mapping[str, str]] = {
     "slow": "#4a3aa7",  # violet
     "all": "#0b0b0b",  # ink, for the pooled reference line
 }
+# Display names for ticks and legends, so every figure capitalises the same way.
+CLASS_LABELS: Final[Mapping[str, str]] = {"easy": "Easy", "ambiguous": "Ambiguous", "misleading": "Misleading"}
+CONDITION_LABELS: Final[Mapping[str, str]] = {"fast": "Fast", "slow": "Slow", "all": "All"}
 # CVD dE 22.7 PASS - normal-vision dE 33.6 PASS - both >= 3:1 contrast
 
 MODEL_ORDER: Final[tuple[str, ...]] = (

@@ -664,8 +664,8 @@ def build_reversecorrelation_kernel(tables: BehaviorTableSet) -> tuple[Figure, d
 
 
 _SCALE_LABELS: dict[str, str] = {
-    "first_order": "First-order SumLogLR",
-    "exact_log_odds": "Exact posterior (log odds)",
+    "first_order": "Evidence at commitment,\nfirst-order (SumLogLR)",
+    "exact_log_odds": "Evidence at commitment,\nexact posterior (log odds)",
 }
 
 
@@ -685,122 +685,85 @@ def _profile_matrix(profile: pd.DataFrame, scale: str):
     return wide.columns.to_numpy(dtype=float), wide.to_numpy(dtype=float)
 
 
+def criterion_profile_panel(ax, tables: BehaviorTableSet, scale: str, *, legend: bool = False) -> None:
+    """Evidence at commitment against decision time on one scale: observed bin
+    means (within-subject 95% CI) and the mean of the per-subject trial-level
+    fits (dashed). The slope tests and Fast - Slow bounds are in
+    `criterionscalestats` and are quoted in the text.
+
+    Black is the observed series and dark grey the derived one: the condition
+    and model palettes both mean something else here.
+    """
+    fits = tables.analysis("criterionscale")
+    centres, matrix = _profile_matrix(tables.analysis("criterionscaleprofile"), scale)
+    group_line(ax, x=centres, subject_matrix=matrix, color=style.INK, label="Observed", error="within_ci95")
+    # The group mean of the per-subject trial-level fits, not a fit to the
+    # binned means, which would weight a sparse late bin like a dense early one.
+    scale_fits = fits.loc[(fits["scale"] == scale) & (fits["condition"] == "all")]
+    intercept = float(np.nanmean(scale_fits["intercept"]))
+    slope = float(np.nanmean(scale_fits["slope"]))
+    ax.plot(centres, intercept + slope * centres, color=style.INK_SECONDARY, linewidth=1.6,
+            linestyle="--", label="Mean of participant fits")
+    ax.set_xlabel("Decision time (s)")
+    ax.set_ylabel(_SCALE_LABELS[scale])
+    # Limits just outside the drawn CI band, so no band is clipped.
+    if scale == "first_order":
+        ax.set_ylim(0.15, 1.25)
+        ax.set_yticks([0.2, 0.6, 1.0])
+    else:
+        ax.set_ylim(0.15, 4.95)
+        ax.set_yticks([1, 2, 3, 4])
+    ax.set_xticks([1, 2, 3])
+    if legend:
+        ax.legend(loc="upper left", frameon=False)
+
+
+def criterion_slope_panel(ax, tables: BehaviorTableSet) -> None:
+    """Each participant's criterion slope on the two scales, with the paired
+    difference as a Δ bracket. The between-scale correlation is quoted in the
+    text."""
+    fits = tables.analysis("criterionscale")
+    stats_table = tables.analysis("criterionscalestats")
+    wide = fits.loc[fits["condition"] == "all"].pivot_table(index="subject", columns="scale", values="slope")
+    values_a = wide["first_order"].to_numpy(dtype=float)
+    values_b = wide["exact_log_odds"].to_numpy(dtype=float)
+    paired_slope(
+        ax, values_a=values_a, values_b=values_b,
+        label_a="First-order", label_b="Exact\nposterior",
+        color_a=style.INK, color_b=style.INK_SECONDARY,
+        ylabel="Criterion slope (per s)", reference=0.0,
+    )
+    ax.set_ylim(-0.75, 1.35)
+    ax.set_yticks([-0.6, -0.2, 0.2, 0.6, 1.0])
+    # Drawn inline rather than via significance_bracket, which scales y by
+    # 0.98/1.02 and so misplaces itself on an axis crossing zero.
+    difference = stats_table.loc[stats_table["term"] == "slope_difference"]
+    if len(difference):
+        d = difference.iloc[0]
+        top = float(np.nanmax(np.concatenate([values_a, values_b])))
+        bracket_y = top + 0.10
+        ax.plot([0, 0, 1, 1], [bracket_y - 0.04, bracket_y, bracket_y, bracket_y - 0.04],
+                color=style.INK, linewidth=0.8)
+        ax.text(0.5, bracket_y + 0.03, f"Δ = {d['estimate']:+.2f} {marker_or_missing(d['p'])}",
+                ha="center", va="bottom", fontsize=style.SIGNIFICANCE_PT, color=style.INK)
+
+
 def build_criterionscale_comparison(
     tables: BehaviorTableSet,
 ) -> tuple[Figure, dict[str, Any]]:
     """F09: the evidence criterion against decision time, on both scales.
 
-    The two scorings of the same commitments disagree. Drawing them apart
-    would invite each to be read as a result; drawing them together makes the
-    disagreement the result, which is what the data actually support.
-
-    A and B are the same trials and the same subjects. Only the
-    definition of "evidence at commitment" differs, so the reversal between
-    them is attributable to the scale and to nothing else. C shows it holding
-    within subjects rather than only in the group mean.
+    A and B are the same trials and the same subjects; only the definition of
+    "evidence at commitment" differs, so the reversal between them is due to
+    the scale. C shows it within subjects.
     """
-    fits = tables.analysis("criterionscale")
-    profile = tables.analysis("criterionscaleprofile")
-    stats_table = tables.analysis("criterionscalestats")
-
     with style.apply_publication_style():
         fig, axes = style.figure_grid(1, 3, width="double", panel_height_in=3.4)
+        criterion_profile_panel(axes[0, 0], tables, "first_order")
+        criterion_profile_panel(axes[0, 1], tables, "exact_log_odds", legend=True)
+        criterion_slope_panel(axes[0, 2], tables)
         for index, letter in enumerate("ABC"):
             style.panel_label(axes[0, index], letter)
-
-        for index, scale in enumerate(("first_order", "exact_log_odds")):
-            ax = axes[0, index]
-            centres, matrix = _profile_matrix(profile, scale)
-            group_line(ax, x=centres, subject_matrix=matrix,
-                       color=style.INK, label="observed", error="within_ci95")
-            # The fitted line is the group mean of the per-subject trial-level
-            # fits -- not a fit to the binned means, which would weight a
-            # sparse late bin like a dense early one.
-            scale_fits = fits.loc[
-                (fits["scale"] == scale) & (fits["condition"] == "all")
-            ]
-            intercept = float(np.nanmean(scale_fits["intercept"]))
-            slope = float(np.nanmean(scale_fits["slope"]))
-            # No colour scope in this figure: the condition and model palettes
-            # both mean something else, and a new scope would need the same
-            # CVD validation the others carry. Black is the observed series and
-            # dark grey the derived one, in all three panels -- so C's two
-            # columns cannot be read as A and B's fitted line.
-            ax.plot(centres, intercept + slope * centres,
-                    color=style.INK_SECONDARY, linewidth=1.6,
-                    linestyle="--", label="mean subject fit")
-            ax.set_xlabel("Decision time (s)")
-            ax.set_ylabel(_SCALE_LABELS[scale])
-            # Ticks at the readable round values; limits sit just outside the
-            # drawn CI band rather than on the requested round numbers, so no
-            # band is clipped -- A's last bin reaches 1.19 and B's 4.85.
-            if scale == "first_order":
-                ax.set_ylim(0.15, 1.25)
-                ax.set_yticks([0.2, 0.6, 1.0])
-            else:
-                ax.set_ylim(0.15, 4.95)
-                ax.set_yticks([1, 2, 3, 4])
-            ax.set_xticks([1, 2, 3])
-
-            row = stats_table.loc[
-                (stats_table["scale"] == scale) & (stats_table["term"] == "slope")
-            ]
-            contrast = stats_table.loc[
-                (stats_table["scale"] == scale)
-                & (stats_table["term"] == "fast_minus_slow")
-            ]
-            lines = []
-            if len(row):
-                r = row.iloc[0]
-                lines.append(
-                    f"{r['estimate']:+.3f} /s  {marker_or_missing(r['p'])}"
-                )
-            if len(contrast):
-                c = contrast.iloc[0]
-                # Bounded null: the interval, not a bare marker.
-                lines.append(f"Fast − Slow  |Δ| < {c['equivalence_bound']:.3f}")
-            # Both blocks upper-left: A's data peaks below 0.9 and B's rises
-            # to the right, so the top-left corner is the one free on both.
-            # Lower-left put A's second line on top of the zero reference.
-            annotate_stat_block(ax, lines=lines, loc="upper left")
-            if index == 0:
-                ax.legend(loc="lower right")
-
-        # C -- the reversal, within subject.
-        ax_c = axes[0, 2]
-        wide = fits.loc[fits["condition"] == "all"].pivot_table(
-            index="subject", columns="scale", values="slope"
-        )
-        values_a = wide["first_order"].to_numpy(dtype=float)
-        values_b = wide["exact_log_odds"].to_numpy(dtype=float)
-        paired_slope(
-            ax_c, values_a=values_a, values_b=values_b,
-            label_a="First-order", label_b="Exact",
-            color_a=style.INK, color_b=style.INK_SECONDARY,
-            ylabel="Criterion slope (/s)", reference=0.0,
-        )
-        ax_c.set_ylim(-0.75, 1.35)
-        ax_c.set_yticks([-0.6, -0.2, 0.2, 0.6, 1.0])
-        # Bracket spanning the two columns, the same idiom as the other paired
-        # contrasts. Drawn inline rather than via significance_bracket, which
-        # scales y by 0.98/1.02 and so misplaces itself on an axis crossing
-        # zero -- the same reason F02 draws its own.
-        difference = stats_table.loc[stats_table["term"] == "slope_difference"]
-        correlation = stats_table.loc[stats_table["term"] == "slope_correlation"]
-        if len(difference):
-            d = difference.iloc[0]
-            top = float(np.nanmax(np.concatenate([values_a, values_b])))
-            bracket_y = top + 0.10
-            ax_c.plot([0, 0, 1, 1],
-                      [bracket_y - 0.04, bracket_y, bracket_y, bracket_y - 0.04],
-                      color=style.INK, linewidth=0.8)
-            label = f"Δ = {d['estimate']:+.3f} {marker_or_missing(d['p'])}"
-            if len(correlation):
-                label += f"\nr = {correlation.iloc[0]['estimate']:.2f}"
-            ax_c.text(0.5, bracket_y + 0.05, label, ha="center", va="bottom",
-                      fontsize=style.ANNOTATION_PT, color=style.INK, linespacing=1.25)
-
-        fig.suptitle("Evidence criterion vs. decision time, on two evidence scales")
 
     metadata = {
         "kind": "criterion_scale_comparison",
@@ -808,9 +771,7 @@ def build_criterionscale_comparison(
         "columns_read": {
             "criterionscale": ["subject", "condition", "scale", "intercept", "slope"],
             "criterionscaleprofile": ["subject", "scale", "time_bin_center_s", "criterion"],
-            "criterionscalestats": [
-                "scale", "term", "estimate", "p", "equivalence_bound",
-            ],
+            "criterionscalestats": ["term", "estimate", "p"],
         },
         "statistics_source": "criterionscalestats",
         "caveat": (

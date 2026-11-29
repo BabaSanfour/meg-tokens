@@ -13,7 +13,7 @@ from matplotlib.transforms import ScaledTranslation
 from meg_tokens.behavior.analyses.design_effects import _session_block_order
 from meg_tokens.reports import style
 from meg_tokens.reports.annotations import (
-    annotate_anova, marker_or_missing,
+    marker_or_missing,
 )
 from meg_tokens.reports.behavior._tables import BehaviorTableSet
 from meg_tokens.reports.panels import group_line, subject_strip, within_subject_error
@@ -544,172 +544,64 @@ def build_designchecks_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[s
     return fig, metadata
 
 
-def _additive_bound_text(contrasts: pd.DataFrame) -> str | None:
-    """'[-54, +36] ms' for the easy-vs-misleading additive interaction."""
-    row = contrasts.loc[contrasts["term"] == "additive_interaction_ms"]
-    if not len(row):
-        return None
-    r = row.iloc[0]
-    if not (np.isfinite(r["ci_low"]) and np.isfinite(r["ci_high"])):
-        return None
-    return f"[{r['ci_low']:+.0f}, {r['ci_high']:+.0f}] ms"
+def _condition_class_panel(ax, cells: pd.DataFrame, measure: str, ylabel: str) -> None:
+    """Fast and Slow group means across the three trial classes.
+
+    Group means with within-subject 95% CI bands, no subject traces: the paired
+    design removes between-subject spread, and the traces forced a y-range four
+    times wider than the effect. Accuracy carries a dashed chance line. The
+    ANOVA effects, the Slow/Fast stretch factors and the additive-interaction
+    bound live in `conditionclassstats` and `conditionclasscontrasts` and are
+    quoted in the text, not drawn.
+    """
+    lows, highs = [], []
+    for condition in style.CONDITION_ORDER:
+        subject_matrix = cells.loc[cells["condition"] == condition].pivot(
+            index="subject", columns="trial_class_name", values=measure
+        )[list(style.CLASS_ORDER)].to_numpy(dtype=float)
+        group_line(
+            ax, x=np.arange(3), subject_matrix=subject_matrix,
+            color=style.CONDITION_COLORS[condition], label=style.CONDITION_LABELS[condition],
+            error="within_ci95",
+        )
+        mean = np.nanmean(subject_matrix, axis=0)
+        band = within_subject_error(subject_matrix, kind="ci95")
+        lows.append(np.nanmin(mean - band))
+        highs.append(np.nanmax(mean + band))
+    low, high = float(min(lows)), float(max(highs))
+    if measure == "accuracy":
+        ax.axhline(0.5, color=style.INK_MUTED, linewidth=0.7, linestyle="--")
+        ax.set_ylim(min(low, 0.5) - 0.03, high + 0.03)
+        ax.set_yticks([0.4, 0.6, 0.8, 1.0])
+    else:
+        ax.set_ylim(np.floor(low / 25.0) * 25.0, np.ceil(high / 25.0) * 25.0)
+        ax.yaxis.set_major_locator(MultipleLocator(250))
+    ax.set_xticks(np.arange(3))
+    ax.set_xticklabels([style.CLASS_LABELS[name] for name in style.CLASS_ORDER], rotation=20, ha="right")
+    # Category axes carry no data between ticks; keep only enough padding for
+    # the end markers.
+    ax.set_xlim(-0.15, 2.15)
+    ax.set_ylabel(ylabel)
 
 
 def build_conditionclass_anova(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
-    """F05: decision time and accuracy across condition x difficulty.
-
-    The title states what was measured, not what was found: an earlier version
-    read 'no interaction on either measure', which asserted absence from
-    p > .05. The interaction is reported on the log scale, where it asks the
-    question the condition effect actually poses -- whether Fast/Slow scales
-    every difficulty by the same factor -- and the per-class factors are drawn
-    on panel A so the positive form of that claim is visible.
-    """
+    """F05: decision time and accuracy across condition x difficulty."""
     cells = tables.analysis("conditionclass")
-    cell_stats = tables.analysis("conditionclassstats")
-    # Stretch factors and the additive-interaction bound are read from
-    # `conditionclasscontrasts`, not derived here: they are the numbers the
-    # write-up argues from, so the figure renders them rather than defining
-    # them.
-    contrasts = tables.analysis("conditionclasscontrasts")
-
-    stretch = contrasts.loc[contrasts["term"] == "stretch_factor"].set_index(
-        "trial_class_name"
-    )
-    factors = [
-        float(stretch.loc[class_name, "estimate"])
-        if class_name in stretch.index
-        else float("nan")
-        for class_name in style.CLASS_ORDER
-    ]
-
     with style.apply_publication_style():
         fig, axes = style.figure_grid(1, 2, width="double", panel_height_in=3.6)
-        # Decision time is annotated from the log-scale ANOVA even though the
-        # axis stays in milliseconds: the panel is read in ms, but the effect
-        # being tested is multiplicative.
-        panels = (
-            ("mean_dt_ms", "log_mean_dt_ms", "Decision time (ms)"),
-            ("accuracy", "accuracy", "Accuracy"),
-        )
-        for index, (measure, stat_measure, ylabel) in enumerate(panels):
-            ax = axes[0, index]
-            style.panel_label(ax, "AB"[index])
-            # Group means with within-subject 95% CI bands, no subject traces.
-            # The paired design removes between-subject spread, so the traces
-            # showed variability the test does not use -- and they forced a
-            # y-range four times wider than the effect, which hid both the
-            # condition gap and the band itself.
-            plotted_low, plotted_high = [], []
-            for condition in style.CONDITION_ORDER:
-                subject_matrix = cells.loc[cells["condition"] == condition].pivot(
-                    index="subject", columns="trial_class_name", values=measure
-                )[list(style.CLASS_ORDER)].to_numpy(dtype=float)
-                group_line(
-                    ax, x=np.arange(3), subject_matrix=subject_matrix,
-                    color=style.CONDITION_COLORS[condition], label=condition,
-                    error="within_ci95",
-                )
-                mean = np.nanmean(subject_matrix, axis=0)
-                band = within_subject_error(subject_matrix, kind="ci95")
-                plotted_low.append(np.nanmin(mean - band))
-                plotted_high.append(np.nanmax(mean + band))
-            if measure == "accuracy":
-                ax.axhline(0.5, color=style.INK_MUTED, linewidth=0.7, linestyle="--")
-                # x in axes fraction, y in data units, so the label tracks the
-                # 0.5 line rather than a fixed height in the panel.
-                ax.text(
-                    0.01, 0.515, "chance", transform=ax.get_yaxis_transform(),
-                    ha="left", va="bottom", fontsize=style.ANNOTATION_PT, color=style.INK_SECONDARY,
-                )
-            ax.set_xticks(np.arange(3))
-            ax.set_xticklabels(style.CLASS_ORDER)
-            # Category axes carry no data between the ticks, so the padding is
-            # dead space. Keep only enough that the end markers clear the
-            # spines -- narrowing the range also spreads the tick labels
-            # further apart in pixels, which is what stops them colliding.
-            ax.set_xlim(-0.15, 2.15)
-            ax.set_ylabel(ylabel)
-            # Limits track what is actually drawn -- the mean +- CI band, not
-            # every subject cell -- plus a small buffer, so nothing touches a
-            # spine and no empty canvas is left above or below.
-            low, high = float(min(plotted_low)), float(max(plotted_high))
-            if measure == "accuracy":
-                ax.set_ylim(low - 0.03, high + 0.03)
-                ax.set_yticks([0.4, 0.6, 0.8, 1.0])
-            else:
-                # Rounded outward to a 25 ms grid (currently 936-1547 ms
-                # plotted -> 925-1550), then 75 ms of extra floor to hold the
-                # stretch-factor row: without it the label lands on the Fast
-                # easy point, which sits near the bottom of this range.
-                ax.set_ylim(
-                    np.floor(low / 25.0) * 25.0 - 75.0,
-                    np.ceil(high / 25.0) * 25.0,
-                )
-                ax.set_yticks([1000, 1250, 1500])
-            rows = cell_stats.loc[cell_stats["measure"] == stat_measure]
-            if index == 0:
-                # The log-scale interaction is null, and the figure's claim is
-                # that condition *scales* rather than shifts -- so the
-                # interaction line carries the bound on the leftover additive
-                # effect instead of an 'n.s.' that reports only a failure to
-                # reject. Accuracy's nulls in B keep the marker: their
-                # partial eta squared already conveys the magnitude, and no
-                # millisecond bound applies to a proportion.
-                annotate_anova(
-                    ax, rows, loc="lower right", y=0.16,
-                    bounds={"condition_x_trial_class": _additive_bound_text(contrasts)},
-                )
-            else:
-                annotate_anova(ax, rows, loc="lower left")
-
-        if len(factors) == len(style.CLASS_ORDER) and np.all(np.isfinite(factors)):
-            # One factor per category, sitting under its own x position -- a
-            # single run of numbers left the reader to guess the mapping.
-            ax_a = axes[0, 0]
-            # Three decimals, not two. The factors span 1.117-1.126, and the
-            # claim being made is that they are indistinguishable -- but at two
-            # decimals easy rounds to 1.13 while the other two round to 1.12,
-            # so a 0.009 spread reads as a visible step. The rounding boundary
-            # made the figure argue against its own result.
-            for position, value in enumerate(factors):
-                ax_a.text(
-                    position, 0.015, f"{value:.3f}",
-                    transform=ax_a.get_xaxis_transform(), ha="center", va="bottom",
-                    fontsize=style.ANNOTATION_PT, color=style.INK_SECONDARY,
-                )
-            # Label sits on its own line above the row: at this x-range there
-            # is no room beside the first category without overprinting it.
-            ax_a.text(
-                0.02, 0.075, "Slow ÷ Fast", transform=ax_a.transAxes,
-                ha="left", va="bottom", fontsize=style.ANNOTATION_PT, color=style.INK_SECONDARY,
-            )
-
-        # fontsize matches F06, F07, F08. Placement does not: those three use
-        # "lower right", which here is exactly where misleading accuracy
-        # lands (~0.37). Upper right is the corner that is actually empty for
-        # this data shape, which is the rule those figures were following.
-        axes[0, 1].legend(loc="upper right")
-        fig.suptitle("Decision time and accuracy by condition and difficulty")
-        # Trim the default outer margins; the panels carry their own padding.
-        engine = fig.get_layout_engine()
-        if engine is not None:
-            engine.set(w_pad=0.01, h_pad=0.01, wspace=0.02, hspace=0.02)
+        _condition_class_panel(axes[0, 0], cells, "mean_dt_ms", "Decision time (ms)")
+        _condition_class_panel(axes[0, 1], cells, "accuracy", "Accuracy")
+        axes[0, 1].legend(loc="upper right", frameon=False)
+        for index, letter in enumerate("AB"):
+            style.panel_label(axes[0, index], letter)
 
     metadata = {
         "kind": "factorial_interaction",
         "title": "Condition x difficulty",
         "columns_read": {
             "conditionclass": ["subject", "condition", "trial_class_name", "mean_dt_ms", "accuracy"],
-            # `annotate_anova` renders the effect size and marker only; F, df
-            # and n stay in the derivative and the sidecar's statistics source.
-            "conditionclassstats": ["measure", "effect", "partial_eta_squared", "p"],
-            "conditionclasscontrasts": ["term", "trial_class_name", "estimate", "ci_low", "ci_high"],
         },
-        "statistics_source": "conditionclassstats",
-        "stretch_factors": {
-            class_name: factor for class_name, factor in zip(style.CLASS_ORDER, factors)
-        },
+        "statistics_source": "conditionclassstats, conditionclasscontrasts (quoted in the text)",
         "palette": dict(style.CONDITION_COLORS),
     }
     return fig, metadata

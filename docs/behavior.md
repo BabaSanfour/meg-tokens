@@ -162,11 +162,11 @@ with the horizon-dependent exact posterior.
 `meg-tokens report behavior --figures <keys or groups>` renders the figure
 battery; `--list-figures` prints the full registry. The rules every figure
 obeys, the output/sidecar contract, and the result families that get no figure
-are in "Figure conventions and output contract" below. The registry contains 19
+are in "Figure conventions and output contract" below. The registry contains 21
 figures. F01-F18 are numbered in scientific-narrative order (foundation,
 commitment policy, mechanistic adjudication, sequential adaptation, individual
-differences) rather than implementation order; F19 combines F02-F04 into one
-figure for written reports (group `report`). F-numbers are not durable identifiers; cite the figure key when a
+differences) rather than implementation order; F19-F21 are report composites
+(group `report`) built from the panels of F02-F04, F05-F07 and F08-F09. F-numbers are not durable identifiers; cite the figure key when a
 reference has to survive.
 
 | F# | Key | Derivative(s) | Shows |
@@ -190,6 +190,8 @@ reference has to survive.
 | F17 | `choicehistory-effects` | `choicehistory`, `choicehistorystats` | Win-stay/lose-shift and side autocorrelation |
 | F18 | `individualcorrelations-structure` | `individualprofile`, `individualcorrelations` | Correlation matrix (A) and the five strongest significant cells (B–F) |
 | F19 | `designchecks-summary` | `conditionorder`, `conditionorderstats`, `choiceside`, `choicesidestats`, `withinblockdecile` | F02-F04 in one figure: condition order (A), left − right choice, decision time and accuracy (B-D), decision time over blocks (E) and within blocks (F) |
+| F20 | `timing-summary` | `conditionclass`, `dtdistribution`, `dtdistributionstats` | F05-F07 in one figure: decision time (A) and accuracy (B) by condition and trial class, Fast and Slow quantiles (C), participant means (D) and quantiles (E) by trial class |
+| F21 | `commitment-summary` | `spdcumulative`, `criterionscale`, `criterionscaleprofile`, `criterionscalestats` | F08-F09 in one figure: success probability at decision by class (A), evidence at commitment against decision time on the first-order (B) and exact-posterior (C) scales, criterion slopes on both (D) |
 
 ## Figure conventions and output contract
 
@@ -713,8 +715,7 @@ preprint's exclusions):
 - Both factors act strongly and independently on decision time
   (`conditionclassstats`; 2 × 3 repeated-measures ANOVA, n = 32):
   condition ηp² = .51, difficulty ηp² = .90, both p < .001. **These are the
-  log-scale effects**, matching panel A's annotation and the scale the
-  interaction is judged on below; on raw milliseconds they are .50 and .86.
+  log-scale effects**, the scale the interaction is judged on below; on raw milliseconds they are .50 and .86.
 - Decision time is **non-monotonic in difficulty**: ambiguous is the slowest
   class, slower than misleading by 63 ms (Fast) and 91 ms (Slow), even though
   misleading is by far the least accurate. Time-to-decide and
@@ -747,8 +748,7 @@ preprint's exclusions):
   stretches reliably, and by an indistinguishable amount.
 - Bound on the residual additive interaction: easy-vs-misleading
   difference-of-differences = −9.3 ms, 90% CI [−54.1, +35.5] ms
-  (`conditionclasscontrasts`, term `additive_interaction_ms`; annotated on
-  panel A in place of a significance marker). Quote it as a bound on an
+  (`conditionclasscontrasts`, term `additive_interaction_ms`). Quote it as a bound on an
   effect argued to be absent, never as evidence for the null.
 - **Accuracy shows no condition effect** (ηp² = .04, p = .26), and no
   interaction (ηp² = .06, p = .15). Difficulty dominates it (ηp² = .95,
@@ -779,7 +779,8 @@ preprint's exclusions):
   deviations from the preprint's analysis," below, for why the preprint's
   error-count comparison suggests otherwise.
 
-Figure: `conditionclass-anova` (F05).
+Figure: `conditionclass-anova` (F05). The panels draw the Fast and Slow means only;
+the ANOVA effects, stretch factors and interaction bound above are quoted, not drawn.
 
 ### Fast vs. Slow stretches decision time proportionally, rather than adding a fixed delay
 
@@ -883,7 +884,8 @@ the quantity tested.
   non-decision time subtracted out — the theoretically meaningful zero for a
   deliberation-rate claim, not an arbitrary one.
 
-Figure: `dtdistribution-condition` (F06).
+Figure: `dtdistribution-condition` (F06). The coefficient-of-variation comparison
+above is quoted, not drawn; the panels carry the quantile markers and the Δ bracket.
 
 ### Decision time by trial class: difficulty changes the shape of the distribution, not just its location
 
@@ -1063,7 +1065,7 @@ Figure: `dtdistribution-class` (F07).
   comparison) and the Fast/Slow proportional stretch — this time from
   confidence-at-commitment rather than timing.
 
-Figure: `spdcumulative-class` (F08).
+Figure: `spdcumulative-class` (F08). The class contrasts above are quoted, not drawn.
 
 ### The declining evidence criterion is an artifact of the evidence scale
 
@@ -1164,7 +1166,8 @@ Figure: `criterionscale-comparison` (F09) — A and B are the same trials and th
 same subjects, scored two ways, so the reversal between them is attributable to
 the scale alone; C shows it holding within subject rather than only in the group
 mean. The figure carries no colour scope: black is the observed series and grey
-the derived one in every panel.
+the derived one in every panel. The slope tests, the Fast − Slow bounds and the
+between-scale correlation are quoted, not drawn; C keeps the Δ bracket.
 
 ### The conditional accuracy function measures trial composition, not a speed–accuracy trade-off
 
