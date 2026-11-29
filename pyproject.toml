@@ -27,6 +27,7 @@ dependencies = [
     "dipy>=1.12",
     "mne-bids>=0.12.0",
     "h5io>=0.2.5",
+    "h5py",
     "mne-denoise[mne]==0.0.3",
     "nibabel>=3.2.0",
     "matplotlib>=3.4.0",
