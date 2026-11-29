@@ -89,3 +89,49 @@ def test_a_deep_source_belongs_to_the_structure_the_aseg_puts_it_in(tmp_path):
     assert found["Brain-Stem"].tolist() == [0, 2]
     assert found["Left-Cerebellum-Cortex"].tolist() == [1]
     assert found["Right-Cerebellum-Cortex"].size == 0
+
+
+def _testing_sample():
+    """MNE's testing recording, its forward, noise covariance and MEG inverse; skipped when absent."""
+    import pytest
+
+    root = mne.datasets.testing.data_path(download=False)
+    if not str(root) or not (root / "MEG" / "sample").is_dir():
+        pytest.skip("MNE's testing data are not on this machine")
+    sample = root / "MEG" / "sample"
+    info = mne.io.read_info(sample / "sample_audvis_trunc_raw.fif", verbose=False)
+    fwd = mne.read_forward_solution(sample / "sample_audvis_trunc-meg-eeg-oct-4-fwd.fif", verbose=False)
+    cov = mne.read_cov(sample / "sample_audvis_trunc-cov.fif", verbose=False)
+    inv = mne.minimum_norm.read_inverse_operator(sample / "sample_audvis_trunc-meg-eeg-oct-4-meg-inv.fif", verbose=False)
+    return info, fwd, cov, inv
+
+
+def test_the_kernel_is_what_apply_inverse_gives_on_one_trial():
+    from meg_tokens.meg.sources import kernel
+
+    info, _, _, inv = _testing_sample()
+    rng = np.random.default_rng(0)
+    for method, lambda2 in (("sLORETA", 1.0), ("dSPM", 1.0 / 9.0)):
+        names, matrix = kernel(info, inv, method=method, lambda2=lambda2)
+        picks = mne.pick_channels(info.ch_names, names, ordered=True)
+        evoked = mne.EvokedArray(1e-12 * rng.standard_normal((len(names), 5)), mne.pick_info(info, picks), nave=1, verbose=False)
+        evoked.info["bads"] = []
+        expected = mne.minimum_norm.apply_inverse(evoked, inv, lambda2, method, pick_ori="vector", verbose=False).data
+        np.testing.assert_allclose(np.einsum("sak,kt->sat", matrix, evoked.data), expected, rtol=1e-8, atol=1e-10 * np.abs(expected).max())
+
+
+def test_the_beamformer_kernel_is_what_apply_lcmv_gives_in_the_order_asked():
+    from meg_tokens.meg.sources import beamformer_kernel
+
+    info, fwd, cov, _ = _testing_sample()
+    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
+    info["bads"] = []
+    fwd = mne.pick_channels_forward(fwd, info.ch_names, verbose=False)
+    filters = mne.beamformer.make_lcmv(info, fwd, cov, reg=0.05, noise_cov=cov, pick_ori="vector",
+                                       weight_norm="unit-noise-gain-invariant", verbose=False)
+    names = list(np.random.default_rng(1).permutation(filters["ch_names"]))
+    matrix = beamformer_kernel(info, filters, names)
+    evoked = mne.EvokedArray(1e-12 * np.random.default_rng(2).standard_normal((len(names), 4)), info, verbose=False)
+    expected = mne.beamformer.apply_lcmv(evoked, filters).data
+    data = evoked.copy().pick(names).data  # the sensors in the order the matrix reads them
+    np.testing.assert_allclose(np.einsum("sak,kt->sat", matrix, data), expected, rtol=1e-8, atol=1e-10 * np.abs(expected).max())
