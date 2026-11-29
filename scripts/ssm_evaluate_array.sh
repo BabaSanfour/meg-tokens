@@ -10,10 +10,9 @@
 #SBATCH --job-name=ssm-eval-array
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=16G
-# Held-out fitting is serial within a subject (36 model/condition/fold cells).
-# Observed production throughput was 11--18 cells in two hours, so four hours
-# cannot accommodate the slower subjects.  Twelve hours gives a defensible
-# margin without changing the statistical analysis.
+# Each subject's training-fold fits (models x conditions x folds) run in
+# parallel on the allocated CPUs (--n-jobs); twelve hours leaves margin for the
+# slowest subjects.
 #SBATCH --time=12:00:00
 #SBATCH --output=logs/thura12-eval-%A_%a.out
 

@@ -88,9 +88,9 @@ _SHORT_MODEL_LABELS = {
     "filtered_fixed": "Filtered",
     "urgency_free_tau": "Urgency (free filter)",
     "additive_urgency": "Additive",
-    "ddm": "Fixed bound",
+    "ddm": "Fixed threshold",
     "urgency_variability": "Urgency (variability)",
-    "ddm_variability": "Fixed bound (variability)",
+    "ddm_variability": "Fixed threshold (variability)",
 }
 
 
@@ -380,7 +380,7 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
                 if model in comparison.index
             },
             reference=0.0,
-            ylabel="ΔBIC vs fixed bound",
+            ylabel="ΔBIC vs fixed threshold",
             spread=0.22,
         )
         ax_d.set_xlabel("")
