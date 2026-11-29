@@ -29,9 +29,6 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     PARAMETER_RANGES,
     MIXTURE_COEF,
     TOKEN_INTERVAL_S,
-    _build_model,
-    _evidence,
-    _lead_path,
     fit_sequential_sampling_models,
     matched_sequence_diagnostic,
     matched_sequence_audit,
@@ -42,6 +39,11 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     parameter_recovery,
     model_recovery,
     robustness_grid,
+)
+from meg_tokens.behavior.analyses.sequential_sampling.models import (
+    _build_model,
+    _evidence,
+    _lead_path,
 )
 from meg_tokens.workflows.sequential_sampling import (
     _analysis_scope,

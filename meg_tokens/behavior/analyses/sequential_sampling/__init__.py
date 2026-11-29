@@ -102,9 +102,6 @@ from .models import (
     VARIABILITY_BASE,
     VARIABILITY_PARAMETERS,
     FitSettings,
-    _build_model as _build_model,
-    _evidence as _evidence,
-    _lead_path as _lead_path,
 )
 from .recovery import (
     fitted_truth_values,
@@ -114,8 +111,6 @@ from .recovery import (
     parameter_recovery_statistics,
 )
 
-# The private helpers imported "as" themselves above are re-exported for the
-# tests that import them; they are not part of the public API.
 __all__ = [
     "fitted_distribution_check_statistics",
     "fitted_predictions",

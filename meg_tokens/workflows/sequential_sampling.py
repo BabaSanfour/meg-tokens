@@ -866,70 +866,36 @@ def aggregate_recovery_stage(
         raise ValueError("recovery requires at least 8 truth repetitions")
     layout = DerivativeLayout(project.bids_root, task=project.task)
     _, features_path, subjects, excluded = _selected_features(project, None)
-    parameter_tables = []
-    model_tables = []
+    expected = {
+        "ssmparameterrecovery": (
+            ("true_model", "parameter"),
+            {(model, name) for model in MECHANISTIC_MODELS for name in MODEL_PARAMETERS[model]},
+        ),
+        "ssmmodelrecovery": (
+            ("true_model", "fitted_model"),
+            {(true, fitted) for true in MECHANISTIC_MODELS for fitted in MECHANISTIC_MODELS},
+        ),
+    }
+    pooled: dict[str, list[pd.DataFrame]] = {name: [] for name in expected}
     inputs = [features_path]
-    expected_parameter_rows = sum(
-        len(MODEL_PARAMETERS[model_name]) for model_name in MECHANISTIC_MODELS
-    )
-    expected_model_rows = len(MECHANISTIC_MODELS) ** 2
     for repetition in range(repetitions):
-        parameter_path = layout.behavior_analysis(
-            f"ssmparameterrecoveryrep{repetition:03d}"
-        )
-        model_path = layout.behavior_analysis(
-            f"ssmmodelrecoveryrep{repetition:03d}"
-        )
-        if not parameter_path.is_file() or not model_path.is_file():
-            missing = [str(path) for path in (parameter_path, model_path) if not path.is_file()]
-            raise FileNotFoundError(f"missing recovery repetition {repetition}: {missing}")
-        parameter = load_table(parameter_path)
-        model = load_table(model_path)
-        if len(parameter) != expected_parameter_rows:
-            raise ValueError(
-                f"recovery repetition {repetition} has {len(parameter)} parameter rows; "
-                f"expected {expected_parameter_rows}"
+        for name, (columns, keys) in expected.items():
+            path = require_file(
+                layout.behavior_analysis(f"{name}rep{repetition:03d}"),
+                purpose=f"recovery repetition {repetition}",
             )
-        if len(model) != expected_model_rows:
-            raise ValueError(
-                f"recovery repetition {repetition} has {len(model)} model rows; "
-                f"expected {expected_model_rows}"
-            )
-        if set(pd.to_numeric(parameter["repetition"], errors="coerce")) != {repetition}:
-            raise ValueError(f"parameter recovery repetition label mismatch for {repetition}")
-        if set(pd.to_numeric(model["repetition"], errors="coerce")) != {repetition}:
-            raise ValueError(f"model recovery repetition label mismatch for {repetition}")
-        if set(parameter["true_model"]) != set(MECHANISTIC_MODELS):
-            raise ValueError(f"parameter recovery model coverage mismatch for {repetition}")
-        if set(model["true_model"]) != set(MECHANISTIC_MODELS) or set(model["fitted_model"]) != set(MECHANISTIC_MODELS):
-            raise ValueError(f"model recovery coverage mismatch for {repetition}")
-        parameter_keys = set(
-            zip(parameter["true_model"].astype(str), parameter["parameter"].astype(str), strict=False)
-        )
-        expected_parameter_keys = {
-            (model_name, parameter_name)
-            for model_name in MECHANISTIC_MODELS
-            for parameter_name in MODEL_PARAMETERS[model_name]
-        }
-        if parameter_keys != expected_parameter_keys:
-            raise ValueError(f"parameter recovery key coverage mismatch for {repetition}")
-        model_keys = set(
-            zip(model["true_model"].astype(str), model["fitted_model"].astype(str), strict=False)
-        )
-        expected_model_keys = {
-            (true_model, fitted_model)
-            for true_model in MECHANISTIC_MODELS
-            for fitted_model in MECHANISTIC_MODELS
-        }
-        if model_keys != expected_model_keys:
-            raise ValueError(f"model recovery key coverage mismatch for {repetition}")
-        parameter_tables.append(parameter)
-        model_tables.append(model)
-        inputs.extend([parameter_path, model_path])
-    parameter = pd.concat(parameter_tables, ignore_index=True)
-    model = pd.concat(model_tables, ignore_index=True)
-    if len(parameter) != repetitions * expected_parameter_rows or len(model) != repetitions * expected_model_rows:
-        raise ValueError("pooled recovery row-count validation failed")
+            table = load_table(path)
+            observed = set(zip(*(table[column].astype(str) for column in columns)))
+            labels = set(pd.to_numeric(table["repetition"], errors="coerce"))
+            if len(table) != len(keys) or observed != keys or labels != {repetition}:
+                raise ValueError(
+                    f"{path.name} does not hold exactly one row per {'/'.join(columns)} "
+                    f"of repetition {repetition}"
+                )
+            pooled[name].append(table)
+            inputs.append(path)
+    parameter = pd.concat(pooled["ssmparameterrecovery"], ignore_index=True)
+    model = pd.concat(pooled["ssmmodelrecovery"], ignore_index=True)
     write = partial(
         _write, layout, inputs=inputs, subjects=subjects, excluded=excluded
     )
