@@ -247,10 +247,10 @@ def _strict_json(path):
 
 
 def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker_version(tmp_path):
+    project, layout = cohort_checks(tmp_path)  # skips without h5py
     from meg_tokens.io.contract import sidecar_path
     from meg_tokens.workflows.checks import checks_group
 
-    project, layout = cohort_checks(tmp_path)
     checks_group(project, subjects=["H05", "H06"])
 
     sidecars = {check: _strict_json(sidecar_path(layout.checks(subject="group", check=check, extension=extension)))
@@ -265,9 +265,9 @@ def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker
 
 
 def test_the_cohort_summary_refuses_cleaning_checks_kept_per_kind_only(tmp_path):
+    project, _ = cohort_checks(tmp_path, old_schema=True)  # skips without h5py
     from meg_tokens.workflows.checks import checks_group
 
-    project, _ = cohort_checks(tmp_path, old_schema=True)
     with pytest.raises(ValueError, match="rerun `meg checks --check cleaning`"):
         checks_group(project, subjects=["H05", "H06"])
 
