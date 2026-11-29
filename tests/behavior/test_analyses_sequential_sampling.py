@@ -625,3 +625,52 @@ def test_standard_errors_are_the_inverse_curvature_inside_the_ranges_only():
         np.zeros(3, dtype=bool),
     )
     assert np.isnan(errors).all()
+
+
+def test_heldout_trial_scores_sum_to_the_fold_log_likelihood(monkeypatch):
+    """Each trial's held-out score is PyDDM's likelihood contribution, so the
+    per-trial table and the fold table are one quantity."""
+    pyddm = pytest.importorskip("pyddm")
+    from meg_tokens.behavior.analyses.sequential_sampling import evaluation
+
+    values = {"drift_scale": 0.3, "bound": 1.0, "nondecision_s": 0.1}
+    monkeypatch.setattr(
+        evaluation, "_fit_one",
+        lambda model, frame, **kwargs: {**values, "optimizer_success": True},
+    )
+    rng = np.random.default_rng(0)
+    n_trials = 120
+    features = trial_features(
+        dt_ms=rng.uniform(250.0, 2500.0, n_trials).round(1).tolist(),
+        isCorrect=rng.integers(0, 2, n_trials).astype(bool).tolist(),
+        token_directions=["121121122112212", "111211121112111"] * (n_trials // 2),
+    )
+    aggregate, trials = evaluation.heldout_model_evaluation(
+        features, models=("ddm",), folds=2, return_predictions=True
+    )
+    aggregate = aggregate.loc[aggregate["condition"] == "all"]
+    trials = trials.loc[trials["condition"] == "all"]
+    summed = trials.groupby("fold")["heldout_log_score"].sum()
+    assert np.allclose(
+        summed.to_numpy(), aggregate.set_index("fold")["heldout_log_likelihood"].loc[summed.index]
+    )
+
+    # And the fold log-likelihood is PyDDM's.
+    fold = aggregate.iloc[0]
+    rows = trials.loc[trials["fold"] == fold["fold"]]
+    test = pd.DataFrame({
+        "rt": rows["dt_s"].to_numpy(),
+        "correct": rows["observed_correct"].to_numpy(),
+        "lead_path": [
+            _lead_path(directions, 1)
+            for directions in features.set_index("trial_id")
+            .loc[rows["trial_id"], "token_directions"]
+        ],
+    })
+    sample = pyddm.Sample.from_pandas_dataframe(
+        test, rt_column_name="rt", choice_column_name="correct"
+    )
+    model = _build_model("ddm", float(fold["solver_horizon_s"]), values)
+    assert -pyddm.get_model_loss(model, sample) == pytest.approx(
+        fold["heldout_log_likelihood"]
+    )

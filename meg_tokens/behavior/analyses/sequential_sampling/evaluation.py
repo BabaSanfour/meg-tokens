@@ -185,21 +185,23 @@ def heldout_model_evaluation(
                     "converged": False,
                 })
                 continue
-            sample = __import__("pyddm").Sample.from_pandas_dataframe(
-                test[["rt", "correct", "lead_path"]],
-                rt_column_name="rt", choice_column_name="correct",
-            )
             horizon = float(np.ceil(max(train["rt"].max(), test["rt"].max()) + 0.5))
             fitted_model = _build_model(model_name, horizon, {
                 name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]
             }, settings=settings)
-            loss = float(__import__("pyddm").get_model_loss(
-                fitted_model, sample, lossfunction=__import__("pyddm").LossLikelihood
-            ))
             solution_by_path = {
                 path: fitted_model.solve(conditions={"lead_path": path})
                 for path in test["lead_path"].unique()
             }
+            # PyDDM's own density lookup (the bin nearest the decision time),
+            # the rule its likelihood uses, so the trial scores sum to the fold
+            # log-likelihood.
+            with np.errstate(divide="ignore"):
+                log_scores = np.log([
+                    solution_by_path[path].evaluate(rt, "correct" if correct else "error")
+                    for path, rt, correct in zip(test["lead_path"], test["rt"], test["correct"])
+                ])
+            log_likelihood = float(log_scores.sum())
             predicted_accuracy = np.array([
                 solution_by_path[path].prob("correct")
                 for path in test["lead_path"]
@@ -215,8 +217,8 @@ def heldout_model_evaluation(
                 "fold": fold,
                 "n_train": int(len(train)),
                 "n_test": int(len(test)),
-                "heldout_log_likelihood": -loss,
-                "heldout_log_likelihood_per_trial": -loss / len(test),
+                "heldout_log_likelihood": log_likelihood,
+                "heldout_log_likelihood_per_trial": log_likelihood / len(test),
                 "observed_accuracy": float(test["correct"].mean()),
                 "predicted_accuracy": float(predicted_accuracy.mean()),
                 "observed_mean_rt_s": float(observed_rt.mean()),
@@ -235,18 +237,9 @@ def heldout_model_evaluation(
                 "fit_error": fit.get("fit_error", ""),
                 "converged": True,
             })
-            for trial, pred_acc in zip(test.to_dict("records"), predicted_accuracy):
-                solution = solution_by_path[trial["lead_path"]]
-                choice = "correct" if int(trial["correct"]) else "error"
-                density = float(
-                    np.interp(
-                        float(trial["rt"]),
-                        np.asarray(fitted_model.t_domain(), dtype=float),
-                        np.asarray(solution.pdf(choice), dtype=float),
-                        left=0.0,
-                        right=0.0,
-                    )
-                )
+            for trial, pred_acc, log_score in zip(
+                test.to_dict("records"), predicted_accuracy, log_scores
+            ):
                 trial_rows.append({
                     "subject": subject,
                     "condition": condition,
@@ -256,7 +249,7 @@ def heldout_model_evaluation(
                     "dt_s": trial["rt"],
                     "observed_correct": trial["correct"],
                     "predicted_accuracy": float(pred_acc),
-                    "heldout_log_score": float(np.log(max(density, 1e-12))),
+                    "heldout_log_score": float(log_score),
                     "solver_horizon_s": horizon,
                 })
     aggregate = pd.DataFrame(rows)
