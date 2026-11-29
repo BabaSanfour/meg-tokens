@@ -1801,19 +1801,16 @@ TEST_BIN_SUBJECT_FRACTION: Final[float] = 0.9
 def _matched_criterion_trials(features: pd.DataFrame) -> pd.DataFrame:
     """The trials on which both evidence scales are defined.
 
-    A 14-row token log cannot be aligned to the token present at commitment,
-    so the criterion is undefined there rather than merely noisy; and a
-    commitment before the first token has no sensory evidence to score. Both
-    scales are therefore fitted on this single set, which is what makes the
-    comparison between them attributable to the scale rather than to the
-    sample.
+    A commitment before the first token has no sensory evidence to score, so
+    it is left out; the token present at commitment comes from the logged
+    token times (``design_time_alignment_valid``). Both scales are
+    fitted on this single set, which is what makes the comparison between
+    them attributable to the scale rather than to the sample.
     """
-    require_columns(features, ["decision_token_index", "token_log_rows"])
+    require_columns(features, ["decision_token_index", "design_time_alignment_valid"])
     enriched = features.copy()
     enriched[FIRST_ORDER_CRITERION_RESPONSE] = first_order_chosen_sum_log_lr(enriched)
-    complete_log = pd.to_numeric(
-        enriched["token_log_rows"], errors="coerce"
-    ).eq(15).fillna(False)
+    complete_log = enriched["design_time_alignment_valid"].fillna(False).astype(bool)
     post_first_token = pd.to_numeric(
         enriched["decision_token_index"], errors="coerce"
     ).gt(0).fillna(False)
