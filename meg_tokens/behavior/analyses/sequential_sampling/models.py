@@ -157,9 +157,8 @@ LIMIT_TOLERANCE: Final[float] = 0.01
 # refit.
 NONDECISION_FLOOR_S: Final[float] = -0.3
 
-# Explicit fitting policies. The solver step is both the diffusion grid and the
-# bin width of the likelihood, and a four-parameter accumulator is not
-# identifiable from a handful of trials.
+# Solver time step in seconds; the same number is the step of the
+# decision-variable grid (in noise units) and the bin width of the likelihood.
 SOLVER_STEP_S: Final[float] = 0.01
 
 # Integration horizon of every fit, held-out score, simulation and prediction.
@@ -200,9 +199,9 @@ class FitSettings:
 
 DEFAULT_SETTINGS: Final[FitSettings] = FitSettings()
 
-# Configuration names are stable derivative/provenance identifiers.  The
-# cluster workflow runs one subject × one configuration per array task so the
-# full robustness grid is restartable rather than a monolithic 2,304-fit job.
+# Configuration names are stable derivative/provenance identifiers. The
+# cluster workflow runs one subject x one configuration per array task, so the
+# robustness grid is restartable task by task.
 ROBUSTNESS_CONFIGURATIONS: Final[tuple[str, ...]] = (
     "baseline",
     "solver_20ms",
@@ -214,6 +213,8 @@ ROBUSTNESS_CONFIGURATIONS: Final[tuple[str, ...]] = (
 # because a curve does not need the solver's grid, and the table is written per
 # subject, condition, model and trial class.
 TIME_COURSE_STEP_S: Final[float] = 0.02
+# A cell with fewer scorable trials is not fitted: a four-parameter
+# accumulator is not identifiable from a handful of trials.
 MINIMUM_FIT_TRIALS: Final[int] = 50
 
 # Differential evolution starts from a random population, so the search is
@@ -288,12 +289,18 @@ def _build_model(
     Parameters
     ----------
     model
-        ``"ddm"`` for the bounded integrator, ``"urgency"`` for the primary
-        Thura et al. model, ``"collapsing"`` for a collapsing-bound integrator,
-        ``"filtered_fixed"`` for low-pass filtered evidence against a fixed
-        threshold, ``"urgency_free_tau"`` for the urgency model with a fitted
-        filter time constant (leak form), or ``"additive_urgency"`` for
-        filtered evidence with additive urgency.
+        One of :data:`MECHANISTIC_MODELS`: ``"ddm"`` (integrated evidence,
+        fixed threshold), ``"collapsing"`` (integrated evidence, threshold
+        ``bound / (1 + collapse_rate * t)``), ``"filtered_fixed"`` (filtered
+        evidence, fixed threshold), ``"urgency"`` (filtered evidence,
+        threshold ``urgency_scale / (t + urgency_onset_s)``),
+        ``"urgency_free_tau"`` (``urgency`` with a fitted filter time
+        constant, leak form), ``"additive_urgency"`` (filtered evidence,
+        threshold ``bound - additive_scale * t``), or ``"ddm_variability"``
+        and ``"urgency_variability"`` (``ddm`` and ``urgency`` with a uniform
+        starting point within ``+/- start_fraction`` of the initial threshold
+        and a delay uniform on ``[nondecision_s, nondecision_s +
+        nondecision_spread_s]``).
     values
         Parameter values to hold fixed. When omitted every parameter is left
         free within ``settings.parameter_ranges``.
@@ -316,11 +323,13 @@ def _build_model(
     intercept-to-slope ratio are identifiable, which is what those two
     parameters are: ``urgency_scale`` in criterion-seconds and
     ``urgency_onset_s`` in seconds. ``urgency_onset_s = 0`` is the published
-    form ``u(t) = beta * t`` exactly, and a large onset is a criterion that
-    barely falls, so both ends of the urgency question sit inside the range.
-    The denominator is floored at one token interval because nothing can be
-    decided before the first token moves, and an unfloored ``1/t`` criterion
-    would demand an unbounded diffusion grid.
+    form ``u(t) = beta * t``, and a large onset is a criterion that barely
+    falls, so both ends of the urgency question sit inside the range. The
+    denominator is floored at one token interval, because no evidence arrives
+    before the first token moves and an unfloored ``1/t`` criterion would
+    demand an unbounded diffusion grid. The criterion is therefore flat at
+    ``urgency_scale / TOKEN_INTERVAL_S`` until ``t + urgency_onset_s`` reaches
+    one token interval, and matches the published form only after that.
 
     ``additive_urgency`` adds the urgency instead: two channels carry the
     filtered evidence for each target, ``x`` and ``-x``, each receives

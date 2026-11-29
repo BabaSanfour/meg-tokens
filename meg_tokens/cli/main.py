@@ -103,9 +103,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         help=(
-            "Worker processes. Negative uses every CPU. Each subject is six "
-            "independent fits, so pass a batch of subjects to fill a node "
-            "with more cores than that."
+            "Worker processes. Negative uses every CPU. Each seeded start "
+            "of each condition and model is one task."
         ),
     )
 
@@ -165,8 +164,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--n-starts",
         dest="n_starts",
         type=int,
-        default=1,
-        help="Independent seeded optimizer starts per model/cell.",
+        default=3,
+        help="Independent seeded optimizer starts per model/cell (three for the pooled analysis).",
     )
 
     behavior_commands.add_parser(

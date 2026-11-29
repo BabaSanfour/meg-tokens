@@ -2,16 +2,18 @@
 
 Cisek's urgency-gating model is not a drift-diffusion model with a shrinking
 bound. Its decision variable is the product of a *low-pass-filtered* estimate
-of the momentary evidence and a growing urgency signal, compared with a
-*constant* firing threshold (Thura et al. 2012, Eqs. 23, 25 and 26)::
+of the current evidence and a growing urgency signal, compared with a
+*constant* threshold (Cisek et al. 2009; Thura et al. 2012)::
 
-    tau dw/dt = -w + dS/dt + noise        low-pass filter, tau = 100-250 ms
-    x(t) = f[S(t)] * u(t)                 decision variable, u(t) = beta * t
+    tau dE/dt = -E + S(t) + noise         low-pass filter, tau = 100-250 ms
+    x(t) = E(t) * u(t)                    decision variable, u(t) = beta * t
     decide when |x(t)| >= T               T constant
 
-Because the threshold is constant and urgency multiplies, ``|f[S(t)] * u(t)|
->= T`` is the same statement as ``|f[S(t)]| >= T / u(t)``: a leaky filter of
-the evidence against a hyperbolically declining criterion. That identity is
+where ``S(t)`` is the current evidence, here the running token lead of the
+correct target. Because the threshold is constant and urgency multiplies,
+``|E(t) * u(t)| >= T`` is the same statement as ``|E(t)| >= T / u(t)``: a
+leaky filter (an Ornstein-Uhlenbeck process; Smith & Ratcliff 2022) of the
+evidence against a hyperbolically declining criterion. That identity is
 what makes the model solvable as a first-passage problem, and it is the only
 sense in which a declining bound belongs here — the process being bounded is a
 filter with a 200 ms memory, not an integrator. The comparison model is the
@@ -40,9 +42,8 @@ that these are maximum-likelihood point fits, so the group layer is a normal
 population model rather than a posterior, and the criteria are AIC and BIC
 rather than WAIC or LOO.
 
-:func:`fit_mechanistic_model_set` fits every model in
-:data:`MECHANISTIC_MODELS`; :func:`fit_sequential_sampling_models` fits any
-subset that includes ``ddm``. All models consume the same trial-level token
+:func:`fit_sequential_sampling_models` fits the models of
+:data:`MECHANISTIC_MODELS`, or any subset that includes ``ddm``. All models consume the same trial-level token
 path, eligibility mask, decision-time origin, likelihood and motor
 correction; only the state equation, the boundary or the trial-to-trial
 variability differs.

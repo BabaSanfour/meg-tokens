@@ -134,7 +134,8 @@ def _model_provenance(*, timecourse_dt_s: float | None = None) -> dict[str, obje
         ),
         "timing": {
             "token_interval_s": TOKEN_INTERVAL_S,
-            "decision_time_origin": "first token jump; dt_ms is motor-baseline-corrected",
+            "decision_time_origin": "go cue; dt_ms is tEnterTarget - tGO minus the hand's motor baseline",
+            "evidence_step_k_at_s": "0.2 * k (first token about 0.214 s after the go cue)",
             "evidence_after_last_token": "hold",
         },
         "filter_tau_s": FILTER_TAU_S,
@@ -226,8 +227,8 @@ def fit_subject_sequential_sampling(
     *,
     subjects: Optional[Sequence[str]] = None,
     n_jobs: int = 1,
-    models: tuple[str, ...] = ("ddm", "urgency"),
-    n_starts: int = 1,
+    models: tuple[str, ...] = MECHANISTIC_MODELS,
+    n_starts: int = 3,
     conditions: Optional[Sequence[str]] = None,
 ) -> WorkflowResult:
     """Fit the sequential-sampling models and write one table per subject.
@@ -245,9 +246,14 @@ def fit_subject_sequential_sampling(
     subjects
         Subjects to fit. Every retained subject when omitted.
     n_jobs
-        Worker processes. Each subject contributes six independent fits (three
-        conditions by two models), so a batch of subjects is what fills a node
-        with more cores than that.
+        Worker processes; each seeded start of each condition and model is
+        one task.
+    models
+        Models to fit; the full set by default, which the pooling stage
+        requires.
+    n_starts
+        Seeded differential-evolution starts per fit; three, which the
+        pooling stage requires.
 
     conditions
         Fit only these cells (``"all"``, ``"fast"``, ``"slow"``). Each is then
@@ -340,7 +346,7 @@ def _analysis_scope(name: str) -> tuple[str, str]:
     if "recovery" in name:
         return (
             "thura2012_recovery",
-            "synthetic simulations from empirical correct-target lead paths; no real-trial exclusions",
+            "synthetic simulations on each source cell's eligible trials and token paths",
         )
     if name.startswith("ssmrobustness"):
         return (
@@ -685,7 +691,7 @@ def _validate_primary_fit_diagnostics(
     """Reject smoke/legacy fits before production pooling.
 
     The subject array is deliberately restartable, so an old one-start smoke
-    derivative can otherwise look structurally complete (12 rows) and silently
+    derivative can otherwise look structurally complete and silently
     contaminate the group table.  Production pooling requires every cell to
     carry the full requested restart diagnostics, including one objective and
     convergence flag per start.

@@ -467,7 +467,7 @@ def _fit_all_cells(
     compute_uncertainty: bool = True,
     settings: FitSettings = DEFAULT_SETTINGS,
 ) -> list[dict[str, dict[str, float] | None]]:
-    """Fit both models in every cell, optionally in worker processes.
+    """Fit every model in every cell, optionally in worker processes.
 
     Parameters
     ----------
@@ -492,8 +492,7 @@ def _fit_all_cells(
     The unit of work is one model in one cell, not one cell, because the
     urgency model takes several times longer than the integrator and pairing
     them would leave workers idle. Cells are fitted independently, so this is
-    the level at which a cluster allocation scales: 32 CPUs occupy 32 of the
-    192 fits at once.
+    the level at which a cluster allocation scales.
     """
     tasks = [
         (index, model, frame)
@@ -528,7 +527,7 @@ def fit_sequential_sampling_models(
     settings: FitSettings | None = None,
     conditions: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Fit the urgency-gating and bounded-integrator models per subject.
+    """Fit the mechanistic models per subject and condition.
 
     All requested models see the same trial-by-trial token evidence and differ
     only in how they use it.  The default is the complete prespecified
@@ -577,10 +576,16 @@ def fit_sequential_sampling_models(
     decision-time distribution, per subject and condition; the group layer is
     the population model. Cells with fewer than
     :data:`MINIMUM_FIT_TRIALS` scorable trials are reported with ``NaN``
-    estimates and ``converged`` false rather than fitted. The two models are
-    not nested — one is a filter and the other an integrator — so the criterion
-    difference is an information-criterion comparison, not a likelihood-ratio
-    test. The search is seeded, so refitting the same table reproduces it, in
+    estimates and ``converged`` false rather than fitted. Some models nest
+    others: ``collapsing`` contains ``ddm`` (``collapse_rate = 0``),
+    ``additive_urgency`` contains ``filtered_fixed`` (``additive_scale = 0``),
+    ``urgency_free_tau`` contains ``urgency`` (``filter_tau_s = 0.2`` and
+    ``leak_gain = drift_scale / 0.2``), and each ``*_variability`` model
+    contains its base (both variability parameters 0). The other pairs, such
+    as ``ddm`` and ``urgency``, are not nested. Every pair is compared by
+    information criteria rather than a likelihood-ratio test, whose
+    chi-square reference does not hold when the nested value is a range
+    limit. The search is seeded, so refitting the same table reproduces it, in
     any number of processes: every fit is independent, so ``n_jobs`` changes
     the wall time and nothing else. Each likelihood evaluation solves the
     diffusion once per distinct token sequence in the cell, which is what makes
