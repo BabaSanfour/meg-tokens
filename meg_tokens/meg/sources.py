@@ -237,7 +237,10 @@ def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: i
     varying = scale > 0
     coefficients, *_ = np.linalg.lstsq((regressors[varying] / scale[varying, np.newaxis]).T, output.T, rcond=None)
     residual = np.sum((output - coefficients.T @ (regressors[varying] / scale[varying, np.newaxis])) ** 2) / np.sum(output ** 2)
-    operator = (coefficients.T / scale[varying])[:, : len(names)]
+    # A regressor without variance takes no part in the fit, and a zero column in the map.
+    full = np.zeros((len(names), regressors.shape[0]))
+    full[:, varying] = coefficients.T / scale[varying]
+    operator = full[:, : len(names)]
     singular = np.linalg.svd(operator, compute_uv=False)
     return operator, {
         "rank": rank,
