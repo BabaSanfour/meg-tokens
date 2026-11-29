@@ -503,6 +503,20 @@ def test_variability_models_reduce_to_their_base_without_variability():
         total = spread.prob("correct") + spread.prob("error") + spread.prob_undecided()
         assert total == pytest.approx(1.0, abs=1e-6)
 
+    # The delay is uniform on [nondecision_s, nondecision_s + spread]: nothing
+    # moves before nondecision_s, so no decision mass is shifted off the grid.
+    values = {**ddm, "nondecision_s": 0.0, "start_fraction": 0.0, "nondecision_spread_s": 0.3}
+    delayed = _build_model("ddm_variability", 3.0, values).solve(conditions={"lead_path": path})
+    base = _build_model("ddm", 3.0, {**ddm, "nondecision_s": 0.0}).solve(
+        conditions={"lead_path": path}
+    )
+    lost = (base.prob("correct") + base.prob("error")) - (
+        delayed.prob("correct") + delayed.prob("error")
+    )
+    assert abs(lost) < 0.01
+    early = int(round(0.3 / 0.01))
+    assert np.cumsum(delayed.pdf("correct"))[early] < np.cumsum(base.pdf("correct"))[early]
+
 
 def test_parallel_starts_give_the_sequential_fit(monkeypatch):
     """Each seeded start runs as its own worker task; the best start, the

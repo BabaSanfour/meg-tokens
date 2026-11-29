@@ -127,7 +127,8 @@ PARAMETER_RANGES: Final[Mapping[str, tuple[float, float]]] = MappingProxyType({
     "nondecision_s": (0.0, 1.0),
     # Starting point uniform over +/- this fraction of the initial threshold.
     "start_fraction": (0.0, 0.9),
-    # Extra delay uniform over nondecision_s +/- this half-width.
+    # Extra delay uniform over [nondecision_s, nondecision_s + this width], so
+    # the delay never goes below nondecision_s.
     "nondecision_spread_s": (0.0, 0.3),
 })
 
@@ -412,12 +413,13 @@ def _build_model(
         return density / density.sum()
 
     def delay_range(T, nondecision_s, nondecision_spread_s):
-        T = np.asarray(T, dtype=float)
-        low = nondecision_s - nondecision_spread_s - 1e-12
-        high = nondecision_s + nondecision_spread_s + 1e-12
-        density = ((T >= low) & (T <= high)).astype(float)
-        if density.sum() <= 1.0:
-            density = (np.arange(T.size) == np.argmin(np.abs(T - nondecision_s))).astype(float)
+        # Uniform over [nondecision_s, nondecision_s + spread], in whole solver
+        # steps truncated as PyDDM truncates a single delay, so a zero spread
+        # is exactly the fixed delay of the base model.
+        steps = np.rint(np.asarray(T, dtype=float) / settings.solver_step_s)
+        first = int(nondecision_s / settings.solver_step_s)
+        last = int((nondecision_s + nondecision_spread_s) / settings.solver_step_s)
+        density = ((steps >= first) & (steps <= last)).astype(float)
         return density / density.sum()
 
     if model in VARIABILITY_BASE:

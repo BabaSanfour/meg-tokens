@@ -2121,9 +2121,9 @@ delay to the integrator and to urgency.
    multiplicative urgency.
 7. `ddm_variability` and 8. `urgency_variability`: `ddm` and `urgency` with a
    starting point drawn uniformly within ± `start_fraction` (0–0.9) of the
-   initial threshold and an extra delay drawn uniformly within
-   ± `nondecision_spread_s` (0–0.3 s) around `nondecision_s` (Smith &
-   Ratcliff 2022; Hawkins et al. 2015).
+   initial threshold and a delay drawn uniformly between `nondecision_s` and
+   `nondecision_s + nondecision_spread_s` (0–0.3 s), so the delay is never
+   below `nondecision_s` (Smith & Ratcliff 2022; Hawkins et al. 2015).
 
 Shared conventions: decision time runs from the go cue, the first token jumps
 about 214 ms after it and the rest every 200 ms; after the 15th token the

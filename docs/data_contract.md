@@ -571,7 +571,7 @@ only, and the results are the same.
 | `urgency`, 200 ms filtered evidence, threshold `urgency_scale / (t + urgency_onset_s)` | `drift_scale`, `urgency_scale`, `urgency_onset_s`, `nondecision_s` |
 | `urgency_free_tau`, `urgency` with the filter time constant fitted (0.02-10 s), leak form | `leak_gain`, `filter_tau_s`, `urgency_scale`, `urgency_onset_s`, `nondecision_s` |
 | `additive_urgency`, sensitivity model | `drift_scale`, `additive_scale`, `bound`, `nondecision_s` |
-| `ddm_variability` | `ddm`'s, plus `start_fraction` (0-0.9), `nondecision_spread_s` (0-0.3 s) |
+| `ddm_variability`, starting point uniform within ± `start_fraction` of the initial threshold, delay uniform on [`nondecision_s`, `nondecision_s + nondecision_spread_s`] | `ddm`'s, plus `start_fraction` (0-0.9), `nondecision_spread_s` (0-0.3 s) |
 | `urgency_variability` | `urgency`'s, plus `start_fraction`, `nondecision_spread_s` |
 
 Every parameter column is present in the table and missing where a model does
