@@ -339,6 +339,72 @@ def fit_subject_sequential_sampling(
     )
 
 
+_PREDICTION_TABLES = ("ssmtimecourse", "ssmtrialpredictions", "ssmdistributionchecks")
+
+
+def predict_subject_sequential_sampling(
+    project: ProjectConfig,
+    *,
+    subjects: Optional[Sequence[str]] = None,
+) -> WorkflowResult:
+    """Rewrite the per-subject prediction tables from the saved fits.
+
+    Reads each subject's fit table as :func:`fit_subject_sequential_sampling`
+    wrote it (the whole-subject ``ssmcomparison``, or each condition table
+    when there is none), evaluates the fitted models with
+    :func:`~meg_tokens.behavior.analyses.sequential_sampling.fitted_predictions`
+    and writes ``ssmtimecourse``, ``ssmtrialpredictions`` and
+    ``ssmdistributionchecks`` beside it in the same layout. Nothing is
+    refitted, so the fit tables and their provenance are left as they are.
+
+    Raises
+    ------
+    FileNotFoundError
+        If a selected subject has no fit table.
+    """
+    layout = DerivativeLayout(project.bids_root, task=project.task)
+    features, features_path, selected, excluded = _selected_features(project, subjects)
+    outputs = []
+    for subject in selected:
+        whole = layout.behavior_subject_analysis(subject, "ssmcomparison")
+        sources = {None: whole} if whole.is_file() else {
+            condition: path
+            for condition in ("all", "fast", "slow")
+            if (path := layout.behavior_subject_analysis(subject, f"ssmcomparison{condition}")).is_file()
+        }
+        if not sources:
+            raise FileNotFoundError(f"no ssmcomparison fit table for {subject}")
+        rows = features.loc[features["subject"].astype(str) == subject]
+        for part, fit_path in sources.items():
+            fits = load_table(fit_path)
+            fits["subject"] = fits["subject"].astype(str)
+            for name, table in zip(_PREDICTION_TABLES, fitted_predictions(rows, fits)):
+                if table.empty:
+                    continue
+                output_path = layout.behavior_subject_analysis(
+                    subject, name if part is None else f"{name}{part}"
+                )
+                save_table(
+                    output_path,
+                    table.reset_index(drop=True),
+                    metadata={
+                        "stage": "behavior_sequential_sampling_predict",
+                        "analysis": name,
+                        "subjects": [subject],
+                        "excluded_subjects": excluded,
+                        "input_files": [str(features_path), str(fit_path)],
+                        **_model_provenance(timecourse_dt_s=TIME_COURSE_STEP_S),
+                    },
+                )
+                outputs.append(output_path)
+    return WorkflowResult(
+        stage="behavior_sequential_sampling_predict",
+        inputs=(features_path,),
+        outputs=tuple(outputs),
+        settings={"subjects": selected},
+    )
+
+
 def _analysis_scope(name: str) -> tuple[str, str]:
     """Describe the population/simulation scope represented by one derivative."""
     if "recovery" in name:

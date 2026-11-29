@@ -108,6 +108,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    behavior_commands.add_parser(
+        "ssm-predict",
+        help=(
+            "Rewrite the per-subject time-course, trial-prediction and "
+            "distribution-check tables from the saved ssm-fit tables, without "
+            "refitting."
+        ),
+    ).add_argument("--subjects", nargs="+")
+
     ssm_evaluate = behavior_commands.add_parser(
         "ssm-evaluate",
         help="Evaluate complete Thura et al. mechanistic fits (held-out, matching, diagnostics).",
@@ -715,6 +724,12 @@ def _behavior_ssm_fit(project: ProjectConfig, args: argparse.Namespace) -> objec
         n_starts=args.n_starts,
         conditions=args.conditions,
     )
+
+
+def _behavior_ssm_predict(project: ProjectConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.workflows.sequential_sampling import predict_subject_sequential_sampling
+
+    return predict_subject_sequential_sampling(project, subjects=args.subjects)
 
 
 def _behavior_ssm_evaluate(project: ProjectConfig, args: argparse.Namespace) -> object:
@@ -1381,6 +1396,7 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("behavior", "analyze"): _behavior_analyze,
     ("behavior", "characterization"): _behavior_characterization,
     ("behavior", "ssm-fit"): _behavior_ssm_fit,
+    ("behavior", "ssm-predict"): _behavior_ssm_predict,
     ("behavior", "ssm-evaluate"): _behavior_ssm_evaluate,
     ("behavior", "ssm-evaluate-aggregate"): _behavior_ssm_evaluate_aggregate,
     ("behavior", "ssm-aggregate"): _behavior_ssm_aggregate,
