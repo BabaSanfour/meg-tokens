@@ -639,6 +639,36 @@ def test_fitted_predictions_check_each_cell_against_its_own_trials():
     assert median["observed_rt_s"].iloc[0] == pytest.approx(observed)
 
 
+def test_trial_predictions_are_read_where_the_accumulator_commits():
+    """The decision variable and criterion of a trial are read at its decision
+    time minus the fitted delay, on a trajectory that starts at 0 at time 0;
+    predicted accuracy is conditional on a decision within the horizon."""
+    pytest.importorskip("pyddm")
+    from meg_tokens.behavior.analyses.sequential_sampling import fitted_predictions
+
+    # The first jump moves the correct-target lead to 1 at 0.2 s and the
+    # second back to 0 at 0.4 s. A 0.45 s decision with a 0.1 s delay commits
+    # at 0.35 s, after 0.15 s of evidence 1.
+    features = trial_features(dt_ms=[450.0] * 4, isCorrect=[True, False] * 2,
+                              token_directions=["121121122112212"] * 4)
+    values = {"drift_scale": 0.3, "bound": 4.0, "nondecision_s": 0.1}
+    fits = pd.DataFrame([{"subject": "H01", "condition": "all", "model": "ddm",
+                          "converged": True, **values}])
+    _, trials, checks = fitted_predictions(features, fits)
+    assert trials["decision_variable_at_decision"].to_numpy() == pytest.approx(0.3 * 0.15)
+    assert trials["criterion_at_decision"].eq(4.0).all()
+
+    solution = _build_model("ddm", values).solve(
+        conditions={"lead_path": _lead_path("121121122112212", 1)}
+    )
+    correct, error = solution.prob("correct"), solution.prob("error")
+    assert correct + error < 0.99  # an undecided share the conditioning removes
+    assert trials["predicted_accuracy"].to_numpy() == pytest.approx(correct / (correct + error))
+    assert checks["predicted_accuracy"].to_numpy() == pytest.approx(
+        (checks["predicted_correct_mass"] / checks["predicted_decision_mass"]).to_numpy()
+    )
+
+
 # --- matched sequences --------------------------------------------------------
 
 

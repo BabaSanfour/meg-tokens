@@ -122,7 +122,10 @@ def heldout_model_evaluation(
     the held-out fold is scored under the fit's own horizon
     ``settings.t_dur_s``. Each trial's score is PyDDM's density at its
     decision time and choice (``Solution.evaluate``, the lookup its likelihood
-    uses), and a fold's log-likelihood is the sum of its trial scores. A fold
+    uses), and a fold's log-likelihood is the sum of its trial scores.
+    ``predicted_accuracy`` is the probability of a correct choice given a
+    decision within the horizon, the same conditioning as
+    ``observed_accuracy``, which is over decided trials. A fold
     whose training fit did not converge is reported with missing scores. Set
     ``return_predictions`` to receive ``(aggregate, per_trial)``; otherwise
     only the aggregate table is returned. ``settings`` defaults to
@@ -182,7 +185,7 @@ def heldout_model_evaluation(
                     solutions[path].evaluate(rt, "correct" if correct else "error")
                     for path, rt, correct in zip(test["lead_path"], test["rt"], test["correct"])
                 ])
-            accuracy = np.array([solutions[path].prob("correct") for path in test["lead_path"]])
+            accuracy = np.array([_decided_accuracy(solutions[path]) for path in test["lead_path"]])
             density = sum(
                 weight * (np.asarray(solutions[path].pdf("correct"))
                           + np.asarray(solutions[path].pdf("error")))
@@ -1137,14 +1140,19 @@ def fitted_predictions(
         holding the decision criterion, the mean decision variable, and the
         predicted and observed decision-time densities for each response.
     trial_predictions
-        One row per trial and model, holding the criterion and decision
-        variable the fitted model puts at that trial's decision time, and the
-        accuracy it predicts for that trial's token sequence.
+        One row per trial and model, holding the criterion and the noise-free
+        decision variable (correct-target frame, positive toward the correct
+        target) at the moment the fitted accumulator commits, the trial's
+        decision time minus the fitted mean non-decision delay (clipped to the
+        solver grid), and the probability of a correct choice it predicts for
+        that trial's token sequence given a decision within the horizon.
     distribution_checks
         One row per subject, condition, model, trial class, outcome and
         quantile (10th, 50th, 90th), holding the observed decision-time
         quantile and the fitted one, computed from the full-resolution
-        first-passage densities, and the predicted correct and error masses.
+        first-passage densities, the predicted correct and error masses, and
+        the predicted accuracy given a decision (correct mass over decided
+        mass).
 
     Notes
     -----
@@ -1254,12 +1262,21 @@ def _cell_predictions(
                     "predicted_correct_mass": masses["correct"],
                     "predicted_error_mass": masses["error"],
                     "predicted_decision_mass": masses["correct"] + masses["error"],
-                    "predicted_accuracy": masses["correct"],
+                    "predicted_accuracy": (
+                        masses["correct"] / (masses["correct"] + masses["error"])
+                        if masses["correct"] + masses["error"] > 0 else np.nan
+                    ),
                 })
 
+    # The accumulator commits at the decision time minus the delay, so the
+    # criterion and the decision variable are read there. A variability
+    # model's delay is uniform from nondecision_s, so its mean is used.
+    delay = values["nondecision_s"] + values.get("nondecision_spread_s", 0.0) / 2.0
     trial_rows = []
     for trial in frame.to_dict("records"):
-        index = min(int(trial["rt"] / step), times.size - 1)
+        index = int(np.clip(
+            np.floor((trial["rt"] - delay) / step + 1e-9), 0, times.size - 1
+        ))
         trial_rows.append(
             {
                 "trial_id": trial["trial_id"],
@@ -1270,15 +1287,19 @@ def _cell_predictions(
                 "decision_variable_at_decision": float(
                     trajectories[trial["lead_path"]][index]
                 ),
-                "predicted_accuracy": float(
-                    solutions[trial["lead_path"]].prob("correct")
-                ),
+                "predicted_accuracy": _decided_accuracy(solutions[trial["lead_path"]]),
             }
         )
     return course_rows, trial_rows, check_rows
 
 
 _CHECK_QUANTILES = (0.1, 0.5, 0.9)
+
+
+def _decided_accuracy(solution) -> float:
+    """Probability of a correct choice given a decision within the horizon."""
+    correct, error = float(solution.prob("correct")), float(solution.prob("error"))
+    return correct / (correct + error) if correct + error > 0 else float("nan")
 
 
 def _class_groups(frame: pd.DataFrame):

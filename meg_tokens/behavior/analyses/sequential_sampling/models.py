@@ -426,11 +426,15 @@ def _build_model(
 def _mean_decision_variable(model, lead_path: tuple[int, ...]) -> np.ndarray:
     """Integrate a built model's noise-free decision variable over its time grid.
 
-    Forward Euler on the solver step, from 0, with the model's own drift.
-    Without noise the integrator's trajectory is the running integral of the
-    evidence and the filtered models' is its low-pass filter, which is the
-    contrast the trajectory figure shows. A variability model's mean start is
-    0, so its trajectory is its base model's.
+    Forward Euler on the solver step with the model's own drift: entry ``i``
+    is the state at ``times[i]``, so entry 0 is the starting state 0 and each
+    later entry adds one step of drift evaluated at the previous time. The
+    decision variable is in the correct-target frame of the evidence
+    (positive toward the correct target). Without noise the integrator's
+    trajectory is the running integral of the evidence and the filtered
+    models' is its low-pass filter, which is the contrast the trajectory
+    figure shows. A variability model's mean start is 0, so its trajectory is
+    its base model's.
     """
     drift = model.get_dependence("drift")
     conditions = {"lead_path": lead_path}
@@ -438,7 +442,7 @@ def _mean_decision_variable(model, lead_path: tuple[int, ...]) -> np.ndarray:
     trajectory = np.empty(times.size)
     state = 0.0
     for index, time in enumerate(times):
+        trajectory[index] = state
         rate = drift.get_drift(t=float(time), x=np.array([state]), conditions=conditions)
         state += float(np.squeeze(rate)) * model.dt
-        trajectory[index] = state
     return trajectory
