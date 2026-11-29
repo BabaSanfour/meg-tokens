@@ -37,7 +37,7 @@ TOKEN_INTERVAL_MS = 200.0
 TONIC_MUSCLE_SUBJECTS = ("H01", "H02", "H03", "H04", "H16", "H18", "H21", "H24", "H29")
 # Ways of applying the stored inverse: method at lambda2 (1/9 is the preprint's code), and the LCMV filters.
 INVERSE_VARIANTS = ("sLORETA@1", "sLORETA@1/9", "dSPM@1", "dSPM@1/9", "eLORETA@1", "MNE@1", "LCMV")
-LAMBDA2 = {"1": 1.0, "1/9": 1.0 / 9.0}
+VARIANT_LAMBDA2 = {"1": 1.0, "1/9": 1.0 / 9.0}
 OCCIPITAL = ("lateraloccipital", "lingual", "cuneus", "pericalcarine")
 MOTOR = ("precentral", "postcentral")
 VISUAL_WINDOW = (0.08, 0.2)
@@ -239,7 +239,7 @@ def motor_lateralisation(
 
 
 __all__ = [
-    "LINE_RANGE", "SPECTRUM_RANGE", "TONIC_MUSCLE_SUBJECTS", "LOCKED_WINDOW", "RIM", "INVERSE_VARIANTS", "LAMBDA2", "OCCIPITAL", "MOTOR",
+    "LINE_RANGE", "SPECTRUM_RANGE", "TONIC_MUSCLE_SUBJECTS", "LOCKED_WINDOW", "RIM", "INVERSE_VARIANTS", "VARIANT_LAMBDA2", "OCCIPITAL", "MOTOR",
     "magnetometer_names", "rim_index", "line_noise", "clean_spectra", "random_times", "artifact_locked",
     "token_windows", "parse_token_times", "window_spectra", "label_mask", "resolution", "visual_share",
     "motor_lateralisation",

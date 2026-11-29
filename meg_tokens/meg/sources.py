@@ -350,7 +350,8 @@ def beamformer_kernel(info: mne.Info, filters: mne.beamformer.Beamformer, names:
     """LCMV filters as a matrix on the sensors, sources x 3 x sensors, sensors in ``names``' order."""
     channels = list(filters["ch_names"])
     if set(channels) != set(names):
-        raise ValueError(f"the filters read {len(channels)} sensors, {len(names)} were asked for")
+        raise ValueError(f"the filters and the sensors asked for differ: only in the filters "
+                         f"{sorted(set(channels) - set(names))}, only asked for {sorted(set(names) - set(channels))}")
     data = mne.beamformer.apply_lcmv(_identity(info, channels), filters).data
     return data[:, :, [channels.index(name) for name in names]]
 
@@ -387,15 +388,16 @@ def deep_leakage(
     estimate's sensors) and ``structures`` (:func:`deep_structures` of its
     source space) can be passed when several estimates share them.
     """
-    names, estimate = estimate or kernel(info, inv)
+    names, estimate = kernel(info, inv) if estimate is None else estimate
 
-    gain, carried = carried or carried_gain(info, fwd, operator, names)
+    gain, carried = carried_gain(info, fwd, operator, names) if carried is None else carried
     n_cortex = carried["src"][0]["nuse"] + carried["src"][1]["nuse"]
     n_sources = estimate.shape[0]
     columns = np.r_[3 * np.arange(n_cortex) + 2, np.arange(3 * n_cortex, 3 * n_sources)]
     true_source = np.r_[np.arange(n_cortex), n_cortex + np.arange(3 * (n_sources - n_cortex)) // 3]
 
-    structures = structures or deep_structures(carried["src"], subjects_dir, mri_head_t=carried["mri_head_t"])
+    if structures is None:
+        structures = deep_structures(carried["src"], subjects_dir, mri_head_t=carried["mri_head_t"])
     region = np.full(n_sources, -1)
     for index, where in enumerate(structures.values()):
         region[n_cortex + where] = index

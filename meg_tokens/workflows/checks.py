@@ -25,7 +25,7 @@ from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import DerivativeLayout, load_table, require_file, save_sidecar, save_table
 from meg_tokens.meg.band_power import remove_event_responses
 from meg_tokens.meg.checks import (
-    INVERSE_VARIANTS, LAMBDA2, MOTOR, OCCIPITAL, TONIC_MUSCLE_SUBJECTS, artifact_locked, clean_spectra, label_mask, line_noise,
+    INVERSE_VARIANTS, VARIANT_LAMBDA2, MOTOR, OCCIPITAL, TONIC_MUSCLE_SUBJECTS, artifact_locked, clean_spectra, label_mask, line_noise,
     magnetometer_names, motor_lateralisation, parse_token_times, random_times, resolution, rim_index,
     token_windows, visual_share, window_spectra,
 )
@@ -196,13 +196,14 @@ def inverse_checks(
         if go_path.is_file():
             go = mne.combine_evoked(mne.read_evokeds(go_path, verbose=False), weights="nave")
             go = go.apply_baseline((-0.2, 0.0), verbose=False).pick(names)
+            inputs.append(go_path)
         enter.pick(names)
         for variant in INVERSE_VARIANTS:
             if variant == "LCMV":
                 estimate = beamformer_kernel(info, filters, names)
             else:
                 method, lambda2 = variant.split("@")
-                estimate = kernel(info, inv, method=method, lambda2=LAMBDA2[lambda2])[1]
+                estimate = kernel(info, inv, method=method, lambda2=VARIANT_LAMBDA2[lambda2])[1]
             if estimate.shape[0] != sum(space["nuse"] for space in src):
                 raise ValueError(f"{variant} estimates {estimate.shape[0]} sources, the source space holds "
                                  f"{sum(space['nuse'] for space in src)}")
@@ -219,7 +220,7 @@ def inverse_checks(
                 **{f"{share}:{structure}": values[share] for structure, values in leakage.items()
                    for share in ("own", "cortex")},
             })
-        inputs.extend([enter_path, paths["cleaned"], paths["artifact"], layout.forward(**entities),
+        inputs.extend([enter_path, paths["cleaned"], paths["artifact"], paths["sidecar"], layout.forward(**entities),
                        layout.inverse(**entities, stream=stream), layout.beamformer(**entities, stream=stream)])
     if not rows:
         raise FileNotFoundError(f"{subject} {stream}: no Fast or Slow run with kept epochs")
