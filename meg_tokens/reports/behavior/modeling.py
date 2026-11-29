@@ -39,6 +39,7 @@ _ROBUSTNESS_LABELS = {
     "baseline": "baseline",
     "expanded_bounds": "wider bounds",
     "solver_20ms": "solver 20 ms",
+    "nondecision_below_zero": "delay down to −0.3 s",
 }
 _URGENCY_PARAMETERS = ("drift_scale", "urgency_scale", "urgency_onset_s", "nondecision_s")
 # Column names are identifiers; axes get the quantity, its unit, and -- for
@@ -88,6 +89,8 @@ _SHORT_MODEL_LABELS = {
     "urgency_free_tau": "Urgency (free filter)",
     "additive_urgency": "Additive",
     "ddm": "Fixed bound",
+    "urgency_variability": "Urgency (variability)",
+    "ddm_variability": "Fixed bound (variability)",
 }
 
 
@@ -223,13 +226,7 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
     pooled = pooled.loc[pooled["time_s"] <= common_horizon]
     model_colors = style.MODEL_COLORS
     model_labels = style.MODEL_LABELS
-    models = [
-        model for model in (
-            "ddm", "collapsing", "filtered_fixed", "urgency",
-            "urgency_free_tau", "additive_urgency",
-        )
-        if model in set(fits["model"])
-    ]
+    models = [model for model in style.MODEL_ORDER if model in set(fits["model"])]
 
     def subject_matrix(rows: pd.DataFrame, value: str) -> tuple[np.ndarray, np.ndarray]:
         """Return a subject x time matrix after explicit within-subject dedup."""
@@ -540,24 +537,14 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
         ),
         "models": models,
         "caveat": (
-            "Read D-F as model *selection*, not measurement. Recovery shows the "
-            "four models are mutually distinguishable in principle, but it was "
-            "run on 160 synthetic trials over 4 stylised sequences, at 2 starts, "
-            "in a parameter region the fits do not occupy (urgency drift_scale "
-            "truths 1.125-3.875 against fitted 0.083-0.383), and 26 of its 48 "
-            "cases were decided by under 10 BIC points -- so it does not "
-            "establish that selection is reliable at this design's sample size. "
-            "The fitted urgency parameters are not identified: urgency_scale "
-            "recovers at r = 0.44, 95% CI [-0.17, 0.81], consistent with no "
-            "recovery, so no single subject's dot in D or E is that subject's "
-            "urgency. Additive urgency shares urgency's filtered evidence and "
-            "adds the urgency signal instead of multiplying it (a linearly "
-            "falling threshold), so their contrast is additive against "
-            "multiplicative urgency. Refitting on the strict "
-            "complete-log subset leaves urgency's raw delta_bic smaller by 61.5 "
-            "points, but that is the trial count, not the effect: per trial the "
-            "advantage *rises* from 0.2451 to 0.2730 nats (p = 2.9e-5). Panels "
-            "A and B are trimmed to "
+            "Read D-F as model *selection*, not measurement. Whether the models "
+            "can be told apart at this design's sample size is read from the "
+            "recovery study (F15), which simulates each subject's own trials. "
+            "Additive urgency adds a linearly growing urgency to the filtered "
+            "evidence (a linearly falling threshold); multiplicative urgency "
+            "divides the threshold by it (a hyperbolic fall), so their contrast "
+            "is additive against multiplicative urgency. Panels A and B are "
+            "trimmed to "
             f"{common_horizon:.3g} s, the last time every subject's fit "
             "contributes; past it the group mean is over a shrinking, "
             "self-selected subset. C is an absolute-fit check and does not "
@@ -570,10 +557,10 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
 def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
     """F14: what does the speed instruction change about urgency?
 
-    Six panels. **A-D are the four urgency-model parameters**, Fast against
-    Slow, one narrow paired panel each. **E and F interrogate the one that
-    moves**: its effect size, and the robustness refits that answer the
-    censoring objection A-D raise.
+    Five panels. **A-D are the four urgency-model parameters**, Fast against
+    Slow, one narrow paired panel each. **E interrogates the one that moves**:
+    its contrast under each robustness refit, which answers the censoring
+    objection A-D raise.
 
     These were two figures, and the criterion-scale panel was in both -- the
     same parameter, the same contrast, drawn twice across the battery. Merged,
@@ -595,10 +582,9 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
       within 1% of the parameter's upper bound -- and pairs touching one are
       dashed. A pair censored at both ends otherwise draws a flat line that
       reads as a measured "no change" the fit never claimed.
-    - **F is the censoring defence.** The censoring is asymmetric in the
-      direction of the effect (3 Fast cells against 8 Slow on criterion
-      scale), so the refit with none at all is the one that matters: it is
-      coloured, and its contrast is the largest of the six.
+    - **E is the censoring defence.** When censoring is asymmetric in the
+      direction of the effect, the refit with wider bounds, where no cell is
+      censored, is the one that matters: it is coloured.
     """
     fits = tables.analysis("ssmcomparison")
     stats_table = tables.analysis("ssmcomparisonstats")
@@ -802,19 +788,15 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
             "criterion scale is threshold / urgency slope: smaller means "
             "faster-rising urgency, so a negative Fast-minus-Slow difference "
             "means urgency grows FASTER in Fast blocks. Ringed points are "
-            "censored, not estimated, and pairs touching one are dashed; the "
-            "censoring is asymmetric, 3 cells in Fast against 8 in Slow. F "
-            "answers the objection that raises: the refit with no censored "
-            "cell gives the largest contrast, so censoring attenuates this "
-            "effect rather than creating it. F's baseline is the robustness "
-            "grid's own refit (-0.118) rather than the production fit in A-E "
-            "(-0.114) -- different runs, same conclusion. Parameter recovery "
-            "is uneven: nondecision_s recovers at r = 0.99-1.00 and "
-            "drift_scale at 0.94-0.99, but criterion scale at r = 0.44, 95% CI "
-            "[-0.17, 0.81] and urgency onset at 0.33 -- these are group "
-            "contrasts, never per-subject measurements. The non-decision panel "
-            "is the residual after motor correction, which is why it sits at a "
-            "few milliseconds."
+            "censored, not estimated, and pairs touching one are dashed. E "
+            "answers the objection that raises: the refit with wider bounds "
+            "has no censored cell, so its contrast shows whether censoring "
+            "attenuates the effect or creates it. E's baseline is the "
+            "robustness grid's own refit rather than the production fit in "
+            "A-D. How well each parameter recovers is read from F15; these "
+            "are group contrasts, not per-subject measurements. The "
+            "non-decision panel is the residual after motor correction, which "
+            "is why it sits at a few milliseconds."
         ),
     }
 
@@ -941,7 +923,10 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
         )
         merged = parameter_stats.merge(spans, on=["true_model", "parameter"])
         merged = merged.dropna(subset=["correlation", "spread"])
-        merged = merged.loc[merged["spread"] > 0]
+        # Only parameters in seconds can be compared with the solver step.
+        merged = merged.loc[
+            (merged["spread"] > 0) & merged["parameter"].astype(str).str.endswith("_s")
+        ]
         if len(merged):
             ratio = merged["spread"].to_numpy(dtype=float) / SOLVER_STEP_S
             ax_d.scatter(
@@ -983,22 +968,14 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
         "solver_step_s": SOLVER_STEP_S,
         "boundary_rate": boundary,
         "caveat": (
-            "Truths are the accepted per-subject fits, not a hypercube over the "
-            "optimizer bounds, so this answers whether the models are separable "
-            "*where the data live* rather than somewhere in parameter space. "
-            "That is the correction: the previous study drew urgency drift_scale "
-            "truths at 1.125-3.875 against fitted values of 0.083-0.383, and "
-            "reported urgency_scale recovering at r = 0.44 with an interval "
-            "spanning zero. Here it recovers at r = 0.99. Two consequences. "
-            "First, boundary_rate is high (0.33-0.67) because real fits sitting "
-            "at a bound supply truths at that bound. Second, nondecision_s does "
-            "not recover for urgency, ddm or collapsing, and D shows why: their "
-            "true spread is under one solver step, so the quantity is finer "
-            "than the discretisation that generated it. Additive urgency's "
-            "non-decision spread is 98x the step and recovers at r = 1.00. "
-            "Model selection is 47 of 48 correct, and more decisive than the "
-            "superseded study: the median BIC margin between the best and "
-            "second model is 22.8 points against 8.9 before."
+            "Truths are the accepted per-subject fits, each simulated on that "
+            "subject's own trials and token sequences, so this answers whether "
+            "the models are separable *where the data live*. Truths that sit "
+            "at a nested limit (a variability, collapse or additive term at 0) "
+            "make a model identical to its simpler parent; recovery is "
+            "reported with and without them. D compares each time parameter's "
+            "true spread with the solver step: a spread under one step is "
+            "finer than the discretisation that generated the data."
         ),
     }
     return fig, metadata

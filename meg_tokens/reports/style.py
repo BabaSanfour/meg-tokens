@@ -46,8 +46,8 @@ CONDITION_COLORS: Final[Mapping[str, str]] = {
 # CVD dE 22.7 PASS - normal-vision dE 33.6 PASS - both >= 3:1 contrast
 
 MODEL_ORDER: Final[tuple[str, ...]] = (
-    "urgency", "urgency_free_tau", "filtered_fixed", "collapsing",
-    "additive_urgency", "ddm",
+    "urgency", "urgency_free_tau", "urgency_variability", "filtered_fixed",
+    "collapsing", "additive_urgency", "ddm", "ddm_variability",
 )
 MODEL_COLORS: Final[Mapping[str, str]] = {
     "urgency": "#008300",  # green
@@ -56,9 +56,11 @@ MODEL_COLORS: Final[Mapping[str, str]] = {
     "collapsing": "#7a5c3e",  # brown
     "additive_urgency": "#008c95",  # teal
     "ddm": "#e87ba4",  # magenta
+    "urgency_variability": "#2f5d2f",  # dark green (urgency family)
+    "ddm_variability": "#a3416a",  # dark magenta (ddm family)
 }
-# The two new colours are placeholders: run validate_palette.js on the six
-# before the figures are used.
+# urgency_free_tau, filtered_fixed and the two variability colours are not yet
+# checked: run validate_palette.js on all eight before the figures are used.
 MODEL_LABELS: Final[Mapping[str, str]] = {
     "urgency": "Urgency gating",
     "urgency_free_tau": "Urgency gating, free filter",
@@ -66,6 +68,8 @@ MODEL_LABELS: Final[Mapping[str, str]] = {
     "collapsing": "Collapsing threshold",
     "additive_urgency": "Additive urgency",
     "ddm": "Fixed-threshold integrator",
+    "urgency_variability": "Urgency gating, trial variability",
+    "ddm_variability": "Fixed-threshold integrator, trial variability",
 }
 # CVD dE 17.6 PASS - normal-vision dE 35.9 PASS
 # ddm (#e87ba4) is 2.62:1 on white -> relief rule applies here too: always a
