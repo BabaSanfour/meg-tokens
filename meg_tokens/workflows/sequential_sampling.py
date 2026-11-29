@@ -1,6 +1,6 @@
 """Sequential-sampling model fitting and the Thura et al. (2012) mechanistic
 comparison: the primary per-subject fit, pooling/aggregation, held-out
-evaluation, recovery, and robustness/exclusion sensitivity stages.
+evaluation, recovery, and robustness stages.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from typing import Any, Mapping, Optional, Sequence
 import pandas as pd
 
 from meg_tokens.behavior.analyses.sequential_sampling import (
-    EVIDENCE_AFTER_LAST,
     FILTER_TAU_S,
     FIT_SEED,
     HESSIAN_STEP,
@@ -33,10 +32,6 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     boundary_convergence_audit,
     empirical_lead_paths,
     eligibility_audit,
-    exclusion_robustness_audit,
-    exclusion_evidence_decomposition,
-    exclusion_robustness_statistics,
-    fit_mechanistic_model_set,
     fit_sequential_sampling_models,
     fitted_distribution_check_statistics,
     fitted_distribution_checks,
@@ -70,11 +65,6 @@ from meg_tokens.io import (
     require_file,
     save_table,
     sidecar_path,
-)
-
-
-EXCLUSION_ROBUSTNESS_RULES = (
-    "complete_token_log_alignment",
 )
 
 
@@ -119,7 +109,7 @@ def _model_provenance(*, timecourse_dt_s: float | None = None) -> dict[str, obje
     """Shared model/solver/likelihood/software provenance for every SSM stage.
 
     Every stage below (primary fit, evaluate, aggregate, recovery,
-    robustness, exclusion) fits the same models under the same solver and
+    robustness) fits the same models under the same solver and
     likelihood, so this is the single place that describes them; each
     stage's own metadata layers its stage-specific fields on top.
     """
@@ -142,7 +132,7 @@ def _model_provenance(*, timecourse_dt_s: float | None = None) -> dict[str, obje
         "timing": {
             "token_interval_s": TOKEN_INTERVAL_S,
             "decision_time_origin": "first token jump; dt_ms is motor-baseline-corrected",
-            "evidence_after_last_token": EVIDENCE_AFTER_LAST,
+            "evidence_after_last_token": "hold",
         },
         "filter_tau_s": FILTER_TAU_S,
         "solver": solver,
@@ -318,21 +308,6 @@ def fit_subject_sequential_sampling(
 
 def _analysis_scope(name: str) -> tuple[str, str]:
     """Describe the population/simulation scope represented by one derivative."""
-    if name.startswith("ssmexclusion"):
-        if name in {"ssmexclusionrefit", "ssmexclusioncompletetokenlogalignment"}:
-            eligibility = (
-                "primary_analysis_eligible & token_log_rows==15 & "
-                "design_time_alignment_valid"
-            )
-        else:
-            eligibility = (
-                "primary_analysis_eligible; complete-token-log and "
-                "canonical-alignment masks are reported as explicit audit/sensitivity views"
-            )
-        return (
-            "thura2012_exclusion_robustness",
-            eligibility,
-        )
     if "recovery" in name:
         return (
             "thura2012_recovery",
@@ -497,7 +472,6 @@ def evaluate_thura2012(
     outputs = []
     tables = {
         "ssmeligibilityaudit": eligibility,
-        "ssmexclusionrobustness": exclusion_robustness_audit(features),
         "ssmboundaryaudit": boundary,
         "ssmheldout": aggregate,
         "ssmheldoutfoldaudit": heldout_fold_audit(aggregate, expected_folds=folds),
@@ -559,7 +533,6 @@ def evaluate_thura2012(
 
 _EVALUATION_TABLES = (
     "ssmeligibilityaudit",
-    "ssmexclusionrobustness",
     "ssmboundaryaudit",
     "ssmheldout",
     "ssmheldoutfoldaudit",
@@ -602,7 +575,6 @@ def aggregate_mechanistic_evaluation(
     # post-convergence matched pairs, and their prediction TSV is empty; those
     # empty inputs remain provenance inputs but contribute no rows.
     recomputed = {
-        "ssmexclusionrobustness",
         "ssmboundaryaudit",
             "ssmheldoutfoldaudit",
         "ssmheldoutstats",
@@ -651,7 +623,6 @@ def aggregate_mechanistic_evaluation(
         tables["ssmheldout"], subjects=subjects, folds=folds
     )
     tables["ssmboundaryaudit"] = boundary_convergence_audit(fits)
-    tables["ssmexclusionrobustness"] = exclusion_robustness_audit(features)
     tables["ssmdistributionchecks"] = fitted_distribution_checks(
         features,
         fits,
@@ -1115,112 +1086,6 @@ def run_robustness_stage(
             "subject": subject,
             "models": list(MECHANISTIC_MODELS),
         },
-    )
-
-
-def run_exclusion_robustness_stage(
-    project: ProjectConfig,
-    *,
-    subject: str | None = None,
-    rule: str | None = None,
-    n_jobs: int = 1,
-    n_starts: int = 1,
-) -> WorkflowResult:
-    """Refit the four-model set under explicit data-quality sensitivities."""
-    layout = DerivativeLayout(project.bids_root, task=project.task)
-    if rule is not None and rule not in EXCLUSION_ROBUSTNESS_RULES:
-        raise ValueError(f"unknown exclusion robustness rule: {rule!r}")
-    selected = [subject] if subject else None
-    features, features_path, subjects, excluded = _selected_features(project, selected)
-    eligible = features["primary_analysis_eligible"].fillna(False).astype(bool)
-    complete = pd.to_numeric(features["token_log_rows"], errors="coerce").eq(15)
-    alignment = features.get(
-        "design_time_alignment_valid", pd.Series(False, index=features.index)
-    ).fillna(False).astype(bool)
-    if rule == "complete_token_log_alignment":
-        # The intersection is the strict quality view.  The audit derivative
-        # records whether complete-log and canonical-alignment masks are
-        # exactly equivalent in this dataset, avoiding duplicate refits when
-        # they are.
-        keep = eligible & complete & alignment
-    else:
-        keep = eligible
-    filtered = features.loc[keep].copy()
-    table = fit_mechanistic_model_set(
-        filtered,
-        n_jobs=n_jobs,
-        n_starts=n_starts,
-        compute_uncertainty=False,
-    )
-    table.insert(0, "robustness_rule", rule or "primary_eligibility")
-    table["n_retained_trials"] = int(len(filtered))
-    table["n_retained_subjects"] = int(filtered["subject"].nunique())
-    name = "ssmexclusion" + (rule or "primaryeligibility").replace("_", "")
-    output = _write(
-        layout,
-        name,
-        table,
-        inputs=[features_path],
-        subjects=subjects,
-        excluded=excluded,
-        subject_level=subject is not None and len(subjects) == 1,
-    )
-    return WorkflowResult(
-        stage="thura2012_exclusion_robustness",
-        inputs=(features_path,),
-        outputs=(output,),
-        settings={
-            "rule": rule or "primary_eligibility",
-            "subjects": subjects,
-            "n_retained_trials": int(len(filtered)),
-            "n_starts": n_starts,
-            "models": list(MECHANISTIC_MODELS),
-        },
-    )
-
-
-def aggregate_exclusion_robustness_stage(project: ProjectConfig) -> WorkflowResult:
-    """Merge subject × rule exclusion-refit outputs with row-count checks."""
-    layout = DerivativeLayout(project.bids_root, task=project.task)
-    features, features_path, subjects, excluded = _selected_features(project, None)
-    tables = []
-    inputs = [features_path]
-    for subject in subjects:
-        for rule in EXCLUSION_ROBUSTNESS_RULES:
-            name = "ssmexclusion" + rule.replace("_", "")
-            path = layout.behavior_subject_analysis(subject, name)
-            if not path.is_file():
-                raise FileNotFoundError(f"missing exclusion robustness output: {path}")
-            table = load_table(path)
-            if "subject" not in table:
-                table.insert(0, "subject", subject)
-            tables.append(table)
-            inputs.append(path)
-    merged = pd.concat(tables, ignore_index=True)
-    expected = len(subjects) * len(EXCLUSION_ROBUSTNESS_RULES) * len(MECHANISTIC_MODELS) * 3
-    if len(merged) != expected:
-        raise ValueError(f"expected {expected} exclusion-refit rows, found {len(merged)}")
-    primary_path = layout.behavior_analysis("ssmcomparison")
-    primary = load_table(require_file(primary_path, purpose="primary mechanistic fits"))
-    inputs.append(primary_path)
-    audit = exclusion_robustness_audit(features)
-    write = partial(
-        _write, layout, inputs=inputs, subjects=subjects, excluded=excluded
-    )
-    output = write("ssmexclusionrefit", merged)
-    stats_output = write(
-        "ssmexclusionrobustnessstats",
-        exclusion_robustness_statistics(merged, primary, audit=audit),
-    )
-    decomposition_output = write(
-        "ssmexclusiondecomposition",
-        exclusion_evidence_decomposition(merged, primary),
-    )
-    return WorkflowResult(
-        stage="thura2012_exclusion_robustness_aggregation",
-        inputs=tuple(inputs),
-        outputs=(output, stats_output, decomposition_output),
-        settings={"subjects": subjects, "n_rows": int(len(merged)), "strict_rule": "complete_token_log_alignment"},
     )
 
 

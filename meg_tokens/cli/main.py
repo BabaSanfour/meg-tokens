@@ -134,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     ).add_argument("--repetitions", type=int, default=12)
     ssm_robustness = behavior_commands.add_parser(
         "ssm-robustness",
-        help="Run the prespecified tau, solver, evidence-horizon, and bound robustness grid.",
+        help="Run the prespecified solver and parameter-bound robustness grid.",
     )
     ssm_robustness.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
     ssm_robustness.add_argument("--n-starts", dest="n_starts", type=int, default=1)
@@ -143,20 +143,6 @@ def build_parser() -> argparse.ArgumentParser:
     behavior_commands.add_parser(
         "ssm-robustness-aggregate",
         help="Validate and merge subject-by-configuration robustness outputs.",
-    )
-    ssm_exclusion = behavior_commands.add_parser(
-        "ssm-exclusion-robustness",
-        help="Refit the mechanistic set under complete-token-log/alignment sensitivities.",
-    )
-    ssm_exclusion.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
-    ssm_exclusion.add_argument("--n-starts", dest="n_starts", type=int, default=1)
-    ssm_exclusion.add_argument("--subjects", nargs="+")
-    ssm_exclusion.add_argument(
-        "--rule", choices=("complete_token_log_alignment",)
-    )
-    behavior_commands.add_parser(
-        "ssm-exclusion-robustness-aggregate",
-        help="Validate and merge subject-by-rule exclusion-refit outputs.",
     )
     ssm_fit.add_argument(
         "--n-starts",
@@ -773,24 +759,6 @@ def _behavior_ssm_robustness_aggregate(project: ProjectConfig, args: argparse.Na
     return aggregate_robustness_stage(project)
 
 
-def _behavior_ssm_exclusion_robustness(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.workflows.sequential_sampling import run_exclusion_robustness_stage
-
-    return run_exclusion_robustness_stage(
-        project,
-        subject=args.subjects[0] if args.subjects else None,
-        rule=args.rule,
-        n_jobs=args.n_jobs,
-        n_starts=args.n_starts,
-    )
-
-
-def _behavior_ssm_exclusion_robustness_aggregate(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.workflows.sequential_sampling import aggregate_exclusion_robustness_stage
-
-    return aggregate_exclusion_robustness_stage(project)
-
-
 def _behavior_subjects(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.sequential_sampling import _selected_features
 
@@ -1402,8 +1370,6 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("behavior", "ssm-recovery-aggregate"): _behavior_ssm_recovery_aggregate,
     ("behavior", "ssm-robustness"): _behavior_ssm_robustness,
     ("behavior", "ssm-robustness-aggregate"): _behavior_ssm_robustness_aggregate,
-    ("behavior", "ssm-exclusion-robustness"): _behavior_ssm_exclusion_robustness,
-    ("behavior", "ssm-exclusion-robustness-aggregate"): _behavior_ssm_exclusion_robustness_aggregate,
     ("behavior", "subjects"): _behavior_subjects,
     ("meg", "stage-raw"): _meg_stage_raw,
     ("meg", "apply-raw-staging"): _meg_apply_raw_staging,

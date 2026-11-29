@@ -196,17 +196,13 @@ NONDECISION_FLOOR_S: Final[float] = -0.3
 # bin width of the likelihood, and a four-parameter accumulator is not
 # identifiable from a handful of trials.
 SOLVER_STEP_S: Final[float] = 0.01
-EVIDENCE_AFTER_LAST: str = "hold"
 
 # Configuration names are stable derivative/provenance identifiers.  The
 # cluster workflow runs one subject × one configuration per array task so the
 # full robustness grid is restartable rather than a monolithic 2,304-fit job.
 ROBUSTNESS_CONFIGURATIONS: Final[tuple[str, ...]] = (
     "baseline",
-    "tau_100ms",
-    "tau_300ms",
     "solver_20ms",
-    "post_horizon_evidence_zero",
     "expanded_bounds",
     "nondecision_below_zero",
 )
@@ -299,31 +295,29 @@ def _fit_settings() -> dict[str, object]:
     return {
         "FILTER_TAU_S": FILTER_TAU_S,
         "SOLVER_STEP_S": SOLVER_STEP_S,
-        "EVIDENCE_AFTER_LAST": EVIDENCE_AFTER_LAST,
         "PARAMETER_RANGES": dict(PARAMETER_RANGES),
     }
 
 
 def _set_fit_settings(settings: Mapping[str, object]) -> None:
     """Install the parent's fit settings in a worker process."""
-    global FILTER_TAU_S, SOLVER_STEP_S, EVIDENCE_AFTER_LAST
+    global FILTER_TAU_S, SOLVER_STEP_S
     FILTER_TAU_S = settings["FILTER_TAU_S"]
     SOLVER_STEP_S = settings["SOLVER_STEP_S"]
-    EVIDENCE_AFTER_LAST = settings["EVIDENCE_AFTER_LAST"]
     PARAMETER_RANGES.clear()
     PARAMETER_RANGES.update(settings["PARAMETER_RANGES"])
 
 
 def _evidence(t: float, lead_path: tuple[int, ...]) -> float:
-    """Evaluate the token lead at one moment of one trial."""
+    """Evaluate the token lead at one moment of one trial.
+
+    Jump k (1-based) shows ``lead_path[k - 1]``; after the last jump the lead
+    holds its final value.
+    """
     # floor with a tolerance: 0.6 / 0.2 is 2.9999999999999996 in binary, so a
     # plain int() would deliver jumps 3, 6 and 12 one solver step late.
     jump = int(np.floor(t / TOKEN_INTERVAL_S + 1e-9))
     if jump <= 0:
-        return 0.0
-    # Jump k (1-based) shows lead_path[k - 1]; only times after the last jump
-    # are past the horizon, so the 15th token itself is kept.
-    if jump > len(lead_path) and EVIDENCE_AFTER_LAST == "zero":
         return 0.0
     return float(lead_path[min(jump, len(lead_path)) - 1])
 
@@ -3068,71 +3062,6 @@ def fitted_distribution_checks(
     return pd.DataFrame(rows)
 
 
-def exclusion_robustness_audit(features: pd.DataFrame) -> pd.DataFrame:
-    """Report retention for complete-log and canonical-alignment sensitivities.
-
-    The primary analysis eligibility is never replaced silently.  These two
-    views are explicit sensitivity populations for a later refit: a complete
-    15-row token log, and the canonical design-time alignment flag.
-    """
-    trials = task_trials(features)
-    require_columns(trials, ["subject", "condition", "token_log_rows"])
-    complete = pd.to_numeric(trials["token_log_rows"], errors="coerce").eq(15)
-    if "design_time_alignment_valid" in trials:
-        alignment = trials["design_time_alignment_valid"].fillna(False).astype(bool)
-    else:
-        alignment = pd.Series(False, index=trials.index)
-    views = {
-        "complete_token_log": complete,
-        "canonical_alignment_valid": alignment,
-    }
-    rows = []
-    for rule, mask in views.items():
-        retained = trials.loc[mask]
-        cells = retained[["subject", "condition"]].drop_duplicates()
-        counts = retained.groupby(["subject", "condition"]).size()
-        rows.append({
-            "analysis": "ssm_exclusion_robustness_audit",
-            "rule": rule,
-            "criterion": (
-                "token_log_rows==15"
-                if rule == "complete_token_log"
-                else "design_time_alignment_valid==True"
-            ),
-            "n_primary_task_trials": int(len(trials)),
-            "n_retained_trials": int(len(retained)),
-            "retention_fraction": float(len(retained) / len(trials))
-            if len(trials) else float("nan"),
-            "n_subjects_retained": int(retained["subject"].nunique()),
-            "n_subject_condition_cells": int(len(cells)),
-            "n_cells_below_minimum": int((counts < MINIMUM_FIT_TRIALS).sum()),
-            "minimum_fit_trials": MINIMUM_FIT_TRIALS,
-        })
-    symmetric_difference = complete ^ alignment
-    rows.append({
-        "analysis": "ssm_exclusion_robustness_audit",
-        "rule": "complete_token_log_alignment_equivalence",
-        "criterion": "token_log_rows==15 versus design_time_alignment_valid",
-        "n_primary_task_trials": int(len(trials)),
-        "n_retained_trials": int((complete | alignment).sum()),
-        "retention_fraction": float((complete | alignment).mean()) if len(trials) else float("nan"),
-        "n_subjects_retained": int(trials.loc[complete | alignment, "subject"].nunique()),
-        "n_subject_condition_cells": int(
-            trials.loc[complete | alignment, ["subject", "condition"]].drop_duplicates().shape[0]
-        ),
-        "n_cells_below_minimum": int(
-            trials.loc[complete | alignment].groupby(["subject", "condition"]).size().lt(MINIMUM_FIT_TRIALS).sum()
-        ),
-        "minimum_fit_trials": MINIMUM_FIT_TRIALS,
-        "n_complete_token_log": int(complete.sum()),
-        "n_alignment_valid": int(alignment.sum()),
-        "n_intersection": int((complete & alignment).sum()),
-        "n_symmetric_difference": int(symmetric_difference.sum()),
-        "equivalent": bool(not symmetric_difference.any()),
-    })
-    return pd.DataFrame(rows)
-
-
 def robustness_grid(
     features: pd.DataFrame,
     *,
@@ -3140,31 +3069,25 @@ def robustness_grid(
     n_starts: int = 1,
     configurations: tuple[str, ...] | None = None,
 ) -> pd.DataFrame:
-    """Run the prespecified bounds/tau/grid/overshoot robustness refits.
+    """Run the prespecified solver-grid and parameter-bound robustness refits.
 
     ``configurations`` is optional for backwards-compatible local use.  The
     cluster workflow supplies one configuration per subject-array task.  The
     returned table retains every subject × condition × model fit row and its
     active parameter bounds; group summaries are derived separately.
     """
-    global FILTER_TAU_S, SOLVER_STEP_S, EVIDENCE_AFTER_LAST
-    baseline_tau, baseline_step, baseline_after = FILTER_TAU_S, SOLVER_STEP_S, EVIDENCE_AFTER_LAST
+    global SOLVER_STEP_S
+    baseline_step = SOLVER_STEP_S
     baseline_ranges = dict(PARAMETER_RANGES)
     configuration_specs = (
-        ("baseline", 0.2, 0.01, "hold", 1.0),
-        ("tau_100ms", 0.1, 0.01, "hold", 1.0),
-        ("tau_300ms", 0.3, 0.01, "hold", 1.0),
-        ("solver_20ms", 0.2, 0.02, "hold", 1.0),
-        # This is evidence-horizon handling, not boundary overshoot. PyDDM's
-        # absorbing boundary solver handles crossings numerically at dx; no
-        # separate overshoot correction is applied.
-        ("post_horizon_evidence_zero", 0.2, 0.01, "zero", 1.0),
-        ("expanded_bounds", 0.2, 0.01, "hold", 2.0),
+        ("baseline", 0.01, 1.0),
+        ("solver_20ms", 0.02, 1.0),
+        ("expanded_bounds", 0.01, 2.0),
         # Decision time already has simple RT removed. If that removes more
         # than the task's sensory and motor delays, the fitted extra delay
         # would want to be negative; at the baseline lower limit of 0 it
         # cannot say so. Here it may go to -0.3 s.
-        ("nondecision_below_zero", 0.2, 0.01, "hold", 1.0),
+        ("nondecision_below_zero", 0.01, 1.0),
     )
     wanted = set(configurations or ROBUSTNESS_CONFIGURATIONS)
     unknown = wanted.difference(name for name, *_ in configuration_specs)
@@ -3172,10 +3095,10 @@ def robustness_grid(
         raise ValueError(f"unknown robustness configurations: {sorted(unknown)}")
     rows = []
     try:
-        for name, tau, step, after_last, bound_multiplier in configuration_specs:
+        for name, step, bound_multiplier in configuration_specs:
             if name not in wanted:
                 continue
-            FILTER_TAU_S, SOLVER_STEP_S, EVIDENCE_AFTER_LAST = tau, step, after_last
+            SOLVER_STEP_S = step
             PARAMETER_RANGES.update(baseline_ranges)
             for parameter, (lower, upper) in baseline_ranges.items():
                 if name == "expanded_bounds" and parameter not in {"urgency_scale", "urgency_onset_s", "collapse_rate"}:
@@ -3194,9 +3117,7 @@ def robustness_grid(
             fits = fits.copy()
             fits.insert(0, "analysis", "ssm_robustness_grid")
             fits.insert(1, "configuration", name)
-            fits["filter_tau_s"] = tau
             fits["solver_step_s"] = step
-            fits["evidence_after_last"] = after_last
             fits["bound_multiplier"] = bound_multiplier
             fits["parameter_ranges"] = json.dumps(
                 {parameter: list(bounds) for parameter, bounds in PARAMETER_RANGES.items()},
@@ -3205,11 +3126,13 @@ def robustness_grid(
             for parameter, (lower, upper) in PARAMETER_RANGES.items():
                 fits[f"{parameter}_lower_bound"] = lower
                 fits[f"{parameter}_upper_bound"] = upper
+            # PyDDM's absorbing boundary handles crossings numerically on the
+            # grid; no separate overshoot correction is applied.
             fits["boundary_crossing"] = "absorbing_numerical_grid"
             fits["overshoot_correction"] = "none"
             rows.append(fits)
     finally:
-        FILTER_TAU_S, SOLVER_STEP_S, EVIDENCE_AFTER_LAST = baseline_tau, baseline_step, baseline_after
+        SOLVER_STEP_S = baseline_step
         PARAMETER_RANGES.clear()
         PARAMETER_RANGES.update(baseline_ranges)
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
@@ -3353,249 +3276,6 @@ def robustness_statistics(
                     if key not in {"analysis", "parameter", "test"}
                 },
             })
-    return pd.DataFrame(rows)
-
-
-def exclusion_robustness_statistics(
-    strict_fits: pd.DataFrame,
-    primary_fits: pd.DataFrame,
-    *,
-    audit: pd.DataFrame | None = None,
-) -> pd.DataFrame:
-    """Compare strict complete-log/alignment fits with primary fits."""
-    required = {"subject", "condition", "model", "delta_bic", "converged", "boundary_hit"}
-    require_columns(strict_fits, sorted(required))
-    require_columns(primary_fits, sorted(required))
-    merged = strict_fits.merge(
-        primary_fits[["subject", "condition", "model", "delta_bic"]].rename(
-            columns={"delta_bic": "primary_delta_bic"}
-        ),
-        on=["subject", "condition", "model"], how="inner",
-    )
-    rows = []
-    for (condition, model), group in merged.groupby(["condition", "model"], sort=True):
-        if model == "ddm":
-            continue
-        differences = (
-            pd.to_numeric(group["delta_bic"], errors="coerce")
-            - pd.to_numeric(group["primary_delta_bic"], errors="coerce")
-        ).replace([np.inf, -np.inf], np.nan).dropna()
-        contrast = _paired_contrast_from_differences(differences)
-        row = {
-            "analysis": "ssm_exclusion_robustness_summary",
-            "rule": "complete_token_log_alignment",
-            "condition": condition,
-            "model": model,
-            "criterion": "strict_delta_bic_minus_primary_delta_bic",
-            "n_subjects": int(len(differences)),
-            "n_converged": int(group["converged"].fillna(False).astype(bool).sum()),
-            "convergence_rate": float(group["converged"].fillna(False).astype(bool).mean()),
-            "n_boundary_hit": int(group["boundary_hit"].fillna(False).astype(bool).sum()),
-            "boundary_rate": float(group["boundary_hit"].fillna(False).astype(bool).mean()),
-            "n_subjects_favoring_strict": contrast.pop("n_subjects_favoring_b"),
-            "n_subjects_favoring_primary": contrast.pop("n_subjects_favoring_a"),
-            **contrast,
-        }
-        if audit is not None and not audit.empty:
-            equivalence = audit.loc[
-                audit["rule"] == "complete_token_log_alignment_equivalence"
-            ]
-            if len(equivalence):
-                census = equivalence.iloc[0]
-                row.update({
-                    "mask_equivalent": bool(census.get("equivalent", False)),
-                    "n_complete_token_log": census.get("n_complete_token_log", np.nan),
-                    "n_alignment_valid": census.get("n_alignment_valid", np.nan),
-                    "n_mask_intersection": census.get("n_intersection", np.nan),
-                    "n_mask_symmetric_difference": census.get("n_symmetric_difference", np.nan),
-                })
-        rows.append(row)
-    return pd.DataFrame(rows)
-
-
-def exclusion_evidence_decomposition(
-    strict_fits: pd.DataFrame,
-    primary_fits: pd.DataFrame,
-) -> pd.DataFrame:
-    """Separate the strict subset's sample-size loss from its evidence per trial.
-
-    Parameters
-    ----------
-    strict_fits
-        Refits on the strict complete-log/alignment subset.
-    primary_fits
-        Fits on the primary eligible trials, as written to ``ssmcomparison``.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Two analyses. ``ssm_exclusion_evidence_decomposition`` carries, per
-        condition and candidate model, the raw ``delta_bic`` on each trial set,
-        the strict ``delta_bic`` **expected from the trial count alone**, the
-        excess over that expectation, and the evidence per trial on each set,
-        each with its paired across-subject test.
-        ``ssm_exclusion_condition_composition`` carries the Fast/Slow trial
-        census behind those numbers.
-
-    Notes
-    -----
-    ``delta_bic`` scales with the number of trials, so comparing it across two
-    trial sets of different size measures the size difference, not the effect.
-    The decomposition ``delta_bic = -2 * delta_ll + delta_k * ln n`` makes that
-    explicit: holding evidence per trial fixed at its primary value and
-    re-evaluating at the strict trial count gives
-    ``expected_strict_delta_bic``, and only the residual ``excess_delta_bic``
-    is a change in the evidence itself.
-
-    Evidence per trial subtracts the in-sample overfitting bias ``delta_k /
-    (2 n)``, which is what an information criterion charges an extra parameter
-    per observation. It is reported in nats so that the two trial sets are on
-    one scale.
-
-    The composition rows exist because a pure subset of *trials* need not be a
-    pure subset of the *design*: a completeness rule that drops token logs
-    drops them unevenly across conditions, and the resulting reanalysis carries
-    a different condition mix from the one it is being compared with.
-    """
-    required = {
-        "subject", "condition", "model", "delta_bic",
-        "log_likelihood", "n_trials", "n_parameters",
-    }
-    require_columns(strict_fits, sorted(required))
-    require_columns(primary_fits, sorted(required))
-
-    def _reference(fits: pd.DataFrame) -> pd.DataFrame:
-        """Attach each cell's ``ddm`` log-likelihood and parameter count."""
-        baseline = fits.loc[fits["model"] == "ddm", [
-            "subject", "condition", "log_likelihood", "n_parameters",
-        ]].rename(columns={
-            "log_likelihood": "baseline_log_likelihood",
-            "n_parameters": "baseline_n_parameters",
-        })
-        merged = fits.merge(baseline, on=["subject", "condition"], how="inner")
-        merged = merged.loc[merged["model"] != "ddm"].copy()
-        for column in (
-            "log_likelihood", "baseline_log_likelihood", "n_trials",
-            "n_parameters", "baseline_n_parameters", "delta_bic",
-        ):
-            merged[column] = pd.to_numeric(merged[column], errors="coerce")
-        merged["delta_ll"] = (
-            merged["log_likelihood"] - merged["baseline_log_likelihood"]
-        )
-        merged["delta_k"] = (
-            merged["n_parameters"] - merged["baseline_n_parameters"]
-        )
-        # Evidence per trial, net of the parameter charge an information
-        # criterion applies per observation.
-        merged["per_trial"] = (
-            merged["delta_ll"] / merged["n_trials"]
-            - merged["delta_k"] / (2.0 * merged["n_trials"])
-        )
-        return merged
-
-    strict = _reference(strict_fits)
-    primary = _reference(primary_fits)
-    paired = strict.merge(
-        primary[[
-            "subject", "condition", "model", "delta_bic", "delta_ll",
-            "n_trials", "per_trial",
-        ]].rename(columns={
-            "delta_bic": "primary_delta_bic",
-            "delta_ll": "primary_delta_ll",
-            "n_trials": "primary_n_trials",
-            "per_trial": "primary_per_trial",
-        }),
-        on=["subject", "condition", "model"], how="inner",
-    )
-    # What the strict delta_bic would be if evidence per trial were unchanged
-    # and only the trial count had fallen.
-    paired["expected_strict_delta_bic"] = (
-        -2.0 * (paired["primary_delta_ll"] / paired["primary_n_trials"])
-        * paired["n_trials"]
-        + paired["delta_k"] * np.log(paired["n_trials"])
-    )
-    paired["excess_delta_bic"] = (
-        paired["delta_bic"] - paired["expected_strict_delta_bic"]
-    )
-    paired["per_trial_change"] = paired["per_trial"] - paired["primary_per_trial"]
-
-    rows = []
-    for (condition, model), group in paired.groupby(["condition", "model"], sort=True):
-        excess = _paired_contrast_from_differences(group["excess_delta_bic"])
-        change = _paired_contrast_from_differences(group["per_trial_change"])
-        rows.append({
-            "analysis": "ssm_exclusion_evidence_decomposition",
-            "rule": "complete_token_log_alignment",
-            "condition": condition,
-            "model": model,
-            "criterion": "strict_excess_delta_bic_over_trial_count_expectation",
-            "n_subjects": int(excess["n_subjects"]),
-            "mean_primary_delta_bic": float(group["primary_delta_bic"].mean()),
-            "mean_strict_delta_bic": float(group["delta_bic"].mean()),
-            "mean_expected_strict_delta_bic": float(
-                group["expected_strict_delta_bic"].mean()
-            ),
-            "mean_primary_per_trial": float(group["primary_per_trial"].mean()),
-            "mean_strict_per_trial": float(group["per_trial"].mean()),
-            "mean_overfitting_correction": float(
-                (group["delta_k"] / (2.0 * group["n_trials"])).mean()
-            ),
-            "n_subjects_favoring_strict": excess.pop("n_subjects_favoring_b"),
-            "n_subjects_favoring_primary": excess.pop("n_subjects_favoring_a"),
-            **excess,
-            "per_trial_change_mean": float(change["mean"]),
-            "per_trial_change_ci95_low": float(change["ci95_low"]),
-            "per_trial_change_ci95_high": float(change["ci95_high"]),
-            "per_trial_change_t": float(change["t"]),
-            "per_trial_change_p": float(change["p"]),
-            "per_trial_change_n_subjects_rising": int(change["n_subjects_favoring_a"]),
-        })
-
-    # Condition composition: one trial census per condition, taken from any one
-    # model's rows since every model is fitted to the same cell.
-    census = []
-    for condition in sorted(set(paired["condition"])):
-        cells = paired.loc[
-            (paired["condition"] == condition)
-            & (paired["model"] == paired["model"].iloc[0])
-        ]
-        strict_n = float(cells["n_trials"].sum())
-        primary_n = float(cells["primary_n_trials"].sum())
-        retention = cells["n_trials"] / cells["primary_n_trials"]
-        census.append({
-            "condition": condition,
-            "n_trials_primary": primary_n,
-            "n_trials_strict": strict_n,
-            "retention_fraction": strict_n / primary_n if primary_n else np.nan,
-            "min_subject_retention": float(retention.min()),
-            "max_subject_retention": float(retention.max()),
-            "n_subjects": int(len(cells)),
-        })
-    # Shares are of the pooled set, so they are taken against the ``all`` row
-    # rather than a sum over rows -- ``all`` is itself one of the conditions
-    # here and summing would count every trial twice.
-    pooled = next((row for row in census if row["condition"] == "all"), None)
-    total_primary = (
-        pooled["n_trials_primary"] if pooled is not None
-        else sum(row["n_trials_primary"] for row in census)
-    )
-    total_strict = (
-        pooled["n_trials_strict"] if pooled is not None
-        else sum(row["n_trials_strict"] for row in census)
-    )
-    for row in census:
-        rows.append({
-            "analysis": "ssm_exclusion_condition_composition",
-            "rule": "complete_token_log_alignment",
-            "criterion": "condition_share_of_trial_set",
-            "share_of_primary": (
-                row["n_trials_primary"] / total_primary if total_primary else np.nan
-            ),
-            "share_of_strict": (
-                row["n_trials_strict"] / total_strict if total_strict else np.nan
-            ),
-            **row,
-        })
     return pd.DataFrame(rows)
 
 

@@ -99,8 +99,6 @@ SSM = config.get("ssm", {})
 SSM_FIT_STARTS = SSM.get("fit_starts", 3)
 SSM_FOLDS = SSM.get("folds", 3)
 SSM_ROBUSTNESS_STARTS = SSM.get("robustness_starts", 1)
-SSM_EXCLUSION_STARTS = SSM.get("exclusion_starts", 2)
-SSM_EXCLUSION_RULE = "complete_token_log_alignment"
 SSM_RECOVERY_REPETITIONS = SSM.get("recovery_repetitions", 12)
 BEHAVIOR_STATE = STATE / "behavior"
 SSM_STATE = STATE / "ssm"
@@ -110,7 +108,6 @@ SSM_AGGREGATES = [
         "aggregate",
         "evaluate-aggregate",
         "robustness-aggregate",
-        "exclusion-robustness-aggregate",
         "recovery-aggregate",
     )
 ]
@@ -246,34 +243,6 @@ rule ssm_robustness_aggregate:
         touch(str(SSM_STATE / "robustness-aggregate.done"))
     shell:
         "meg-tokens --config {PROJECT_CONFIG:q} behavior ssm-robustness-aggregate"
-
-
-rule ssm_exclusion_robustness:
-    input:
-        rules.ssm_aggregate.output
-    output:
-        touch(str(SSM_STATE / "exclusion-robustness" / "sub-{subject}.done"))
-    threads: 8
-    shell:
-        """
-        meg-tokens --config {PROJECT_CONFIG:q} behavior ssm-exclusion-robustness \
-          --subjects {wildcards.subject:q} \
-          --rule {SSM_EXCLUSION_RULE} \
-          --n-starts {SSM_EXCLUSION_STARTS} \
-          --n-jobs {threads}
-        """
-
-
-rule ssm_exclusion_robustness_aggregate:
-    input:
-        expand(
-            str(SSM_STATE / "exclusion-robustness" / "sub-{subject}.done"),
-            subject=SUBJECTS,
-        )
-    output:
-        touch(str(SSM_STATE / "exclusion-robustness-aggregate.done"))
-    shell:
-        "meg-tokens --config {PROJECT_CONFIG:q} behavior ssm-exclusion-robustness-aggregate"
 
 
 rule ssm_recovery:

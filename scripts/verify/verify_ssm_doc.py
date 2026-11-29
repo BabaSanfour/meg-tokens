@@ -166,28 +166,6 @@ shifts = rb.loc[(rb["condition"] == "all") & (rb["model"] == "urgency")
 check("robustness shift low", shifts.min(), -7.8, 0.05)
 check("robustness shift high", shifts.max(), +8.7, 0.05)
 
-# --- strict-exclusion -------------------------------------------------------
-er = table("ssmexclusionrobustnessstats")
-strict = er.loc[(er["condition"] == "all")
-                & (er["criterion"] == "strict_delta_bic_minus_primary_delta_bic")
-                ].set_index("model")
-for model, shift, t_stat, p, favouring in (
-    ("urgency", 61.5, 7.18, 4.6e-8, 30),
-    ("collapsing", 39.7, 8.08, 4.0e-9, 31),
-):
-    row = strict.loc[model]
-    check(f"strict {model} shift", row["mean"], shift, 0.05)
-    check(f"strict {model} t", row["t"], t_stat, 5e-3)
-    check(f"strict {model} p", row["p"], p, rel(p))
-    check(f"strict {model} favouring", row["n_subjects_favoring_primary"], favouring, 0)
-boundary = er.loc[er["criterion"] == "strict_delta_bic_minus_primary_delta_bic",
-                  "boundary_rate"]
-check("strict boundary rate low", boundary.min(), 0.91, 0.005)
-check("strict boundary rate high", boundary.max(), 1.00, 1e-6)
-check("strict trial count", er["n_mask_intersection"].max(), 10961, 0)
-check("strict is a pure subset", er["n_mask_symmetric_difference"].max(), 0, 0)
-assert bool(er["mask_equivalent"].all()), "mask_equivalent is not true everywhere"
-
 # --- matched sequence -------------------------------------------------------
 ms = table("ssmmatchedsequencestats").set_index(["condition", "measure"])
 for key, p, pairs in (
@@ -199,46 +177,6 @@ for key, p, pairs in (
     row = ms.loc[key]
     check(f"matched {key} p", row["p"], p, 5e-3)
     check(f"matched {key} pairs", row["n_pairs"], pairs, 0)
-
-# --- strict-exclusion decomposition (the corrected caveat) ------------------
-ed = table("ssmexclusiondecomposition")
-dec = ed.loc[
-    (ed["analysis"] == "ssm_exclusion_evidence_decomposition")
-    & (ed["condition"] == "all")
-].set_index("model")
-for model, primary, strict, expected, per_primary, per_strict in (
-    ("urgency", -239.60, -178.05, -158.59, 0.2451, 0.2730),
-    ("collapsing", -169.04, -129.33, -111.63, 0.1733, 0.1987),
-    ("additive_urgency", -19.00, -6.43, -10.64, 0.0258, 0.0180),
-):
-    row = dec.loc[model]
-    check(f"{model} primary delta_bic", row["mean_primary_delta_bic"], primary, 5e-3)
-    check(f"{model} strict delta_bic", row["mean_strict_delta_bic"], strict, 5e-3)
-    check(f"{model} expected from n", row["mean_expected_strict_delta_bic"], expected, 5e-3)
-    check(f"{model} per trial primary", row["mean_primary_per_trial"], per_primary, 5e-4)
-    check(f"{model} per trial strict", row["mean_strict_per_trial"], per_strict, 5e-4)
-# The correction that reversed the caveat: evidence per trial rises.
-check("urgency per-trial rise t", dec.loc["urgency", "per_trial_change_t"], 4.90, 5e-2)
-check("urgency excess t", dec.loc["urgency", "t"], -4.96, 5e-2)
-assert dec.loc["urgency", "per_trial_change_n_subjects_rising"] == 26, (
-    "urgency per-trial rise is no longer 26/32"
-)
-
-comp = ed.loc[
-    ed["analysis"] == "ssm_exclusion_condition_composition"
-].set_index("condition")
-for condition, primary, strict, retained, share_primary, share_strict in (
-    ("fast", 8980, 8613, 0.959, 0.550, 0.786),
-    ("slow", 7340, 2345, 0.319, 0.450, 0.214),
-):
-    row = comp.loc[condition]
-    check(f"{condition} primary trials", row["n_trials_primary"], primary, 0)
-    check(f"{condition} strict trials", row["n_trials_strict"], strict, 0)
-    check(f"{condition} retention", row["retention_fraction"], retained, 5e-4)
-    check(f"{condition} share of primary", row["share_of_primary"], share_primary, 5e-4)
-    check(f"{condition} share of strict", row["share_of_strict"], share_strict, 5e-4)
-check("strict total trials", comp.loc["all", "n_trials_strict"], 10958, 0)
-check("primary total trials", comp.loc["all", "n_trials_primary"], 16320, 0)
 
 # --- held-out contrast robustness (S1-S3) -----------------------------------
 hr = table("ssmheldoutrobustness")

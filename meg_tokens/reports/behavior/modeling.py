@@ -38,10 +38,7 @@ URGENCY_SCALE = "urgency_scale"
 _ROBUSTNESS_LABELS = {
     "baseline": "baseline",
     "expanded_bounds": "wider bounds",
-    "post_horizon_evidence_zero": "post-horizon zero",
     "solver_20ms": "solver 20 ms",
-    "tau_100ms": "tau 100 ms",
-    "tau_300ms": "tau 300 ms",
 }
 _URGENCY_PARAMETERS = ("drift_scale", "urgency_scale", "urgency_onset_s", "nondecision_s")
 # Column names are identifiers; axes get the quantity, its unit, and -- for
@@ -713,7 +710,7 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
         # --- E: the effect size, and the refits that defend it ---------------
         #
         # These were two panels showing the same contrast: the production fit
-        # with its interval, and the same contrast under six refits whose
+        # with its interval, and the same contrast under the refits whose
         # baseline is a near-duplicate of it. As one forest the production fit
         # is simply the top row, which also puts it next to the robustness
         # baseline so the reader can see they are different runs agreeing

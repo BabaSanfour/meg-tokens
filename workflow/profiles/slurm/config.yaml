@@ -53,13 +53,6 @@ set-resources:
   ssm_robustness_aggregate:
     slurm_partition: cpubase_bycore_b1
     runtime: 60
-  ssm_exclusion_robustness:
-    slurm_partition: cpubase_bycore_b2
-    mem_mb: 24000
-    runtime: 720
-  ssm_exclusion_robustness_aggregate:
-    slurm_partition: cpubase_bycore_b1
-    runtime: 60
   ssm_recovery:
     slurm_partition: cpubase_bycore_b2
     mem_mb: 24000
