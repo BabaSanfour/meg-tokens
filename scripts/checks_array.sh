@@ -49,7 +49,7 @@ fi
 SUBJECT="${SUBJECTS[$INDEX]}"
 
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}" OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK}" MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
-echo "started=$(date --iso-8601=seconds) job=${SLURM_JOB_ID} task=${SLURM_ARRAY_TASK_ID} check=${CHECK} subject=${SUBJECT} ${STREAM_ARGS[*]}"
+echo "started=$(date --iso-8601=seconds) job=${SLURM_JOB_ID} task=${SLURM_ARRAY_TASK_ID} check=${CHECK} subject=${SUBJECT} ${STREAM_ARGS[*]:-}"
 echo "commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';') host=$(hostname)"
 
 # GNU time logs the task's peak resident memory; sacct's MaxRSS counts page cache.
