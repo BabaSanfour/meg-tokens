@@ -32,7 +32,9 @@ from meg_tokens.meg.checks import (
 from meg_tokens.meg.epoching import EPOCH_CONDITIONS, task_events
 from meg_tokens.meg.meg_bids import epoched_meg_runs, raw_meg_path, raw_meg_sessions, staged_subjects
 from meg_tokens.meg.preprocessing import STREAMS, artifact_events, read_staged_raw, repair_flux_jumps, stream_paths
-from meg_tokens.meg.sources import beamformer_kernel, carried_gain, cleaning_operator, deep_leakage, kernel
+from meg_tokens.meg.sources import (
+    beamformer_kernel, carried_gain, cleaning_operator, deep_leakage, deep_structures, kernel,
+)
 from meg_tokens.workflows.band_power import paired_trials
 
 CHECKS = ("cleaning", "flicker", "inverses")
@@ -182,11 +184,13 @@ def inverse_checks(
         filters = mne.beamformer.read_beamformer(layout.beamformer(**entities, stream=stream))
         names = list(inv["eigen_fields"]["col_names"])
         gain, carried = carried_gain(info, fwd, operator, names)
+        structures = deep_structures(carried["src"], subjects_dir, mri_head_t=carried["mri_head_t"])
         src = inv["src"]
         n_cortex = src[0]["nuse"] + src[1]["nuse"]
         cortex_gain = gain[:, 3 * np.arange(n_cortex) + 2]
         occipital = label_mask(src, labels, OCCIPITAL)
         motor = {hemi: label_mask(src, labels, MOTOR, hemis=(hemi,)) for hemi in ("lh", "rh")}
+        motor_rows = motor["lh"] | motor["rh"]  # the lateralisation reads these sources only
         go_path = layout.evoked_sensors(**entities, stream=stream, lock="go")
         go = None
         if go_path.is_file():
@@ -203,8 +207,10 @@ def inverse_checks(
                 raise ValueError(f"{variant} estimates {estimate.shape[0]} sources, the source space holds "
                                  f"{sum(space['nuse'] for space in src)}")
             cortex = estimate[:n_cortex]
-            beta, field = motor_lateralisation(cortex, enter, motor)
-            leakage = deep_leakage(info, inv, fwd, operator, subjects_dir, estimate=(names, estimate))
+            beta, field = motor_lateralisation(cortex[motor_rows], enter,
+                                               {hemi: mask[motor_rows] for hemi, mask in motor.items()})
+            leakage = deep_leakage(info, inv, fwd, operator, subjects_dir, estimate=(names, estimate),
+                                   carried=(gain, carried), structures=structures)
             rows.append({
                 "subject": subject, "condition": run.condition, "run": str(run.run), "stream": stream,
                 "variant": variant, **resolution(cortex, cortex_gain, src),
