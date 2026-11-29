@@ -395,7 +395,7 @@ amount.
 | # | step |
 |---|---|
 | 6 | muscle — ASR on the magnetometers: cutoff 20, 0.5 s windows, `max_dims=0.25`, statistics high-passed at 80 Hz (4th-order Butterworth), calibrated on the recording itself |
-| 7 | tonic muscle, by the stream's own method. DSS stream: DSS biased to 30–140 Hz power on the leading 80 principal components, subtracting the leading run of components whose spectral slope is above 0. ICA stream: a second ICA, 40 components, seed 0, removing every component whose spectral slope is above −0.5 |
+| 7 | tonic muscle, by the stream's own method. DSS stream: DSS biased to 30–140 Hz power on the leading 80 principal components, subtracting the leading run of components whose spectral slope is above 0. ICA stream: a second ICA, 40 components, seed 0, removing every component whose spectral slope is above −0.5. A recording where no DSS candidate falls, or where every ICA component would be removed, stops with an error; neither happened on the 319 recordings (at most 35 and 13 dimensions removed in all, Rank below) |
 | 8 | head movement — the nine head-coil channels (`HLC0011`–`HLC0033`: x, y, z of the nasion and ear coils) regressed out of the magnetometers, MNE `EOGRegression` |
 | 9 | bad segments, pass 2 — residual muscle the stream missed |
 | 10 | resample to 600 Hz — **last**, after the low-pass |
