@@ -5,7 +5,7 @@ import pytest
 
 from meg_tokens.meg.checks import (
     LOCKED_WINDOW, artifact_locked, clean_spectra, line_noise, motor_lateralisation, random_times, rim_index, token_windows,
-    visual_share,
+    visual_share, window_spectra,
 )
 
 
@@ -36,6 +36,19 @@ def test_clean_spectra_leave_out_what_the_marks_cover():
     marked.set_annotations(mne.Annotations(10.0, 4.0, "BAD_muscle"))
     freqs, spectra = clean_spectra({"clean": _raw(clean, sfreq), "marked": marked})
     np.testing.assert_allclose(np.median(spectra["marked"]), np.median(spectra["clean"]), rtol=0.2)
+
+
+def test_a_sensor_marked_bad_keeps_its_row_in_every_measure():
+    sfreq, rng = 600.0, np.random.default_rng(7)
+    data = 1e-13 * rng.normal(size=(4, int(30 * sfreq)))
+    marked, unmarked = _raw(data, sfreq), _raw(data, sfreq)
+    marked.info["bads"] = ["MLC01"]
+    events = {"beat": np.arange(int(2 * sfreq), int(25 * sfreq), int(sfreq))}
+    for measure in (lambda raw: clean_spectra({"v": raw})[1]["v"],
+                    lambda raw: artifact_locked({"v": raw}, events)[1]["beat/v"],
+                    lambda raw: window_spectra(raw, np.array([2.0, 5.0]))[1]):
+        np.testing.assert_array_equal(measure(marked), measure(unmarked))
+    assert clean_spectra({"v": marked})[1]["v"].shape[0] == 4
 
 
 def test_random_times_are_distinct_and_leave_room_for_the_window():

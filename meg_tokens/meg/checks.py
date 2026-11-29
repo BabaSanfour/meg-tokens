@@ -47,8 +47,13 @@ BETA_WINDOW = (-0.5, 0.0)
 FIELD_WINDOW = (-0.1, 0.1)
 
 
+def _magnetometers(info: mne.Info) -> np.ndarray:
+    """Every magnetometer, bad or not: the checks' rows follow ``magnetometer_names``."""
+    return mne.pick_types(info, meg="mag", ref_meg=False, exclude=[])
+
+
 def magnetometer_names(info: mne.Info) -> list[str]:
-    return [info.ch_names[pick] for pick in mne.pick_types(info, meg="mag", ref_meg=False, exclude=[])]
+    return [info.ch_names[pick] for pick in _magnetometers(info)]
 
 
 def rim_index(names: list[str]) -> np.ndarray:
@@ -65,12 +70,13 @@ def line_noise(raw: mne.io.BaseRaw) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     versions = {
         "raw": raw,
         "zapline": ZapLine(sfreq=sfreq, line_freq=LINE_FREQ, n_harmonics=LINE_HARMONICS).fit_transform(raw.copy()),
-        "notch": raw.copy().notch_filter(LINE_FREQ * np.arange(1, LINE_HARMONICS + 1), picks="mag", verbose=False),
+        "notch": raw.copy().notch_filter(LINE_FREQ * np.arange(1, LINE_HARMONICS + 1), picks=_magnetometers(raw.info),
+                                         verbose=False),
     }
     spectra, freqs = {}, None
     for label, version in versions.items():
         psd, freqs = mne.time_frequency.psd_array_welch(
-            version.get_data(picks="mag"), sfreq, fmin=LINE_RANGE[0], fmax=LINE_RANGE[1],
+            version.get_data(picks=_magnetometers(version.info)), sfreq, fmin=LINE_RANGE[0], fmax=LINE_RANGE[1],
             n_fft=int(LINE_SEGMENT_S * sfreq), verbose=False)
         spectra[label] = psd
     return freqs, spectra
@@ -81,12 +87,13 @@ def clean_spectra(versions: dict[str, mne.io.BaseRaw]) -> tuple[np.ndarray, dict
     grid: the versions must share their rate."""
     spectra, freqs = {}, None
     for label, version in versions.items():
-        spectrum = version.compute_psd(method="welch", picks="mag", fmin=SPECTRUM_RANGE[0], fmax=SPECTRUM_RANGE[1],
+        spectrum = version.compute_psd(method="welch", picks=_magnetometers(version.info),
+                                       fmin=SPECTRUM_RANGE[0], fmax=SPECTRUM_RANGE[1],
                                        n_fft=int(SPECTRUM_SEGMENT_S * version.info["sfreq"]),
                                        reject_by_annotation=True, verbose=False)
         if freqs is not None and not np.array_equal(freqs, spectrum.freqs):
             raise ValueError(f"{label}: frequencies differ from the other versions'")
-        spectra[label], freqs = spectrum.get_data(), spectrum.freqs
+        spectra[label], freqs = spectrum.get_data(exclude=()), spectrum.freqs  # a spectrum drops bads unless told
     return freqs, spectra
 
 
@@ -114,10 +121,11 @@ def artifact_locked(
                 continue
             array = np.column_stack([samples + version.first_samp, np.zeros_like(samples), np.ones_like(samples)])
             epochs = mne.Epochs(version, array, tmin=LOCKED_WINDOW[0], tmax=LOCKED_WINDOW[1], baseline=None,
-                                picks="mag", reject_by_annotation=True, preload=True, verbose=False)
+                                picks=_magnetometers(version.info), reject_by_annotation=True, preload=True,
+                                verbose=False)
             kept[f"{kind}/{label}"] = len(epochs)
             if len(epochs):
-                courses[f"{kind}/{label}"] = np.sqrt((epochs.average().data ** 2).mean(axis=0))
+                courses[f"{kind}/{label}"] = np.sqrt((epochs.get_data().mean(axis=0) ** 2).mean(axis=0))
     return times, courses, kept
 
 
@@ -156,13 +164,13 @@ def window_spectra(raw: mne.io.BaseRaw, onsets: np.ndarray) -> tuple[np.ndarray,
     sfreq = raw.info["sfreq"]
     events = np.column_stack([raw.first_samp + np.round(onsets * sfreq).astype(int),
                               np.zeros(onsets.size, int), np.ones(onsets.size, int)])
-    epochs = mne.Epochs(raw, events, tmin=0, tmax=FLICKER_WINDOW_S - 1 / sfreq, baseline=None, picks="mag",
+    epochs = mne.Epochs(raw, events, tmin=0, tmax=FLICKER_WINDOW_S - 1 / sfreq, baseline=None, picks=_magnetometers(raw.info),
                         reject_by_annotation=True, preload=True, verbose=False)
     if not len(epochs):
         return np.array([]), np.zeros(0), 0
     spectrum = epochs.compute_psd(method="multitaper", fmin=FLICKER_RANGE[0], fmax=FLICKER_RANGE[1],
                                   bandwidth=FLICKER_BANDWIDTH, verbose=False)
-    return spectrum.freqs, spectrum.get_data().sum(axis=0), len(epochs)
+    return spectrum.freqs, spectrum.get_data(exclude=()).sum(axis=0), len(epochs)
 
 
 def label_mask(src: mne.SourceSpaces, labels: dict[str, mne.Label], names: tuple[str, ...], hemis=("lh", "rh")) -> np.ndarray:
