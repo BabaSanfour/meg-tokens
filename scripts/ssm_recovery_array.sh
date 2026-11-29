@@ -6,8 +6,8 @@
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=ssm-recovery
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=24G
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=16G
 #SBATCH --time=12:00:00
 #SBATCH --output=logs/thura12-recovery-%A_%a.out
 
@@ -26,5 +26,6 @@ echo "commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';')
 ./.venv/bin/meg-tokens --config "$CONFIG" behavior ssm-recovery \
     --repetitions "$REPETITIONS" \
     --repetition-index "$SLURM_ARRAY_TASK_ID" \
-    --n-starts 3
+    --n-starts 3 \
+    --n-jobs "${SLURM_CPUS_PER_TASK}"
 echo "finished=$(date --iso-8601=seconds)"

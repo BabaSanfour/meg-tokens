@@ -194,11 +194,13 @@ rule ssm_evaluate:
         rules.ssm_aggregate.output
     output:
         touch(str(SSM_STATE / "evaluate" / "sub-{subject}.done"))
+    threads: 16
     shell:
         """
         meg-tokens --config {PROJECT_CONFIG:q} behavior ssm-evaluate \
           --subjects {wildcards.subject:q} \
-          --folds {SSM_FOLDS} --n-starts 1
+          --folds {SSM_FOLDS} --n-starts 1 \
+          --n-jobs {threads}
         """
 
 
@@ -251,13 +253,14 @@ rule ssm_recovery:
         rules.ssm_aggregate.output
     output:
         touch(str(SSM_STATE / "recovery" / "rep-{repetition}.done"))
-    threads: 8
+    threads: 16
     shell:
         """
         meg-tokens --config {PROJECT_CONFIG:q} behavior ssm-recovery \
           --repetitions {SSM_RECOVERY_REPETITIONS} \
           --repetition-index {wildcards.repetition} \
-          --n-starts {SSM_FIT_STARTS}
+          --n-starts {SSM_FIT_STARTS} \
+          --n-jobs {threads}
         """
 
 
