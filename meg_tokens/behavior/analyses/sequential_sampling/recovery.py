@@ -286,7 +286,8 @@ def parameter_recovery(
     ))
     estimates = _fit_tasks(
         [(run.true_model, run.frame) for run in runs],
-        n_jobs=n_jobs, n_starts=n_starts, compute_uncertainty=False, settings=settings,
+        n_jobs=n_jobs, n_starts=n_starts, seed=seed, compute_uncertainty=False,
+        settings=settings,
     )
     return pd.DataFrame([
         {
@@ -344,7 +345,8 @@ def model_recovery(
     pairs = [(run, fitted_model) for run in runs for fitted_model in models]
     estimates = _fit_tasks(
         [(fitted_model, run.frame) for run, fitted_model in pairs],
-        n_jobs=n_jobs, n_starts=n_starts, compute_uncertainty=False, settings=settings,
+        n_jobs=n_jobs, n_starts=n_starts, seed=seed, compute_uncertainty=False,
+        settings=settings,
     )
     rows = []
     for (run, fitted_model), estimate in zip(pairs, estimates):

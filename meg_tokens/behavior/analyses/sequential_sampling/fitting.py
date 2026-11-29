@@ -331,10 +331,14 @@ def _finish_fit(
     """Keep the best start and add standard errors and diagnostics.
 
     ``starts`` are the results of :func:`_fit_start` in start order; the
-    lowest objective wins and the earliest start breaks a tie.
+    lowest finite objective wins and the earliest start breaks a tie. A start
+    without a finite objective is not a candidate.
     """
     starts = sorted(starts, key=lambda result: result["start"])
-    candidates = [result for result in starts if result["objective"] is not None]
+    candidates = [
+        result for result in starts
+        if result["objective"] is not None and np.isfinite(result["objective"])
+    ]
     fit_errors = [result["error"] for result in starts if result["error"]]
     if not candidates:
         return {**_NO_FIT, "n_starts": n_starts, "fit_error": " | ".join(fit_errors)}
@@ -415,6 +419,7 @@ def _fit_tasks(
     *,
     n_jobs: int,
     n_starts: int = 1,
+    seed: int = FIT_SEED,
     compute_uncertainty: bool = True,
     settings: FitSettings = DEFAULT_SETTINGS,
 ) -> list[dict[str, float | str | int | bool]]:
@@ -424,15 +429,15 @@ def _fit_tasks(
     own pool task (``n_jobs`` workers, every CPU when negative), submitted
     most expensive first (:func:`_fit_cost`) so the workers stay busy to the
     end, and as soon as a fit's starts are back one more task picks its best
-    start and computes the standard errors. Seeds and the tie rule are those
-    of :func:`_fit_one`, so the results are the same either way. Results come
-    back in task order.
+    start and computes the standard errors. Start ``k`` is seeded
+    ``seed + k`` and the tie rule is that of :func:`_fit_one`, so the results
+    are the same either way. Results come back in task order.
     """
     if n_jobs == 0:
         raise ValueError("n_jobs must not be zero")
     if n_jobs == 1:
         return [
-            _fit_one(model, frame, n_starts=n_starts,
+            _fit_one(model, frame, n_starts=n_starts, seed=seed,
                      compute_uncertainty=compute_uncertainty, settings=settings)
             for model, frame in tasks
         ]
@@ -442,7 +447,7 @@ def _fit_tasks(
     collected: list[list[dict[str, object]]] = [[] for _ in tasks]
     with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
         pending = {
-            pool.submit(_fit_start, *tasks[position], start, settings=settings):
+            pool.submit(_fit_start, *tasks[position], start, seed=seed, settings=settings):
                 ("start", position)
             for position in order
             for start in range(n_starts)

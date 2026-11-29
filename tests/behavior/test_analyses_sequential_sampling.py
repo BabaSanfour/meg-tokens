@@ -347,6 +347,12 @@ def test_parallel_starts_give_the_sequential_fit_and_converge_only_with_the_best
     assert stopped["best_start"] == 1 and not stopped["optimizer_success"]
     assert json.loads(stopped["start_converged"]) == {"0": True, "1": False}
 
+    # A start without a finite objective is never the best start.
+    undefined = [dict(start, objective=float("nan")) if start["start"] == 0 else start
+                 for start in starts]
+    finite = fitting._finish_fit("ddm", frame, undefined, n_starts=3, compute_uncertainty=False)
+    assert finite["best_start"] == 1 and finite["log_likelihood"] == -10.0
+
 
 @requires_model_fits
 def test_the_pool_returns_every_fit_in_task_order():
@@ -778,6 +784,29 @@ def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypa
     rate = confusion.set_index(["truth_subset", "criterion", "true_model", "selected_model"])
     assert rate.loc[("all", "bic", "ddm", "ddm"), "selection_rate"] == 1.0
     assert rate.loc[("excluding_nested_limit", "aic", "collapsing", "ddm"), "n_repetitions"] == 1
+
+
+def test_recovery_fits_are_seeded_with_the_recovery_seed(monkeypatch):
+    """The ``seed`` of a recovery study seeds its refits as well as its
+    truths and simulations, and is the ``fit_seed`` it records."""
+    from meg_tokens.behavior.analyses.sequential_sampling import fitting, recovery
+
+    features, fits = _recovery_inputs()
+    seeds = []
+    monkeypatch.setattr(
+        recovery, "_synthetic_frame",
+        lambda model, values, cell, *, seed, settings: pd.DataFrame({"rt": [0.5] * 20}),
+    )
+
+    def _record(model, frame, *, seed, **kwargs):
+        seeds.append(seed)
+        return {parameter: 1.0 for parameter in MODEL_PARAMETERS[model]}
+
+    monkeypatch.setattr(fitting, "_fit_one", _record)
+    table = parameter_recovery(features, fits, models=("ddm",), repetitions=1, seed=7)
+    assert seeds == [7] and set(table["fit_seed"]) == {7}
+    model_recovery(features, fits, models=("ddm", "collapsing"), repetitions=1, seed=7)
+    assert set(seeds) == {7}
 
 
 # --- robustness ---------------------------------------------------------------
