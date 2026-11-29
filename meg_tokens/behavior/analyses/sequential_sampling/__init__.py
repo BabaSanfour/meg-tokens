@@ -103,7 +103,6 @@ from .models import (
     VARIABILITY_BASE,
     VARIABILITY_PARAMETERS,
     FitSettings,
-    _additive_drive as _additive_drive,
     _build_model as _build_model,
     _evidence as _evidence,
     _lead_path as _lead_path,

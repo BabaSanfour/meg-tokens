@@ -29,7 +29,6 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     PARAMETER_RANGES,
     MIXTURE_COEF,
     TOKEN_INTERVAL_S,
-    _additive_drive,
     _build_model,
     _evidence,
     empirical_lead_paths,
@@ -133,15 +132,6 @@ def test_the_evidence_path_is_the_signed_running_lead_of_the_correct_target():
     assert paths[0] == _lead_path(directions[0], correct_target=1)
     assert paths[1] == tuple(-value for value in paths[0])
 
-    # The additive drive is odd under target relabelling, which is what stops
-    # it from ever reading the post-hoc correct target.
-    mirrored = tuple(-value for value in _lead_path("112212212212212", correct_target=1))
-    original = _lead_path("112212212212212", correct_target=1)
-    assert all(
-        _additive_drive(float(t), original, 0.7)
-        == pytest.approx(-_additive_drive(float(t), mirrored, 0.7))
-        for t in np.linspace(0.2, 2.0, 10)
-    )
 
 
 # --- fitting contract ---------------------------------------------------------
@@ -457,6 +447,26 @@ def test_the_two_by_two_cells_share_their_drift_or_their_threshold():
     for t, x in ((0.5, 0.3), (1.1, -0.2)):
         assert drift.get_drift(t=t, x=x, conditions={"lead_path": path}) == pytest.approx(
             reference.get_drift(t=t, x=x, conditions={"lead_path": path})
+        )
+
+
+def test_additive_urgency_is_the_filtered_evidence_against_a_linear_fall():
+    """Urgency added to both channels is a threshold falling linearly with
+    time, on the same filtered evidence as filtered_fixed."""
+    pytest.importorskip("pyddm")
+    path = (1, 2, 3, 2, 3, 4)
+    values = {"drift_scale": 1.0, "additive_scale": 0.5, "bound": 1.5, "nondecision_s": 0.0}
+    additive = _build_model("additive_urgency", 3.0, values)
+    for t in (0.0, 0.4, 1.3, 2.9):
+        expected = max(1.5 - 0.5 * t, 0.01)
+        assert additive.get_dependence("bound").get_bound(t=t, conditions={}) == pytest.approx(expected)
+    filtered = _build_model(
+        "filtered_fixed", 3.0, {"drift_scale": 1.0, "bound": 1.5, "nondecision_s": 0.0}
+    ).get_dependence("drift")
+    for t, x in ((0.5, 0.3), (1.1, -0.2)):
+        conditions = {"lead_path": path}
+        assert additive.get_dependence("drift").get_drift(t=t, x=x, conditions=conditions) == (
+            pytest.approx(filtered.get_drift(t=t, x=x, conditions=conditions))
         )
 
 

@@ -130,8 +130,8 @@ with the horizon-dependent exact posterior.
   trials under one observation model: the Thura et al. (2012) urgency-gating
   reproduction, doi:10.1152/jn.01071.2011, a fixed-threshold integrator, a
   collapsing-threshold integrator, filtered evidence against a fixed
-  threshold, urgency gating with a fitted filter time constant, an
-  additive-urgency sensitivity model, and the integrator and urgency models
+  threshold, urgency gating with a fitted filter time constant, filtered
+  evidence with additive urgency, and the integrator and urgency models
   with trial-to-trial variability. The compute-node-only aggregation and
   evaluation stages follow (order: `README.md`, "Stage ordering for the
   sequential-sampling models"). Every candidate is reported with
@@ -1496,7 +1496,7 @@ the y-range and flatten the three series they exist to contextualise.
   collapsing threshold (`collapsing`), filtered evidence against a fixed
   threshold (`filtered_fixed`), the 2012 urgency-gating reproduction
   (`urgency`), urgency gating with a fitted filter time constant
-  (`urgency_free_tau`), a label-symmetric additive-drive variant
+  (`urgency_free_tau`), filtered evidence with additive urgency
   (`additive_urgency`), and `ddm` and `urgency` with trial-to-trial
   variability in starting point and extra delay (`ddm_variability`,
   `urgency_variability`). Specification, shared conventions, and why each is
@@ -1549,11 +1549,11 @@ the y-range and flatten the three series they exist to contextualise.
   trial). The ordering is consistent — 28 to 31 of 32 subjects in every
   contrast — but no individual subject's margin is a measurement, for the
   same reason the fitted urgency parameters are not (below).
-- **Additive urgency is not supported, and that is a weak conclusion by
-  construction.** A common additive drive to two race channels cancels in a
-  signed difference (see "Model specification"), so this variant is a
-  sensitivity analysis, not a test of additive mechanisms. Its null should not
-  be read as evidence against additive urgency in general.
+- **Additive against multiplicative urgency.** `additive_urgency` and
+  `urgency` share the filtered evidence and differ only in how urgency
+  combines with it: added, a threshold falling linearly with time;
+  multiplied, a threshold falling as `1 / (t + onset)`. Their held-out
+  contrast is the test between the two (see "Model specification").
 - **Model selection and parameter recovery both hold in the region the fits
   actually occupy** (F15; `ssmparameterrecoverystats`, `ssmmodelrecoverystats`).
   Truths are drawn from the accepted per-subject fits rather than from a
@@ -1766,10 +1766,6 @@ Reading rules, each of which is a decision rather than a default:
 
 - **`ddm` is the zero line in D and E**, not a fourth column of zeros — every
   delta is measured against it, and the axis label names it.
-- **`additive_urgency` carries no significance marker in D.** Its null is weak
-  by construction (see the additive-urgency bullet above) and no equivalence
-  bound is registered for it, so a marker would assert more than the analysis
-  supports.
 - **Colour identifies a model in A, C, D and E only.** A paired difference
   belongs to neither model, so F is neutral and row-labelled. B colours by
   trial class, a disjoint palette scope, and carries its own legend.
@@ -2090,7 +2086,8 @@ them), selected with `behavior ssm-fit`, and fit to identical trials,
 response definition, motor-time correction, likelihood, and validation folds.
 The first four form a 2 × 2: summed or low-pass filtered (200 ms) evidence,
 against a fixed or a falling threshold. `urgency_free_tau` fits the filter
-time constant, `additive_urgency` is a sensitivity model, and the two
+time constant, `additive_urgency` adds urgency to the filtered evidence
+instead of multiplying it, and the two
 variability models add trial-to-trial variability in starting point and extra
 delay to the integrator and to urgency.
 
@@ -2110,15 +2107,16 @@ delay to the integrator and to urgency.
 5. `urgency_free_tau`: `urgency` with the filter time constant fitted between
    0.02 and 10 s, written in leak form `leak_gain · evidence − x / tau`
    (Trueblood et al. 2021). At a long time constant it integrates.
-6. `additive_urgency`: a label-symmetric additive-drive sensitivity variant,
-   explicitly not claimed as the 2012 mechanism. A common additive drive to two
-   race channels cancels in a signed difference, so the scalar representation
-   cannot identify one; the variant instead adds a time-growing drive in the
-   *current evidence-preference* direction, which is odd under target-label
-   reversal and never uses the post-hoc correct target. It is not treated as
-   evidence for a unique additive mechanism, and the paper itself notes that
-   current behavioral paradigms do not conclusively distinguish additive and
-   multiplicative urgency.
+6. `additive_urgency`: the same 200 ms filtered evidence as `urgency`, with a
+   linear urgency signal added rather than multiplied. Two channels carry the
+   filtered evidence for each target (`x` and `-x`), each receives
+   `additive_scale · t`, and both share the threshold `bound`; the leading
+   channel reaches it when `|x| + additive_scale · t >= bound`. That is the
+   filtered evidence against the linearly falling threshold
+   `bound − additive_scale · t` (floored at 0.01). Thura et al. (2012) discuss
+   additive and multiplicative combinations of evidence and urgency; with
+   `filtered_fixed` (no urgency) and `urgency` (multiplicative, hyperbolic
+   fall) it completes the filtered family.
 7. `ddm_variability` and 8. `urgency_variability`: `ddm` and `urgency` with a
    starting point drawn uniformly within ± `start_fraction` (0–0.9) of the
    initial threshold and a delay drawn uniformly between `nondecision_s` and

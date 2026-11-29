@@ -745,8 +745,7 @@ def mechanistic_model_statistics(fits: pd.DataFrame) -> pd.DataFrame:
     """Compare every candidate model with the fixed-bound ``ddm`` baseline.
 
     The returned differences are candidate minus ``ddm`` (negative values
-    favour the candidate).  Collapsing-bound and additive-urgency sensitivity
-    comparisons are explicit and paired by subject/condition.
+    favour the candidate), paired by subject and condition.
     """
     if fits.empty:
         return pd.DataFrame()

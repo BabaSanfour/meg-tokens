@@ -41,7 +41,10 @@ MIXTURE_COEF: Final[float] = 0.02
 # urgency differ only in the filter. At the edges they differ: collapsing can
 # be flat (rate 0, the ddm threshold), urgency can fall as 1 / t (onset 0).
 # urgency_free_tau lets the filter time constant vary (Trueblood et al. 2021,
-# leak L = 1 / tau); additive_urgency is a sensitivity model. The two
+# leak L = 1 / tau). additive_urgency adds urgency to the filtered evidence
+# instead of multiplying it, which is a linearly falling threshold, so the
+# filtered family holds a fixed (filtered_fixed), a linearly falling
+# (additive_urgency) and a hyperbolically falling (urgency) threshold. The two
 # *_variability models add trial-to-trial variability in starting point and
 # extra delay to the fixed-threshold integrator and to urgency, the comparison
 # Smith & Ratcliff (2022) and Hawkins et al. (2015) argue a fixed-threshold
@@ -89,8 +92,8 @@ MODEL_PARAMETERS: Final[dict[str, tuple[str, ...]]] = {
         "urgency_onset_s",
         "nondecision_s",
     ),
-    # Additive urgency is deliberately a sensitivity model: a time-dependent
-    # drive is added to the leaky evidence estimate before a fixed threshold.
+    # Filtered evidence plus a linear urgency signal against a fixed threshold:
+    # the filtered evidence against bound - additive_scale * t.
     "additive_urgency": (
         "drift_scale",
         "additive_scale",
@@ -131,6 +134,10 @@ PARAMETER_RANGES: Final[Mapping[str, tuple[float, float]]] = MappingProxyType({
     # the delay never goes below nondecision_s.
     "nondecision_spread_s": (0.0, 0.3),
 })
+
+# Lowest value of the additive-urgency threshold bound - additive_scale * t,
+# which keeps it positive once urgency alone would reach the threshold.
+ADDITIVE_BOUND_FLOOR: Final[float] = 0.01
 
 # Lower limit of the extra delay in the nondecision_below_zero robustness
 # refit.
@@ -281,23 +288,6 @@ def _evidence(t: float, lead_path: tuple[int, ...]) -> float:
     return float(lead_path[min(jump, len(lead_path)) - 1])
 
 
-def _additive_drive(
-    t: float,
-    lead_path: tuple[int, ...],
-    additive_scale: float,
-) -> float:
-    """Return the label-symmetric additive urgency sensitivity drive.
-
-    In a two-race model a common urgency input is identical in both channels
-    and cancels from their difference.  A signed one-dimensional implementation
-    can only represent the closest alternative: a time-growing drive toward
-    the currently favoured evidence direction.  It is not the primary Thura
-    model and is retained solely as a transparent sensitivity analysis.
-    """
-    evidence = _evidence(t, lead_path)
-    return float(additive_scale) * max(float(t), 0.0) * float(np.sign(evidence))
-
-
 def _build_model(
     model: str,
     t_dur: float,
@@ -314,8 +304,8 @@ def _build_model(
         Thura et al. model, ``"collapsing"`` for a collapsing-bound integrator,
         ``"filtered_fixed"`` for low-pass filtered evidence against a fixed
         threshold, ``"urgency_free_tau"`` for the urgency model with a fitted
-        filter time constant (leak form), or ``"additive_urgency"`` for the
-        additive-urgency sensitivity model.
+        filter time constant (leak form), or ``"additive_urgency"`` for
+        filtered evidence with additive urgency.
     t_dur
         Integration horizon in seconds; it must exceed every decision time.
     values
@@ -344,7 +334,18 @@ def _build_model(
     barely falls, so both ends of the urgency question sit inside the range.
     The denominator is floored at one token interval because nothing can be
     decided before the first token moves, and an unfloored ``1/t`` criterion
-    would demand an unbounded diffusion grid. PyDDM's uniform lapse mixture is
+    would demand an unbounded diffusion grid.
+
+    ``additive_urgency`` adds the urgency instead: two channels carry the
+    filtered evidence for each target, ``x`` and ``-x``, each receives
+    ``additive_scale * t``, and both share the threshold ``bound``. The
+    leading channel reaches it when ``|x| + additive_scale * t >= bound``, so
+    the filtered evidence meets the linearly falling threshold
+    ``bound - additive_scale * t``, floored at :data:`ADDITIVE_BOUND_FLOOR`.
+    Thura et al. (2012) discuss additive and multiplicative combinations of
+    evidence and urgency; ``urgency`` is the multiplicative one.
+
+    PyDDM's uniform lapse mixture is
     set explicitly to :data:`MIXTURE_COEF` (0.02) for every model, rather than
     relying on a library default; it is identical across models and therefore
     cannot by itself favour one family.
@@ -378,16 +379,8 @@ def _build_model(
     def leak_drift(t, x, lead_path, leak_gain, filter_tau_s):
         return leak_gain * _evidence(t, lead_path) - x / filter_tau_s
 
-    def additive_drift(t, x, lead_path, drift_scale, additive_scale):
-        # A common additive drive cancels in the signed difference of two race
-        # channels.  The only defensible scalar sensitivity is therefore a
-        # drive in the *current evidence-preference* direction, not the
-        # post-hoc correct-target direction.  ``_additive_drive`` is odd under
-        # target relabelling, which is tested below and recorded as a caveat.
-        return (
-            (drift_scale * _evidence(t, lead_path) - x) / filter_tau_s
-            + _additive_drive(t, lead_path, additive_scale)
-        )
+    def additive_bound(t, bound, additive_scale):
+        return max(bound - additive_scale * t, ADDITIVE_BOUND_FLOOR)
 
     base = VARIABILITY_BASE.get(model, model)
     if base == "ddm":
@@ -401,7 +394,7 @@ def _build_model(
     elif base == "urgency_free_tau":
         drift, bound = leak_drift, urgency_bound
     else:
-        drift, bound = additive_drift, fixed_bound
+        drift, bound = filter_drift, additive_bound
 
     def start_range(x, start_fraction):
         # Uniform over |x| <= start_fraction * (initial threshold); the x
@@ -475,12 +468,8 @@ def _mean_decision_variable(
         evidence = values["drift_scale"] * _evidence(float(time), lead_path)
         if model in ("ddm", "collapsing"):
             rate = evidence
-        elif model in ("urgency", "filtered_fixed"):
-            rate = (evidence - state) / filter_tau_s
         else:
-            rate = (evidence - state) / filter_tau_s + _additive_drive(
-                float(time), lead_path, values["additive_scale"]
-            )
+            rate = (evidence - state) / filter_tau_s
         state += rate * step
         trajectory[index] = state
     return trajectory
