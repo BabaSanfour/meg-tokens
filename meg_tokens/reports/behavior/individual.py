@@ -61,7 +61,12 @@ _MEASURE_UNITS = {
 
 def _axis_label(measure: str) -> str:
     unit = _MEASURE_UNITS[measure]
-    return f"{_MEASURE_LABELS[measure]} ({unit})" if unit else _MEASURE_LABELS[measure]
+    if not unit:
+        return _MEASURE_LABELS[measure]
+    label = f"{_MEASURE_LABELS[measure]} ({unit})"
+    # A long name and unit on one line runs past a third-width panel; the
+    # unit goes on its own line instead.
+    return label if len(label) <= 22 else f"{_MEASURE_LABELS[measure]}\n({unit})"
 
 
 def _correlation_matrices(
@@ -197,18 +202,11 @@ def build_individualcorrelations_structure(
 
     B-F are the significant pairs with the largest |r|, strongest first, chosen
     from the derivative rather than listed here -- see :func:`_scatter_pairs`.
-    On this cohort exactly five of the twenty-one pairs reach p < .05, so the
-    grid holds all of them.
+    When more pairs reach p < .05 than there are cells, the weakest are left to
+    A; the write-up (docs/behavior.md, F18) states how many there are.
 
     Panel notes that are results, not layout:
 
-    - **B is a convergent-validity check, not just the largest r.** The
-      first-order chosen-target criterion slope and the exact-posterior urgency
-      slope agree at r = +0.89 across subjects while remaining different scales
-      -- which is what licenses Acts 2 and 3 quoting either.
-    - **C-F are one speed factor.** Slower subjects are less sensitive to early
-      evidence per unit (-0.81), show flatter urgency (-0.53) and criterion
-      (-0.37) slopes, and are more accurate (+0.46).
     - **What is *not* in B-F is a result too.** The Fast/Slow SAT adjustment
       reaches significance with nothing, so the manipulation Acts 2-3 lean on is
       an independent trait in this cohort rather than a facet of the speed
@@ -248,7 +246,7 @@ def build_individualcorrelations_structure(
             aspect="auto",
             # Markers, not values. Twenty-one r's printed at once is a table
             # rendered as a picture; the ramp already carries magnitude and the
-            # five that matter are drawn full size in B-F. What A is for is the
+            # strongest significant pairs are drawn full size in B-F. What A is for is the
             # pattern -- which pairs move together at all, and how few of the
             # twenty-one do.
             cell_text="marker",
@@ -354,7 +352,7 @@ def build_individualcorrelations_structure(
         "caption_required": (
             "Pearson r, n = 32, uncorrected across 21 pairs. A: colour is r; "
             "* p<.05, ** p<.01, *** p<.001; a blank cell is tested and not "
-            "significant. B-F: the significant pairs, largest |r| first. "
+            "significant. B-F: the significant pairs with the largest |r|, strongest first. "
             "This figure draws no note of its own, so its caption has to "
             "carry these -- the multiplicity statement is required of any "
             "panel with more than three contrasts, and the blank-cell reading "
@@ -374,8 +372,7 @@ def build_individualcorrelations_structure(
             "with the largest |r| -- so they are a gallery of significant "
             "results by construction and say nothing about how many pairs "
             "reached significance. A answers that, and is the only panel that "
-            "can: on this cohort 5 of 21 did, which is why the grid holds all "
-            "of them. The Fast/Slow SAT adjustment correlates with nothing and "
+            "can. The Fast/Slow SAT adjustment correlates with nothing and "
             "so has no scatter; that null is read off A."
         ),
     }

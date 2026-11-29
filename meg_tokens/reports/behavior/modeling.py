@@ -93,6 +93,33 @@ _SHORT_MODEL_LABELS = {
     "ddm_variability": "Fixed threshold (variability)",
 }
 
+# Tick labels for panels that set the candidates side by side: two short lines,
+# so seven of them fit across a full-width panel without slanting.
+_TICK_MODEL_LABELS = {
+    "urgency": "Urgency",
+    "urgency_free_tau": "Urgency,\nfree filter",
+    "urgency_variability": "Urgency,\nvariability",
+    "filtered_fixed": "Filtered",
+    "collapsing": "Collapsing",
+    "additive_urgency": "Additive",
+    "ddm": "Fixed\nthreshold",
+    "ddm_variability": "Fixed thr.,\nvariability",
+}
+
+# Panel F of F13 draws the held-out contrasts between neighbouring accounts,
+# not all 21 candidate pairs: each pair isolates one model difference (time
+# dependence, its form, the fitted filter, trial variability). The full set is
+# in `ssmheldoutpairwise`; 21 rows at this width cannot be read.
+_F13_CANDIDATE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("urgency", "collapsing"),
+    ("additive_urgency", "collapsing"),
+    ("urgency", "additive_urgency"),
+    ("urgency_free_tau", "urgency"),
+    ("urgency_free_tau", "additive_urgency"),
+    ("urgency_variability", "urgency"),
+    ("urgency", "filtered_fixed"),
+)
+
 
 def _pairwise_contrast(
     pairwise: pd.DataFrame, first: str, second: str
@@ -129,18 +156,17 @@ def _pairwise_contrast(
 
 
 def _slant_model_ticks(ax: Axes) -> None:
-    """Slant model tick labels so neighbouring names cannot collide.
+    """Keep model tick labels upright and centred under their column.
 
-    Three model names side by side fit comfortably across a half-width panel
-    and not at all across a third-width one. Slanting keeps every label
-    present -- the palette must never be the only thing identifying a model,
-    since two of the model hues fail the contrast floor on white and carry a
-    text-label relief rule (`reports.style`).
+    The labels are the two-line `_TICK_MODEL_LABELS`, which fit side by side
+    across a full-width panel. Every label stays present -- the palette must
+    never be the only thing identifying a model, since four of the model hues
+    fail the contrast floor on white and carry a text-label relief rule
+    (`reports.style`).
     """
     for label in ax.get_xticklabels():
-        label.set_rotation(18)
-        label.set_horizontalalignment("right")
-        label.set_rotation_mode("anchor")
+        label.set_rotation(0)
+        label.set_horizontalalignment("center")
 
 
 def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
@@ -151,41 +177,40 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
     data in absolute terms. The bottom row is the *adjudication*: which model
     the data prefer, in sample and out.
 
-    These were two figures. The split put the criterion time course -- the
-    visual definition of the contrast being adjudicated -- in a different
-    figure from the adjudication, and re-plotted the same held-out comparison
-    in both, drawn two different ways. A reader met the same numbers twice
-    and the mechanism never beside the result that rests on it.
+    The criterion time course -- the visual definition of the contrast being
+    adjudicated -- sits in the same figure as the adjudication, so the
+    mechanism is drawn beside the result that rests on it.
 
     Panel notes that are results, not layout:
 
-    - **D shows every candidate against the fixed bound, not urgency alone.**
-      A collapsing bound also beats the fixed bound decisively (-169 BIC,
-      31/32) and mimics a declining behavioural criterion just as urgency
+    - **D shows every candidate against the fixed threshold, not urgency
+      alone.** A collapsing threshold also beats the fixed threshold
+      decisively and mimics a declining behavioural criterion just as urgency
       gating does; a two-model panel would award urgency a race it had not
       run. `ddm` is not missing from D -- it *is* the zero line, since every
       delta is measured against it, so the axis label names it rather than
       giving it a column of zeros.
     - **F races the candidates against each other**, out of sample, where an
-      extra free parameter earns nothing for free. Only the three
-      among-candidate pairs are drawn: the three candidate-versus-`ddm` pairs
-      are already in D and E, and the six pairwise means carry only three
-      independent numbers, being exactly additive.
+      extra free parameter earns nothing for free. Only pairs of neighbouring
+      candidates are drawn (`_F13_CANDIDATE_PAIRS`): the candidate-versus-`ddm`
+      pairs are already in D and E, and the pairwise means are exactly
+      additive, so they carry no more independent numbers than there are
+      candidates.
     - **F is neutral in colour.** A paired difference is not either model's
-      quantity; colouring by the first model made two of three rows green and
-      implied green meant "winner". Colour identifies a model in A, C, D and
-      E, never in F.
+      quantity, and colouring by the first model would imply that colour
+      meant "winner". Colour identifies a model in A, C, D and E, never in
+      F.
     - **B uses the class palette, not the model palette.** Class and model are
       disjoint colour scopes (`reports.style`), so B carries its own legend
       and the shared model legend never applies to it.
-    - **C is a residual view, not an overlay of predicted densities.** The
-      overlay could not answer the question it was there to answer: the four
-      predictions are very nearly superimposed at this panel width, so the
-      panel argued that all four fit the marginal distribution about equally
-      well. Differencing against the observation shows that they do not --
-      the fixed bound misses the 90th correct percentile by 375 ms and the
-      fast errors by 373 ms, against 54 ms and 90 ms for urgency. The
-      observation is the zero line, so it has no legend entry.
+    - **C is a residual view, not an overlay of predicted densities.** An
+      overlay cannot answer the question: the predictions are very nearly
+      superimposed at this panel width, so it would argue that all models fit
+      the marginal distribution about equally well. Differencing against the
+      observation shows that they do not (the fixed threshold's misses at the
+      90th correct percentile and the fast errors are quoted in
+      docs/behavior.md, F13). The observation is the zero line, so it has no
+      legend entry.
 
     Repeated `criterion`/`observed_density_*` fields in `ssmtimecourse` are
     de-duplicated before subject-balanced averaging; a naive groupby would
@@ -245,9 +270,17 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
         return rows.loc[rows["trial_class"].astype(str) == "all"]
 
     with style.apply_publication_style():
-        fig, axes = style.figure_grid(2, 3, width="double", panel_height_in=2.55)
-        ax_a, ax_b, ax_c = axes[0, 0], axes[0, 1], axes[0, 2]
-        ax_d, ax_e, ax_f = axes[1, 0], axes[1, 1], axes[1, 2]
+        # Four rows: the mechanism (A-C), then the two rankings against the
+        # fixed threshold (D, E) and the candidate contrasts (F), each at full
+        # width so seven candidates and their labels fit.
+        fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 10.6))
+        grid = fig.add_gridspec(4, 3, height_ratios=[1.0, 1.0, 1.0, 1.05])
+        ax_a = fig.add_subplot(grid[0, 0])
+        ax_b = fig.add_subplot(grid[0, 1])
+        ax_c = fig.add_subplot(grid[0, 2])
+        ax_d = fig.add_subplot(grid[1, :])
+        ax_e = fig.add_subplot(grid[2, :])
+        ax_f = fig.add_subplot(grid[3, :])
         for ax, label in zip((ax_a, ax_b, ax_c, ax_d, ax_e, ax_f), "ABCDEF"):
             style.panel_label(ax, label)
 
@@ -289,18 +322,21 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
         # Upper right: the criterion falls from the top-left corner and the
         # class trajectories rise into the lower right, so the top right is
         # the only corner no series occupies.
-        ax_b.legend(loc="upper right", framealpha=0.85)
+        # The panel is a third of the width, so the key is set small and the
+        # axis is extended upward to give it room above the trajectories.
+        bottom, top = ax_b.get_ylim()
+        ax_b.set_ylim(bottom, top + 0.35 * (top - bottom))
+        ax_b.legend(loc="upper right", framealpha=0.85,
+                    fontsize=style.DENSE_PT, handlelength=1.2)
 
         # --- C: absolute fit, as observed-minus-predicted residuals ----------
         #
-        # This panel used to overlay the four predicted decision-time densities
-        # on the observed one. That display cannot answer the question it is
-        # here to answer: at this panel width the four predictions are very
-        # nearly superimposed, so the panel argued "all four models fit the
-        # marginal distribution about equally well" -- which is false. The
-        # fixed bound misses the 90th correct percentile by 375 ms and the fast
-        # errors by 373 ms, against 54 ms and 90 ms for urgency. Differencing
-        # against the observation is what makes those failures visible.
+        # An overlay of the predicted decision-time densities on the observed
+        # one cannot answer the question this panel is here to answer: at this
+        # panel width the predictions are very nearly superimposed, so it would
+        # argue "all models fit the marginal distribution about equally well"
+        # -- which is false. Differencing against the observation is what
+        # makes the fixed threshold's failures visible.
         #
         # Every value is read from `ssmdistributioncheckstats`, including the
         # intervals; nothing here is refitted from the densities.
@@ -308,14 +344,12 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
             (checks["condition"] == "all") & (checks["trial_class"] == "all")
         ]
         quantiles = sorted(residuals["quantile"].astype(float).unique())
-        # Correct and error share the x positions. They were briefly split into
-        # left and right halves of the axis *and* distinguished by line style,
-        # which encodes the same distinction twice and leaves the dashes
-        # looking like they mean something further. One encoding carries it:
-        # line style. Sharing the x also puts a model's two outcomes at the
+        # Correct and error share the x positions and differ only by line
+        # style: splitting the axis as well would encode the same distinction
+        # twice. Sharing the x also puts a model's two outcomes at the
         # same percentile side by side, which is the comparison the panel is
         # for -- a model can track the correct distribution and still miss the
-        # errors badly, and that is exactly the fixed bound's failure.
+        # errors badly, and that is exactly the fixed threshold's failure.
         ax_c.axhline(0, color=style.INK_MUTED, linewidth=0.6, zorder=0)
         for model in models:
             rows = residuals.loc[residuals["model"] == model]
@@ -354,24 +388,25 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
             Line2D([], [], color=style.INK_SECONDARY, linewidth=1.4,
                    dashes=(1.5, 1.2), label="error"),
         ]
+        # Lower left is the one corner no residual reaches.
         ax_c.legend(
-            handles=outcome_handles, loc="upper right",
-            framealpha=0.85, handlelength=1.6,
+            handles=outcome_handles, loc="lower left",
+            framealpha=0.85, handlelength=1.6, fontsize=style.DENSE_PT,
         )
 
-        # --- D: in-sample BIC against the fixed bound ------------------------
+        # --- D: in-sample BIC against the fixed threshold --------------------
         subject_strip(
             ax_d,
             groups={
-                _SHORT_MODEL_LABELS[model]: delta_bic[model].to_numpy(dtype=float)
+                _TICK_MODEL_LABELS[model]: delta_bic[model].to_numpy(dtype=float)
                 for model in candidates
             },
             colors={
-                _SHORT_MODEL_LABELS[model]: style.MODEL_COLORS[model]
+                _TICK_MODEL_LABELS[model]: style.MODEL_COLORS[model]
                 for model in candidates
             },
             estimates={
-                _SHORT_MODEL_LABELS[model]: (
+                _TICK_MODEL_LABELS[model]: (
                     float(comparison.loc[model, "mean"]),
                     float(comparison.loc[model, "ci95_low"]),
                     float(comparison.loc[model, "ci95_high"]),
@@ -397,7 +432,7 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
                     fontsize=style.SIGNIFICANCE_PT, color=style.INK,
                 )
 
-        # --- E: held-out prediction against the fixed bound ------------------
+        # --- E: held-out prediction against the fixed threshold --------------
         differences = heldout_pairwise_subject_differences(heldout)
         estimates = {}
         for model in candidates:
@@ -407,13 +442,13 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
             ]
             if len(rows):
                 row = rows.iloc[0]
-                estimates[_SHORT_MODEL_LABELS[model]] = (
+                estimates[_TICK_MODEL_LABELS[model]] = (
                     float(row["mean"]), float(row["ci95_low"]), float(row["ci95_high"])
                 )
         subject_strip(
             ax_e,
             groups={
-                _SHORT_MODEL_LABELS[model]: differences.loc[
+                _TICK_MODEL_LABELS[model]: differences.loc[
                     (differences["model_a"] == model)
                     & (differences["model_b"] == BASELINE_MODEL),
                     "difference",
@@ -421,7 +456,7 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
                 for model in candidates
             },
             colors={
-                _SHORT_MODEL_LABELS[model]: model_colors[model]
+                _TICK_MODEL_LABELS[model]: model_colors[model]
                 for model in candidates
             },
             estimates=estimates,
@@ -435,9 +470,8 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
 
         # --- F: the candidates against each other, out of sample -------------
         candidate_pairs = [
-            (first, second)
-            for index, first in enumerate(candidates)
-            for second in candidates[index + 1:]
+            pair for pair in _F13_CANDIDATE_PAIRS
+            if pair[0] in candidates and pair[1] in candidates
         ]
         per_subject = differences
         drawn = [
@@ -447,10 +481,15 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
         ]
         ax_f.axvline(0, color=style.INK_MUTED, linewidth=0.6, zorder=0)
         for row_index, ((first, second), contrast) in enumerate(drawn):
-            values = per_subject.loc[
+            forward = per_subject.loc[
                 (per_subject["model_a"] == first) & (per_subject["model_b"] == second),
                 "difference",
             ].to_numpy(dtype=float)
+            reverse = -per_subject.loc[
+                (per_subject["model_a"] == second) & (per_subject["model_b"] == first),
+                "difference",
+            ].to_numpy(dtype=float)
+            values = forward if forward.size else reverse
             values = values[np.isfinite(values)]
             ax_f.scatter(
                 values,
@@ -464,15 +503,13 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
                       [contrast["ci_high"] - contrast["mean"]]],
                 color=style.INK, marker="o", markersize=4, capsize=2.5, zorder=3,
             )
-            ax_f.text(
-                0.01, row_index - 0.42,
-                f"{_SHORT_MODEL_LABELS[first]} − {_SHORT_MODEL_LABELS[second]}",
-                transform=ax_f.get_yaxis_transform(),
-                ha="left", va="bottom",
-                fontsize=style.ANNOTATION_PT, color=style.INK,
-            )
-        ax_f.set_yticks([])
-        ax_f.set_ylim(len(drawn) - 0.5, -0.75)
+        ax_f.set_yticks(
+            range(len(drawn)),
+            [f"{_SHORT_MODEL_LABELS[first]} − {_SHORT_MODEL_LABELS[second]}"
+             for (first, second), _ in drawn],
+        )
+        ax_f.tick_params(axis="y", length=0)
+        ax_f.set_ylim(len(drawn) - 0.5, -0.5)
         ax_f.set_xlabel("Δ held-out LL / trial")
         ax_f.xaxis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10]))
 
@@ -485,11 +522,11 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
         # is the zero line.
         handles, labels = ax_c.get_legend_handles_labels()
         if handles:
-            # Three columns, not five: one row of five ran off both edges
-            # of the figure at this type size.
+            # Two columns: the eight model names are long, and three columns
+            # run off the figure's edges at this type size.
             fig.legend(
                 handles, labels, loc="outside lower center",
-                ncol=3, frameon=False,
+                ncol=2, frameon=False,
             )
         fig.suptitle("Model comparison: mechanism and adjudication")
 
@@ -806,25 +843,25 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
 
     Panel notes that are results, not layout:
 
-    - **A is the contested pair.** `urgency_scale` and `urgency_onset_s` were
-      the parameters previously reported as unidentified. Recovered against
-      their true values they fall on the identity line.
-    - **B is the whole grid**, so the two failures are visible rather than
-      omitted: `nondecision_s` does not recover for urgency, `ddm` or
-      collapsing.
-    - **D explains B's failures instead of leaving them.** Recovery tracks how
-      far a parameter's true spread exceeds the solver's own time
-      discretisation. Additive urgency's non-decision spread is 98x the grid
-      and recovers perfectly; the other three span less than one grid step and
-      do not. A quantity cannot be estimated below the resolution of the
-      solver that generated it, so this is a measured limit of the design, not
-      a defect in the models.
-    - **C is model selection**, which is the claim Act 3 actually rests on.
+    - **A is the contested pair**: `urgency_scale` and `urgency_onset_s`
+      recovered against their true values.
+    - **B is the whole grid**, so the failures are visible rather than
+      omitted (the write-up, docs/behavior.md F13, names them).
+    - **D relates B's time parameters to the solver.** Recovery tracks how far
+      a parameter's true spread exceeds the solver's own time discretisation;
+      a quantity cannot be estimated below the resolution of the solver that
+      generated it.
+    - **C is model selection**, in percent of each simulated model's
+      datasets.
 
     Truths are drawn from the accepted fits, so `boundary_rate` is high: a
-    subject whose `urgency_scale` sits at its 2.0 bound supplies a truth at
-    that bound, and refitting it lands there again. The sidecar carries the
+    subject whose `urgency_scale` sits at its 2.0 upper limit supplies a truth
+    at that limit, and refitting it lands there again. The sidecar carries the
     rate per model.
+
+    B lists every model x parameter pair (more than 30 rows), so it takes the
+    right column of the top two rows; C, the 8 x 8 selection matrix, takes the
+    full width below.
     """
     parameter = tables.analysis("ssmparameterrecovery")
     parameter_stats = tables.analysis("ssmparameterrecoverystats")
@@ -835,9 +872,13 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
     ]
 
     with style.apply_publication_style():
-        fig, axes = style.figure_grid(2, 2, width="double", panel_height_in=3.0)
-        ax_a, ax_b = axes[0, 0], axes[0, 1]
-        ax_c, ax_d = axes[1, 0], axes[1, 1]
+        fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 11.0))
+        layout = fig.add_gridspec(3, 2, width_ratios=[1.0, 1.5],
+                                  height_ratios=[1.0, 1.0, 1.45])
+        ax_a = fig.add_subplot(layout[0, 0])
+        ax_d = fig.add_subplot(layout[1, 0])
+        ax_b = fig.add_subplot(layout[0:2, 1])
+        ax_c = fig.add_subplot(layout[2, :])
         for ax, letter in zip((ax_a, ax_b, ax_c, ax_d), "ABCD"):
             style.panel_label(ax, letter)
 
@@ -866,7 +907,10 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
             span = (float(np.min(flat)), float(np.max(flat)))
             ax_a.plot(span, span, color=style.INK_MUTED, linewidth=0.9, zorder=0)
         ax_a.set(xlabel="True value", ylabel="Recovered value")
-        ax_a.legend(loc="lower right", framealpha=0.85)
+        # Upper left is empty (the points lie along the identity line); the
+        # small key fits there in a narrow panel.
+        ax_a.legend(loc="upper left", framealpha=0.85, fontsize=style.DENSE_PT,
+                    handletextpad=0.3, borderaxespad=0.3)
 
         # --- B: every model x parameter, with its interval ------------------
         grid = parameter_stats.dropna(subset=["correlation"]).copy()
@@ -885,7 +929,7 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
                 reference=0.0,
             )
             ax_b.tick_params(axis="y", labelsize=style.DENSE_PT)
-        ax_b.set_xlabel("Recovery correlation")
+        ax_b.set_xlabel("Recovery r")
 
         # --- C: model selection, true against selected ----------------------
         confusion = model_stats.pivot(
@@ -894,11 +938,14 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
         order = [name for name in style.MODEL_ORDER if name in confusion.index]
         confusion = confusion.reindex(index=order, columns=order).fillna(0.0)
         image = ax_c.imshow(
-            confusion.to_numpy(dtype=float), cmap="Greys", vmin=0.0, vmax=1.0
+            confusion.to_numpy(dtype=float), cmap="Greys", vmin=0.0, vmax=1.0,
+            # Fill the full-width row: square cells would leave the eight
+            # two-line column labels too little room.
+            aspect="auto",
         )
         ticks = range(len(order))
         labels = [_SHORT_MODEL_LABELS.get(name, name) for name in order]
-        ax_c.set_xticks(list(ticks), labels, rotation=30, ha="right",
+        ax_c.set_xticks(list(ticks), [_TICK_MODEL_LABELS.get(name, name) for name in order],
                         fontsize=style.DENSE_PT)
         ax_c.set_yticks(list(ticks), labels, fontsize=style.DENSE_PT)
         for row in ticks:
@@ -907,11 +954,11 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
                 if rate <= 0:
                     continue
                 ax_c.text(
-                    column, row, f"{rate:.2f}", ha="center", va="center",
+                    column, row, f"{100 * rate:.0f}", ha="center", va="center",
                     fontsize=style.DENSE_PT,
                     color=style.SURFACE if rate > 0.5 else style.INK,
                 )
-        ax_c.set(xlabel="Selected", ylabel="Simulated")
+        ax_c.set(xlabel="Selected (% of datasets)", ylabel="Simulated")
         image.set_rasterized(True)
 
         # --- D: why the non-decision rows in B fail -------------------------
@@ -934,6 +981,7 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
                 s=26, facecolors="none", edgecolors=style.INK, linewidths=1.0,
             )
             ax_d.set_xscale("log")
+            ax_d.set_xlim(right=float(np.max(ratio)) * 3.0)
             ax_d.axvline(1.0, color=style.INK_MUTED, linewidth=0.9, zorder=0)
             ax_d.axhline(0.0, color=style.INK_MUTED, linewidth=0.9, zorder=0)
         ax_d.set(
