@@ -59,8 +59,9 @@ def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Option
     layout, destination = _layouts(project, output_root)
     path = destination.checks(subject=subject, check="cleaning")
     path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".partial")  # in place only once every run is written
     inputs, runs = [], []
-    with h5py.File(path, "w") as handle:
+    with h5py.File(partial, "w") as handle:
         for index, (run, _) in enumerate(raw_meg_sessions(project.bids_root, subject, task=project.task)):
             runs.append(f"{run.condition}{run.run}")
             group = handle.create_group(f"{run.condition}{run.run}")
@@ -103,6 +104,7 @@ def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Option
                                 **{f"events_{kind}": int(len(s)) for kind, s in events.items()}})
             inputs.extend([source, *(p for paths in streams.values() for p in (paths["cleaned"], paths["artifact"]))])
             del cleaned, trunk, versions
+    partial.replace(path)
     save_sidecar(path, {"stage": "cleaning_checks", "subject": subject, "runs": runs,
                         "inputs": [str(p) for p in inputs]})
     return WorkflowResult(stage="cleaning_checks", inputs=tuple(inputs), outputs=(path,), settings={"subject": subject})
@@ -225,7 +227,9 @@ def inverse_checks(
 
 
 def _share_test(values: np.ndarray) -> dict:
-    """A per-subject log10 ratio: its geometric mean as a percentage, t, p and the subjects above zero."""
+    """A per-subject log10 ratio: its geometric mean as a percentage, t, p and the subjects above zero, over the
+    subjects that have it."""
+    values = values[np.isfinite(values)]
     test = ttest_1samp(values, 0.0)
     return {"percent": round(float(100 * (10 ** values.mean() - 1)), 2), "t": round(float(test.statistic), 2),
             "p": float(test.pvalue), "higher": int((values > 0).sum()), "n": int(values.size)}
@@ -301,6 +305,9 @@ def checks_group(
     window = (times >= -0.1) & (times <= 0.3)
     for kind in LOCKED_KINDS[:-1]:
         curves = {v: np.nanmedian(by_subject[f"locked_{kind}_{v}"], axis=0) for v in ("trunk", "dss", "ica")}
+        if np.isnan(curves["trunk"][window]).all():  # no subject with 10 events of this kind
+            numbers["artifact_peak_db"][kind] = None
+            continue
         peak = np.flatnonzero(window)[np.nanargmax(curves["trunk"][window])]
         numbers["artifact_peak_db"][kind] = {"time_s": round(float(times[peak]), 3),
                                              **{v: round(float(c[peak]), 1) for v, c in curves.items()},
@@ -320,8 +327,10 @@ def checks_group(
             with h5py.File(source, "r") as handle:
                 flicker_freqs = handle["freqs"][:]
                 for version in FLICKER_VERSIONS:
+                    found = all(f"{version}/{window}" in handle for window in ("tokens", "no_tokens"))
                     ratios.setdefault(f"{version}_{stream}", []).append(
-                        np.log10(handle[f"{version}/tokens"][:] / handle[f"{version}/no_tokens"][:]).mean(axis=0))
+                        np.log10(handle[f"{version}/tokens"][:] / handle[f"{version}/no_tokens"][:]).mean(axis=0)
+                        if found else np.full(flicker_freqs.shape, np.nan))
     with h5py.File(flicker, "w") as handle:
         handle.create_dataset("freqs", data=flicker_freqs)
         for key, values in ratios.items():
