@@ -137,9 +137,9 @@ alike (§4, Source reconstruction). A result that holds in one stream only is
 read against that stream's weakness.
 
 **Applying the inverse → sLORETA, λ² = 1, normal orientation, two spaces.**
-Each analysis applies the stored operator with sLORETA (no peak error, the
-spread and motor lateralisation of dSPM, the stronger visual response; §4,
-Source reconstruction) at λ² = 1, the value the paper states (its code used
+Each analysis applies the stored operator with sLORETA (no point-spread
+peak error, the spread and motor lateralisation of dSPM; §4, Source
+reconstruction, and Checks) at λ² = 1, the value the paper states (its code used
 1/9), which the motor measure favours over 1/9. MNE refuses a normal
 orientation on a mixed source space, so the estimate is taken with all three
 orientations (`apply_inverse_epochs`, `pick_ori="vector"`) and each cortical
@@ -193,8 +193,13 @@ sources found in the subject's own `aseg`.
   (`analysis_hypotheses.md` §2.4, PhD hub). MNE's `linear_regression_raw` estimates the go cue's, each token
   jump's, the press's and the feedback's responses over the whole run, so
   responses 200 ms apart are told apart, and they are subtracted from the
-  magnetometers before the band-pass. The first copy stays; every result can
-  be read with and without the evoked responses.
+  magnetometers before the band-pass. On the token flicker (Checks,
+  `flicker`) it takes the 5 Hz excess from +7.8% to +1.6% (DSS, p 0.13; ICA
+  +8.5% to +2.0%, p 0.07) and the 10 Hz excess from +13.4% to +10.1%, so most
+  of the 10 Hz excess is not the tokens' response. Fitted on other trials than
+  the ones it cleans, it leaves the 5 Hz excess at +7.9% (ICA +8.1%), so what
+  it removes at 5 Hz does not repeat from trial to trial. The first copy stays;
+  every result can be read with and without the evoked responses.
 
 **Event-related fields → twelve condition averages per subject, signed, in
 regions, deep structures, fsaverage and sensors.** For each subject, stream and
@@ -918,23 +923,31 @@ over runs), paired over the 32:
 | BEM | 3 layers | 1-layer leadfields correlate 0.9997 with them; no measure moves | 1 layer |
 | orientation | loose 0.2 | loose 1: motor +0.003 to +0.008 (29–30 of 32) but the visual measure worse in 30 and the CTF peak error worse in 24–29; fixed: spread worse in 29–32 | 0, 1 |
 | depth weighting | 0.8 | none: spread worse in 32 of 32, visual and motor worse | none |
-| λ² | 1 | 1/9 narrows the noise-free spread (32 of 32) but loses on the motor measure (better in 2–9 of 32) | 1/9 |
-| method | sLORETA | against dSPM: no peak error, the same spread and motor, visual share 0.155 against 0.097 (DSS) in 29–30 of 32; eLORETA widens the CTF; MNE favours the surface; LCMV loses a third of the motor lateralisation (0.05 against 0.07–0.09, better in 0–1 of 32) | dSPM, eLORETA, MNE, LCMV |
+| λ² | 1 | 1/9 (the paper's code) narrows the PSF and CTF spread (32 of 32) but loses beta lateralisation (0.054 against 0.072, DSS; better in 1 of 32, ICA 3) | 1/9 |
+| method | sLORETA | against dSPM: no PSF peak error (0 against 13.0 mm, DSS; ICA 19.3), a slightly narrower PSF (39.2 against 39.9 mm), the same CTF and motor lateralisation (within 0.002); eLORETA widens the CTF (16.5 against 14.6 mm, 32 of 32); MNE misplaces PSF peaks by 9 mm; LCMV loses 40% of the beta lateralisation (0.043 against 0.072, better in 0–1 of 32) and spreads widest (46.6 mm) | dSPM, eLORETA, MNE, LCMV |
 
 Method and λ² do not enter the stored operator; the measures above are for the
-stage that applies it.
+stage that applies it. Those two rows were measured again on the final
+operators, all 508 Fast and Slow recordings and streams with a kept epoch,
+each subject's runs averaged (Checks, `inverses`): the PSF and CTF are the
+magnitude of each estimate's three components to cortical sources along their
+normals, through the map the data carry. On that run the visual measure does
+not separate the minimum-norm methods: they put 10–11% of the strongest
+sources in occipital cortex against 8.3% by chance (the regions' share of the
+cortex's sources), LCMV 6.5%.
 
 | Final operator, median subject | DSS | ICA |
 |---|---|---|
 | rank | 246 | 265 |
-| PSF peak error / spread | 12.5 / 42.6 mm | 17.7 / 41.6 mm |
-| CTF peak error / spread | 14.7 / 41.0 mm | 14.9 / 37.2 mm |
+| PSF peak error / spread | 0 / 39.2 mm | 0 / 41.3 mm |
+| CTF peak error / spread | 14.6 / 35.7 mm | 15.2 / 38.5 mm |
 | baseline whitening χ² | 1.9 | 4.2 |
-| motor lateralisation, beta / evoked | 0.072 / 0.37 | 0.087 / 0.40 |
+| motor lateralisation, beta / evoked | 0.072 / 0.30 | 0.079 / 0.31 |
 
-With each stream's cleaning modelled, the DSS stream fits the noise model better
-and localises its peaks better; the ICA stream keeps a narrower cross-talk and
-slightly stronger motor lateralisation.
+Resolution and lateralisation are sLORETA at λ² = 1, from the checks; rank and
+whitening from the source stage. With each stream's cleaning modelled, the DSS
+stream fits the noise model better and, at the median, has the narrower PSF and
+CTF; the ICA stream keeps slightly stronger motor lateralisation.
 
 **What each stream does to the sources.** All 256 Fast and Slow runs, three
 versions of each: the trunk (no cleaning; cleaned plus artifact, the same from
@@ -1065,13 +1078,28 @@ it (`docs/behavior.md`, Response side).
 
 ---
 
+### Checks · `built`
+
+What the cleaning and the inverse do, measured on the cohort for the report's
+MEG figures (`meg checks`, `analyze checks`, `report checks`; arrays
+`scripts/checks_array.sh` and `scripts/checks.sh`). Figures go to
+`sub-group/fig` beside the behavioural ones, as
+`sub-group_task-tokens_desc-checks-<view>_meg.pdf`; every number quoted from
+them is in the group files' sidecars.
+
+| Check | Per | What | Figure (`<view>`) |
+|---|---|---|---|
+| `cleaning` | subject, every staged run | line noise of the raw recording (grade 3, flux jumps repaired) after ZapLine and after MNE's default notch, Welch at 0.1 Hz; clean spectra of the raw recording, the trunk (cleaned plus removed) and each stream; averages locked to R peaks, blinks and saccades of each direction (the cleaners' events) against as many random times as R peaks, the random level rescaled to each kind's count | `linenoise`, `sensorspectra`, `artifactlocked` |
+| `flicker` | subject and stream, Fast and Slow runs | multitaper spectra of 1 s before the first token and of 1 s before the press amid 200 ms tokens, as cleaned, with the task events' responses regressed out (the induced copy's regression), and regressed with responses fitted on other trials (10 folds) | `flicker` |
+| `inverses` | subject and stream, Fast and Slow runs with kept epochs | the stored operator applied as sLORETA, dSPM, eLORETA and MNE (λ² 1, and 1/9 for sLORETA and dSPM) and the stored LCMV filters; PSF and CTF peak error and spread on the cortex (MNE `resolution_metrics`), the go cue's occipital share, beta and press-field lateralisation, each deep structure's own and cortical share (`deep_leakage`) | `inversemethods`, `deepleakage` |
+
 ## 5. Deviations from the paper
 
 Every entry must be defensible in a methods section.
 
 | Deviation | Paper | Here | Why |
 |---|---|---|---|
-| Line noise | notch 60/120 Hz | ZapLine, fixed frequency | Measured on four subjects: ZapLine leaves the 60 Hz peak 1.1 dB above the local floor with the ±0.3 Hz shoulders at −0.08 dB; MNE's default notch overshoots to 5.8 dB *below* the floor and takes 3–4 dB out of those shoulders. A notch removes real signal beside the line. |
+| Line noise | notch 60/120 Hz | ZapLine, fixed frequency | On the median magnetometer of all 319 recordings the 60 Hz line stands 12.5 dB above the local floor; ZapLine leaves 0.3 dB of it (120 Hz: 0.7 dB) and changes the spectrum 0.2–0.4 Hz from the line by −0.2 dB; MNE's default notch cuts the line 34 dB *below* the floor and takes 13 dB out at 0.2–0.4 Hz from it (26 dB at 120 Hz), a gap about 1 Hz wide (Checks, `cleaning`). A notch removes real signal beside the line. |
 | Gradient compensation | not stated | grade 3, raised at read time where absent | H11 Fast 3/4 and Slow 3/4 were acquired at grade 0. Applying it moves them from 0.41 dB to 0.10 dB median distance from the same subject's grade-3 runs across 1–150 Hz. |
 | Resample position | before ICA | last | Resampling before the low-pass aliases; before ZapLine it folds harmonics onto signal. |
 | Bad channels | visual inspection of power spectra | automated spectral outlier + LOF | 526 of 527 raw `.ds` carry an empty `BadChannels` file. The original selection left no record and is not reproducible. |
@@ -1152,9 +1180,10 @@ Thomas's notebooks use only `RT2` for `H02`, consistent with `H02RT1`'s
 go-cue defect above. We keep both runs for every subject: `H02RT1` mean
 508.6 ms vs `RT2` 588.4 ms — an 80 ms gap, unexceptional across the cohort
 (mean |gap| 30.4 ms, max 95.5 ms at H08, where Thomas also kept both runs).
-Using both runs puts our baseline 39.4 ms below Thomas's RT2-only baseline;
-this cancels exactly in every paired within-subject contrast and shifts
-absolute group means by ~1.4 ms.
+With both runs and a baseline per hand, H02's is 530 ms (right) and 561 ms
+(left), 44 ms below Thomas's RT2-only baseline over its trials; this cancels
+in paired within-subject contrasts and shifts absolute group means by
+~1.6 ms.
 
 ### `H12Slow2`
 

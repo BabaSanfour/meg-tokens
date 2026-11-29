@@ -270,6 +270,12 @@ rebuilt: each subject's magnetometer spectra, and the preprint's band choice
 from their spectral peaks (its Fig S1) with the checks of it
 (`pca_replication.md`, claim 0, in the PhD hub `handoff/meg_tokens_notes/`).
 
+`meg checks`, `analyze checks` and `report checks` measure what the cleaning
+and the inverse do (line noise, clean spectra, artifact-locked averages, the
+token flicker, the inverse applied seven ways) and draw the report's MEG
+figures beside the behavioural ones (`docs/meg.md`, Checks); on `fir` through
+`scripts/checks_array.sh` and `scripts/checks.sh`.
+
 `analyze trajectories` is rebuilt: PCA trajectories of the cohort's condition
 means through coco-pipe, fitted on their grand average or on every subject's
 means pooled (`docs/meg.md` §2, Analyses). It runs on `fir` as a Slurm array,

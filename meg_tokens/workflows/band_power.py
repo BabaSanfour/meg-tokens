@@ -45,7 +45,7 @@ def _subjects_dir(project: ProjectConfig) -> Path:
     return Path(project.subjects_dir)
 
 
-def _paired_trials(project: ProjectConfig, run: RunSpec) -> tuple[np.ndarray, pd.DataFrame]:
+def paired_trials(project: ProjectConfig, run: RunSpec) -> tuple[np.ndarray, pd.DataFrame]:
     """The run's go cues and their started trials, paired as the epoching pairs them (``align_go``)."""
     from meg_tokens.behavior.tables import read_behavior_table
     from meg_tokens.meg.epoching import align_go, read_triggers
@@ -104,7 +104,7 @@ def band_power_part(
     raw = mne.io.read_raw_fif(raw_path, preload=True, verbose=False)
     variant = None
     if induced:
-        go, paired = _paired_trials(project, run)
+        go, paired = paired_trials(project, run)
         raw, _ = remove_event_responses(raw, partial(task_events, go, paired, run.condition))
         variant = "induced"
     inv = mne.minimum_norm.read_inverse_operator(inv_path, verbose=False)
