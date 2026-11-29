@@ -633,10 +633,9 @@ other people, not within its own recording (see the unmarked artifacts below),
 so only a cohort reference finds it; the thresholds are computed from every
 subject before any epoch is written.
 No sensor is repaired or marked bad: the detectors' flags are recorded in
-the trunk's sidecar only (§4, Bad channels), so every forward and inverse
-model uses all 270 magnetometers. MNE itself marks bad any sensor a
-recording's `BadChannels` file lists, and the inverse would leave it out; 526
-of the 527 files are empty (§5, Bad channels). For decoding, Fast and Slow trial counts are
+the trunk's sidecar only (§4, Bad channels), and the `BadChannels` file of
+every recording analysed is empty, so no sensor is marked bad on reading
+either. Every forward and inverse model uses all 270 magnetometers. For decoding, Fast and Slow trial counts are
 equalised within each subject.
 
 On all 256 Fast and Slow recordings (DSS stream; the ICA stream loses up to
@@ -933,10 +932,11 @@ over runs), paired over the 32:
 | method | sLORETA | against dSPM: no PSF peak error (0 against 13.0 mm, DSS; ICA 19.3), a slightly narrower PSF (39.2 against 39.9 mm), the same CTF and motor lateralisation (within 0.002); eLORETA widens the CTF (16.5 against 14.6 mm, 32 of 32); MNE misplaces PSF peaks by 9 mm; LCMV loses 40% of the beta lateralisation (0.043 against 0.072, better in 0–1 of 32) and spreads widest (46.6 mm) | dSPM, eLORETA, MNE, LCMV |
 
 Method and λ² do not enter the stored operator; the measures above are for the
-stage that applies it. The orientation and depth rows are from the two
-rounds and were not measured again; their visual comparisons used the measure
-as the rounds took it, which on the final operators does not separate the
-minimum-norm methods (below). The method and λ² rows were measured again on the final
+stage that applies it. The cleaning-in-the-inverse, orientation and depth
+rows are from the two rounds and were not measured again; their resolution
+and visual comparisons used the measures as the rounds took them. On the
+final operators the visual measure does not separate the minimum-norm
+methods (below). The method and λ² rows were measured again on the final
 operators, all 508 Fast and Slow recordings and streams with a kept epoch,
 each subject's runs averaged (Checks, `inverses`): the PSF and CTF are the
 magnitude of each estimate's three components to cortical sources along their
@@ -1111,7 +1111,7 @@ Every entry must be defensible in a methods section.
 | Line noise | notch 60/120 Hz | ZapLine, fixed frequency | On the median magnetometer, each subject's recordings averaged (all 319) and the median subject taken, the 60 Hz line stands 12.5 dB above the local floor; ZapLine leaves 0.3 dB of it (120 Hz: 0.7 dB) and changes the spectrum 0.2–0.4 Hz from the line by −0.2 dB; MNE's default notch cuts the line 34 dB *below* the floor and takes 13 dB out at 0.2–0.4 Hz from it (26 dB at 120 Hz), a gap about 1 Hz wide (Checks, `cleaning`). A notch removes real signal beside the line. |
 | Gradient compensation | not stated | grade 3, raised at read time where absent | H11 Fast 3/4 and Slow 3/4 were acquired at grade 0. Applying it moves them from 0.41 dB to 0.10 dB median distance from the same subject's grade-3 runs across 1–150 Hz. |
 | Resample position | before ICA | last | Resampling before the low-pass aliases; before ZapLine it folds harmonics onto signal. |
-| Bad channels | visual inspection of power spectra | automated spectral outlier + LOF | 526 of 527 raw `.ds` carry an empty `BadChannels` file. The original selection left no record and is not reproducible. |
+| Bad channels | visual inspection of power spectra | automated spectral outlier + LOF | 526 of 527 raw `.ds` carry an empty `BadChannels` file, and the one that lists a sensor is not among the recordings analysed. The original selection left no record and is not reproducible. |
 | Bad segments | visual inspection | automated amplitude + muscle z-score, two passes | Same: 328 empty `bad.segments` files. The second pass implements the paper's own stated target — residual artifact "not captured by any component". |
 | Artifact removal | one ICA pass; projector `I − ΦΦ⁺` on unfiltered raw | two parallel streams, both persisted | The explicit projector gained only 1–3.5 percentage points over `ica.apply` on the same components while adding >0.25 dB distortion on three of four subjects. Running two cleaners and keeping every artifact estimate makes the choice measurable rather than assumed. |
 | Saccades | not addressed separately | DSS stage per saccade direction, events from `EEG058` | Removal at saccade onset rose from 20% to 35% across all 319 recordings, and from 35/23% to 58/48% per direction; better in 32 of 32 subjects. A direction with fewer than 10 saccades — 20 of 638, in 16 recordings, 14 of them RT runs — gets no stage: built from that few, a stage gained a median 4.9 points at onsets for 0.21 dB of alpha, about a quarter of the return at 10–14 events (17 points for 0.33 dB across both directions). |

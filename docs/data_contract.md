@@ -279,11 +279,14 @@ line spectra (`line_{raw,zapline,notch}`, `line_freqs`), clean spectra
 and the artifact-locked root mean squares (`locked/<kind>/<version>`,
 `locked_times`), with event and kept counts as attributes. `flicker` holds
 `<version>/<window>` spectra (`original`, `regression`, `crossfit`; `tokens`,
-`no_tokens`) with their window counts. `inverses` is one row per run and
+`no_tokens`), each the mean over every window of the subject's Fast and Slow
+runs pooled (the windows' summed spectra over their total count), with that
+count. `inverses` is one row per run and
 variant: resolution in mm, `visual_share`, `occipital_chance`,
 `motor_beta_li`, `motor_field_li`, and `own:` and `cortex:` per deep
-structure. The group `cleaning` and `flicker` files hold one entry per
-subject, its runs averaged; the group `inverses` table holds every run row, and
+structure. The group `cleaning` file holds one entry per subject, its runs
+averaged, and the group `flicker` file one per subject from its pooled
+windows; the group `inverses` table holds every run row, and
 its sidecar's numbers average them within subject first. The sidecars hold the
 numbers the report quotes.
 
