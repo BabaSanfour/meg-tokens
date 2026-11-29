@@ -9,8 +9,9 @@
 
 Full schema and validation for every stage:
 `docs/data_contract.md`. Model specification for Stage 2b's sequential-sampling
-fit: the module docstring of
-`meg_tokens/behavior/analyses/sequential_sampling.py`.
+fit: the docstrings of the package
+`meg_tokens/behavior/analyses/sequential_sampling/` (`__init__.py` and
+`models.py`).
 
 ## Analyses
 
@@ -27,8 +28,9 @@ never truncates the rest of the output.
 
 ### `behavior/analyses/distributions.py`
 
-- `spdcumulative` — SPD cumulative distributions, all-trial and 15-row
-  sensitivity views, reported pooled and as the mean of per-subject curves.
+- `spdcumulative` — SPD cumulative distributions by trial class, over every
+  primary trial with an SPD, reported pooled and as the mean of per-subject
+  curves.
 - `dtdistribution` — subject-level DT quantiles, skewness, and kurtosis per
   condition, class, and condition × class cell; class and Fast/Slow
   contrasts on each statistic.
@@ -80,8 +82,9 @@ unselected token count. It is derived from `token_lead_at_decision` and
 with the horizon-dependent exact posterior.
 
 - `criteriondecline` — first-order chosen-target SumLogLR at commitment
-  against continuous decision time, restricted to complete, alignable 15-row
-  logs and excluding pre-first-token anticipations.
+  against continuous decision time, on trials whose token log aligns with the
+  design (14 or 15 rows, `design_time_alignment_valid`), excluding
+  pre-first-token anticipations.
 - `reversecorrelation` — per-subject logistic weights for each of the
   first eight jumps, tokens after commitment coded as unseen, plus a
   model-free kernel and a Fast/Slow comparison per jump.
@@ -109,7 +112,8 @@ with the horizon-dependent exact posterior.
   each class's share of each order and the effect of the first jump with class
   and level held fixed.
 - `urgency` — per-subject intercept and slope of evidence at decision
-  against decision time, by condition, on both evidence scales.
+  against decision time, by condition, on both evidence scales (`spd` and
+  `spd_log_odds`).
 
 ### `behavior/analyses/sequential.py`
 
@@ -119,27 +123,30 @@ with the horizon-dependent exact posterior.
   Adjacency is broken by any gap in `run_trial_index`.
 - `choicehistory` — win-stay/lose-shift and lag-1 side autocorrelation.
 
-### `behavior/analyses/sequential_sampling.py`
+### `behavior/analyses/sequential_sampling/`
 
 - `ssmcomparison` — sequential-sampling model fits, one row per subject,
-  condition, and model. `behavior ssm-fit` runs the complete Thura et
-  al. (2012) reproduction, doi:10.1152/jn.01071.2011: urgency gating, a
-  bounded integrator, a collapsing-bound integrator, and an
-  additive-urgency sensitivity model, fit to the same trials under one
-  observation model, followed by the compute-node-only aggregation and
-  evaluation stages (order: `README.md`, "Stage ordering for the
+  condition, and model. `behavior ssm-fit` fits eight models to the same
+  trials under one observation model: the Thura et al. (2012) urgency-gating
+  reproduction, doi:10.1152/jn.01071.2011, a fixed-threshold integrator, a
+  collapsing-threshold integrator, filtered evidence against a fixed
+  threshold, urgency gating with a fitted filter time constant, an
+  additive-urgency sensitivity model, and the integrator and urgency models
+  with trial-to-trial variability. The compute-node-only aggregation and
+  evaluation stages follow (order: `README.md`, "Stage ordering for the
   sequential-sampling models"). Every candidate is reported with
   log-likelihood, AIC, BIC, and the criterion difference against the
   integrator fit; the group table counts the subjects each model wins, tests
   that difference across subjects, and carries the paired Fast-minus-Slow
-  contrast on every fitted urgency parameter. The four candidates, why each is
+  contrast on every fitted urgency parameter. The eight models, why each is
   included, and the shared conventions: "Model specification," below.
 
 ### `behavior/analyses/individual.py`
 
 - `individualprofile`, `individualcorrelations` — subject-level SAT
-  adjustment, urgency slope, criterion slope, evidence sensitivity,
-  accuracy, and lapse rate, correlated pairwise.
+  adjustment, log-odds criterion slope
+  (`criterion_slope_log_odds_per_second`), first-order criterion slope,
+  evidence sensitivity, accuracy, and lapse rate, correlated pairwise.
   `behavior characterization --neural-metrics` will additionally join a
   subject-level MEG table into `individualprofile`; nothing reads those
   columns yet, and no figure draws them.
@@ -176,8 +183,8 @@ reference has to survive.
 | F10 | `conditionalaccuracy-caf` | `conditionalaccuracy`, `conditionalaccuracystats` | Conditional accuracy by trial class, observed vs. class-adjusted |
 | F11 | `continuousevidence-effects` | `continuousevidenceprofile`, `continuousevidencestats` | Early evidence by trial class (incl. unclassified trials) |
 | F12 | `reversecorrelation-kernel` | `reversecorrelation`, `reversecorrelationstats` | Psychophysical kernel by token jump |
-| F13 | `ssmcomparison-model` | `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`, `ssmdistributioncheckstats`, `ssmheldout`, `ssmheldoutstats`, `ssmheldoutpairwise` | H1: the four models' criterion, decision variable and absolute fit (A-C), then the adjudication in sample and out (D-F) |
-| F14 | `ssmcomparison-urgency` | `ssmcomparison`, `ssmcomparisonstats`, `ssmboundaryaudit`, `ssmrobustnessstats` | H2: all four urgency parameters Fast vs. Slow, and the contrast on the one that moves against its six refits |
+| F13 | `ssmcomparison-model` | `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`, `ssmdistributioncheckstats`, `ssmheldout`, `ssmheldoutstats`, `ssmheldoutpairwise` | H1: the models' criterion, decision variable and absolute fit (A-C), then the adjudication in sample and out (D-F) |
+| F14 | `ssmcomparison-urgency` | `ssmcomparison`, `ssmcomparisonstats`, `ssmboundaryaudit`, `ssmrobustnessstats` | H2: all four urgency parameters Fast vs. Slow, and the contrast on the one that moves against its robustness refits |
 | F15 | `ssmparameterrecovery-identifiability` | `ssmparameterrecovery`, `ssmparameterrecoverystats`, `ssmmodelrecoverystats` | Parameter and model recovery in the fitted region: the contested pair against truth, every model × parameter correlation, the selection confusion matrix, and recovery against solver resolution |
 | F16 | `posterror-slowing` | `posterror`, `posterrorstats` | Post-error slowing and pre-error speeding, and the two conventional measures that combine them |
 | F17 | `choicehistory-effects` | `choicehistory`, `choicehistorystats` | Win-stay/lose-shift and side autocorrelation |
@@ -344,7 +351,6 @@ dataset gaps".
 | Movement time not recorded — `tEnterCenter`/`tExitCenter` written from the same LabVIEW event | Both fields retained; no movement measure computed | Response-vigor analysis omitted, not implemented against a null field |
 | `nTrialIndex` doesn't order blocks within a session (session-scoped counter, resets inconsistently) | Block/session-drift analyses use `nInitialTime` (session clock) instead | Correct block order; confirms Fast/Slow blocks interleave |
 | LabVIEW scientific-notation probabilities near 0/1 misparsed by the original parser | Parser hardened: signed/exponent notation, float-zero tolerance, `[0,1]` range check, equal-length array check | 881 out-of-range values found, 870 corrected, 11 dropped/misaligned; no historical label, DT result, or trial count changed |
-| 5,363/16,324 trials have 14-row (not 15-row) token logs — cause unknown | Included for classification/logged-SPD; excluded from design-time-resolved SP; 15-row sensitivity set reported alongside the all-log figure | Defines which trials feed which analyses |
 | Classifying by chosen-target `nProb` (original/preprint method) is response-confounded | Classify by the correct-target profile from `sTokenDirs` instead; recorded labels (`e`/`a`/`m`) preserved verbatim, deterministic rule applied only to random (`x`) trials | See Findings, below |
 
 ## Findings
@@ -569,12 +575,13 @@ Figure: `choiceside-asymmetry` (F03).
   — the class-imbalanced first two and the decile-6 peak. Quote the 13% for
   the slope and the panel numbers for the shape; neither is the compositional
   share of the other.
-- **The within-block profile is not linear.** Each subject's decile means
-  have their own least-squares line in decile number removed; the residual
-  profile still varies reliably across deciles (F(9, 279) = 16.24,
-  p = 2.2e-21, ηp² = .34), and 6 of 10 deciles depart from the linear
-  prediction at Bonferroni α = .005, the largest being +123 ms at decile 6.
-  The linear coefficient is a summary, not a description of the shape.
+- **The within-block profile is not linear.** Each subject's decile profile
+  is projected onto the orthogonal polynomials above the line, and Hotelling's
+  T² tests those eight components together (`withinblockdecilestats`, term
+  `nonlinearity_omnibus`); each subject's quadratic coefficient gives the
+  curvature (`curvature_ms_per_decile_squared`). 6 of 10 deciles depart from each subject's line at Bonferroni
+  α = .005, the largest being +123 ms at decile 6. The linear coefficient is a
+  summary, not a description of the shape.
 
 **Interpretation.**
 
@@ -629,6 +636,12 @@ else:
     trial_class = UNCLASSIFIED
 ```
 
+The chosen-frame rows below, and the 53.7%, 41.3% and 25.8% figures under
+"Interpretation" and "Supporting evidence", apply the preprint's rule to the
+logged `nProb`. They are kept as the record of the preprint's method; the
+pipeline does not produce them, and the implemented classification does not
+read `nProb`.
+
 **Result.** Real dataset counts (32 subjects, 16,324 started-and-chosen
 trials):
 
@@ -671,9 +684,7 @@ preprint's exclusions):
 
 **Supporting evidence.**
 
-- Chosen-target `nProb` reconciles 100% against Equation 1
-  (`p(R|N_R,N_L,N_C)`, binomial random-walk over the `N_C` centre tokens)
-  for both 15-row (n=10,961) and 14-row (n=5,363) logs; frames mirror via
+- The two frames mirror via
   `sp_correct = sp_chosen if nChoiceMade==nCorrectChoice else 1-sp_chosen`.
   Classifying by the chosen frame recovers only 41.3% of designed-misleading
   trials (25.8% of its assigned "misleading" trials are correct).
@@ -681,12 +692,6 @@ preprint's exclusions):
   SP(8)=0.7734` occurs in 641 designed-ambiguous and 381 designed-misleading
   trials; `SP(11)` separates them (`1.0` ambiguous vs. `0.6875`/`0.9375`
   misleading).
-- 14-row logs (one token short, cause unknown): 0% full design-profile
-  match either shifted or unshifted (vs. 100% for 15-row logs); of their
-  logged-SPD alignment, 48.7% match only a shifted read, 49.0% match
-  neither, and the 2.3% matching both are trivial (pre-first-token or
-  post-final-token values) — none has a complete `sTokenDirs` match.
-  Confirms the exclusion-from-design-time-alignment policy above.
 
 ### Urgency and evidence quality are separable: the same stretch factor at every difficulty
 
@@ -981,11 +986,13 @@ Figure: `dtdistribution-class` (F07).
 
 **Result.**
 
-- SPD (success probability at decision) is the design's own
-  success-probability trajectory read off at whichever token count the
-  subject actually stopped on — how much evidence was in hand at commitment,
-  not how long commitment took.
-- Mean SPD per class (`validated_15row`; `summary`,
+- SPD (success probability at decision) is the probability that the chosen
+  target ends with at least 8 of the 15 tokens, given the tokens seen by the
+  decision time (Cisek et al. 2009, Eq. 5), computed from the designed token
+  sequence. The tokens seen are the jumps logged at or before the press minus
+  the subject's simple RT for that hand. SPD measures how much evidence was in
+  hand at commitment.
+- Mean SPD per class (`summary`, `mean_<class>_spd`;
   `groupstats[analysis=spd]`):
 
 | Class | Mean SPD | SEM |
@@ -1001,8 +1008,8 @@ Figure: `dtdistribution-class` (F07).
 | Ambiguous − Misleading | 0.0039 | 0.41 | .684 | 0.07 |
 
 - The cumulative distributions behind those means show the shape, not just the
-  location (`spdcumulative`, `view = all_logged`; pooled proportion of trials
-  committed at or below each SPD):
+  location (`spdcumulative`; pooled proportion of trials committed at or
+  below each SPD):
 
 | SPD at or below | Easy | Ambiguous | Misleading |
 | :--- | ---: | ---: | ---: |
@@ -1012,8 +1019,7 @@ Figure: `dtdistribution-class` (F07).
 
   Ambiguous and misleading agree closely at the low thresholds and separate at
   0.80, where misleading is the most tightly concentrated of the three: 86% of
-  those commitments are made below 0.80 SPD. The 15-row sensitivity view is the
-  same table under `view = validated_15row`.
+  those commitments are made below 0.80 SPD.
 - Easy vs. either harder class is about as large an effect as behavioral data
   gets (dz ≈ 3, near-zero group overlap).
 - **Ambiguous vs. misleading is stated as a bound, not an absence** —
@@ -1101,23 +1107,20 @@ Figure: `spdcumulative-class` (F08).
   slope it is measured against: this test could have missed a condition
   difference nearly the size of the entire effect, so `p = .29` is close to
   uninformative. Quote the bounds.
-- **The profile is not a straight line.** Removing each subject's own linear
-  fit and testing the residual profile: first-order F(8, 200) = 2.80,
-  p = .0059, ηp² = .10; exact F(8, 200) = 1.95, p = .055, ηp² = .07. The fitted
-  slope is a summary, not a claim that the criterion moves by the same amount
-  at every token.
+- **The profile is not a straight line.** Each subject's binned profile is
+  projected onto the orthogonal polynomials above the line and tested with
+  Hotelling's T² (`criterionscalestats`, term `nonlinearity_omnibus`), with
+  each subject's quadratic coefficient as the curvature
+  (`curvature_per_s_squared`). The fitted slope is a summary, not
+  a claim that the criterion moves by the same amount at every token.
 
 **Method.**
 
 - Both scales are fitted on one trial set, which is what makes the difference
-  between them attributable to the scale rather than to the sample: complete
-  15-token logs with a commitment after the first token, 10,849 of 16,324
-  primary trials. A 14-row log cannot be aligned to the token present at
-  commitment, so the criterion is *undefined* there rather than noisy; a
-  pre-first-token commitment has no sensory evidence to score. The exclusion is
-  near-neutral for the time axis — mean decision time differs by −9.6 ms
-  (t = −1.0), and the excluded fraction runs 27–38% across decision-time
-  deciles with no monotone trend.
+  between them attributable to the scale rather than to the sample: trials
+  whose token log aligns with the design (`design_time_alignment_valid`)
+  with a commitment after the first token. A pre-first-token commitment has no
+  sensory evidence to score.
 - Trial-level OLS per subject against decision time in seconds. The raw success
   probability is deliberately not fitted: it is bounded at 1 and compresses
   exactly where late commitments sit, which flattens the contrast instead of
@@ -1125,10 +1128,11 @@ Figure: `spdcumulative-class` (F08).
   comparable.
 - Binning is 200 ms. Panels A and B draw every bin held by at least half the
   cohort; the linearity omnibus requires 90%. The two rules differ on purpose:
-  a repeated-measures ANOVA is listwise, and at the display rule it retains 14
-  bins but only 10 of 32 subjects — those with unusually wide decision-time
-  distributions. The stricter rule tests nine bins spanning 0.5–2.1 s, holding
-  88% of trials, on 26 subjects.
+  the omnibus needs a complete profile from every subject it tests, and the
+  display rule would have kept 14 bins but only 10 of 32
+  subjects — those with unusually wide decision-time distributions. The
+  stricter rule tested nine bins spanning 0.5–2.1 s, holding 88% of trials, on
+  26 subjects.
 
 **Interpretation.**
 
@@ -1486,13 +1490,17 @@ the y-range and flatten the three series they exist to contextualise.
 
 **Result.**
 
-- Four sequential-sampling models were fitted to the same
+- Eight sequential-sampling models are fitted to the same
   `primary_analysis_eligible` trials, with the same observation model and
-  validation folds: a fixed-bound integrator (`ddm`), the 2012 urgency-gating
-  reproduction (`urgency`), a hyperbolically collapsing bound (`collapsing`),
-  and a label-symmetric additive-drive variant (`additive_urgency`).
-  Specification, shared conventions, and why each is included: "Model
-  specification," below.
+  validation folds: a fixed-threshold integrator (`ddm`), a hyperbolically
+  collapsing threshold (`collapsing`), filtered evidence against a fixed
+  threshold (`filtered_fixed`), the 2012 urgency-gating reproduction
+  (`urgency`), urgency gating with a fitted filter time constant
+  (`urgency_free_tau`), a label-symmetric additive-drive variant
+  (`additive_urgency`), and `ddm` and `urgency` with trial-to-trial
+  variability in starting point and extra delay (`ddm_variability`,
+  `urgency_variability`). Specification, shared conventions, and why each is
+  included: "Model specification," below.
 - **In sample**, ΔBIC against the integrator (negative favours the candidate;
   `ssmcomparisonstats`, `condition = all`, n = 32):
 
@@ -1572,23 +1580,20 @@ the y-range and flatten the three series they exist to contextualise.
   whether the models are separable *somewhere* in parameter space rather than
   where the fits lie. The limits that remain (`nondecision_s`,
   `boundary_rate`) are under "What is identified, and what is not," below.
-- **Six-configuration robustness: the winner never changes**
-  (`ssmrobustness`, `ssmrobustnessstats`). Varying the filter time constant
-  (100/300 ms), the solver grid (20 ms), the post-horizon evidence
-  convention, and the parameter bounds, `urgency` wins in every configuration
-  at 30/32 subjects, ΔBIC −231 to −247. Shifts relative to that run's own
-  baseline are real but single-digit (−7.8 to +8.7 BIC points) against
-  effects of 150–250 points. `expanded_bounds` does not change the winner
-  despite many urgency-scale and onset estimates sitting near the original
-  bound.
+- **Robustness refits: the winner never changes** (`ssmrobustness`,
+  `ssmrobustnessstats`). The configurations are the baseline refit, a 20 ms
+  solver grid (`solver_20ms`), doubled upper limits for urgency scale, urgency
+  onset and collapse rate (`expanded_bounds`), and
+  an extra delay allowed down to −0.3 s (`nondecision_below_zero`).
+  `expanded_bounds` did not change the winner, although many urgency-scale and
+  onset estimates sat near the original upper limit.
 - **Censoring at the bound attenuates the Fast/Slow urgency contrast rather
   than creating it.** The obvious objection to the `urgency_scale` condition
   contrast is that estimates pinned at the upper bound manufacture it. Relaxing
   the bound makes it **larger**, not smaller: Fast-minus-Slow goes from −0.118
   (t(31) = −2.74, p = .010) at baseline to −0.181 (t(31) = −2.56, p = .016)
   under `expanded_bounds`, where no cell is censored
-  (`ssmrobustnessstats`, `analysis = ssm_robustness_parameter_contrast`). It
-  holds in all six configurations (−0.101 to −0.181, p = .010 to .021). This
+  (`ssmrobustnessstats`, `analysis = ssm_robustness_parameter_contrast`). This
   bounds the censoring objection, and the recovery result corroborates it:
   with `urgency_scale` recovering at r = 0.99 in the fitted region, a
   subject's estimate is a measurement of that subject, so the contrast is a
@@ -1691,70 +1696,6 @@ the y-range and flatten the three series they exist to contextualise.
   press (medians, all 16,324 trials). This is an omission by decision, not an oversight;
   it should not be added without that material found and documented.
 
-**The strict-exclusion control.**
-
-- Refitting on the strict subset — primary trials that additionally have a
-  complete 15-row token log and valid design alignment, **10,958 of 16,320
-  trials** — leaves urgency's raw `delta_bic` advantage smaller by 61.5 BIC
-  points (`ssmexclusionrobustness`, `ssmexclusionrobustnessstats`, term
-  `strict_delta_bic_minus_primary_delta_bic`; t(31) = 7.18, p = 4.6e-8, 30/32
-  subjects) and collapsing's by 39.7 (t(31) = 8.08, p = 4.0e-9, 31/32).
-- **That shrinkage is the trial count, not the effect — and once it is removed
-  the evidence per trial goes *up*.** `delta_bic` scales with n, so comparing
-  it across trial sets of different size measures the size difference. The
-  decomposition `delta_bic = -2 delta_ll + delta_k ln n`
-  (`ssmexclusiondecomposition`, `analysis =
-  ssm_exclusion_evidence_decomposition`, `condition = all`) holds evidence per
-  trial at its primary value and re-evaluates at the strict trial count:
-
-| Model | ΔBIC primary | ΔBIC strict | expected from n | excess | per trial primary | per trial strict |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `urgency` | −239.60 | −178.05 | −158.59 | **−19.46** | 0.2451 | **0.2730** |
-| `collapsing` | −169.04 | −129.33 | −111.63 | **−17.70** | 0.1733 | **0.1987** |
-| `additive_urgency` | −19.00 | −6.43 | −10.64 | +4.21 | 0.0258 | 0.0180 |
-
-  Had evidence per trial been unchanged, urgency's advantage would have fallen
-  by 79.4 points; it fell by 61.5. The excess is significant
-  (t(31) = −4.96, p = 2.4e-5), and measured per trial with the in-sample
-  overfitting bias `delta_k / 2n` subtracted, urgency's advantage **rises**
-  from 0.2451 to 0.2730 nats (t(31) = 4.90, p = 2.9e-5, 26/32 subjects);
-  collapsing's rises from 0.1733 to 0.1987 (p = 1.6e-8). The overfitting
-  correction is 19x smaller than the effect and does not drive this.
-  **The strict subset therefore carries the same conclusion on more evidence
-  per trial, not less.** A raw `delta_bic` difference between two trial sets of
-  unequal size must never be quoted as a change in the size of an effect.
-- **It is a pure subset of the trials and a different mix of the design.** The
-  strict population is a pure subset of the primary one, not a second
-  independently assembled sample (`n_mask_symmetric_difference = 0`,
-  `mask_equivalent = true`), so the two results are not independent
-  replications and must never be quoted as though they were. But identity of
-  *trials* is not identity of *composition*: the 14-row token logs are almost
-  all Slow trials (`ssm_exclusion_condition_composition`):
-
-| Condition | primary | strict | retained | share of primary | share of strict |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| Fast | 8,980 | 8,613 | 95.9% | 55.0% | 78.6% |
-| Slow | 7,340 | 2,345 | **31.9%** | 45.0% | 21.4% |
-| Total | 16,320 | 10,958 | 67.1% | — | — |
-
-  This holds in **every** subject (Fast 93.7–98.3% retained, Slow 24.1–40.5%),
-  and it explains the pattern that pooling hides: within Fast, which barely
-  loses trials, the raw shrinkage is 3.2 BIC points; within Slow it is 73.4.
-  Per trial the Slow evidence rises most of all (0.2663 → 0.3232, p = .0081) —
-  what one expects if the trials with anomalous logs are the badly timed ones.
-  So this control doubles as a **Fast-weighted reanalysis**: it supports the
-  conclusion under a substantially different condition mix, which is a stronger
-  result than a completeness check. "Pure subset" must not be left to imply
-  "same design".
-- Boundary-hit rates rise to 91–100% on the smaller subset. **A near-universal
-  boundary flag is expected here and is not by itself a fitting failure**: the
-  non-decision parameter has nothing left to absorb once `dt_ms` is
-  motor-corrected, so its residual sits below 10 ms in 32/32 `urgency` cells,
-  32/32 `collapsing`, 31/32 `additive_urgency` and 30/32 `ddm`
-  (`ssmcomparison`, `condition = all`; the exceptions are `ddm` cells at 0.605
-  and 0.902 s). The flag must still be decomposed by parameter before it is
-  interpreted — that is what makes it readable rather than alarming.
-
 **The matched-sequence diagnostic.**
 
 - A frozen stimulus-only matching rule (opposite early evidence sign at jump 3
@@ -1853,7 +1794,7 @@ change about urgency?
 | **B** | Criterion scale | Δ = −0.114 s, p = .014 — urgency rises **faster** under time pressure |
 | **C** | Urgency onset | Null, and bounded: \|Δ\| < 0.114 s |
 | **D** | Non-decision residual | Null, and bounded: \|Δ\| < 0.00226 s |
-| **E** | The criterion-scale contrast: production fit, then six refits | The effect size, and that it survives every refit |
+| **E** | The criterion-scale contrast: production fit, then the robustness refits | The effect size, and that it survives every refit |
 
 The argument is the *pattern* across A–D: the speed instruction acts on gain
 and on how fast urgency grows, **not** on when urgency starts or on motor
@@ -1874,7 +1815,7 @@ The panels carry no explanatory text, so what they encode is recorded here:
 - **The censoring is asymmetric in the direction of the effect**: 3 cells in
   Fast against 8 in Slow on criterion scale. E answers that objection: the
   coloured row is the refit with no censored cell (`expanded_bounds`), whose
-  contrast is the **largest** of the seven (see the censoring bullet under
+  contrast is the **largest** of the rows (see the censoring bullet under
   Result, above).
 - **E's top row is the production fit, below the rule; the rest are checks on
   it.** Its baseline refit (−0.118) and the production fit (−0.114) are
@@ -1946,6 +1887,9 @@ the reason it is measured.
 
 **Result.**
 
+- The log-odds slope (`criterion_slope_log_odds_per_second`) is the slope of
+  the exact log odds of SPD against decision time, from the criterion-scale
+  comparison (F09).
 - The seven per-subject measures spread widely across the cohort
   (`individualprofile`, n = 32; min–median–max):
 
@@ -1954,12 +1898,12 @@ the reason it is measured.
 | Mean decision time (ms) | 582 | 1199 | 2024 |
 | Accuracy (%) | 78.5 | 83.5 | 90.1 |
 | Evidence sensitivity (accuracy log odds per unit) | 4.74 | 9.21 | 17.97 |
-| Urgency slope (per second) | −0.050 | +0.011 | +0.133 |
+| Log-odds slope (per second) | −0.050 | +0.011 | +0.133 |
 | Criterion slope (SumLogLR per second) | −0.550 | −0.142 | +0.183 |
 | SAT adjustment, Slow − Fast (ms) | −137 | +115 | +454 |
 | Lapse rate | 0 | 0 | 0.0056 |
 
-  The two slope measures disagree on sign across subjects — the urgency slope
+  The two slope measures disagree on sign across subjects — the log-odds slope
   is positive in 21 of 32 and the criterion slope in 7 of 32 — because they are
   fitted on different evidence scales, not because subjects disagree about the
   direction of the effect. The Fast/Slow adjustment is positive in 28 of 32.
@@ -1968,19 +1912,19 @@ the reason it is measured.
 
 | Pair | r | p | ρ |
 | :--- | ---: | ---: | ---: |
-| urgency slope × criterion slope | **+0.887** | 1.4e-11 | +0.860 |
+| log-odds slope × criterion slope | **+0.887** | 1.4e-11 | +0.860 |
 | mean DT × evidence sensitivity | **−0.814** | 1.5e-8 | −0.842 |
-| mean DT × urgency slope | −0.527 | .0019 | −0.503 |
+| mean DT × log-odds slope | −0.527 | .0019 | −0.503 |
 | mean DT × accuracy | +0.460 | .0080 | +0.435 |
 | mean DT × criterion slope | −0.372 | .036 | −0.357 |
 
 - **Mean decision time is in four of the five.** Slower subjects are more
-  accurate, have flatter urgency and criterion slopes, and take less accuracy
+  accurate, have flatter log-odds and criterion slopes, and take less accuracy
   per unit of early evidence.
 - **The two slope diagnostics converge, at r = +0.887.** The first-order
-  chosen-target criterion slope and the exact-posterior urgency slope are
-  fitted on explicitly different evidence scales (F09), and across subjects
-  they order the cohort almost identically. Rank agreement is as strong
+  chosen-target criterion slope and the exact log-odds slope are the two
+  evidence scales of F09, fitted on the same trials, and across subjects they
+  order the cohort almost identically. Rank agreement is as strong
   (ρ = +0.860), so the correlation is not carried by the extremes.
 - **The Fast/Slow adjustment correlates with nothing.** Its largest
   correlation with any other measure is **+0.282** (lapse rate, p = .12), and
@@ -1988,7 +1932,7 @@ the reason it is measured.
   enters, no p falls below **.12**.
 - **Rank and product-moment agree throughout.** Spearman reproduces every one
   of the five significant Pearson correlations and adds none; the largest
-  disagreement in either direction is the urgency-slope/evidence-sensitivity
+  disagreement in either direction is the log-odds-slope/evidence-sensitivity
   pair (r = +0.262, p = .15 against ρ = +0.324, p = .070), which neither
   method calls significant.
 - **No multiplicity correction is applied**, here or anywhere in this document
@@ -1998,7 +1942,7 @@ the reason it is measured.
   that would not survive any correction. The strongest three are the ones the
   argument leans on.
 - The strongest correlation that does **not** reach significance is accuracy ×
-  criterion slope (−0.291, p = .106), followed by accuracy × urgency slope
+  criterion slope (−0.291, p = .106), followed by accuracy × log-odds slope
   (−0.282, p = .117). Accuracy relates to the slope measures in the direction
   the speed axis predicts, but not reliably at this n.
 
@@ -2110,11 +2054,12 @@ silently applied.
   response falls back to the pooled value). Effect: the left-minus-right
   asymmetry in decision time drops from +22.8 ms (p = .023) to +9.8 ms
   (p = .354), while **every conclusion elsewhere is unchanged** (Slow − Fast
-  +127.4 → +127.1 ms with identical t and p). The commitment time that
-  `logged_spd` is read at shifts by 10.4 ms on average, which is why SPD
-  had to be re-derived rather than assumed safe.
-- **Trial classification uses the correct-target design frame**, not the
-  recorded chosen-target `nProb`. This is the deviation that reverses the
+  +127.4 → +127.1 ms with identical t and p). The decision time at which
+  `spd` counts the tokens seen shifts by 10.4 ms on average, so SPD was
+  recomputed after the change.
+- **Trial classification uses the correct-target design frame.** The
+  preprint classified by the logged chosen-target success probability
+  (`nProb`). This is the deviation that reverses the
   ambiguous-vs-misleading result; mechanism and evidence in
   "Trial-classification reference frame," above.
 
@@ -2129,24 +2074,40 @@ provenance, not result.
 Primary source: Thura, Beauregard-Racine, Fradet, and Cisek (2012), "Decision
 making by urgency gating: theory and experimental support," *Journal of
 Neurophysiology*, 108, 2912-2930, doi:10.1152/jn.01071.2011. The paper
-proposes a mechanistic account (short low-pass evidence filter x growing
-urgency signal vs. a fixed threshold), not a replacement for the descriptive
-criterion plot; our tokens arrive every 200 ms and remain visible, so the
-filter time constant and urgency form were estimated/tested over a grid rather
-than copied from the paper's 100-ms random-dot values.
+proposes a mechanistic account (low-pass filtered evidence multiplied by a
+growing urgency signal, against a fixed threshold) alongside the descriptive
+criterion plot. Our tokens jump every 200 ms and remain visible, so the
+filtered models hold the filter time constant at 200 ms, the value Cisek et
+al. (2009) fitted on this task (the paper used 100 ms for random dots), and
+`urgency_free_tau` fits it.
 
-Four models are implemented in
-`meg_tokens/behavior/analyses/sequential_sampling.py`, selected with
-`behavior ssm-fit`, fit to identical trials, response definition, motor-time
-correction, likelihood, and validation folds:
+Eight models are implemented in the package
+`meg_tokens/behavior/analyses/sequential_sampling/` (`models.py` defines
+them), selected with `behavior ssm-fit`, and fit to identical trials,
+response definition, motor-time correction, likelihood, and validation folds.
+The first four form a 2 × 2: summed or low-pass filtered (200 ms) evidence,
+against a fixed or a falling threshold. `urgency_free_tau` fits the filter
+time constant, `additive_urgency` is a sensitivity model, and the two
+variability models add trial-to-trial variability in starting point and extra
+delay to the integrator and to urgency.
 
-1. `ddm`: fixed-bound, un-leaky evidence integration baseline.
-2. `urgency`: the primary 2012 reproduction (leaky-filtered evidence,
-   `FILTER_TAU_S = 0.2`, multiplied by a linear urgency signal, fixed
-   threshold; equivalent criterion `T / (b + m t)`).
-3. `collapsing`: un-leaky integrator with a hyperbolically collapsing bound,
-   included because it can mimic the same declining criterion.
-4. `additive_urgency`: a label-symmetric additive-drive sensitivity variant,
+1. `ddm`: summed (un-leaky) evidence against a fixed threshold `bound`.
+2. `collapsing`: summed evidence against a hyperbolically collapsing threshold
+   `bound / (1 + collapse_rate · t)`, included because it can mimic the same
+   declining criterion.
+3. `filtered_fixed`: evidence low-pass filtered over 200 ms against a fixed
+   threshold; `urgency` without urgency.
+4. `urgency`: the primary 2012 reproduction. Evidence low-pass filtered over
+   200 ms (`FILTER_TAU_S = 0.2`) is multiplied by a linear urgency signal
+   against a fixed threshold, which is the same as the filtered evidence
+   against the criterion `urgency_scale / (t + urgency_onset_s)`. Where the
+   parameter ranges overlap this is the `collapsing` hyperbola
+   (`urgency_scale = bound / collapse_rate`,
+   `urgency_onset_s = 1 / collapse_rate`).
+5. `urgency_free_tau`: `urgency` with the filter time constant fitted between
+   0.02 and 10 s, written in leak form `leak_gain · evidence − x / tau`
+   (Trueblood et al. 2021). At a long time constant it integrates.
+6. `additive_urgency`: a label-symmetric additive-drive sensitivity variant,
    explicitly not claimed as the 2012 mechanism. A common additive drive to two
    race channels cancels in a signed difference, so the scalar representation
    cannot identify one; the variant instead adds a time-growing drive in the
@@ -2155,13 +2116,22 @@ correction, likelihood, and validation folds:
    evidence for a unique additive mechanism, and the paper itself notes that
    current behavioral paradigms do not conclusively distinguish additive and
    multiplicative urgency.
+7. `ddm_variability` and 8. `urgency_variability`: `ddm` and `urgency` with a
+   starting point drawn uniformly within ± `start_fraction` (0–0.9) of the
+   initial threshold and an extra delay drawn uniformly within
+   ± `nondecision_spread_s` (0–0.3 s) around `nondecision_s` (Smith &
+   Ratcliff 2022; Hawkins et al. 2015).
 
-Shared conventions: 200-ms token interval; PyDDM absorbing finite-grid first
-passage (`dt=0.01`, `dx=0.01`, no separate overshoot correction); 2% uniform
+Shared conventions: decision time runs from the go cue, the first token jumps
+about 214 ms after it and the rest every 200 ms; after the 15th token the
+evidence holds its last value; PyDDM absorbing finite-grid first passage
+(`dt=0.01`, `dx=0.01`, no separate overshoot correction); 2% uniform
 contaminant/lapse mixture; hand-specific motor-corrected nondecision time per
 subject x condition x model; the canonical `primary_analysis_eligible` trial
-set; maximum-likelihood fitting with three deterministic starts for production
-full-data fits, finite-difference Hessian SEs on final fits.
+set; maximum-likelihood fitting with three seeded starts for production
+full-data fits, finite-difference Hessian SEs on final fits. The filter time
+constant, solver step and parameter ranges are passed to every fit as
+`FitSettings`; a robustness refit changes them there.
 
 The comparison is not an optimality test unless reward values,
 movement/nondecision timing, and intertrial timing are verified from the
@@ -2170,16 +2140,19 @@ trial-feature contract, so no reward-rate claim is made by default.
 
 ### Scope and outputs
 
-**Scope.** Production fit (32 subjects x 3 conditions x 4 models, three starts,
-384/384 converged), held-out three-fold evaluation (1,152 cells, all
-converged), parameter and model recovery (12 repetitions), six-configuration
-robustness (2,304 rows), strict-exclusion sensitivity (10,961 of 16,324
-trials), and the frozen matched-sequence diagnostic. Workflow code lives in
-`meg_tokens/workflows/sequential_sampling.py`. Each stage's sidecar records
-its `git_commit` and `source_tree_sha256`.
+**Scope.** Production fit (32 subjects x 3 conditions x 8 models, three
+starts), held-out three-fold evaluation, parameter and model recovery
+(12 repetitions), robustness refits in four configurations (`baseline`,
+`solver_20ms`, `expanded_bounds`, `nondecision_below_zero`), the frozen
+matched-sequence diagnostic, and the fitted-distribution checks. The previous
+run fitted four models: 384/384 production fits and 1,152/1,152 held-out cells
+converged, and its six robustness configurations gave 2,304 rows. Workflow
+code lives in `meg_tokens/workflows/sequential_sampling.py`. Each stage's
+sidecar records its `git_commit` and `source_tree_sha256`.
 
 **Outputs.** Derivatives at
-`BIDS/derivatives/sub-group/beh/` (`desc-ssm*`, 230 files). Figures F13-F15:
+`BIDS/derivatives/sub-group/beh/` (`desc-ssm*`; 230 files in the previous
+run). Figures F13-F15:
 `sub-group_task-tokens_desc-ssmcomparison-{model,urgency}_behavior.*` and
 `desc-ssmparameterrecovery-identifiability_behavior.*` in `.../sub-group/fig/`.
 
@@ -2199,5 +2172,20 @@ its `git_commit` and `source_tree_sha256`.
   primary motor cortex during dynamic decision making.* Neuron 81:1401–1416.
 - Carland M.A., Thura D., Cisek P. (2019). *The urge to decide and act:
   implications for brain function and dysfunction.* The Neuroscientist.
+- Hawkins G.E., Forstmann B.U., Wagenmakers E.-J., Ratcliff R., Brown S.D.
+  (2015). *Revisiting the evidence for collapsing boundaries and urgency
+  signals in perceptual decision-making.* J Neurosci 35(6):2476–2484.
+  [10.1523/JNEUROSCI.2410-14.2015](https://doi.org/10.1523/JNEUROSCI.2410-14.2015).
+- Trueblood J.S., Heathcote A., Evans N.J., Holmes W.R. (2021). *Urgency,
+  leakage, and the relative nature of information processing in
+  decision-making.* Psychol Rev 128(1):160–186.
+  [10.1037/rev0000255](https://doi.org/10.1037/rev0000255).
+- Smith P.L., Ratcliff R. (2022). *Modeling evidence accumulation decision
+  processes using integral equations: urgency-gating and collapsing
+  boundaries.* Psychol Rev 129(2):235–267.
+  [10.1037/rev0000301](https://doi.org/10.1037/rev0000301).
+- Barendregt N.W., Gold J.I., Josić K., Kilpatrick Z.P. (2022). *Normative
+  decision rules in changing environments.* eLife 11:e79824.
+  [10.7554/eLife.79824](https://doi.org/10.7554/eLife.79824).
 - PyDDM — generalized drift-diffusion modelling:
   [pyddm.readthedocs.io](https://pyddm.readthedocs.io/).

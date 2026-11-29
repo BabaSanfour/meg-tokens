@@ -1104,7 +1104,25 @@ recordings in the `DDM-tthiery` dataset.
 | Scratch files | 3 | `behavior_ignore_files` |
 
 `184 + 114 + 21 + 1 + 3 = 323`: every source file has either a verified
-resolution or an explicit exclusion. Reproduce with `meg-tokens behavior qc`.
+resolution or an explicit exclusion. No single command reproduces the table;
+each row has its own source:
+
+- **Trailing-boundary mismatch, missing go cue, unrecoverable trial:** the
+  lists `KNOWN_TRAILING_TRIAL_MISMATCHES` (114 runs, 61 of them RT),
+  `KNOWN_GO_RECONSTRUCTION_RUNS` (20 Fast/Slow runs) and
+  `KNOWN_UNRECOVERABLE_TRIALS` in `meg_tokens/meg/epoching.py`. The 21st
+  missing-go run, `H02RT1`, is an RT run and is in none of them.
+- **Scratch files:** `behavior_ignore_files` in the project TOML; Stage 0
+  raises on any other `.tdms` name that does not match the filename contract.
+- **Exact alignment:** the remaining 184 runs.
+- **Checks:** `meg-tokens meg stage-raw` writes each run's Start-pulse count
+  and logged trial count to the staging manifest (`count_agreement`); a run
+  whose counts differ beyond `count_tolerance` goes to `review` unless it is in
+  `KNOWN_TRAILING_TRIAL_MISMATCHES`, which is staged with a note.
+  `python scripts/qc/meg_trial_pulse_qc.py <bids-root>` replays the epoching
+  stage's go alignment (`align_go`) on every staged Fast and Slow run, checks
+  each go cue against its logged `tGO`, and reports any run that fails without
+  being on those lists. RT runs are not epoched, so it does not check them.
 
 ### Trailing-boundary mismatches
 
