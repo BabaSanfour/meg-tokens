@@ -551,7 +551,7 @@ derivatives/sub-H01/beh/sub-H01_task-tokens_desc-ssmcomparisonfast_beh.tsv
 | Derivative | One row per | Holds |
 | :--- | :--- | :--- |
 | `ssmcomparison` | subject, condition, model | log-likelihood, AIC, BIC, criterion difference against the integrator fit, trial count, `n_token_sequences`, and `t_dur_s` -- the integration horizon (8 s for every fit), so a fit is reconstructible from its row via `_build_model(model, {parameter: value, ...}, settings=FitSettings(t_dur_s=t_dur_s))` |
-| `ssmcomparisonstats` | analysis | `ssm_model_comparison` and `ssm_urgency_condition_contrast`, distinguished by the `analysis` column |
+| `ssmcomparisonstats` | analysis | `ssm_mechanistic_model_comparison` (each candidate against `ddm`, by AIC and BIC) and `ssm_urgency_condition_contrast`, distinguished by the `analysis` column |
 | `ssmtimecourse` | subject, condition, model, trial class, time point (20 ms grid) | `criterion`, `mean_decision_variable`, `predicted_density_correct`/`_error`, `observed_density_correct`/`_error` |
 | `ssmtrialpredictions` | trial, model, keyed by `trial_id` | `criterion_at_decision`, `decision_variable_at_decision`, `predicted_accuracy` |
 | `ssmrobustness<configuration>` | subject, configuration, condition, model | one subject's refit under one robustness configuration (`ssmrobustnessbaseline`, `ssmrobustnesssolver20ms`, `ssmrobustnessexpandedbounds`, `ssmrobustnessnondecisionbelowzero`), written by `behavior ssm-robustness --subjects <id> --configuration <name>` |

@@ -9,7 +9,6 @@ per-trial predictions.
 from __future__ import annotations
 
 from dataclasses import replace
-from concurrent.futures import ProcessPoolExecutor, as_completed
 import hashlib
 from itertools import combinations
 import json
@@ -27,11 +26,10 @@ from meg_tokens.behavior.trials import (
 
 from .fitting import (
     _decision_frame,
-    _fit_cost,
-    _fit_one,
+    _fit_tasks,
     _paired_contrast_from_differences,
     _sample,
-    fit_mechanistic_model_set,
+    fit_sequential_sampling_models,
     near_upper_bound,
     urgency_condition_contrast,
 )
@@ -86,28 +84,16 @@ def _heldout_splits(trials: pd.DataFrame, folds: int):
 
 def _heldout_training_fits(splits, models, *, n_starts, settings, n_jobs):
     """Fit every model on every training fold large enough to fit."""
-    tasks = [
-        ((subject, condition, fold, model_name), train)
-        for subject, condition, fold, train, test in splits
-        for model_name in models
-        if len(train) >= MINIMUM_FIT_TRIALS and not test.empty
-    ]
-    if n_jobs == 1:
-        return {
-            key: _fit_one(key[3], train, n_starts=n_starts, compute_uncertainty=False, settings=settings)
-            for key, train in tasks
-        }
-    # Most expensive first, so the workers stay busy to the end.
-    tasks.sort(key=lambda task: -_fit_cost(task[0][3], task[1]))
-    with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
-        submitted = {
-            pool.submit(
-                _fit_one, key[3], train, n_starts=n_starts,
-                compute_uncertainty=False, settings=settings,
-            ): key
-            for key, train in tasks
-        }
-        return {submitted[future]: future.result() for future in as_completed(submitted)}
+    keys, tasks = [], []
+    for subject, condition, fold, train, test in splits:
+        if len(train) >= MINIMUM_FIT_TRIALS and not test.empty:
+            for model_name in models:
+                keys.append((subject, condition, fold, model_name))
+                tasks.append((model_name, train))
+    fits = _fit_tasks(
+        tasks, n_jobs=n_jobs, n_starts=n_starts, compute_uncertainty=False, settings=settings
+    )
+    return dict(zip(keys, fits))
 
 
 def heldout_model_evaluation(
@@ -1559,7 +1545,7 @@ def robustness_grid(
         settings = replace(
             DEFAULT_SETTINGS, solver_step_s=step, parameter_ranges=ranges
         )
-        fits = fit_mechanistic_model_set(
+        fits = fit_sequential_sampling_models(
             features,
             n_jobs=n_jobs,
             n_starts=n_starts,
@@ -1809,9 +1795,7 @@ def _cell_predictions(
     trajectories = {}
     for path in frame["lead_path"].unique():
         solutions[path] = model.solve(conditions={"lead_path": path})
-        trajectories[path] = _mean_decision_variable(
-            model_name, values, path, times, settings=settings
-        )
+        trajectories[path] = _mean_decision_variable(model, path)
 
     stride = max(1, int(round(TIME_COURSE_STEP_S / step)))
     edges = np.append(times, times[-1] + step)

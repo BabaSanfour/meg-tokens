@@ -50,7 +50,6 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     matched_sequence_posterior_predictive,
     matched_sequence_statistics,
     mechanistic_model_statistics,
-    model_comparison_statistics,
     model_recovery,
     model_recovery_confusion,
     parameter_recovery,
@@ -830,7 +829,7 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
         for name, table in tables.items()
     ]
     stats_table = pd.concat(
-        [mechanistic_model_statistics(fits), model_comparison_statistics(fits), urgency_condition_contrast(fits)],
+        [mechanistic_model_statistics(fits), urgency_condition_contrast(fits)],
         ignore_index=True,
     )
     outputs.append(

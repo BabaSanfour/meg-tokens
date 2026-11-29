@@ -77,10 +77,8 @@ from .evaluation import (
 from .fitting import (
     boundary_convergence_audit,
     eligibility_audit,
-    fit_mechanistic_model_set,
     fit_sequential_sampling_models,
     mechanistic_model_statistics,
-    model_comparison_statistics,
     near_upper_bound,
     urgency_condition_contrast,
 )
@@ -140,10 +138,8 @@ __all__ = [
     "robustness_statistics",
     "boundary_convergence_audit",
     "eligibility_audit",
-    "fit_mechanistic_model_set",
     "fit_sequential_sampling_models",
     "mechanistic_model_statistics",
-    "model_comparison_statistics",
     "near_upper_bound",
     "urgency_condition_contrast",
     "DEFAULT_SETTINGS",

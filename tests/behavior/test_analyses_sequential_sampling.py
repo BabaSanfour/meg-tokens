@@ -359,8 +359,10 @@ def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypa
         return pd.DataFrame({"rt": [0.5] * 20})
 
     monkeypatch.setattr(recovery, "_synthetic_frame", _record)
+    from meg_tokens.behavior.analyses.sequential_sampling import fitting
+
     monkeypatch.setattr(
-        recovery, "_fit_one",
+        fitting, "_fit_one",
         lambda model, frame, **kwargs: {
             **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
             "log_likelihood": -10.0 - len(MODEL_PARAMETERS[model]),
@@ -612,16 +614,18 @@ def test_every_fit_shares_one_horizon_that_must_outlast_each_decision():
 def test_a_condition_subset_fits_only_those_cells(monkeypatch):
     from meg_tokens.behavior.analyses.sequential_sampling import fitting
 
-    fitted_conditions = []
+    submitted = []
 
-    def _cells(cells, **kwargs):
-        fitted_conditions.extend(condition for _, condition, _ in cells)
-        return [{model: None for model in kwargs["models"]} for _ in cells]
+    def _tasks(tasks, **kwargs):
+        submitted.append(len(tasks))
+        return [{"log_likelihood": -1.0, "optimizer_success": True} for _ in tasks]
 
-    monkeypatch.setattr(fitting, "_fit_all_cells", _cells)
+    monkeypatch.setattr(fitting, "_fit_tasks", _tasks)
     features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
     table = fit_sequential_sampling_models(features, conditions=["fast"])
-    assert set(fitted_conditions) == {"fast"} and set(table["condition"]) == {"fast"}
+    # One cell, every model in it.
+    assert submitted == [len(MECHANISTIC_MODELS)] and set(table["condition"]) == {"fast"}
+    assert table["converged"].all() and table["delta_bic"].notna().all()
     with pytest.raises(ValueError):
         fit_sequential_sampling_models(features, conditions=["medium"])
 
@@ -641,7 +645,7 @@ def test_the_pool_returns_every_fit_in_task_order():
     })
     tasks = [("ddm", frame), ("collapsing", frame.iloc[:60].reset_index(drop=True))]
     one = [fitting._fit_one(model, data, n_starts=2, compute_uncertainty=False) for model, data in tasks]
-    pooled = fitting._fit_many(tasks, n_jobs=2, n_starts=2, compute_uncertainty=False)
+    pooled = fitting._fit_tasks(tasks, n_jobs=2, n_starts=2, compute_uncertainty=False)
     assert json.dumps(one, sort_keys=True) == json.dumps(pooled, sort_keys=True)
 
 
@@ -701,11 +705,11 @@ def test_heldout_trial_scores_sum_to_the_fold_log_likelihood(monkeypatch):
     """Each trial's held-out score is PyDDM's likelihood contribution, so the
     per-trial table and the fold table are one quantity."""
     pyddm = pytest.importorskip("pyddm")
-    from meg_tokens.behavior.analyses.sequential_sampling import evaluation
+    from meg_tokens.behavior.analyses.sequential_sampling import evaluation, fitting
 
     values = {"drift_scale": 0.3, "bound": 1.0, "nondecision_s": 0.1}
     monkeypatch.setattr(
-        evaluation, "_fit_one",
+        fitting, "_fit_one",
         lambda model, frame, **kwargs: {**values, "optimizer_success": True},
     )
     rng = np.random.default_rng(0)

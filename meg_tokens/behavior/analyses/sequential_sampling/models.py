@@ -12,7 +12,6 @@ from types import MappingProxyType
 from typing import Final, Mapping
 
 import numpy as np
-import pandas as pd
 
 from meg_tokens.behavior.schema import parse_token_directions
 
@@ -377,19 +376,14 @@ def _build_model(
     def additive_bound(t, bound, additive_scale):
         return max(bound - additive_scale * t, ADDITIVE_BOUND_FLOOR)
 
-    base = VARIABILITY_BASE.get(model, model)
-    if base == "ddm":
-        drift, bound = integrator_drift, fixed_bound
-    elif base == "urgency":
-        drift, bound = filter_drift, urgency_bound
-    elif base == "collapsing":
-        drift, bound = integrator_drift, collapsing_bound
-    elif base == "filtered_fixed":
-        drift, bound = filter_drift, fixed_bound
-    elif base == "urgency_free_tau":
-        drift, bound = leak_drift, urgency_bound
-    else:
-        drift, bound = filter_drift, additive_bound
+    drift, bound = {
+        "ddm": (integrator_drift, fixed_bound),
+        "collapsing": (integrator_drift, collapsing_bound),
+        "filtered_fixed": (filter_drift, fixed_bound),
+        "urgency": (filter_drift, urgency_bound),
+        "urgency_free_tau": (leak_drift, urgency_bound),
+        "additive_urgency": (filter_drift, additive_bound),
+    }[VARIABILITY_BASE.get(model, model)]
 
     def start_range(x, start_fraction):
         # Uniform over |x| <= start_fraction * (initial threshold); the x
@@ -429,42 +423,22 @@ def _build_model(
     )
 
 
-def _mean_decision_variable(
-    model: str,
-    values: dict[str, float],
-    lead_path: tuple[int, ...],
-    times: np.ndarray,
-    *,
-    settings: FitSettings = DEFAULT_SETTINGS,
-) -> np.ndarray:
-    """Integrate one model's noise-free decision variable over the time grid.
+def _mean_decision_variable(model, lead_path: tuple[int, ...]) -> np.ndarray:
+    """Integrate a built model's noise-free decision variable over its time grid.
 
-    Notes
-    -----
-    Forward Euler on the same step the solver uses. Without noise the
-    integrator's trajectory is the running integral of the evidence and the
-    urgency model's is the low-pass filter of it, which is the contrast the
-    trajectory figure exists to show.
+    Forward Euler on the solver step, from 0, with the model's own drift.
+    Without noise the integrator's trajectory is the running integral of the
+    evidence and the filtered models' is its low-pass filter, which is the
+    contrast the trajectory figure shows. A variability model's mean start is
+    0, so its trajectory is its base model's.
     """
-    # Variability models share their base model's drift; the mean start is 0.
-    model = VARIABILITY_BASE.get(model, model)
-    step, filter_tau_s = settings.solver_step_s, settings.filter_tau_s
+    drift = model.get_dependence("drift")
+    conditions = {"lead_path": lead_path}
+    times = model.t_domain()
     trajectory = np.empty(times.size)
     state = 0.0
     for index, time in enumerate(times):
-        if model == "urgency_free_tau":
-            rate = (
-                values["leak_gain"] * _evidence(float(time), lead_path)
-                - state / values["filter_tau_s"]
-            )
-            state += rate * step
-            trajectory[index] = state
-            continue
-        evidence = values["drift_scale"] * _evidence(float(time), lead_path)
-        if model in ("ddm", "collapsing"):
-            rate = evidence
-        else:
-            rate = (evidence - state) / filter_tau_s
-        state += rate * step
+        rate = drift.get_drift(t=float(time), x=np.array([state]), conditions=conditions)
+        state += float(np.squeeze(rate)) * model.dt
         trajectory[index] = state
     return trajectory

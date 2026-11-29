@@ -18,7 +18,7 @@ from scipy import stats
 
 from meg_tokens.behavior.trials import require_columns, subject_condition_groups, task_trials
 
-from .fitting import _decision_frame, _fit_many, _fit_one, limit_parameters
+from .fitting import _decision_frame, _fit_tasks, limit_parameters
 from .models import (
     DEFAULT_SETTINGS,
     FIT_SEED,
@@ -239,18 +239,6 @@ def _fit_diagnostics(estimate: Mapping[str, object]) -> dict:
     }
 
 
-def _recovery_fits(tasks, *, n_starts, settings, n_jobs):
-    """Fit the recovery tasks, in this process or in ``n_jobs`` workers."""
-    if n_jobs == 1:
-        return [
-            _fit_one(model, frame, n_starts=n_starts, compute_uncertainty=False, settings=settings)
-            for model, frame in tasks
-        ]
-    return _fit_many(
-        tasks, n_jobs=n_jobs, n_starts=n_starts, compute_uncertainty=False, settings=settings
-    )
-
-
 def parameter_recovery(
     features: pd.DataFrame,
     fits: pd.DataFrame,
@@ -296,9 +284,9 @@ def parameter_recovery(
         features, fits, models=models, repetitions=repetitions,
         repetition_indices=repetition_indices, seed=seed, settings=settings,
     ))
-    estimates = _recovery_fits(
+    estimates = _fit_tasks(
         [(run.true_model, run.frame) for run in runs],
-        n_starts=n_starts, settings=settings, n_jobs=n_jobs,
+        n_jobs=n_jobs, n_starts=n_starts, compute_uncertainty=False, settings=settings,
     )
     return pd.DataFrame([
         {
@@ -354,9 +342,9 @@ def model_recovery(
         repetition_indices=repetition_indices, seed=seed, settings=settings,
     ))
     pairs = [(run, fitted_model) for run in runs for fitted_model in models]
-    estimates = _recovery_fits(
+    estimates = _fit_tasks(
         [(fitted_model, run.frame) for run, fitted_model in pairs],
-        n_starts=n_starts, settings=settings, n_jobs=n_jobs,
+        n_jobs=n_jobs, n_starts=n_starts, compute_uncertainty=False, settings=settings,
     )
     rows = []
     for (run, fitted_model), estimate in zip(pairs, estimates):
