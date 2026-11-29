@@ -1619,12 +1619,15 @@ the y-range and flatten the three series they exist to contextualise.
   subject flagged as influential elsewhere in this write-up — is the *least*
   favourable one to drop, so removing it strengthens rather than weakens the
   contrast.
-- **Pooling Fast and Slow does not manufacture the advantage**
-  (`analysis = ssm_heldout_condition_pooling`). If the flexible models were
-  being rewarded for absorbing a condition mixture the fixed bound cannot
-  represent, the pooled advantage would exceed the sum of the within-condition
-  ones. It does not: urgency −239.60 pooled against −249.59 for Fast + Slow,
-  collapsing −169.04 against −172.16. Pooling is very slightly conservative.
+- **Pooling check** (`analysis = ssm_heldout_condition_pooling`). If the
+  flexible models were being rewarded for absorbing a condition mixture the
+  fixed bound cannot represent, their held-out advantage over `ddm` would be
+  larger for the pooled (`all`) fits than for the Fast and Slow fits scored
+  on the same trials. The check compares the two per trial, on held-out
+  log-likelihood (summed over folds and divided by the trial count), and
+  tests the per-subject difference against zero. Held-out scores carry no
+  complexity penalty, so a pooled fit with more trials is not favoured by
+  the penalty arithmetic an in-sample BIC comparison would introduce.
 - **Urgency is the only model that reproduces the error-RT distribution.**
   Selection says which model predicts best; it does not say whether any of
   them fits. Observed minus predicted decision time in seconds,

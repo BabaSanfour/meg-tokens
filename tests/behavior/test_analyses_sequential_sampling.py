@@ -674,3 +674,32 @@ def test_heldout_trial_scores_sum_to_the_fold_log_likelihood(monkeypatch):
     assert -pyddm.get_model_loss(model, sample) == pytest.approx(
         fold["heldout_log_likelihood"]
     )
+
+
+def test_the_pooling_check_compares_heldout_advantages_on_the_same_trials():
+    """Pooled and within-condition fits are compared per trial on held-out
+    data: no complexity penalty enters, so equal per-trial advantages give a
+    zero excess whatever the trial counts."""
+    from meg_tokens.behavior.analyses.sequential_sampling import heldout_contrast_robustness
+
+    rows = []
+    for subject, gain in (("H01", 0.10), ("H02", 0.20), ("H03", 0.30)):
+        for condition, n in (("all", 300), ("fast", 120), ("slow", 180)):
+            for model, per_trial in (("ddm", -1.0), ("urgency", -1.0 + gain),
+                                     ("collapsing", -1.0 + gain / 2)):
+                # Pooling adds 0.05 per trial to urgency only.
+                extra = 0.05 if (model == "urgency" and condition == "all") else 0.0
+                for fold, share in ((0, 0.5), (1, 0.5)):
+                    rows.append({
+                        "subject": subject, "condition": condition, "model": model,
+                        "fold": fold, "n_test": int(n * share),
+                        "heldout_log_likelihood": (per_trial + extra) * n * share,
+                        "heldout_log_likelihood_per_trial": per_trial + extra,
+                    })
+    heldout = pd.DataFrame(rows)
+    fits = _fits(urgency_scale=[1.0, 1.0, 1.0])
+    table = heldout_contrast_robustness(heldout, fits)
+    pooling = table.loc[table["analysis"] == "ssm_heldout_condition_pooling"].set_index("model")
+    assert pooling.loc["urgency", "mean"] == pytest.approx(0.05)
+    assert pooling.loc["collapsing", "mean"] == pytest.approx(0.0)
+    assert pooling.loc["urgency", "mean_within_condition_advantage"] == pytest.approx(0.20)

@@ -1083,7 +1083,10 @@ def heldout_contrast_robustness(
     the worst single deletion and two distribution-free tests are reported.
     *Pooling*: fitting Fast and Slow together could reward the flexible models
     for absorbing a mixture the fixed bound cannot represent, which would show
-    up as a pooled advantage exceeding the sum of the within-condition ones.
+    up as a larger held-out advantage over ``ddm`` in the pooled fit than in
+    the Fast and Slow fits scored on the same trials
+    (:func:`_pooled_versus_within_advantage`). Held-out log-likelihood per
+    trial carries no complexity penalty, so the two are on one scale.
     """
     differences = heldout_pairwise_subject_differences(heldout, condition=condition)
     if differences.empty:
@@ -1194,30 +1197,61 @@ def heldout_contrast_robustness(
         })
 
     # --- S3: does pooling manufacture the advantage? -------------------------
-    if "delta_bic" in fits:
+    pooled = _pooled_versus_within_advantage(heldout) if condition == "all" else pd.DataFrame()
+    if not pooled.empty:
         for model in (model_a, model_b):
-            cells = fits.loc[fits["model"] == model]
-            pooled = pd.to_numeric(
-                cells.loc[cells["condition"].astype(str) == condition, "delta_bic"],
-                errors="coerce",
-            ).mean()
-            within = sum(
-                pd.to_numeric(
-                    cells.loc[cells["condition"].astype(str) == name, "delta_bic"],
-                    errors="coerce",
-                ).mean()
-                for name in ("fast", "slow")
-            )
+            if model not in pooled.columns.get_level_values("model"):
+                continue
+            advantage = pooled.xs(model, axis=1, level="model")
+            excess = (advantage["pooled"] - advantage["within"]).dropna()
+            if excess.empty:
+                continue
             rows.append({
                 "analysis": "ssm_heldout_condition_pooling",
                 **base,
                 "model": model,
-                "criterion": "pooled_versus_summed_within_condition_delta_bic",
-                "pooled_delta_bic": float(pooled),
-                "summed_within_condition_delta_bic": float(within),
-                "pooling_excess": float(pooled - within),
+                "criterion": "pooled_minus_within_condition_heldout_advantage_vs_ddm",
+                "mean_pooled_advantage": float(advantage["pooled"].mean()),
+                "mean_within_condition_advantage": float(advantage["within"].mean()),
+                **_paired_contrast_from_differences(excess),
             })
     return pd.DataFrame(rows)
+
+
+def _pooled_versus_within_advantage(heldout: pd.DataFrame) -> pd.DataFrame:
+    """Held-out advantage over ``ddm``, pooled fit against condition fits.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Index ``subject``; columns ``(model, "pooled")`` and
+        ``(model, "within")`` holding the candidate-minus-``ddm`` held-out
+        log-likelihood per trial. ``pooled`` scores the ``all`` fits;
+        ``within`` scores the ``fast`` and ``slow`` fits together, as the
+        summed log-likelihood of both over their summed trial count, which is
+        the same trials as ``all``. A subject without both conditions has no
+        ``within`` value.
+    """
+    frame = heldout.assign(
+        ll=pd.to_numeric(heldout["heldout_log_likelihood"], errors="coerce"),
+        n=pd.to_numeric(heldout["n_test"], errors="coerce"),
+        part=heldout["condition"].astype(str).str.lower().map(
+            {"all": "pooled", "fast": "within", "slow": "within"}
+        ),
+    )
+    frame = frame.loc[np.isfinite(frame["ll"]) & (frame["n"] > 0) & frame["part"].notna()]
+    totals = frame.groupby(["subject", "model", "part"]).agg(
+        ll=("ll", "sum"), n=("n", "sum"),
+        conditions=("condition", lambda values: values.astype(str).str.lower().nunique()),
+    )
+    totals = totals.loc[
+        (totals.index.get_level_values("part") == "pooled") | (totals["conditions"] == 2)
+    ]
+    score = (totals["ll"] / totals["n"]).unstack(["model", "part"])
+    if "ddm" not in score.columns.get_level_values("model"):
+        return pd.DataFrame()
+    advantage = score.sub(score["ddm"], level="part")
+    return advantage.drop(columns="ddm", level="model")
 
 
 def fitted_distribution_check_statistics(checks: pd.DataFrame) -> pd.DataFrame:
