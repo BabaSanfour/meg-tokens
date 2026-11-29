@@ -528,7 +528,8 @@ def remove_tonic_muscle_dss(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, d
     Components are ordered by the share of their power in the band, on the
     leading principal components only: on the full rank the first ones are
     sensor noise. The leading run whose spectrum does not fall is subtracted;
-    the run ends at the first component that looks like brain.
+    the run ends at the first component that looks like brain. A recording
+    where no candidate looks like brain raises: the run would have no end.
     """
     sfreq = float(raw.info["sfreq"])
     picks = mne.pick_types(raw.info, meg=True, ref_meg=False, eeg=False, exclude=[])
@@ -551,7 +552,9 @@ def remove_tonic_muscle_dss(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, d
     mixing = broadband @ unmixing
 
     falls = _spectral_slope(unmixing.T @ data[:, keep], sfreq) <= TONIC_DSS_SLOPE
-    n_removed = int(np.argmax(falls)) if falls.any() else falls.size
+    if not falls.any():
+        raise ValueError(f"none of the {falls.size} tonic DSS candidates has a falling spectrum")
+    n_removed = int(np.argmax(falls))
     raw._data[picks] = data - mixing[:, :n_removed] @ (unmixing[:, :n_removed].T @ data)
     return raw, n_removed, {"components": n_removed}
 
@@ -561,7 +564,8 @@ def remove_tonic_muscle_ica(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, d
     not fall steeply enough.
 
     The fit depends on its seed, and about one fit in twenty stops without
-    converging; the sidecar says which.
+    converging; the sidecar says which. A recording where every component
+    would be removed raises rather than emptying the data.
     """
     picks = mne.pick_types(raw.info, meg=True, ref_meg=False, eeg=False, exclude=[])
     ica = ICA(n_components=TONIC_ICA_N_COMPONENTS, random_state=0, max_iter="auto")
@@ -573,6 +577,8 @@ def remove_tonic_muscle_ica(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, d
     sources = ica.get_sources(raw).get_data()[:, _unannotated(raw)]
     slope = _spectral_slope(sources, float(raw.info["sfreq"]))
     ica.exclude = [int(index) for index in np.flatnonzero(slope > TONIC_ICA_SLOPE)]
+    if len(ica.exclude) == slope.size:
+        raise ValueError(f"all {slope.size} tonic ICA components have a spectrum too flat to keep")
     ica.apply(raw)
     return raw, len(ica.exclude), {
         "components": len(ica.exclude),

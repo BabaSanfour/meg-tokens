@@ -147,6 +147,18 @@ def test_each_tonic_muscle_stage_removes_muscle_and_nothing_else():
 
 
 
+def test_a_tonic_muscle_stage_with_nothing_brain_like_to_stop_at_raises():
+    rng = np.random.default_rng(1)
+    sfreq, n_times, n_channels = 600.0, 36000, 60
+    times = np.arange(n_times) / sfreq
+    waxing = 1 + 0.8 * np.sin(2 * np.pi * np.outer(rng.uniform(0.05, 0.5, n_channels), times))
+    data = rng.standard_normal((n_channels, n_channels)) @ (_shaped_noise(rng, n_channels, n_times, sfreq, 1.0) * waxing)
+    info = mne.create_info([f"M{i:02d}" for i in range(n_channels)], sfreq, "mag")
+    for stage in (remove_tonic_muscle_dss, remove_tonic_muscle_ica):
+        with pytest.raises(ValueError, match="tonic"):
+            stage(mne.io.RawArray(data * 1e-13, info, verbose=False))
+
+
 def _recording_with_head_coils(moving):
     """Twenty sensors of noise; when the head moves, each also follows the coils."""
     rng = np.random.default_rng(0)
