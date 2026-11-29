@@ -846,7 +846,11 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
     """
     parameter = tables.analysis("ssmparameterrecovery")
     parameter_stats = tables.analysis("ssmparameterrecoverystats")
+    parameter_stats = parameter_stats.loc[parameter_stats["truth_subset"] == "all"]
     model_stats = tables.analysis("ssmmodelrecoverystats")
+    model_stats = model_stats.loc[
+        (model_stats["truth_subset"] == "all") & (model_stats["criterion"] == "bic")
+    ]
 
     with style.apply_publication_style():
         fig, axes = style.figure_grid(2, 2, width="double", panel_height_in=3.0)
@@ -963,10 +967,12 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
         "columns_read": {
             "ssmparameterrecovery": ["true_model", "parameter", "true_value", "estimated_value"],
             "ssmparameterrecoverystats": [
-                "true_model", "parameter", "correlation",
+                "truth_subset", "true_model", "parameter", "correlation",
                 "correlation_ci95_low", "correlation_ci95_high", "boundary_rate",
             ],
-            "ssmmodelrecoverystats": ["true_model", "selected_model", "selection_rate"],
+            "ssmmodelrecoverystats": [
+                "truth_subset", "criterion", "true_model", "selected_model", "selection_rate",
+            ],
         },
         "statistics_source": (
             "ssmparameterrecoverystats for A, B and D; ssmmodelrecoverystats "

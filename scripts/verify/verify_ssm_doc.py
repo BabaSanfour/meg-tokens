@@ -118,6 +118,7 @@ check("urgency vs collapsing favouring",
 # bounds. The previous assertions encoded the superseded claim that the urgency
 # parameters were unidentified.
 m = table("ssmmodelrecoverystats")
+m = m.loc[(m["truth_subset"] == "all") & (m["criterion"] == "bic")]
 diagonal = m.loc[m["true_model"] == m["selected_model"]]
 assert len(diagonal) == 4, len(diagonal)
 check("recovery repetitions", diagonal["n_repetitions"].min(), 12, 0)
@@ -129,6 +130,7 @@ check("recovery ddm diagonal",
 
 # --- parameter recovery -----------------------------------------------------
 p_rec = table("ssmparameterrecoverystats")
+p_rec = p_rec.loc[p_rec["truth_subset"] == "all"]
 weak = p_rec.set_index(["true_model", "parameter"])["correlation"]
 check("urgency_scale r", weak[("urgency", "urgency_scale")], 0.994, 5e-4)
 check("urgency_onset_s r", weak[("urgency", "urgency_onset_s")], 0.986, 5e-4)

@@ -24,5 +24,5 @@ if [ "${SLURM_ARRAY_TASK_ID}" -ge "${#SUBJECTS[@]}" ]; then exit 0; fi
 SUBJECT="${SUBJECTS[$SLURM_ARRAY_TASK_ID]}"
 echo "started=$(date --iso-8601=seconds) job=${SLURM_JOB_ID} subject=${SUBJECT} commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';')"
 ./.venv/bin/meg-tokens --config "$CONFIG" behavior ssm-evaluate \
-    --subjects "$SUBJECT" --folds 3 --n-starts 1 --recovery-repetitions 0
+    --subjects "$SUBJECT" --folds 3 --n-starts 1
 echo "finished=$(date --iso-8601=seconds)"

@@ -7,7 +7,7 @@ boundary audits, and the Fast-versus-Slow urgency contrast.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, as_completed, wait
 import json
 
@@ -33,9 +33,11 @@ from .models import (
     FIT_SEED,
     HESSIAN_MIN_SOLVER_STEPS,
     HESSIAN_STEP_FRACTION,
+    LIMIT_TOLERANCE,
     MECHANISTIC_MODELS,
     MINIMUM_FIT_TRIALS,
     MODEL_PARAMETERS,
+    NESTED_LIMITS,
     PARAMETER_RANGES,
     VARIABILITY_BASE,
     FitSettings,
@@ -86,6 +88,38 @@ def _decision_frame(trials: pd.DataFrame) -> pd.DataFrame:
         np.isfinite(frame["rt"]) & (frame["rt"] > 0.0) & frame["correct"].notna()
     ]
     return frame.astype({"correct": int}).reset_index(drop=True)
+
+
+def _at_limit(values, lower, upper, side: str):
+    """Whether ``values`` lie within :data:`LIMIT_TOLERANCE` of the range
+    ``[lower, upper]`` from its ``"lower"`` or ``"upper"`` limit."""
+    width = LIMIT_TOLERANCE * (upper - lower)
+    return (values - lower <= width) if side == "lower" else (upper - values <= width)
+
+
+def limit_parameters(
+    model: str,
+    values: Mapping[str, float],
+    ranges: Mapping[str, tuple[float, float]],
+) -> tuple[list[str], list[str]]:
+    """Split a model's parameters at a range limit by the kind of limit.
+
+    Returns
+    -------
+    nested : list of str
+        Parameters at a limit listed in :data:`NESTED_LIMITS`, where the model
+        reduces to a simpler one.
+    other : list of str
+        Parameters at any other range limit.
+    """
+    nested, other = [], []
+    for name in MODEL_PARAMETERS[model]:
+        lower, upper = ranges[name]
+        for side in ("lower", "upper"):
+            if _at_limit(float(values[name]), lower, upper, side):
+                (nested if NESTED_LIMITS.get(name) == side else other).append(name)
+                break
+    return nested, other
 
 
 def _sample(frame: pd.DataFrame, settings: FitSettings):
@@ -293,6 +327,7 @@ def _finish_fit(
             "optimizer_success": False,
             "boundary_hit": False,
             "boundary_parameters": "",
+            "nested_limit_parameters": "",
             "start_objectives": json.dumps({}, sort_keys=True),
             "start_converged": json.dumps({}, sort_keys=True),
             "start_messages": json.dumps({}, sort_keys=True),
@@ -300,21 +335,13 @@ def _finish_fit(
         }
     best = min(candidates, key=lambda result: result["objective"])
     estimates = dict(best["estimates"])
-    ranges = settings.parameter_ranges
-    boundary_parameters = [
-        name
-        for name in MODEL_PARAMETERS[model]
-        if (
-            abs(estimates[name] - ranges[name][0])
-            <= 0.01 * max(ranges[name][1] - ranges[name][0], 1e-12)
-            or abs(ranges[name][1] - estimates[name])
-            <= 0.01 * max(ranges[name][1] - ranges[name][0], 1e-12)
-        )
-    ]
+    nested_parameters, boundary_parameters = limit_parameters(
+        model, estimates, settings.parameter_ranges
+    )
     if compute_uncertainty:
         standard_errors = _standard_errors(
-            model, _sample(frame, settings), estimates, boundary_parameters,
-            settings=settings,
+            model, _sample(frame, settings), estimates,
+            nested_parameters + boundary_parameters, settings=settings,
         )
     else:
         standard_errors = {name: float("nan") for name in MODEL_PARAMETERS[model]}
@@ -329,6 +356,7 @@ def _finish_fit(
         "optimizer_success": _start_converged(best),
         "boundary_hit": bool(boundary_parameters),
         "boundary_parameters": ",".join(boundary_parameters),
+        "nested_limit_parameters": ",".join(nested_parameters),
         "start_objectives": json.dumps(start_objectives, sort_keys=True),
         "start_converged": json.dumps(start_converged, sort_keys=True),
         "start_messages": json.dumps(start_messages, sort_keys=True),
@@ -598,6 +626,7 @@ def fit_sequential_sampling_models(
         "optimizer_success",
         "boundary_hit",
         "boundary_parameters",
+        "nested_limit_parameters",
         "start_objectives",
         "start_converged",
         "start_messages",
@@ -641,6 +670,7 @@ def fit_sequential_sampling_models(
                 "optimizer_success": False,
                 "boundary_hit": False,
                 "boundary_parameters": "",
+                "nested_limit_parameters": "",
                 "start_objectives": "{}",
                 "start_converged": "{}",
                 "start_messages": "{}",

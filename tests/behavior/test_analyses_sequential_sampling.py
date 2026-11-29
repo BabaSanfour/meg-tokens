@@ -31,8 +31,6 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     TOKEN_INTERVAL_S,
     _build_model,
     _evidence,
-    empirical_lead_paths,
-    _recovery_truth_values,
     _lead_path,
     fit_sequential_sampling_models,
     matched_sequence_diagnostic,
@@ -118,19 +116,6 @@ def test_the_evidence_path_is_the_signed_running_lead_of_the_correct_target():
     assert _evidence(TOKEN_INTERVAL_S, path) == 1.0
     assert _evidence(2 * TOKEN_INTERVAL_S, path) == 2.0
     assert _evidence(10 * TOKEN_INTERVAL_S, path) == 1.0
-
-    # Recovery paths use each trial's *actual* correct target, so the same
-    # token string mirrors when the correct target flips.
-    directions = ["112211221122112"] * 2
-    paths = empirical_lead_paths(
-        trial_features(
-            dt_ms=[900.0, 900.0],
-            token_directions=directions,
-            nCorrectChoice=[1, 2],
-        )
-    )
-    assert paths[0] == _lead_path(directions[0], correct_target=1)
-    assert paths[1] == tuple(-value for value in paths[0])
 
 
 
@@ -313,37 +298,64 @@ def test_matched_sequences_are_paired_on_stimulus_alone_never_on_outcome():
 # --- recovery -----------------------------------------------------------------
 
 
-def test_the_recovery_truth_design_is_a_deterministic_interior_permutation():
-    first, first_fractions = _recovery_truth_values("urgency", repetition=0, repetitions=4, seed=0)
-    second, second_fractions = _recovery_truth_values("urgency", repetition=1, repetitions=4, seed=0)
-    assert any(first[name] != second[name] for name in first)
-    assert first_fractions != second_fractions
-    for parameter, value in first.items():
-        lower, upper = PARAMETER_RANGES[parameter]
-        assert lower < value < upper
+def _recovery_inputs():
+    """Two condition cells of one subject, and accepted fits for both."""
+    directions = ["112211221122112", "111211121112111", "121212121212121"]
+    features = pd.concat([
+        trial_features(
+            dt_ms=[700.0 + 10 * index for index in range(12)],
+            token_directions=[directions[index % 3] for index in range(12)],
+            nCorrectChoice=[1, 2] * 6,
+            condition=[condition] * 12,
+            trial_id=[f"{condition}-{index}" for index in range(12)],
+        )
+        for condition in ("Fast", "Slow")
+    ], ignore_index=True)
+    fits = pd.DataFrame([
+        {"subject": "H01", "condition": condition, "model": model, "converged": True,
+         **{name: sum(PARAMETER_RANGES[name]) / 2 for name in MODEL_PARAMETERS[model]}}
+        for condition in ("fast", "slow")
+        for model in ("ddm", "collapsing")
+    ])
+    fits.loc[(fits["model"] == "collapsing") & (fits["condition"] == "slow"), "collapse_rate"] = 0.0
+    return features, fits
 
-    # At production size every parameter takes each of its twelve levels once.
-    designs = [
-        _recovery_truth_values("urgency", repetition=index, repetitions=12, seed=0)[0]
-        for index in range(12)
-    ]
-    for parameter in MODEL_PARAMETERS["urgency"]:
-        assert len({design[parameter] for design in designs}) == 12
+
+def test_recovery_simulates_each_truth_on_its_source_cells_own_trials():
+    """One simulated decision per real trial, on that trial's own lead path
+    in the correct-target frame, under the fit horizon."""
+    pytest.importorskip("pyddm")
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _decision_frame
+    from meg_tokens.behavior.analyses.sequential_sampling.recovery import _synthetic_frame
+    from meg_tokens.behavior.trials import task_trials
+
+    features, _ = _recovery_inputs()
+    trials = task_trials(features)
+    cell = _decision_frame(trials.loc[trials["condition"].str.lower() == "fast"])
+    values = {"drift_scale": 0.4, "bound": 1.0, "nondecision_s": 0.1}
+    simulated = _synthetic_frame("ddm", values, cell, seed=3)
+    assert simulated["lead_path"].value_counts().to_dict() == cell["lead_path"].value_counts().to_dict()
+    # Mirrored token strings appear as mirrored paths, never relabelled.
+    assert _lead_path("112211221122112", 2) in set(simulated["lead_path"])
+    assert simulated["rt"].max() < 8.0
+    again = _synthetic_frame("ddm", values, cell, seed=3)
+    assert simulated.equals(again)
 
 
-def test_both_recovery_studies_read_the_same_truth_for_a_repetition(monkeypatch):
-    """Parameter recovery and model recovery are two questions about one
-    simulation, so repetition 7 has to mean the same truth vector and the same
-    dataset in both. Nothing downstream can detect a divergence: each study is
-    internally consistent whichever truth it used, and they are published as
-    separate tables. The check is here because it is the only place it fits.
-    """
-    from meg_tokens.behavior.analyses.sequential_sampling import recovery
+def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypatch):
+    """Repetition k is one truth and one dataset in both studies; a truth at a
+    nested limit is flagged and every summary is given with and without it."""
+    from meg_tokens.behavior.analyses.sequential_sampling import (
+        model_recovery_confusion,
+        parameter_recovery_statistics,
+        recovery,
+    )
 
+    features, fits = _recovery_inputs()
     simulated = []
 
-    def _record(model, values, *, n_per_sequence, seed, lead_paths, settings):
-        simulated.append((model, dict(values), seed))
+    def _record(model, values, cell, *, seed, settings):
+        simulated.append((model, dict(values), len(cell), seed))
         return pd.DataFrame({"rt": [0.5] * 20})
 
     monkeypatch.setattr(recovery, "_synthetic_frame", _record)
@@ -351,26 +363,49 @@ def test_both_recovery_studies_read_the_same_truth_for_a_repetition(monkeypatch)
         recovery, "_fit_one",
         lambda model, frame, **kwargs: {
             **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
-            "log_likelihood": -10.0, "optimizer_success": True, "boundary_hit": False,
+            "log_likelihood": -10.0 - len(MODEL_PARAMETERS[model]),
+            "optimizer_success": True, "boundary_hit": False,
         },
     )
-
-    parameter = parameter_recovery(
-        repetitions=12, repetition_indices=[7], truth_design_repetitions=12
-    )
+    models = ("ddm", "collapsing")
+    runs = [parameter_recovery(features, fits, models=models, repetitions=2,
+                               repetition_indices=[index]) for index in (0, 1)]
+    parameter = pd.concat(runs, ignore_index=True)
     from_parameter, simulated[:] = list(simulated), []
-    model = model_recovery(
-        repetitions=12, repetition_indices=[7], truth_design_repetitions=12
-    )
-
+    model = pd.concat([model_recovery(features, fits, models=models, repetitions=2,
+                                      repetition_indices=[index]) for index in (0, 1)],
+                      ignore_index=True)
     assert from_parameter == simulated
-    # And the tables agree on what they say that truth was.
-    for column in ("truth_design_index", "truth_design_repetitions", "simulation_seed"):
+    assert {cells for _, _, cells, _ in simulated} == {12}
+    for column in ("truth_source", "simulation_seed", "truth_at_nested_limit"):
         assert set(parameter[column]) == set(model[column])
-    assert set(parameter["truth_source"]) == set(model["truth_source"])
+
+    # The two repetitions take the two cells; the slow collapsing truth has
+    # collapse_rate 0, which is ddm.
+    collapsing = parameter.loc[parameter["true_model"] == "collapsing"]
+    nested = collapsing.groupby("repetition")["truth_at_nested_limit"].first()
+    assert sorted(nested) == [False, True]
+    assert set(collapsing.loc[collapsing["truth_at_nested_limit"], "truth_nested_parameters"]) == {
+        "collapse_rate"
+    }
+
+    statistics = parameter_recovery_statistics(parameter)
+    assert set(statistics["truth_subset"]) == {"all", "excluding_nested_limit"}
+    counts = statistics.set_index(["truth_subset", "true_model", "parameter"])["n_recovery_cases"]
+    assert counts[("all", "collapsing", "collapse_rate")] == 2
+    assert counts[("excluding_nested_limit", "collapsing", "collapse_rate")] == 1
+
+    # Every dataset is fitted by both models; the fewer-parameter fit has the
+    # higher likelihood here, so both criteria select ddm.
+    assert set(model["selected_model"]) == {"ddm"} == set(model["selected_model_aic"])
+    confusion = model_recovery_confusion(model)
+    assert set(confusion["criterion"]) == {"bic", "aic"}
+    rate = confusion.set_index(["truth_subset", "criterion", "true_model", "selected_model"])
+    assert rate.loc[("all", "bic", "ddm", "ddm"), "selection_rate"] == 1.0
+    assert rate.loc[("excluding_nested_limit", "aic", "collapsing", "ddm"), "n_repetitions"] == 1
 
 
-# --- robustness ----------------------------------------------------------------
+# --- robustness# --- robustness ----------------------------------------------------------------
 
 
 def test_evidence_steps_land_on_their_jump_and_hold_after_the_last():

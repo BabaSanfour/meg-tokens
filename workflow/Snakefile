@@ -198,7 +198,7 @@ rule ssm_evaluate:
         """
         meg-tokens --config {PROJECT_CONFIG:q} behavior ssm-evaluate \
           --subjects {wildcards.subject:q} \
-          --folds {SSM_FOLDS} --n-starts 1 --recovery-repetitions 0
+          --folds {SSM_FOLDS} --n-starts 1
         """
 
 

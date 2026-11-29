@@ -1556,10 +1556,16 @@ the y-range and flatten the three series they exist to contextualise.
   contrast is the test between the two (see "Model specification").
 - **Model selection and parameter recovery both hold in the region the fits
   actually occupy** (F15; `ssmparameterrecoverystats`, `ssmmodelrecoverystats`).
-  Truths are drawn from the accepted per-subject fits rather than from a
-  hypercube over the optimizer bounds, at the production estimator's three
-  starts, with each synthetic dataset sized to the real median subject ×
-  condition cell (240 trials over eight empirical lead paths).
+  Truths are drawn from the accepted condition-specific fits, at the
+  production estimator's three starts, and each synthetic dataset is the
+  source cell's own design: one simulated decision per real trial, on that
+  trial's token path, under the 8 s fit horizon. A truth with a parameter at
+  a nested limit (`collapse_rate`, `additive_scale`, `start_fraction` or
+  `nondecision_spread_s` at 0, `filter_tau_s` at its upper limit) generates
+  data from a simpler model in the set, so the recovery tables are reported
+  for all truths and again without those (`truth_subset`). Model selection is
+  by BIC and by AIC (`criterion`); the main comparison itself uses held-out
+  scores.
 
   The correct model wins in **47 of 48** cases — one true-`ddm` case selects
   `collapsing` — with a median BIC margin between best and second of **22.8

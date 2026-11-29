@@ -7,7 +7,6 @@ its value at each moment, and the PyDDM model built for each candidate in
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Final, Mapping
@@ -16,7 +15,6 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.behavior.schema import parse_token_directions
-from meg_tokens.behavior.trials import require_columns, task_trials
 
 
 # Task timing: decision time is measured from the go cue (rawRT = tEnterTarget
@@ -139,6 +137,22 @@ PARAMETER_RANGES: Final[Mapping[str, tuple[float, float]]] = MappingProxyType({
 # which keeps it positive once urgency alone would reach the threshold.
 ADDITIVE_BOUND_FLOOR: Final[float] = 0.01
 
+# Range limits at which a model reduces to a simpler one: collapsing to ddm
+# (collapse_rate 0), additive_urgency to filtered_fixed (additive_scale 0),
+# a *_variability model to its base (start_fraction or nondecision_spread_s
+# 0) and urgency_free_tau to an integrator under the urgency threshold
+# (filter_tau_s at its upper limit, longer than any trial). An estimate there
+# is a nested special case rather than an arbitrary optimizer limit.
+NESTED_LIMITS: Final[Mapping[str, str]] = MappingProxyType({
+    "collapse_rate": "lower",
+    "additive_scale": "lower",
+    "start_fraction": "lower",
+    "nondecision_spread_s": "lower",
+    "filter_tau_s": "upper",
+})
+# An estimate within this fraction of its range from a limit is at the limit.
+LIMIT_TOLERANCE: Final[float] = 0.01
+
 # Lower limit of the extra delay in the nondecision_below_zero robustness
 # refit.
 NONDECISION_FLOOR_S: Final[float] = -0.3
@@ -247,41 +261,6 @@ def _lead_path(directions: str, correct_target: int) -> tuple[int, ...]:
         lead += 1 if target == correct_target else -1
         path.append(lead)
     return tuple(path)
-
-
-def empirical_lead_paths(
-    features: pd.DataFrame,
-    *,
-    n_paths: int = 8,
-) -> tuple[tuple[int, ...], ...]:
-    """Return frequent empirical token paths in the correct-target frame.
-
-    Recovery simulations need realistic evidence histories, but the raw token
-    strings use the experiment's target labels.  A raw string therefore cannot
-    be passed to :func:`_synthetic_frame` without also carrying its actual
-    ``nCorrectChoice`` value: forcing every path to target 1 silently mirrors
-    trials whose correct target was 2.  This helper canonicalizes each trial
-    first, then selects frequent *lead-path tuples* without using the choice
-    outcome.
-    """
-    if n_paths < 1:
-        raise ValueError("n_paths must be positive")
-    trials = task_trials(features)
-    require_columns(trials, ["token_directions", "nCorrectChoice"])
-    counts: Counter[tuple[int, ...]] = Counter()
-    for directions, target in zip(
-        trials["token_directions"], trials["nCorrectChoice"], strict=False
-    ):
-        try:
-            target_value = int(target)
-        except (TypeError, ValueError):
-            continue
-        if target_value not in {1, 2}:
-            continue
-        path = _lead_path(str(directions), target_value)
-        if path:
-            counts[path] += 1
-    return tuple(path for path, _ in counts.most_common(n_paths))
 
 
 def _evidence(t: float, lead_path: tuple[int, ...]) -> float:

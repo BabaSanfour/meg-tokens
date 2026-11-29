@@ -111,7 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ssm_evaluate = behavior_commands.add_parser(
         "ssm-evaluate",
-        help="Evaluate complete Thura et al. mechanistic fits (held-out, recovery, matching, diagnostics).",
+        help="Evaluate complete Thura et al. mechanistic fits (held-out, matching, diagnostics).",
     )
     ssm_evaluate.add_argument("--subjects", nargs="+")
     ssm_evaluate.add_argument("--folds", type=int, default=3)
@@ -120,7 +120,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--n-jobs", dest="n_jobs", type=int, default=1,
         help="Worker processes for the training-fold fits. Negative uses every CPU.",
     )
-    ssm_evaluate.add_argument("--recovery-repetitions", dest="recovery_repetitions", type=int, default=0)
     ssm_evaluate_aggregate = behavior_commands.add_parser(
         "ssm-evaluate-aggregate",
         help="Validate and merge subject-array held-out/matching/distribution diagnostics.",
@@ -727,7 +726,6 @@ def _behavior_ssm_evaluate(project: ProjectConfig, args: argparse.Namespace) -> 
         subjects=args.subjects,
         folds=args.folds,
         n_starts=args.n_starts,
-        recovery_repetitions=args.recovery_repetitions,
         n_jobs=args.n_jobs,
     )
 

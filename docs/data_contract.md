@@ -585,6 +585,11 @@ A subject-condition cell with fewer than 50 scorable trials is written with
 `converged=false` and missing estimates. A fitted cell is `converged` when its
 best start has a finite objective and differential evolution (at most 2,000
 generations) did not stop at its iteration limit; `start_objectives`,
-`start_converged` and `start_messages` record every start. Anticipations (non-positive `dt_ms`)
+`start_converged` and `start_messages` record every start. A parameter within
+1% of its range from a limit is listed in `nested_limit_parameters` when the
+model reduces there to a simpler one in the set (`collapse_rate`,
+`additive_scale`, `start_fraction` or `nondecision_spread_s` at 0,
+`filter_tau_s` at its upper limit) and in `boundary_parameters` otherwise;
+`boundary_hit` flags the latter. Neither kind gets a standard error. Anticipations (non-positive `dt_ms`)
 are dropped rather than flagged -- the one place in the pipeline a trial is
 deleted.

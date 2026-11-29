@@ -33,7 +33,6 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     TIME_COURSE_STEP_S,
     TOKEN_INTERVAL_S,
     boundary_convergence_audit,
-    empirical_lead_paths,
     eligibility_audit,
     fit_sequential_sampling_models,
     fitted_distribution_check_statistics,
@@ -392,17 +391,13 @@ def _write(
             pd.to_numeric(table["repetition"], errors="coerce")
             .dropna().astype(int).unique().tolist()
         ) if "repetition" in table else [],
-        "truth_design_repetitions": sorted(
-            pd.to_numeric(table["truth_design_repetitions"], errors="coerce")
-            .dropna().astype(int).unique().tolist()
-        ) if "truth_design_repetitions" in table else [],
         "table_parameter_ranges": sorted(
             table["parameter_ranges"].dropna().astype(str).unique().tolist()
         ) if "parameter_ranges" in table else [],
-        "recovery_truth_design": (
-            "deterministic interior Latin-hypercube-like fractions; see "
-            "truth_design_index/truth_design_fraction columns"
-            if "truth_design_index" in table else None
+        "recovery_truths": (
+            "accepted condition-specific fits; each simulated on its source "
+            "cell's own trials and token paths"
+            if "truth_source" in table else None
         ),
         "n_starts": n_starts,
         "uncertainty": "observed-information finite-difference Hessian for final full-data fits; disabled for held-out/recovery/robustness candidates",
@@ -463,10 +458,9 @@ def evaluate_thura2012(
     subjects: Optional[Sequence[str]] = None,
     folds: int = 3,
     n_starts: int = 1,
-    recovery_repetitions: int = 0,
     n_jobs: int = 1,
 ) -> WorkflowResult:
-    """Run held-out evaluation, diagnostics, matching, recovery and checks.
+    """Run held-out evaluation, diagnostics, matching and checks.
 
     ``n_jobs`` worker processes fit the training folds.
     """
@@ -496,7 +490,6 @@ def evaluate_thura2012(
     _validate_heldout_coverage(aggregate, subjects=selected_subjects, folds=folds)
     matched = matched_sequence_diagnostic(features)
     matched_predictions = matched_sequence_model_predictions(features, fits, matched)
-    representative_paths = empirical_lead_paths(features)
     eligibility = eligibility_audit(features)
     boundary = boundary_convergence_audit(fits)
     if subjects is not None and len(selected_subjects) == 1:
@@ -521,23 +514,6 @@ def evaluate_thura2012(
         "ssmmatchedsequencepredictions": matched_predictions,
         "ssmmatchedsequencepredstats": matched_sequence_model_statistics(matched_predictions),
     }
-    if recovery_repetitions > 0:
-        parameter = parameter_recovery(
-                repetitions=recovery_repetitions,
-                n_starts=n_starts,
-                representative_paths=representative_paths,
-            )
-        model = model_recovery(
-                repetitions=recovery_repetitions,
-                n_starts=n_starts,
-                representative_paths=representative_paths,
-            )
-        tables.update({
-            "ssmparameterrecovery": parameter,
-            "ssmparameterrecoverystats": parameter_recovery_statistics(parameter),
-            "ssmmodelrecovery": model,
-            "ssmmodelrecoverystats": model_recovery_confusion(model),
-        })
     for name, table in tables.items():
         outputs.append(
             _write(
@@ -559,7 +535,6 @@ def evaluate_thura2012(
             "models": list(MECHANISTIC_MODELS),
             "folds": folds,
             "n_starts": n_starts,
-            "recovery_repetitions": recovery_repetitions,
             "reward_rate_claim": False,
             "reward_rate_reason": "payoff and verified intertrial timing are not present in the trial-feature contract",
         },
@@ -870,26 +845,6 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
     )
 
 
-def _recovery_trials_per_sequence(
-    fits: pd.DataFrame,
-    representative_paths: tuple[tuple[int, ...], ...],
-) -> int:
-    """Size a synthetic dataset to a real subject x condition cell.
-
-    Recovery is cited as evidence about *this design's* sample size, so the
-    simulated datasets have to carry it. The median condition-specific cell is
-    used rather than the mean because the distribution is right-skewed, and
-    the count is spread evenly over the empirical lead paths.
-    """
-    cells = fits.loc[
-        fits["converged"].astype(bool) & (fits["condition"].astype(str) != "all")
-    ]
-    counts = pd.to_numeric(cells.get("n_trials"), errors="coerce").dropna()
-    if counts.empty or not representative_paths:
-        return 40
-    return max(1, int(round(float(counts.median()) / len(representative_paths))))
-
-
 def run_recovery_stage(
     project: ProjectConfig,
     *,
@@ -908,12 +863,11 @@ def run_recovery_stage(
 
     Notes
     -----
-    Truths are the accepted fits themselves and each synthetic dataset is
-    sized to the real median trials per subject x condition, so the study
-    answers whether these models are separable *in the region and at the
-    sample size this design actually has*. See
-    :func:`~meg_tokens.behavior.analyses.sequential_sampling.fitted_truth_values`
-    for why a hypercube over the optimizer bounds could not answer that.
+    Truths are the accepted fits themselves and each synthetic dataset is the
+    source cell's own trials, one simulated decision per trial on its token
+    path, so the study asks whether these models are separable *in the
+    region and at the sample size this design has*. See
+    :func:`~meg_tokens.behavior.analyses.sequential_sampling.parameter_recovery`.
     ``n_starts`` defaults to the production fit's three.
     """
     if repetitions < 8:
@@ -922,34 +876,20 @@ def run_recovery_stage(
         raise ValueError("repetition_index must lie within repetitions")
     layout = DerivativeLayout(project.bids_root, task=project.task)
     features, features_path, subjects, excluded = _selected_features(project, None)
-    representative_paths = empirical_lead_paths(features)
     fit_path = layout.behavior_analysis("ssmcomparison")
     truth_fits = load_table(
         require_file(fit_path, purpose="accepted fits supplying recovery truths")
     )
     inputs = [features_path, fit_path]
-    n_per_sequence = _recovery_trials_per_sequence(truth_fits, representative_paths)
     indices = (repetition_index,) if repetition_index is not None else None
-    parameter = parameter_recovery(
+    common = dict(
         repetitions=repetitions,
-        n_per_sequence=n_per_sequence,
-        n_starts=n_starts,
-        representative_paths=representative_paths,
         repetition_indices=indices,
-        truth_design_repetitions=repetitions,
-        truth_fits=truth_fits,
+        n_starts=n_starts,
         n_jobs=n_jobs,
     )
-    model = model_recovery(
-        repetitions=repetitions,
-        n_per_sequence=n_per_sequence,
-        n_starts=n_starts,
-        representative_paths=representative_paths,
-        repetition_indices=indices,
-        truth_design_repetitions=repetitions,
-        truth_fits=truth_fits,
-        n_jobs=n_jobs,
-    )
+    parameter = parameter_recovery(features, truth_fits, **common)
+    model = model_recovery(features, truth_fits, **common)
     expected_parameter_rows = sum(
         len(MODEL_PARAMETERS[model_name]) for model_name in MECHANISTIC_MODELS
     ) * (1 if repetition_index is not None else repetitions)
