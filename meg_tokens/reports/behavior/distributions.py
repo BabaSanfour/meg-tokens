@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+from scipy import stats as scipy_stats
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
@@ -24,6 +25,14 @@ def _condition_rows(tables: BehaviorTableSet):
         (dtdistribution["stratum_type"] == "condition")
         & (dtdistribution["stratum"].isin(style.CONDITION_ORDER))
     ]
+
+
+def _aligned_quantiles(rows, order, labels) -> dict[str, np.ndarray]:
+    """Quantile matrices per stratum, rows aligned on the participants present
+    in every stratum (the within-participant interval needs paired rows)."""
+    frames = {name: rows.loc[rows["stratum"] == name].set_index("subject")[list(_QUANTILE_COLUMNS)] for name in order}
+    common = sorted(set.intersection(*(set(frame.index) for frame in frames.values())))
+    return {labels[name]: frames[name].loc[common].to_numpy(dtype=float) for name in order}
 
 
 def _class_rows(tables: BehaviorTableSet):
@@ -54,33 +63,24 @@ def condition_quantile_panel(ax, tables: BehaviorTableSet) -> None:
     contrast_stats = stats_rows.loc[
         (stats_rows["stratum_type"] == "condition") & (stats_rows["contrast"] == "fast_vs_slow")
     ]
-    subject_quantiles = {
-        style.CONDITION_LABELS[condition]: rows.loc[rows["stratum"] == condition]
-        .set_index("subject")[list(_QUANTILE_COLUMNS)].to_numpy(dtype=float)
-        for condition in style.CONDITION_ORDER
-    }
+    subject_quantiles = _aligned_quantiles(rows, style.CONDITION_ORDER, style.CONDITION_LABELS)
     colors = {style.CONDITION_LABELS[c]: style.CONDITION_COLORS[c] for c in style.CONDITION_ORDER}
     # A little past 2000 ms so the q90 marker stays inside the panel.
     display_range = (500, 2200)
-    quantile_function(ax, probabilities=_QUANTILE_PROBABILITIES,
-                      subject_quantiles=subject_quantiles, colors=colors)
+    right_ends = quantile_function(ax, probabilities=_QUANTILE_PROBABILITIES,
+                                   subject_quantiles=subject_quantiles, colors=colors)
     for probability, metric in (0.10, "q10"), (0.50, "q50"), (0.90, "q90"):
         row = contrast_stats.loc[contrast_stats["metric"] == metric]
         if not len(row):
             continue
         column = _QUANTILE_COLUMNS.index(metric)
-        # Just past the end of the rightmost SEM bar, so the marker never sits on it.
-        x_right = max(
-            np.nanmean(matrix[:, column])
-            + np.nanstd(matrix[:, column], ddof=1) / np.sqrt(np.sum(np.isfinite(matrix[:, column])))
-            for matrix in subject_quantiles.values()
-        )
+        # Just past the end of the rightmost bar, so the marker never sits on it.
+        x_right = max(ends[column] for ends in right_ends.values())
         ax.text(x_right + 30, probability,
                 marker_or_missing(stat_from_row(row.iloc[0], label=metric).p),
                 ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
     ax.set_xlim(*display_range)
     ax.set_xticks([500, 1000, 1500, 2000])
-    ax.set_yticks([0.1, 0.5, 0.9])
     ax.set_xlabel("Decision time (ms)")
     ax.legend(loc="lower right", frameon=False)
 
@@ -151,21 +151,30 @@ def class_means_panel(ax, tables: BehaviorTableSet) -> None:
 
 
 def class_quantile_panel(ax, tables: BehaviorTableSet) -> None:
-    """Decision-time quantiles (vincentized) for each trial class."""
+    """Decision-time quantiles (vincentized) for each trial class, with the
+    misleading-versus-ambiguous contrast at q10, q50 and q90 marked beside the
+    percentile it tests (`dtdistributionstats`)."""
     rows = _class_rows(tables)
-    subject_quantiles = {
-        style.CLASS_LABELS[name]: rows.loc[rows["stratum"] == name]
-        .set_index("subject")[list(_QUANTILE_COLUMNS)].to_numpy(dtype=float)
-        for name in style.CLASS_ORDER
-    }
-    quantile_function(
+    subject_quantiles = _aligned_quantiles(rows, style.CLASS_ORDER, style.CLASS_LABELS)
+    right_ends = quantile_function(
         ax, probabilities=_QUANTILE_PROBABILITIES, subject_quantiles=subject_quantiles,
         colors={style.CLASS_LABELS[name]: style.CLASS_COLORS[name] for name in style.CLASS_ORDER},
     )
-    # A little past 2000 ms so the ambiguous and misleading q90 whiskers clear the edge.
-    ax.set_xlim(500, 2100)
+    stats_rows = tables.analysis("dtdistributionstats")
+    contrast_stats = stats_rows.loc[
+        (stats_rows["stratum_type"] == "class") & (stats_rows["contrast"] == "ambiguous_vs_misleading")
+    ]
+    for probability, metric in (0.10, "q10"), (0.50, "q50"), (0.90, "q90"):
+        row = contrast_stats.loc[contrast_stats["metric"] == metric]
+        if not len(row):
+            continue
+        column = _QUANTILE_COLUMNS.index(metric)
+        x_right = max(right_ends[style.CLASS_LABELS[name]][column] for name in ("ambiguous", "misleading"))
+        ax.text(x_right + 30, probability, marker_or_missing(stat_from_row(row.iloc[0], label=metric).p),
+                ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
+    # Past 2000 ms so the q90 whiskers and marker clear the edge.
+    ax.set_xlim(500, 2250)
     ax.set_xticks([500, 1000, 1500, 2000])
-    ax.set_yticks([0.1, 0.5, 0.9])
     ax.set_xlabel("Decision time (ms)")
     ax.legend(loc="lower right", frameon=False, handlelength=1.3, handletextpad=0.4, labelspacing=0.3)
 
@@ -173,7 +182,7 @@ def class_quantile_panel(ax, tables: BehaviorTableSet) -> None:
 def spd_cumulative_panel(ax, tables: BehaviorTableSet, *, linestyle_legend: bool = True) -> None:
     """Cumulative distribution of success probability at decision, by class.
 
-    Solid lines are the mean over participants (band: SEM), dashed lines all
+    Solid lines are the mean over participants (band: 95% CI), dashed lines all
     trials pooled. The class contrasts are in `groupstats` (analysis 'spd') and
     are quoted in the text. Without `linestyle_legend` the legend keys the
     classes only, and the caption says what solid and dashed mean.
@@ -184,10 +193,13 @@ def spd_cumulative_panel(ax, tables: BehaviorTableSet, *, linestyle_legend: bool
         color = style.CLASS_COLORS[name]
         ax.plot(rows["threshold"], rows["mean_subject_proportion"], color=color, linewidth=1.6,
                 label=style.CLASS_LABELS[name])
+        # 95% CI across participants, the interval used in every figure.
+        half_width = rows["sem_subject_proportion"] * scipy_stats.t.ppf(
+            0.975, (rows["n_subjects"] - 1).clip(lower=1))
         ax.fill_between(
             rows["threshold"],
-            rows["mean_subject_proportion"] - rows["sem_subject_proportion"],
-            rows["mean_subject_proportion"] + rows["sem_subject_proportion"],
+            rows["mean_subject_proportion"] - half_width,
+            rows["mean_subject_proportion"] + half_width,
             color=color, alpha=0.20, linewidth=0,
         )
         ax.plot(rows["threshold"], rows["pooled_proportion"], color=color, linewidth=0.9,

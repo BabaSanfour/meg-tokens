@@ -16,7 +16,6 @@ from meg_tokens.reports import style
 from meg_tokens.reports.behavior._tables import BehaviorTableSet
 from meg_tokens.reports.behavior.design import _condition_class_panel
 from meg_tokens.reports.behavior.distributions import (
-    class_means_panel,
     class_quantile_panel,
     condition_quantile_panel,
     spd_cumulative_panel,
@@ -28,22 +27,19 @@ def build_timing_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, An
     """F20: decision time and accuracy by condition and trial class.
 
     A, B: Fast and Slow means across trial classes (F05). C: Fast and Slow
-    quantiles (F06 A). D: participant means by trial class (F07 A). E: trial
-    class quantiles (F07 B).
+    quantiles (F06 A). D: trial class quantiles (F07 B). The participant means
+    by class (F07 A) repeat A and are left to the separate figure.
     """
     cells = tables.analysis("conditionclass")
     with style.apply_publication_style():
-        fig = Figure(figsize=(8.6, 6.6), layout="constrained")
-        top, bottom = fig.subfigures(2, 1, hspace=0.04)
-        ax_dt, ax_acc, ax_quant = top.subplots(1, 3, gridspec_kw={"width_ratios": (1, 1, 1.25)})
-        ax_class, ax_class_quant = bottom.subplots(1, 2, gridspec_kw={"width_ratios": (1, 1.25)})
+        fig = Figure(figsize=(7.4, 6.4), layout="constrained")
+        (ax_dt, ax_acc), (ax_quant, ax_class_quant) = fig.subplots(2, 2)
         _condition_class_panel(ax_dt, cells, "mean_dt_ms", "Decision time (ms)")
         _condition_class_panel(ax_acc, cells, "accuracy", "Accuracy")
         ax_acc.legend(loc="upper right", frameon=False)
         condition_quantile_panel(ax_quant, tables)
-        class_means_panel(ax_class, tables)
         class_quantile_panel(ax_class_quant, tables)
-        for ax, letter in zip((ax_dt, ax_acc, ax_quant, ax_class, ax_class_quant), "ABCDE"):
+        for ax, letter in zip((ax_dt, ax_acc, ax_quant, ax_class_quant), "ABCD"):
             style.panel_label(ax, letter)
 
     metadata = {

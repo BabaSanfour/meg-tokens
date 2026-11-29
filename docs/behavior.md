@@ -240,6 +240,13 @@ obey. They are cheap to state and expensive to retrofit.
 
 ### Drawing conventions
 
+- **Error bars and bands are 95% confidence intervals, in every figure.** When the
+  groups drawn are compared within participants (conditions, classes, time points,
+  percentiles), the interval is within-participant (Cousineau-Morey,
+  `within_subject_error`); for a single quantity per participant, or between
+  groups of participants, it is the t interval across participants. SEM is never
+  drawn. Spread (box plots, interquartile ranges) is labelled as spread, never as
+  an error bar.
 - Numeric tick labels stay visible; reduce their *number* rather than hiding
   them. Tick marks themselves are removed globally.
 - Use `Δ = value [unit] marker` for compact comparison brackets, and only for
