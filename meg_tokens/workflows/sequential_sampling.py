@@ -19,7 +19,8 @@ import pandas as pd
 from meg_tokens.behavior.analyses.sequential_sampling import (
     FILTER_TAU_S,
     FIT_SEED,
-    HESSIAN_STEP,
+    HESSIAN_MIN_SOLVER_STEPS,
+    HESSIAN_STEP_FRACTION,
     MECHANISTIC_MODELS,
     MINIMUM_FIT_TRIALS,
     MIXTURE_COEF,
@@ -204,7 +205,9 @@ def _ssm_fit_metadata(
         "n_starts": n_starts,
         "uncertainty": {
             "final_full_data": "finite-difference observed-information Hessian",
-            "hessian_step": HESSIAN_STEP,
+            "hessian_step_fraction_of_range": HESSIAN_STEP_FRACTION,
+            "hessian_min_nondecision_solver_steps": HESSIAN_MIN_SOLVER_STEPS,
+            "parameters_at_range_limit": "held at estimate; standard error NaN",
             "outside_final_full_data": "disabled for held-out/recovery/robustness",
         },
         **_model_provenance(timecourse_dt_s=TIME_COURSE_STEP_S),

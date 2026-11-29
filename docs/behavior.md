@@ -2129,7 +2129,10 @@ evidence holds its last value; PyDDM absorbing finite-grid first passage
 contaminant/lapse mixture; hand-specific motor-corrected nondecision time per
 subject x condition x model; the canonical `primary_analysis_eligible` trial
 set; maximum-likelihood fitting with three seeded starts for production
-full-data fits, finite-difference Hessian SEs on final fits. The filter time
+full-data fits, finite-difference Hessian SEs on final fits (steps of 1% of
+each parameter's range, at least three solver steps for `nondecision_s`;
+parameters at a range limit, or too close to one for the difference stencil,
+are held at their estimate and get no SE). The filter time
 constant, solver step and parameter ranges are passed to every fit as
 `FitSettings`; a robustness refit changes them there.
 

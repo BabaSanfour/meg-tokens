@@ -14,6 +14,7 @@ import json
 import numpy as np
 import pandas as pd
 from scipy import stats
+from statsmodels.tools.numdiff import approx_hess3
 
 from meg_tokens.behavior.math.inference import (
     one_sample_statistics,
@@ -29,7 +30,8 @@ from meg_tokens.behavior.trials import (
 from .models import (
     DEFAULT_SETTINGS,
     FIT_SEED,
-    HESSIAN_STEP,
+    HESSIAN_MIN_SOLVER_STEPS,
+    HESSIAN_STEP_FRACTION,
     MECHANISTIC_MODELS,
     MINIMUM_FIT_TRIALS,
     MODEL_PARAMETERS,
@@ -85,46 +87,87 @@ def _decision_frame(trials: pd.DataFrame) -> pd.DataFrame:
     return frame.astype({"correct": int}).reset_index(drop=True)
 
 
+def _observed_information_se(
+    loss,
+    centre: np.ndarray,
+    steps: np.ndarray,
+    lower: np.ndarray,
+    upper: np.ndarray,
+    held: np.ndarray,
+) -> np.ndarray:
+    """Standard errors from the observed information of a negative log-likelihood.
+
+    Parameters
+    ----------
+    loss : callable
+        Negative log-likelihood of a full parameter vector.
+    centre : ndarray
+        Maximum-likelihood estimates.
+    steps : ndarray
+        Finite-difference step of each parameter.
+    lower, upper : ndarray
+        Range of each parameter.
+    held : ndarray of bool
+        Parameters at a range limit. They are held at their estimate.
+
+    Returns
+    -------
+    ndarray
+        One standard error per parameter. ``NaN`` for a held parameter, for a
+        parameter whose difference stencil would leave its range, and for every
+        parameter when the information matrix of the remaining ones is not
+        positive definite.
+
+    Notes
+    -----
+    The Hessian is :func:`statsmodels.tools.numdiff.approx_hess3`, which
+    evaluates ``centre +/- h_i +/- h_j`` and so reaches ``+/- 2 h_i`` on the
+    diagonal. Every evaluation therefore stays inside the parameter ranges.
+    The information of a parameter at a range limit does not give a standard
+    error (the estimate is not a stationary point), so such parameters and
+    those too close to a limit for the stencil are held fixed, and the
+    remaining errors are conditional on them.
+    """
+    free = ~held & (centre - 2 * steps >= lower) & (centre + 2 * steps <= upper)
+    errors = np.full(centre.size, np.nan)
+    if not free.any():
+        return errors
+
+    def free_loss(values: np.ndarray) -> float:
+        full = centre.copy()
+        full[free] = values
+        return loss(full)
+
+    hessian = approx_hess3(centre[free], free_loss, epsilon=steps[free])
+    if not np.all(np.isfinite(hessian)) or np.linalg.eigvalsh(hessian).min() <= 0:
+        return errors
+    errors[free] = np.sqrt(np.diag(np.linalg.inv(hessian)))
+    return errors
+
+
 def _standard_errors(
     model: str,
     sample,
     estimates: dict[str, float],
     t_dur: float,
+    held: Sequence[str] = (),
     *,
     settings: FitSettings = DEFAULT_SETTINGS,
 ) -> dict[str, float]:
-    """Derive parameter standard errors from the observed information matrix.
+    """Observed-information standard errors of one fit.
 
-    Parameters
-    ----------
-    model
-        Fitted model family.
-    sample
-        ``pyddm`` sample the model was fitted to.
-    estimates
-        Maximum-likelihood parameter values.
-    t_dur
-        Integration horizon used for the fit.
-    settings
-        Settings the model was fitted under.
-
-    Returns
-    -------
-    dict
-        One standard error per parameter, ``NaN`` where the information matrix
-        is singular or implies a non-positive variance.
-
-    Notes
-    -----
-    The Hessian of the negative log-likelihood is taken by central differences
-    because ``pyddm`` fits by differential evolution and returns no derivative.
-    A non-positive variance means the estimate sits against a range boundary or
-    on a flat likelihood; it is reported as missing rather than replaced.
+    Steps are :data:`HESSIAN_STEP_FRACTION` of each parameter's range, and at
+    least :data:`HESSIAN_MIN_SOLVER_STEPS` solver steps for ``nondecision_s``,
+    which moves the predicted density in whole steps. Parameters in ``held``
+    sit at a range limit; see :func:`_observed_information_se`.
     """
     import pyddm
 
     names = MODEL_PARAMETERS[model]
-    centre = np.array([estimates[name] for name in names])
+    lower, upper = np.array([settings.parameter_ranges[name] for name in names]).T
+    steps = HESSIAN_STEP_FRACTION * (upper - lower)
+    minimum = HESSIAN_MIN_SOLVER_STEPS * settings.solver_step_s
+    steps = np.where(np.array(names) == "nondecision_s", np.maximum(steps, minimum), steps)
 
     def loss(values: np.ndarray) -> float:
         return float(
@@ -135,28 +178,15 @@ def _standard_errors(
             )
         )
 
-    hessian = np.empty((len(names), len(names)))
-    for i in range(len(names)):
-        for j in range(i, len(names)):
-            shift_i = np.zeros(len(names))
-            shift_j = np.zeros(len(names))
-            shift_i[i] = HESSIAN_STEP
-            shift_j[j] = HESSIAN_STEP
-            second = (
-                loss(centre + shift_i + shift_j)
-                - loss(centre + shift_i - shift_j)
-                - loss(centre - shift_i + shift_j)
-                + loss(centre - shift_i - shift_j)
-            ) / (4.0 * HESSIAN_STEP**2)
-            hessian[i, j] = hessian[j, i] = second
-    try:
-        variances = np.diag(np.linalg.inv(hessian))
-    except np.linalg.LinAlgError:
-        return {name: float("nan") for name in names}
-    return {
-        name: float(np.sqrt(variance)) if variance > 0 else float("nan")
-        for name, variance in zip(names, variances)
-    }
+    errors = _observed_information_se(
+        loss,
+        np.array([estimates[name] for name in names]),
+        steps,
+        lower,
+        upper,
+        np.isin(names, list(held)),
+    )
+    return dict(zip(names, errors.tolist()))
 
 
 def _fit_start(
@@ -243,15 +273,6 @@ def _finish_fit(
         }
     best = min(candidates, key=lambda result: result["objective"])
     estimates = dict(best["estimates"])
-    if compute_uncertainty:
-        sample = pyddm.Sample.from_pandas_dataframe(
-            frame[["rt", "correct", "lead_path"]],
-            rt_column_name="rt",
-            choice_column_name="correct",
-        )
-        standard_errors = _standard_errors(model, sample, estimates, t_dur, settings=settings)
-    else:
-        standard_errors = {name: float("nan") for name in MODEL_PARAMETERS[model]}
     ranges = settings.parameter_ranges
     boundary_parameters = [
         name
@@ -263,6 +284,17 @@ def _finish_fit(
             <= 0.01 * max(ranges[name][1] - ranges[name][0], 1e-12)
         )
     ]
+    if compute_uncertainty:
+        sample = pyddm.Sample.from_pandas_dataframe(
+            frame[["rt", "correct", "lead_path"]],
+            rt_column_name="rt",
+            choice_column_name="correct",
+        )
+        standard_errors = _standard_errors(
+            model, sample, estimates, t_dur, boundary_parameters, settings=settings
+        )
+    else:
+        standard_errors = {name: float("nan") for name in MODEL_PARAMETERS[model]}
     start_objectives = {str(result["start"]): float(result["objective"]) for result in candidates}
     start_converged = {
         str(result["start"]): bool(np.isfinite(result["objective"])) for result in candidates

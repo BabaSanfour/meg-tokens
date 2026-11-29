@@ -563,3 +563,55 @@ def test_the_pool_returns_every_fit_in_task_order():
     one = [fitting._fit_one(model, data, n_starts=2, compute_uncertainty=False) for model, data in tasks]
     pooled = fitting._fit_many(tasks, n_jobs=2, n_starts=2, compute_uncertainty=False)
     assert json.dumps(one, sort_keys=True) == json.dumps(pooled, sort_keys=True)
+
+
+def test_standard_errors_are_the_inverse_curvature_inside_the_ranges_only():
+    """A quadratic loss has a known information matrix; any stencil that would
+    leave a range, a parameter at its limit, or a curvature that is not
+    positive definite gives NaN rather than a number."""
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import (
+        _observed_information_se,
+    )
+
+    information = np.array([[4.0, 1.0, 0.0], [1.0, 2.0, 0.5], [0.0, 0.5, 1.0]])
+    centre = np.array([0.5, 0.5, 0.5])
+
+    def quadratic(values):
+        offset = values - centre
+        return 0.5 * offset @ information @ offset
+
+    lower, upper = np.zeros(3), np.ones(3)
+    steps = np.full(3, 0.01)
+    errors = _observed_information_se(
+        quadratic, centre, steps, lower, upper, np.zeros(3, dtype=bool)
+    )
+    expected = np.sqrt(np.diag(np.linalg.inv(information)))
+    assert np.allclose(errors, expected, rtol=1e-6)
+
+    # A held parameter is fixed: the others take the conditional curvature.
+    held = np.array([False, False, True])
+    errors = _observed_information_se(quadratic, centre, steps, lower, upper, held)
+    assert np.isnan(errors[2])
+    assert np.allclose(errors[:2], np.sqrt(np.diag(np.linalg.inv(information[:2, :2]))))
+
+    # A stencil reaching past a limit (2 h on the diagonal) is never evaluated.
+    near = centre.copy()
+    near[0] = 0.015
+    visited = []
+
+    def recording(values):
+        visited.append(values.copy())
+        return quadratic(values)
+
+    errors = _observed_information_se(
+        recording, near, steps, lower, upper, np.zeros(3, dtype=bool)
+    )
+    assert np.isnan(errors[0]) and np.isfinite(errors[1:]).all()
+    assert all((point >= lower).all() and (point <= upper).all() for point in visited)
+
+    # A saddle is not an information matrix.
+    errors = _observed_information_se(
+        lambda values: -quadratic(values), centre, steps, lower, upper,
+        np.zeros(3, dtype=bool),
+    )
+    assert np.isnan(errors).all()

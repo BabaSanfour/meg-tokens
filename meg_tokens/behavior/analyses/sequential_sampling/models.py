@@ -188,10 +188,12 @@ MINIMUM_FIT_TRIALS: Final[int] = 50
 # seeded to make a derivative reproducible from the same trial table.
 FIT_SEED: Final[int] = 0
 
-# Central-difference step for the observed-information Hessian. Non-decision
-# time shifts the predicted density in whole solver steps, so the step must
-# span several of them or the estimated curvature is exactly zero.
-HESSIAN_STEP: Final[float] = 0.05
+# Central-difference step for the observed-information Hessian, as a fraction
+# of each parameter's range. Non-decision time shifts the predicted density in
+# whole solver steps, so its step is at least HESSIAN_MIN_SOLVER_STEPS of them;
+# a smaller step would see a flat likelihood.
+HESSIAN_STEP_FRACTION: Final[float] = 0.01
+HESSIAN_MIN_SOLVER_STEPS: Final[int] = 3
 
 
 def _lead_path(directions: str, correct_target: int) -> tuple[int, ...]:
