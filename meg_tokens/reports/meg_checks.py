@@ -19,6 +19,7 @@ from typing import Callable, Optional, Sequence
 import h5py
 import matplotlib.pyplot as plt
 import numpy as np
+from scipy import stats
 import pandas as pd
 from matplotlib.figure import Figure
 
@@ -42,8 +43,22 @@ def _read(path: Path) -> dict[str, np.ndarray]:
         return {name: handle[name][:] for name in handle}
 
 
+def _median_ci(values: np.ndarray, *, n_boot: int = 2000, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """Bootstrap 95 % confidence interval of the median over rows (subjects), per column.
+
+    Every error bar in the figures is a 95 % CI: of the median where the text
+    quotes the median subject, of the mean (t interval) where it quotes a mean.
+    """
+    values = np.asarray(values, dtype=float)
+    rng = np.random.default_rng(seed)
+    rows = rng.integers(0, len(values), size=(n_boot, len(values)))
+    medians = np.nanmedian(values[rows], axis=1)
+    return tuple(np.nanpercentile(medians, [2.5, 97.5], axis=0))
+
+
 def _band(ax, x: np.ndarray, values: np.ndarray, color: str, **kw) -> None:
-    ax.fill_between(x, *np.nanpercentile(values, [25, 75], axis=0), color=color, alpha=0.15, lw=0)
+    """Median subject, band: bootstrap 95 % CI of the median."""
+    ax.fill_between(x, *_median_ci(values), color=color, alpha=0.15, lw=0)
     ax.plot(x, np.nanmedian(values, axis=0), color=color, **kw)
 
 
@@ -52,11 +67,11 @@ def _finite_rows(values: np.ndarray) -> np.ndarray:
     return values[np.isfinite(values).all(axis=tuple(range(1, values.ndim)))]
 
 
-def _sem(values: np.ndarray) -> np.ndarray:
-    """Standard error over rows, zero when there is a single row."""
+def _ci95(values: np.ndarray) -> np.ndarray:
+    """Half-width of the t 95 % confidence interval of the mean over rows, zero for a single row."""
     if len(values) < 2:
         return np.zeros(values.shape[1:])
-    return values.std(axis=0, ddof=1) / np.sqrt(len(values))
+    return stats.t.ppf(0.975, len(values) - 1) * values.std(axis=0, ddof=1) / np.sqrt(len(values))
 
 
 def _db(log10_power: np.ndarray) -> np.ndarray:
@@ -138,7 +153,7 @@ def plot_artifact_locked(cleaning: dict[str, np.ndarray]) -> Figure:
 
 
 def plot_flicker(flicker: dict[str, np.ndarray]) -> Figure:
-    """A: power before the press (tokens every 200 ms) over before the first token, mean ± SEM over subjects;
+    """A: power before the press (tokens every 200 ms) over before the first token, mean and 95 % CI over subjects;
     B: at the token rate and its harmonics, above the bins 2 Hz either side, mean and 95 % CI. Line style
     carries the version, so colour stays free for the streams."""
     freqs = flicker["freqs"]
@@ -162,8 +177,8 @@ def plot_flicker(flicker: dict[str, np.ndarray]) -> Figure:
                 data = _finite_rows(flicker[f"{version}_{stream}"])
                 if not len(data):
                     continue
-                mean, sem = data.mean(axis=0), _sem(data)
-                ax.fill_between(freqs[shown], percent(mean - sem)[shown], percent(mean + sem)[shown], color=color,
+                mean, ci = data.mean(axis=0), _ci95(data)
+                ax.fill_between(freqs[shown], percent(mean - ci)[shown], percent(mean + ci)[shown], color=color,
                                 alpha=0.15, lw=0)
                 ax.plot(freqs[shown], percent(mean)[shown], color=color, ls=ls, label=label)
             ax.set_title(f"{style.STREAM_LABELS[stream]} stream")
@@ -179,7 +194,7 @@ def plot_flicker(flicker: dict[str, np.ndarray]) -> Figure:
                     at = np.argmin(np.abs(freqs - h))
                     side = [np.argmin(np.abs(freqs - (h - 2))), np.argmin(np.abs(freqs - (h + 2)))]
                     excess = data[:, at] - data[:, side].mean(axis=1)
-                    mean, ci = excess.mean(), 1.96 * _sem(excess[:, np.newaxis])[0]
+                    mean, ci = excess.mean(), _ci95(excess[:, np.newaxis])[0]
                     ax.errorbar(i + offset, percent(mean), yerr=[[percent(mean) - percent(mean - ci)],
                                                                  [percent(mean + ci) - percent(mean)]],
                                 fmt="o", color=color, mfc=color if ls == "-" else "white", mew=1.4, capsize=0)
@@ -198,7 +213,7 @@ def _subject_means(table: pd.DataFrame) -> pd.DataFrame:
 
 
 def plot_inverse_methods(table: pd.DataFrame) -> Figure:
-    """Seven measures, the seven variants side by side, median subject and IQR, both streams; the kept variant
+    """Seven measures, the seven variants side by side, median subject and its bootstrap 95 % CI, both streams; the kept variant
     shaded, the arrow in each title the better direction, chance dashed on the visual measure."""
     subjects = _subject_means(table)
     chance = float(subjects.loc[subjects.variant == "sLORETA@1", "occipital_chance"].median())
@@ -218,7 +233,8 @@ def plot_inverse_methods(table: pd.DataFrame) -> Figure:
                     values = data.loc[data.variant == variant, measure].dropna()
                     if values.empty:
                         continue
-                    low, mid, high = np.percentile(values, [25, 50, 75])
+                    mid = float(np.median(values))
+                    low, high = (float(v[0]) for v in _median_ci(values.to_numpy()[:, np.newaxis]))
                     ax.errorbar(i + offset, mid, yerr=[[mid - low], [high - mid]], fmt="o", ms=4, capsize=0,
                                 color=style.STREAM_COLORS[stream], label=style.STREAM_LABELS[stream] if i == 0 else None)
             ax.set_xticks(range(len(INVERSE_VARIANTS)), [VARIANT_LABELS[v] for v in INVERSE_VARIANTS], rotation=60,
