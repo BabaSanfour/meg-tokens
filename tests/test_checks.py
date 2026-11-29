@@ -1,9 +1,10 @@
 import mne
 import numpy as np
 import pandas as pd
+import pytest
 
 from meg_tokens.meg.checks import (
-    artifact_locked, clean_spectra, line_noise, motor_lateralisation, random_times, rim_index, token_windows,
+    LOCKED_WINDOW, artifact_locked, clean_spectra, line_noise, motor_lateralisation, random_times, rim_index, token_windows,
     visual_share,
 )
 
@@ -51,7 +52,7 @@ def test_an_average_locked_to_an_artifact_stands_above_one_locked_to_random_time
         data[:, sample:sample + 30] += 2e-12 * np.hanning(30)
     raw = _raw(data, sfreq)
     times, courses, kept = artifact_locked({"trunk": raw}, {"beat": events, "random": random_times(raw.n_times, sfreq, events.size, 0)})
-    assert kept == {"beat": events.size, "random": events.size}
+    assert kept == {"beat/trunk": events.size, "random/trunk": events.size}
     peak = np.argmin(np.abs(times - 0.025))
     assert courses["beat/trunk"][peak] > 10 * courses["random/trunk"][peak]
 
@@ -107,3 +108,71 @@ def test_motor_lateralisation_is_positive_when_the_hemisphere_opposite_the_hand_
     motor = {"lh": np.array([True, True, False, False]), "rh": np.array([False, False, True, True])}
     beta, _ = motor_lateralisation(_two_sensor_estimate(), epochs, motor)
     assert beta > 0.5
+
+
+def _marked(data: np.ndarray, sfreq: float, onset: float) -> mne.io.RawArray:
+    raw = _raw(data, sfreq)
+    raw.set_annotations(mne.Annotations(onset, 4.0, "BAD_muscle"))
+    return raw
+
+
+def test_locked_counts_are_kept_per_version_and_match_once_the_versions_share_their_marks():
+    sfreq, rng = 600.0, np.random.default_rng(5)
+    data = 1e-13 * rng.normal(size=(3, int(60 * sfreq)))
+    events = np.arange(int(2 * sfreq), int(55 * sfreq), int(1.5 * sfreq))
+    first, second = _marked(data, sfreq, 10.0), _marked(data, sfreq, 30.0)
+    first.set_annotations(first.annotations + mne.Annotations(40.0, 4.0, "BAD_muscle"))
+    _, _, kept = artifact_locked({"dss": first, "ica": second}, {"beat": events})
+    assert kept["beat/dss"] < kept["beat/ica"]  # each version's own marks drop its own windows
+
+    marks = first.annotations + second.annotations
+    versions = {"dss": first.set_annotations(marks), "ica": second.set_annotations(marks)}
+    _, courses, kept = artifact_locked(versions, {"beat": events})
+    assert kept["beat/dss"] == kept["beat/ica"]
+    np.testing.assert_array_equal(courses["beat/dss"], courses["beat/ica"])
+    _, spectra = clean_spectra(versions)
+    np.testing.assert_array_equal(spectra["dss"], spectra["ica"])
+
+
+def test_locked_times_are_the_window_even_when_no_epoch_survives():
+    sfreq = 600.0
+    raw = _marked(np.zeros((2, int(20 * sfreq))), sfreq, 0.0)
+    raw.set_annotations(mne.Annotations(0.0, 20.0, "BAD_muscle"))
+    times, courses, kept = artifact_locked({"trunk": raw}, {"ecg": np.array([], int), "random": np.array([6000])})
+    assert times[0] == LOCKED_WINDOW[0] and np.isclose(times[-1], LOCKED_WINDOW[1])
+    assert courses == {} and kept == {"ecg/trunk": 0, "random/trunk": 0}
+
+
+def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_marks(tmp_path, monkeypatch):
+    h5py = pytest.importorskip("h5py")
+    from types import SimpleNamespace
+
+    from meg_tokens.core import ProjectConfig
+    from meg_tokens.workflows import checks as workflow
+
+    sfreq, rng = 600.0, np.random.default_rng(6)
+    data = 1e-13 * rng.normal(size=(3, int(60 * sfreq)))
+    data[:, int(30 * sfreq):int(34 * sfreq)] *= 1e3  # a burst only the ICA stream marked
+    files = {}
+    for stream, onset in (("dss", 10.0), ("ica", 30.0)):
+        for kind, values in (("cleaned", data), ("artifact", np.zeros_like(data))):
+            raw = _marked(values, sfreq, onset)
+            files.setdefault(stream, {})[kind] = tmp_path / f"{stream}_{kind}_raw.fif"
+            raw.save(files[stream][kind], verbose=False)
+    beats = np.arange(int(2 * sfreq), int(55 * sfreq), int(1.0 * sfreq))
+    monkeypatch.setattr(workflow, "raw_meg_sessions", lambda *a, **k: [(SimpleNamespace(condition="Fast", run=1), None)])
+    monkeypatch.setattr(workflow, "raw_meg_path", lambda *a, **k: tmp_path / "staged.ds")
+    monkeypatch.setattr(workflow, "read_staged_raw", lambda path: (_raw(data.copy(), sfreq), 3))
+    monkeypatch.setattr(workflow, "line_noise", lambda raw: (np.arange(2.0), {k: np.ones((3, 2)) for k in ("raw", "zapline", "notch")}))
+    monkeypatch.setattr(workflow, "stream_paths", lambda layout, subject, condition, run, stream: files[stream])
+    monkeypatch.setattr(workflow, "artifact_events", lambda raw: {"ecg": beats})
+
+    result = workflow.cleaning_checks(ProjectConfig(data_root=tmp_path), "H01")
+
+    path, = result.outputs
+    with h5py.File(path, "r") as handle:
+        group = handle["Fast1"]
+        for version in ("trunk", "dss", "ica"):
+            np.testing.assert_allclose(group[f"spectrum_{version}"][:], group["spectrum_raw"][:], rtol=1e-5)
+            assert group.attrs[f"kept_ecg_{version}"] == group.attrs["kept_ecg_trunk"] < beats.size
+        assert group.attrs["kept_random_dss"] == group.attrs["kept_random_ica"]
