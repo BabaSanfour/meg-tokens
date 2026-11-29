@@ -212,11 +212,21 @@ REGISTRY: tuple[FigureSpec, ...] = (
     # mapping it carried now lives in docs/behavior.md, which is where a
     # textual comparison belongs.
 
+    # --- Report composites (F19) ---
+    # F02-F04 in one figure for written reports; the separate figures stay for
+    # slides.
+    FigureSpec(
+        key="designchecks-summary", analysis="designchecks", view="summary",
+        title="Condition order, response side and time on task",
+        kind="design_checks_summary", groups=("design", "report"),
+        requires=("conditionorder", "conditionorderstats", "choiceside", "choicesidestats", "withinblockdecile"),
+        builder=design.build_designchecks_summary,
+    ),
 )
 
 GROUP_NAMES: tuple[str, ...] = (
     "headline", "core", "distributions", "design", "evidence",
-    "sequential", "modeling", "individual", "qc",
+    "sequential", "modeling", "individual", "qc", "report",
 )
 
 

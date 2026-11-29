@@ -162,11 +162,11 @@ with the horizon-dependent exact posterior.
 `meg-tokens report behavior --figures <keys or groups>` renders the figure
 battery; `--list-figures` prints the full registry. The rules every figure
 obeys, the output/sidecar contract, and the result families that get no figure
-are in "Figure conventions and output contract" below. The registry contains 18
-figures, numbered in scientific-narrative order (foundation, commitment
-policy, mechanistic adjudication, sequential adaptation, individual
-differences) rather than implementation order, and runs contiguously from
-F01 to F18. F-numbers are not durable identifiers; cite the figure key when a
+are in "Figure conventions and output contract" below. The registry contains 19
+figures. F01-F18 are numbered in scientific-narrative order (foundation,
+commitment policy, mechanistic adjudication, sequential adaptation, individual
+differences) rather than implementation order; F19 combines F02-F04 into one
+figure for written reports (group `report`). F-numbers are not durable identifiers; cite the figure key when a
 reference has to survive.
 
 | F# | Key | Derivative(s) | Shows |
@@ -189,6 +189,7 @@ reference has to survive.
 | F16 | `posterror-slowing` | `posterror`, `posterrorstats` | Post-error slowing and pre-error speeding, and the two conventional measures that combine them |
 | F17 | `choicehistory-effects` | `choicehistory`, `choicehistorystats` | Win-stay/lose-shift and side autocorrelation |
 | F18 | `individualcorrelations-structure` | `individualprofile`, `individualcorrelations` | Correlation matrix (A) and the five strongest significant cells (B–F) |
+| F19 | `designchecks-summary` | `conditionorder`, `conditionorderstats`, `choiceside`, `choicesidestats`, `withinblockdecile` | F02-F04 in one figure: condition order (A), left − right choice, decision time and accuracy (B-D), decision time over blocks (E) and within blocks (F) |
 
 ## Figure conventions and output contract
 
