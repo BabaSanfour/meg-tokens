@@ -259,6 +259,32 @@ times (cortex normal component), with `vertices_lh`, `vertices_rh`. The
 its own head position), one MNE evoked per condition with trials in that run,
 its `comment` the condition name and `nave` its trial count.
 
+## Check derivatives
+
+What the cleaning and the inverse do, for the report's MEG figures
+(`docs/meg.md`, Checks). Per subject, then the cohort's under `sub-group`:
+
+```
+derivatives/sub-H01/meg/sub-H01_task-tokens_desc-cleaning_checks.h5
+derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-flicker_checks.h5
+derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-inverses_checks.tsv
+derivatives/sub-group/meg/sub-group_task-tokens_desc-{cleaning,flicker}_checks.h5
+derivatives/sub-group/meg/sub-group_task-tokens_desc-inverses_checks.tsv
+derivatives/sub-group/fig/sub-group_task-tokens_desc-checks-<view>_meg.{pdf,png}
+```
+
+`cleaning` holds a group per run (`Fast1`, `RT2`, ...) with the magnetometers'
+line spectra (`line_{raw,zapline,notch}`, `line_freqs`), clean spectra
+(`spectrum_{raw,trunk,dss,ica}`, `freqs`), the rim sensors' positions (`rim`)
+and the artifact-locked root mean squares (`locked/<kind>/<version>`,
+`locked_times`), with event and kept counts as attributes. `flicker` holds
+`<version>/<window>` spectra (`original`, `regression`, `crossfit`; `tokens`,
+`no_tokens`) with their window counts. `inverses` is one row per run and
+variant: resolution in mm, `visual_share`, `occipital_chance`,
+`motor_beta_li`, `motor_field_li`, and `own:` and `cortex:` per deep
+structure. The group files hold each subject's means; their sidecars hold the
+numbers the report quotes.
+
 ## Trajectory derivatives
 
 One file per stream, lock, space, fit and measure, for the cohort:
@@ -327,7 +353,7 @@ Permanent, not resolvable by re-running Stage 0:
 | Subject | Kind | Gap |
 | :--- | :--- | :--- |
 | H05 | run RT1 | no raw MEG counterpart |
-| H05 | noise | not found, any date |
+| H05 | noise | none on its recording day; the source stage takes the nearest, a day later (`nearest_emptyroom`) |
 | H07, H10 | anat | no FreeSurfer reconstruction |
 | H26/H27 | noise (`20181206`) | `_01.ds` `.hc` corrupt (`RuntimeError: HPI information not available`); `_02.ds` valid |
 | H11 | runs Fast3/4, Slow3/4 | acquired at gradient compensation grade 0; the other 315 task runs are grade 3 |

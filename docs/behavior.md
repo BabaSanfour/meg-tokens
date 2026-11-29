@@ -351,7 +351,6 @@ how each was handled, and its impact.
 | :--- | :--- | :--- |
 | 3 non-standard `.tdms` filenames (scratch fragments: H03 `temp_180214.tdms`, H18 `temp_181024.tdms`, H23 `temp_181121.tdms`) | Explicit `behavior_ignore_files` allowlist; any other non-matching file still errors | 320/323 retained runs |
 | H01, H05 raw-session duration counts don't match 8-Slow/Fast + 2-RT | `KNOWN_SESSION_OVERRIDES`, cross-referenced against the acquisition notebook (H01 labeled `Pilot01` there); fingerprint independently reproduces all 17 entries | H05 RT1 confirmed unmatched — real gap, not ambiguity |
-| H01 headshape not found on any known drive | Left `not_found` / review | No headshape derivative for H01 |
 | H01 Slow3, H06 Slow2, H10 Fast2: Start-pulse count mismatch at the trailing boundary | `KNOWN_TRAILING_TRIAL_MISMATCHES`, staged with a note instead of sent to review | 3 runs recovered |
 | H06 Start/Go trigger codes swapped vs. every other subject | `SUBJECT_TRIGGER_CODES` in `meg_bids.py` (event code `524288` is Start for H06, `262144` elsewhere) | H06 matches and epochs correctly |
 
@@ -960,14 +959,13 @@ above is quoted, not drawn; the panels carry the quantile markers and the Δ bra
   pattern and with the urgency-gating result — not a statistical claim this
   analysis makes.
 
-**The reverse, included.**
+**Against the published result.**
 
-- This flips the published result. The preprint, using a response-confounded
-  classification (see "Trial-classification reference frame," above), found
-  ambiguous *faster* than misleading, and only marginally (t = −1.84,
-  p = .077).
-- Under the corrected design-frame classification the sign reverses and the
-  effect is solid: **misleading is reliably faster than ambiguous** (t = 5.36,
+- The preprint, using a response-confounded classification (see
+  "Trial-classification reference frame," above), found no significant
+  difference between ambiguous and misleading (t = −1.84, p = .077).
+- Under the corrected design-frame classification the difference is solid:
+  **misleading is reliably faster than ambiguous** (t = 5.36,
   p = 7.7e-6 on the full-sample mean; `groupstats`). Mechanism and the 28-subject
   frame-by-frame comparison: "Trial-classification reference frame," above.
 
@@ -2210,10 +2208,10 @@ silently applied.
   +127.4 → +127.1 ms with identical t and p). The decision time at which
   `spd` counts the tokens seen shifts by 10.4 ms on average under the
   per-hand baseline, which SPD uses.
-- **Trial classification uses the correct-target design frame.** The
-  preprint classified by the logged chosen-target success probability
-  (`nProb`). This is the deviation that reverses the
-  ambiguous-vs-misleading result; mechanism and evidence in
+- **Trial classification uses the correct-target design frame**, not the
+  recorded chosen-target `nProb`. This is the deviation that turns the
+  published ambiguous-vs-misleading null into a reliable difference; mechanism
+  and evidence in
   "Trial-classification reference frame," above.
 
 ## Act 3 method and provenance: the Thura et al. (2012) mechanistic test

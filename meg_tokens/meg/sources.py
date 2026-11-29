@@ -315,24 +315,49 @@ def beamformer(
     )
 
 
-def kernel(info: mne.Info, inv: mne.minimum_norm.InverseOperator) -> tuple[list[str], np.ndarray]:
-    """The operator as analyses apply it: sLORETA at their λ², as a matrix on the sensors.
-
-    Returns the sensors it reads and an array of sources x 3 x sensors, each
-    source's three components in head coordinates. MNE refuses a normal
-    orientation on a mixed source space, so callers take the cortex's normal
-    component from it themselves; the sLORETA scaling is one factor per source,
-    so each source's rows stand on their own.
-    """
-    names = list(inv["eigen_fields"]["col_names"])
+def _identity(info: mne.Info, names: list[str]) -> mne.EvokedArray:
+    """An "evoked" whose every sample is one sensor's unit field: applied, it gives an operator's matrix."""
     picks = mne.pick_types(info, meg=True, ref_meg=True, exclude=[])
     sub = mne.pick_info(info, picks)
     sub["bads"] = []
     identity = np.zeros((len(sub.ch_names), len(names)))
     identity[[sub.ch_names.index(name) for name in names], np.arange(len(names))] = 1.0
+    return mne.EvokedArray(identity, sub, verbose=False)
+
+
+def kernel(
+    info: mne.Info, inv: mne.minimum_norm.InverseOperator, *, method: str = METHOD, lambda2: float = LAMBDA2,
+) -> tuple[list[str], np.ndarray]:
+    """The operator as a matrix on the sensors, applied as ``method`` at ``lambda2`` (by default as analyses
+    apply it: sLORETA at their λ²).
+
+    Returns the sensors it reads and an array of sources x 3 x sensors, each
+    source's three components in head coordinates. MNE refuses a normal
+    orientation on a mixed source space, so callers take the cortex's normal
+    component from it themselves; dSPM's and sLORETA's scaling is one factor
+    per source, so each source's rows stand on their own.
+    """
+    names = list(inv["eigen_fields"]["col_names"])
     return names, mne.minimum_norm.apply_inverse(
-        mne.EvokedArray(identity, sub, verbose=False), inv, LAMBDA2, METHOD, pick_ori="vector", verbose=False,
+        _identity(info, names), inv, lambda2, method, pick_ori="vector", verbose=False,
     ).data
+
+
+def beamformer_kernel(info: mne.Info, filters: mne.beamformer.Beamformer, names: list[str]) -> np.ndarray:
+    """LCMV filters as a matrix on the sensors, sources x 3 x sensors, sensors in ``names``' order."""
+    channels = list(filters["ch_names"])
+    if set(channels) != set(names):
+        raise ValueError(f"the filters read {len(channels)} sensors, {len(names)} were asked for")
+    data = mne.beamformer.apply_lcmv(_identity(info, channels), filters).data
+    return data[:, :, [channels.index(name) for name in names]]
+
+
+def carried_gain(info: mne.Info, fwd: mne.Forward, operator: np.ndarray, names: list[str]) -> tuple[np.ndarray, mne.Forward]:
+    """The leadfield the stream's output carries (``M G``) on ``names``, the cortex along its normals: sensors x
+    (3 per cortical source, normal last; 3 per deep source), and the surface-oriented forward it comes from."""
+    carried = mne.convert_forward_solution(cleaned_forward(info, fwd, operator), surf_ori=True, verbose=False)
+    rows = [carried["sol"]["row_names"].index(name) for name in names]
+    return carried["sol"]["data"][rows], carried
 
 
 def deep_leakage(
@@ -341,22 +366,23 @@ def deep_leakage(
     fwd: mne.Forward,
     operator: np.ndarray,
     subjects_dir: str | Path,
+    *,
+    estimate: tuple[list[str], np.ndarray] | None = None,
 ) -> dict[str, dict[str, float]]:
-    """How far each deep structure's sLORETA estimate is its own, from the resolution matrix.
+    """How far each deep structure's estimate is its own, from the resolution matrix.
 
     True sources are the cortex's normal components and the deep sources'
     three, through the map the data carry (``M G``); estimates are the three
-    components of every source, at the λ² analyses use. Per structure:
-    ``own``, ``cortex`` and ``other_deep``, the shares of its estimate's
-    cross-talk energy from each; ``found``, the share of its sources whose
-    point-spread peaks inside it; ``ghosts``, the cortical sources whose
+    components of every source of ``estimate`` (sensor names and the matrix
+    ``kernel`` returns), by default the operator applied as analyses apply it.
+    Per structure: ``own``, ``cortex`` and ``other_deep``, the shares of its
+    estimate's cross-talk energy from each; ``found``, the share of its sources
+    whose point-spread peaks inside it; ``ghosts``, the cortical sources whose
     point-spread peaks inside it.
     """
-    names, estimate = kernel(info, inv)
+    names, estimate = estimate or kernel(info, inv)
 
-    carried = mne.convert_forward_solution(cleaned_forward(info, fwd, operator), surf_ori=True, verbose=False)
-    rows = [carried["sol"]["row_names"].index(name) for name in names]
-    gain = carried["sol"]["data"][rows]
+    gain, carried = carried_gain(info, fwd, operator, names)
     n_cortex = carried["src"][0]["nuse"] + carried["src"][1]["nuse"]
     n_sources = estimate.shape[0]
     columns = np.r_[3 * np.arange(n_cortex) + 2, np.arange(3 * n_cortex, 3 * n_sources)]
@@ -400,5 +426,6 @@ __all__ = [
     "COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
     "METHOD", "LAMBDA2", "BEAMFORMER_REG",
     "noise_covariance", "head_model", "deep_structures", "forward", "cleaning_operator",
-    "cleaned_forward", "cleaned_noise", "inverse", "beamformer", "kernel", "deep_leakage",
+    "cleaned_forward", "cleaned_noise", "inverse", "beamformer", "kernel", "beamformer_kernel", "carried_gain",
+    "deep_leakage",
 ]

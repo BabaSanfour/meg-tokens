@@ -610,6 +610,15 @@ class DerivativeLayout:
             extension=".npy",
         )
 
+    def checks(self, *, subject: str, check: str, stream: Optional[str] = None, extension: str = ".h5") -> Path:
+        """One subject's measurements for one of the report's checks (``cleaning``, ``flicker``, ``inverses``),
+        or with subject ``group`` the cohort's; a check made per stream names it."""
+        return self.path(subject=subject, processing=stream, description=check, suffix="checks", extension=extension)
+
+    def checks_figure(self, *, view: str, extension: str) -> Path:
+        """One of the report's MEG figures, beside the behavioural ones under ``sub-group/fig``."""
+        return self.path(subject="group", datatype="fig", description=f"checks-{view}", suffix="meg", extension=extension)
+
     def sensor_spectra(self, *, subject: str, stream: str, lock: str) -> Path:
         """One subject's trial-averaged magnetometer spectra around one lock, every Fast and Slow run."""
         return self.path(subject=subject, processing=stream, description=lock, suffix="psd", extension=".h5")

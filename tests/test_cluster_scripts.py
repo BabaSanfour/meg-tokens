@@ -33,6 +33,7 @@ CHOICE_VALUES = {
     "--bands": "alpha",
     "--band": "alpha",
     "--conditions": "fast",
+    "--check": "cleaning",
 }
 
 

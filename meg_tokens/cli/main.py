@@ -332,6 +332,17 @@ def build_parser() -> argparse.ArgumentParser:
     sensor_spectra.add_argument("--lock", choices=EPOCH_LOCKS, default="enter")
     sensor_spectra.add_argument("--output-root")
 
+    checks = meg_commands.add_parser(
+        "checks",
+        help="The report's checks for a subject: cleaning (every staged run), flicker or inverses (per stream, "
+             "every Fast and Slow run).",
+    )
+    checks.add_argument("--check", choices=["cleaning", "flicker", "inverses"], required=True)
+    checks.add_argument("--subjects", nargs="+", required=True)
+    checks.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS),
+                        help="for flicker and inverses; cleaning measures both streams at once")
+    checks.add_argument("--output-root")
+
     band_power_means_fsaverage = meg_commands.add_parser(
         "band-power-means-fsaverage",
         help="A subject's mean fsaverage band power per condition and decision-time quintile, one band, every lock.",
@@ -542,6 +553,12 @@ def build_parser() -> argparse.ArgumentParser:
     band_choice.add_argument("--subjects", nargs="+", help="default: every staged subject")
     band_choice.add_argument("--output-root")
 
+    checks_group = analysis_commands.add_parser(
+        "checks", help="The cohort's checks behind the report's MEG figures, with the numbers it quotes."
+    )
+    checks_group.add_argument("--subjects", nargs="+", help="default: every staged subject")
+    checks_group.add_argument("--output-root")
+
     spatial_decoding = analysis_commands.add_parser(
         "spatial-decoding",
         help="Run sensor-space decoding on staged trial arrays.",
@@ -597,6 +614,14 @@ def build_parser() -> argparse.ArgumentParser:
     band_choice_report.add_argument("--lock", choices=EPOCH_LOCKS, default="enter")
     band_choice_report.add_argument("--aperiodic", choices=["fixed", "knee"], default="fixed")
     band_choice_report.add_argument("--output-root")
+
+    checks_report = report_commands.add_parser(
+        "checks", help="The report's MEG figures from the cohort's checks, beside the behavioural figures."
+    )
+    checks_report.add_argument("--figures", nargs="+", default=["all"],
+                               choices=["all", "linenoise", "sensorspectra", "artifactlocked", "flicker",
+                                        "inversemethods", "deepleakage"])
+    checks_report.add_argument("--output-root")
 
     coreg_report = report_commands.add_parser(
         "coreg", help="Rebuild MEG-MRI coregistration QC figures."
@@ -1235,6 +1260,29 @@ def _analyze_trajectories(project: ProjectConfig, args: argparse.Namespace) -> o
     ]
 
 
+def _meg_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.workflows.checks import cleaning_checks, flicker_checks, inverse_checks
+
+    if args.check == "cleaning":
+        return [cleaning_checks(project, subject, output_root=args.output_root) for subject in args.subjects]
+    check = flicker_checks if args.check == "flicker" else inverse_checks
+    return [check(project, subject, stream=stream, output_root=args.output_root)
+            for subject in args.subjects for stream in args.streams]
+
+
+def _analyze_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.workflows.checks import checks_group
+
+    return checks_group(project, subjects=args.subjects, output_root=args.output_root)
+
+
+def _report_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.reports.meg_checks import FIGURES, render_checks
+
+    figures = list(FIGURES) if "all" in args.figures else args.figures
+    return render_checks(project, figures=figures, output_root=args.output_root)
+
+
 def _analyze_band_choice(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.spectral import band_choice
 
@@ -1424,6 +1472,7 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("meg", "deep-morph"): _meg_deep_morph,
     ("meg", "deep-power-means"): _meg_deep_power_means,
     ("meg", "sensor-spectra"): _meg_sensor_spectra,
+    ("meg", "checks"): _meg_checks,
     ("meg", "band-power-means-fsaverage"): _meg_band_power_means_fsaverage,
     ("features", "power"): _features_power,
     ("features", "hilbert"): _features_hilbert,
@@ -1434,9 +1483,11 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("analyze", "decoding"): _analyze_decoding,
     ("analyze", "trajectories"): _analyze_trajectories,
     ("analyze", "band-choice"): _analyze_band_choice,
+    ("analyze", "checks"): _analyze_checks,
     ("analyze", "spatial-decoding"): _analyze_spatial_decoding,
     ("report", "behavior"): _report_behavior,
     ("report", "band-choice"): _report_band_choice,
+    ("report", "checks"): _report_checks,
     ("report", "coreg"): _report_coreg,
     ("report", "statistics"): _report_statistics,
     ("report", "connectivity"): _report_connectivity,
