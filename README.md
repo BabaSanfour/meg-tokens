@@ -153,13 +153,18 @@ those still have to be verified on the cluster.
 
 ### Verifying the write-up against the derivatives
 
-`scripts/verify/` holds seven scripts that assert every number
+`scripts/verify/` holds eight scripts that assert every number
 `docs/behavior.md` quotes against the derivative it came from. They read
 `data_root` from this checkout's `tokens.toml`, so they run unchanged on any
 machine where the data is configured:
 
 ```bash
-python -m scripts.verify.verify_doc          # Acts 1-2
+python -m scripts.verify.verify_doc          # F10
+python -m scripts.verify.verify_act2_doc     # F04 shape test, F08, F09
+python -m scripts.verify.verify_f11_doc      # F11
+python -m scripts.verify.verify_f12_doc      # F12
+python -m scripts.verify.verify_f13_doc      # F13 pairwise contrasts
+python -m scripts.verify.verify_ssm_doc      # F13-F15 model comparison
 python -m scripts.verify.verify_act4_doc     # sequential effects
 python -m scripts.verify.verify_act5_doc     # individual differences
 ```
