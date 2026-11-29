@@ -235,8 +235,7 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
     summary
         Canonical subject-level behavioral summary. Each row represents one
         subject and must contain Fast/Slow decision-time and error measures,
-        class decision times, and class logged-SPD means for both declared SPD
-        views.
+        class decision times, and class SPD means.
 
     Returns
     -------
@@ -249,11 +248,11 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
     -----
     The contrasts are Fast versus Slow decision time, Fast versus Slow raw
     error count, all three pairwise trial-class decision-time comparisons, and
-    all three class comparisons for each logged-SPD view. Pairing is by row in
+    all three class SPD comparisons. Pairing is by row in
     the canonical subject summary, and a subject is excluded from a contrast
     when either value is non-finite. Error counts are not converted to rates.
-    ``view="primary"`` labels analyses without an SPD sensitivity view; it does
-    not trigger alternate selection logic. Contrasts are declared in advance,
+    ``view="primary"`` is kept for the table schema; it does not trigger
+    alternate selection logic. Contrasts are declared in advance,
     are not chosen from observed results, and receive no multiplicity
     correction.
 
@@ -301,17 +300,16 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
             "column_a": f"mean_{first}_dt_ms",
             "column_b": f"mean_{second}_dt_ms",
         })
-        for view in ("all_logged", "validated_15row"):
-            contrasts.append({
-                "analysis": "spd",
-                "contrast": f"{first}_vs_{second}",
-                "view": view,
-                "unit": "probability",
-                "label_a": first.capitalize(),
-                "label_b": second.capitalize(),
-                "column_a": f"mean_{first}_spd_{view}",
-                "column_b": f"mean_{second}_spd_{view}",
-            })
+        contrasts.append({
+            "analysis": "spd",
+            "contrast": f"{first}_vs_{second}",
+            "view": "primary",
+            "unit": "probability",
+            "label_a": first.capitalize(),
+            "label_b": second.capitalize(),
+            "column_a": f"mean_{first}_spd",
+            "column_b": f"mean_{second}_spd",
+        })
 
     require_columns(
         summary,

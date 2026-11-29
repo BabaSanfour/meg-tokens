@@ -174,11 +174,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    behavior_commands.add_parser(
-        "qc",
-        help="Validate source TDMS success-probability and SPD profiles.",
-    )
-
     meg = domains.add_parser("meg", help="MEG preprocessing and epoching.")
     meg_commands = meg.add_subparsers(dest="meg_command", required=True)
 
@@ -805,18 +800,6 @@ def _behavior_subjects(project: ProjectConfig, args: argparse.Namespace) -> obje
     return None
 
 
-def _behavior_qc(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.validation import run_spd_validation
-
-    summary, details = run_spd_validation(
-        project.behavior_root,
-        ignore_files=project.behavior_ignore_files,
-    )
-    print(summary.to_string(index=False))
-    print(f"Validated trials: {len(details)}")
-    return None
-
-
 def _meg_stage_raw(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.raw_staging import plan_raw_staging
 
@@ -1422,7 +1405,6 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("behavior", "ssm-exclusion-robustness"): _behavior_ssm_exclusion_robustness,
     ("behavior", "ssm-exclusion-robustness-aggregate"): _behavior_ssm_exclusion_robustness_aggregate,
     ("behavior", "subjects"): _behavior_subjects,
-    ("behavior", "qc"): _behavior_qc,
     ("meg", "stage-raw"): _meg_stage_raw,
     ("meg", "apply-raw-staging"): _meg_apply_raw_staging,
     ("meg", "preprocess"): _meg_preprocess,

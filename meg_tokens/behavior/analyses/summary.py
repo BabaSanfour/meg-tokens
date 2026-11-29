@@ -1,7 +1,7 @@
 """Assemble the canonical subject-level behavioral summary.
 
 This module contains no independent inferential statistics. It combines the
-declared performance summaries with descriptive logged-SPD fields and exposes
+declared performance summaries with descriptive SPD fields and exposes
 the stable one-row-per-subject table consumed by group and extended analyses.
 """
 
@@ -26,8 +26,8 @@ from meg_tokens.behavior.trials import (
 )
 
 
-def _summarize_logged_spd(features: pd.DataFrame) -> dict[str, dict]:
-    """Build the logged-SPD fields used by the canonical subject summary.
+def _summarize_spd(features: pd.DataFrame) -> dict:
+    """Build the SPD fields used by the canonical subject summary.
 
     Parameters
     ----------
@@ -37,47 +37,28 @@ def _summarize_logged_spd(features: pd.DataFrame) -> dict[str, dict]:
 
     Returns
     -------
-    dict[str, dict]
-        Summaries for ``all_logged`` and ``validated_15row``. Each contains the
-        finite-trial count, arithmetic mean success probability at decision,
-        and the same values for every declared trial class. Empty means are
-        ``NaN``.
-
-    Notes
-    -----
-    The helper summarizes SPD values already computed and validated by the
-    feature pipeline. It does not reconstruct probabilities, infer trial
-    classes, or substitute the all-logged value when 15-row validation fails.
+    dict
+        Finite-trial count and mean success probability of the chosen target
+        at decision (``spd``), overall and for every declared trial class.
+        Empty means are ``NaN``.
     """
     trials = task_trials(features)
-    views = {
-        "all_logged": "logged_spd",
-        "validated_15row": "logged_spd_validated_15row",
-    }
-    require_columns(trials, ["trial_class", *views.values()])
-
-    summaries = {}
-    for view, value_column in views.items():
-        values = finite_values(trials[value_column])
-        classes = {}
-        for trial_class, name in CLASS_NAMES.items():
-            class_values = finite_values(
-                trials.loc[trials["trial_class"] == trial_class, value_column]
-            )
-            classes[name] = {
-                "n_trials": len(class_values),
-                "mean_spd": (
-                    float(class_values.mean())
-                    if class_values.size
-                    else float("nan")
-                ),
-            }
-        summaries[view] = {
-            "n_trials": len(values),
-            "mean_spd": float(values.mean()) if values.size else float("nan"),
-            "classes": classes,
+    require_columns(trials, ["trial_class", "spd"])
+    values = finite_values(trials["spd"])
+    classes = {}
+    for trial_class, name in CLASS_NAMES.items():
+        class_values = finite_values(
+            trials.loc[trials["trial_class"] == trial_class, "spd"]
+        )
+        classes[name] = {
+            "n_trials": len(class_values),
+            "mean_spd": float(class_values.mean()) if class_values.size else float("nan"),
         }
-    return summaries
+    return {
+        "n_trials": len(values),
+        "mean_spd": float(values.mean()) if values.size else float("nan"),
+        "classes": classes,
+    }
 
 
 def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
@@ -101,7 +82,7 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
         - started and eligible trial counts;
         - Fast/Slow, correct/error, and trial-class decision-time summaries;
         - accuracy percentages on a 0--100 scale;
-        - all-logged and validated-15-row SPD summaries overall and by class;
+        - SPD summaries overall and by class;
         - classical post-correct and post-error decision-time summaries.
 
         Counts use the eligibility rule named by each field. Means are
@@ -176,10 +157,8 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
         fast_accuracy = compare_correct_error(subject_features, condition="Fast")
         slow_accuracy = compare_correct_error(subject_features, condition="Slow")
         classes = analyze_trial_classes(subject_features)
-        spd = _summarize_logged_spd(subject_features)
+        spd = _summarize_spd(subject_features)
         post_error = analyze_post_error_slowing(subject_features)
-        all_logged_spd = spd["all_logged"]
-        validated_spd = spd["validated_15row"]
 
         rows.append({
             "subject": subject,
@@ -216,28 +195,14 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
                 f"mean_{name}_dt_ms": classes["means"][name]
                 for name in CLASS_NAMES.values()
             },
-            "n_spd_all_logged": all_logged_spd["n_trials"],
-            "mean_spd_all_logged": all_logged_spd["mean_spd"],
-            "n_spd_validated_15row": validated_spd["n_trials"],
-            "mean_spd_validated_15row": validated_spd["mean_spd"],
+            "n_spd": spd["n_trials"],
+            "mean_spd": spd["mean_spd"],
             **{
-                f"n_{name}_spd_all_logged":
-                    all_logged_spd["classes"][name]["n_trials"]
+                f"n_{name}_spd": spd["classes"][name]["n_trials"]
                 for name in CLASS_NAMES.values()
             },
             **{
-                f"mean_{name}_spd_all_logged":
-                    all_logged_spd["classes"][name]["mean_spd"]
-                for name in CLASS_NAMES.values()
-            },
-            **{
-                f"n_{name}_spd_validated_15row":
-                    validated_spd["classes"][name]["n_trials"]
-                for name in CLASS_NAMES.values()
-            },
-            **{
-                f"mean_{name}_spd_validated_15row":
-                    validated_spd["classes"][name]["mean_spd"]
+                f"mean_{name}_spd": spd["classes"][name]["mean_spd"]
                 for name in CLASS_NAMES.values()
             },
             "n_post_correct_trials": post_error["n_post_correct"],

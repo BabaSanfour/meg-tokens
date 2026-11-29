@@ -312,29 +312,18 @@ def build_dtdistribution_class(tables: BehaviorTableSet) -> tuple[Figure, dict[s
     return fig, metadata
 
 
-_SPD_VIEW = "validated_15row"
-
-
 def build_spdcumulative_class(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
     """F08: SPD at decision, cumulative by class.
 
-    validated_15row only, not both logging views: the two views were checked
-    against each other (they agree -- validated_15row's proportions land
-    within a few points of all_logged's despite excluding up to 40% of
-    trials per class, the ones from unvalidated "14-row" logs), so showing
-    both permanently was paying two panels to say the same thing twice.
-    validated_15row is the higher-integrity subset and is kept as the sole
-    view here. all_logged is still computed and used elsewhere in the
-    pipeline (summary, individual.py's cross-species comparison,
-    performance.py) -- whether those should also drop to validated_15row is
-    open, not decided by this figure; TBD.
+    Success probability of the chosen target at the decision, on every timed
+    trial.
     """
     spd = tables.analysis("spdcumulative")
     groupstats = tables.group_statistics()
     spd_stats = groupstats.loc[groupstats["analysis"] == "spd"]
 
-    view_rows = spd.loc[spd["view"] == _SPD_VIEW]
-    view_stats = spd_stats.loc[spd_stats["view"] == _SPD_VIEW]
+    view_rows = spd
+    view_stats = spd_stats
 
     with style.apply_publication_style():
         # Wider than single (3.42in) so the curves spread apart horizontally,
@@ -409,14 +398,13 @@ def build_spdcumulative_class(tables: BehaviorTableSet) -> tuple[Figure, dict[st
         "title": "SPD at decision, cumulative by class",
         "columns_read": {
             "spdcumulative": [
-                "view", "trial_class_name", "threshold", "n_trials", "n_subjects",
+                "trial_class_name", "threshold", "n_trials", "n_subjects",
                 "pooled_proportion", "mean_subject_proportion", "sem_subject_proportion",
             ],
             "groupstats": ["analysis", "view", "contrast", "mean_a", "mean_b", "t", "p", "df", "cohens_dz", "equivalence_bound"],
         },
-        "statistics_source": f"groupstats[analysis=spd,view={_SPD_VIEW}]",
+        "statistics_source": "groupstats[analysis=spd]",
         "palette": dict(style.CLASS_COLORS),
         "multiplicity_correction": "none",
-        "view": _SPD_VIEW,
     }
     return fig, metadata

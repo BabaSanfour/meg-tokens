@@ -93,12 +93,8 @@ REGISTRY: tuple[FigureSpec, ...] = (
         kind="cumulative_distribution", groups=("distributions",),
         requires=("spdcumulative", "groupstats"),
         builder=distributions.build_spdcumulative_class,
-        caveat="validated_15row only (the higher-integrity subset; excludes "
-        "unvalidated \"14-row\" logs). all_logged was checked against it and "
-        "agrees within a few points despite excluding up to 40% fewer trials "
-        "per class, so showing both was redundant. all_logged is still used "
-        "elsewhere in the pipeline (summary, individual.py, performance.py) "
-        "-- whether those should also move to validated_15row is TBD.",
+        caveat="Success probability of the chosen target at the decision, "
+        "every timed trial.",
     ),
     # --- Act 2: dynamic commitment policy (F09-F12) ---
     # How changing evidence becomes a choice: criterion across time,

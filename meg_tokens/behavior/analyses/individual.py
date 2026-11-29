@@ -57,12 +57,10 @@ def individual_profile(
         Optional output of
         :func:`~meg_tokens.behavior.analyses.evidence.criterion_scale_comparison`.
         The pooled slope of the exact-posterior log odds against decision time
-        (``logged_spd_log_odds``, complete 15-row logs with a commitment after
-        the first token) becomes ``criterion_slope_log_odds_per_second``. It is
-        a criterion slope, not a fitted urgency parameter. Before 2026-11-28
-        this column was the raw ``logged_spd`` slope on all trials, named
-        ``urgency_slope_per_second``; raw SPD is bounded at 1 and is not
-        reported.
+        (``spd_log_odds``, success probability from the designed sequence,
+        commitment after the first token) becomes
+        ``criterion_slope_log_odds_per_second``. It is a criterion slope, not a
+        fitted urgency parameter.
     criterion
         Optional subject-level first-order chosen-target SumLogLR fits using
         decision time as predictor. The pooled slope becomes
@@ -114,7 +112,7 @@ def individual_profile(
                 "slow_percent_error",
                 "motor_baseline_ms",
                 *[f"mean_{name}_dt_ms" for name in CLASS_NAMES.values()],
-                *[f"mean_{name}_spd_all_logged" for name in CLASS_NAMES.values()],
+                *[f"mean_{name}_spd" for name in CLASS_NAMES.values()],
             )
             if column in subject_summary.columns
         ]
@@ -125,7 +123,7 @@ def individual_profile(
     if criterion_scale is not None and len(criterion_scale):
         profile = _merge_condition_value(
             profile,
-            _one_response(criterion_scale, "logged_spd_log_odds"),
+            _one_response(criterion_scale, "spd_log_odds"),
             "slope",
             "criterion_slope_log_odds_per_second",
         )
@@ -300,7 +298,7 @@ def comparison_statistics(
     ----------
     subject_summary
         Canonical subject-level behavioral summary containing mean decision
-        time and mean logged success probability for every declared trial
+        time and mean success probability for every declared trial
         class.
     criterion
         Optional criterion-fit table. When supplied, the pooled slope fitted on
@@ -329,7 +327,7 @@ def comparison_statistics(
     required = ["subject"]
     required.extend(f"mean_{name}_dt_ms" for name in CLASS_NAMES.values())
     required.extend(
-        f"mean_{name}_spd_all_logged" for name in CLASS_NAMES.values()
+        f"mean_{name}_spd" for name in CLASS_NAMES.values()
     )
     require_columns(subject_summary, required)
     rows = []
@@ -342,7 +340,7 @@ def comparison_statistics(
                 **one_sample_statistics(subject_summary[column]),
             }
         )
-        spd_column = f"mean_{name}_spd_all_logged"
+        spd_column = f"mean_{name}_spd"
         rows.append(
             {
                 "analysis": "cross_species_comparison",

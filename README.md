@@ -219,13 +219,6 @@ Stage 2 to have run first:
 meg-tokens --config tokens.toml behavior characterization
 ```
 
-**Behavior QC** (not a pipeline stage — a standalone validation utility):
-re-run the source-log success-probability/SPD validation and print its summary:
-
-```bash
-meg-tokens --config tokens.toml behavior qc
-```
-
 
 ### Stage 3: MEG Preprocessing
 Builds one shared trunk per staged CTF recording (compensation, ZapLine,

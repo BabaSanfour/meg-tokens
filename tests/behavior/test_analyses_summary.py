@@ -22,7 +22,7 @@ def _session(**overrides) -> pd.DataFrame:
         "trial_class_name": ["unclassified"] * 2
         + ["easy", "ambiguous", "misleading", "easy"] * 2,
         "isCorrect": [True, True] + [True, True, False, True] * 2,
-        "logged_spd": [float("nan")] * 2 + [0.9, 0.7, 0.6, 0.8] * 2,
+        "spd": [float("nan")] * 2 + [0.9, 0.7, 0.6, 0.8] * 2,
         "primary_analysis_eligible": [False] * 2 + [True] * 8,
     }
     columns.update(overrides)
@@ -31,7 +31,7 @@ def _session(**overrides) -> pd.DataFrame:
 
 def test_trial_counts_separate_started_trials_from_usable_decision_times():
     untimed = _session()
-    untimed.loc[2, ["dt_ms", "logged_spd"]] = float("nan")
+    untimed.loc[2, ["dt_ms", "spd"]] = float("nan")
     untimed.loc[2, "primary_analysis_eligible"] = False
 
     summary = summarize_behavior(untimed).iloc[0]

@@ -159,7 +159,7 @@ def criterion_decline(
     features: pd.DataFrame,
     *,
     predictor: str = "decision_token_index",
-    response: str = "logged_spd",
+    response: str = "spd",
     require_design_time_alignment: bool = False,
 ) -> pd.DataFrame:
     """Fit each subject's evidence criterion as a function of trial duration.
@@ -181,9 +181,10 @@ def criterion_decline(
     response
         Numeric evidence-at-decision feature to model.
     require_design_time_alignment
-        If ``True``, retain only trials whose complete 15-row token log makes
-        the designed token sequence and commitment index directly alignable.
-        This is required for first-order SumLogLR at a particular token time.
+        If ``True``, retain only trials whose token log aligns the designed
+        token sequence with the commitment index
+        (``design_time_alignment_valid``). This is required for
+        first-order SumLogLR at a particular token time.
 
     Returns
     -------
@@ -248,7 +249,7 @@ def evidence_at_decision_responses(
     features: pd.DataFrame,
     *,
     predictor: str,
-    responses: Sequence[str] = ("logged_spd", "logged_spd_log_odds"),
+    responses: Sequence[str] = ("spd", "spd_log_odds"),
     require_design_time_alignment: bool = False,
 ) -> pd.DataFrame:
     """Fit the criterion against one predictor on every evidence scale.
@@ -264,8 +265,8 @@ def evidence_at_decision_responses(
     predictor
         Feature against which every requested evidence response is fitted.
     responses
-        Evidence columns to fit independently. By default these are logged
-        success probability and its natural-log-odds transform.
+        Evidence columns to fit independently. By default these are the
+        success probability at decision and its natural-log-odds transform.
     require_design_time_alignment
         Forwarded to :func:`criterion_decline`; use it for responses derived
         from the designed token present at the commitment index.
@@ -1779,7 +1780,7 @@ def continuous_evidence_statistics(
 
 CRITERION_SCALES: Final[dict[str, str]] = {
     "first_order": FIRST_ORDER_CRITERION_RESPONSE,
-    "exact_log_odds": "logged_spd_log_odds",
+    "exact_log_odds": "spd_log_odds",
 }
 CRITERION_TIME_BIN_S: Final[float] = 0.2
 # Two bin rules, because drawing and testing have different needs.

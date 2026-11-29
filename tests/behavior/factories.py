@@ -118,9 +118,9 @@ def trial_features(**columns) -> pd.DataFrame:
 
     Every column declared by ``TRIAL_FEATURE_COLUMNS`` is present, so the table
     passes ``validate_trial_features`` unchanged. The trial count comes from the
-    first supplied column. ``logged_spd_log_odds``, ``evidence_at_decision``,
-    and ``logged_spd_validated_15row`` follow ``logged_spd`` unless overridden,
-    so a test that varies SPD does not have to restate its transforms.
+    first supplied column. ``spd_log_odds`` and ``evidence_at_decision``
+    follow ``spd`` unless overridden, so a test that varies SPD does not have
+    to restate its transforms.
     """
     if not columns:
         raise ValueError("supply at least one column to set the trial count")
@@ -150,7 +150,7 @@ def trial_features(**columns) -> pd.DataFrame:
         "motor_baseline_ms": [350.0] * length,
         "rawRT": [1350.0] * length,
         "dt_ms": [1000.0] * length,
-        "logged_spd": [0.8] * length,
+        "spd": [0.8] * length,
         "decision_token_index": [5] * length,
         "token_directions": [TOKEN_DIRECTIONS] * length,
         "sp_design_early": [0.6] * length,
@@ -171,17 +171,13 @@ def trial_features(**columns) -> pd.DataFrame:
     defaults.update(columns)
     table = pd.DataFrame(defaults)
 
-    spd = pd.to_numeric(table["logged_spd"], errors="coerce")
-    if "logged_spd_log_odds" not in columns:
+    spd = pd.to_numeric(table["spd"], errors="coerce")
+    if "spd_log_odds" not in columns:
         # ln(p / (1 - p)), left missing wherever SPD is missing.
         with np.errstate(divide="ignore", invalid="ignore"):
-            table["logged_spd_log_odds"] = np.log(spd / (1.0 - spd))
+            table["spd_log_odds"] = np.log(spd / (1.0 - spd))
     if "evidence_at_decision" not in columns:
         table["evidence_at_decision"] = spd - 0.5
-    if "logged_spd_validated_15row" not in columns:
-        table["logged_spd_validated_15row"] = spd.where(
-            table["token_log_rows"] == 15
-        )
     if "sum_log_lr_design_early" not in columns:
         # The real contract keeps these two exactly consistent: early evidence
         # in log odds *is* logit(sp_design_early). A test that varies one and

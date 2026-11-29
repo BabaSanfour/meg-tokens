@@ -2,7 +2,7 @@
 
 Means alone hide the right tail that distinguishes a threshold change from a
 drift change, so these helpers report subject-level quantiles and skewness for
-decision time, and cumulative distributions for logged success probability at
+decision time, and cumulative distributions for success probability at
 decision.
 """
 
@@ -33,10 +33,6 @@ DEFAULT_QUANTILES: Final[tuple[float, ...]] = (0.1, 0.25, 0.5, 0.75, 0.9)
 DEFAULT_SPD_THRESHOLDS: Final[tuple[float, ...]] = tuple(
     round(value, 2) for value in np.arange(0.0, 1.0001, 0.05)
 )
-SPD_VIEWS: Final[dict[str, str]] = {
-    "all_logged": "logged_spd",
-    "validated_15row": "logged_spd_validated_15row",
-}
 
 # Fewer trials than this cannot support a stable third or fourth moment; those
 # statistics are reported as NaN rather than as noise with a number attached.
@@ -276,7 +272,7 @@ def spd_cumulative_distributions(
     *,
     thresholds: Sequence[float] = DEFAULT_SPD_THRESHOLDS,
 ) -> pd.DataFrame:
-    """Compute empirical cumulative logged-SPD curves by trial class.
+    """Compute empirical cumulative SPD curves by trial class.
 
     For each threshold the table reports the pooled trial proportion at or
     below it and the mean of the per-subject proportions with its SEM, so the
@@ -286,17 +282,16 @@ def spd_cumulative_distributions(
     ----------
     features
         Canonical trial-feature table containing task-trial markers,
-        ``subject``, ``trial_class``, ``logged_spd``, and
-        ``logged_spd_validated_15row``.
+        ``subject``, ``trial_class`` and ``spd``.
     thresholds
-        SPD cut points at which to evaluate ``P(logged_spd <= threshold)``.
+        SPD cut points at which to evaluate ``P(spd <= threshold)``.
         Values are used as supplied and are not sorted, clipped, or inferred
         from the data.
 
     Returns
     -------
     pandas.DataFrame
-        One row per logged-SPD view, declared trial class, and threshold.
+        One row per declared trial class and threshold.
         ``pooled_proportion`` weights every finite trial equally.
         ``mean_subject_proportion`` gives each subject with at least one finite
         value equal weight, and ``sem_subject_proportion`` is the sample
@@ -306,10 +301,8 @@ def spd_cumulative_distributions(
 
     Notes
     -----
-    Non-task rows and non-finite SPD values are excluded.  The two views are
-    analyzed separately: ``all_logged`` uses every finite logged value, while
-    ``validated_15row`` uses only values already validated by the feature
-    pipeline.  This function does not reconstruct, validate, or guess SPD.
+    Non-task rows and non-finite SPD values are excluded. This function does
+    not reconstruct, validate, or guess SPD.
     It also does not perform hypothesis tests; it returns descriptive
     empirical cumulative distributions only.
 
@@ -319,45 +312,44 @@ def spd_cumulative_distributions(
     """
     trials = classified_trials(features)
     rows = []
-    for view, column in SPD_VIEWS.items():
-        for code, class_name in CLASS_NAMES.items():
-            selected = trials.loc[trials["trial_class"] == code]
-            pooled = finite_values(selected[column])
-            per_subject = {
-                subject: finite_values(group[column])
-                for subject, group in selected.groupby("subject", sort=True)
-            }
-            for threshold in thresholds:
-                proportions = [
-                    float(np.mean(values <= threshold))
-                    for values in per_subject.values()
-                    if values.size
-                ]
-                array = np.asarray(proportions, dtype=float)
-                rows.append(
-                    {
-                        "analysis": "spd_cumulative_distribution",
-                        "view": view,
-                        "trial_class": code,
-                        "trial_class_name": class_name,
-                        "threshold": float(threshold),
-                        "n_trials": int(pooled.size),
-                        "n_subjects": int(array.size),
-                        "pooled_proportion": (
-                            float(np.mean(pooled <= threshold))
-                            if pooled.size
-                            else float("nan")
-                        ),
-                        "mean_subject_proportion": (
-                            float(np.mean(array)) if array.size else float("nan")
-                        ),
-                        "sem_subject_proportion": (
-                            float(np.std(array, ddof=1) / np.sqrt(array.size))
-                            if array.size > 1
-                            else float("nan")
-                        ),
-                    }
-                )
+    column = "spd"
+    for code, class_name in CLASS_NAMES.items():
+        selected = trials.loc[trials["trial_class"] == code]
+        pooled = finite_values(selected[column])
+        per_subject = {
+            subject: finite_values(group[column])
+            for subject, group in selected.groupby("subject", sort=True)
+        }
+        for threshold in thresholds:
+            proportions = [
+                float(np.mean(values <= threshold))
+                for values in per_subject.values()
+                if values.size
+            ]
+            array = np.asarray(proportions, dtype=float)
+            rows.append(
+                {
+                    "analysis": "spd_cumulative_distribution",
+                    "trial_class": code,
+                    "trial_class_name": class_name,
+                    "threshold": float(threshold),
+                    "n_trials": int(pooled.size),
+                    "n_subjects": int(array.size),
+                    "pooled_proportion": (
+                        float(np.mean(pooled <= threshold))
+                        if pooled.size
+                        else float("nan")
+                    ),
+                    "mean_subject_proportion": (
+                        float(np.mean(array)) if array.size else float("nan")
+                    ),
+                    "sem_subject_proportion": (
+                        float(np.std(array, ddof=1) / np.sqrt(array.size))
+                        if array.size > 1
+                        else float("nan")
+                    ),
+                }
+            )
     return pd.DataFrame(rows)
 
 
