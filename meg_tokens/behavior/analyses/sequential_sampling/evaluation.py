@@ -351,7 +351,7 @@ def matched_sequence_diagnostic(
     A deterministic greedy one-to-one match minimizes the trajectory RMSE,
     breaking ties by trial ID. Response, correctness and final outcome are
     never used to select pairs; ``post_convergence_eligible`` marks the pairs
-    whose two decisions both come strictly after jump 6, which the tests use.
+    whose two decisions both come at or after jump 6, which the tests use.
 
     Returns
     -------
@@ -411,7 +411,9 @@ def matched_sequence_diagnostic(
                 pair_id = f"{subject}-{str(condition).lower()}-p{pair_index:05d}"
                 pair_index += 1
                 after = all(
-                    _number(record["trial"]["decision_token_index"]) > convergence_jump
+                    # At or after the convergence jump, the same window the
+                    # model predictions use (t >= convergence_jump * 0.2 s).
+                    _number(record["trial"]["decision_token_index"]) >= convergence_jump
                     for record in (biased_for, biased_against)
                 )
                 for bias, record in (("for", biased_for), ("against", biased_against)):
@@ -1086,8 +1088,10 @@ def robustness_statistics(
             "model": model,
             "criterion": "delta_bic_change_vs_baseline",
             "n_subjects": int(len(differences)),
-            "n_subjects_favoring_candidate": contrast.pop("n_subjects_favoring_b"),
-            "n_subjects_favoring_ddm": contrast.pop("n_subjects_favoring_a"),
+            # Sign of the change in delta_bic: negative means the candidate
+            # gains against ddm under this configuration.
+            "n_subjects_change_negative": contrast.pop("n_subjects_favoring_b"),
+            "n_subjects_change_positive": contrast.pop("n_subjects_favoring_a"),
             **contrast,
         })
     # A table without the urgency parameters (criterion columns only) has no
