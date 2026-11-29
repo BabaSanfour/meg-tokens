@@ -7,9 +7,9 @@ light mode with ``--pairs all``: every group of hues that can co-occur in one
 panel passes the lightness band, chroma floor, CVD separation, and
 normal-vision floor checks.
 
-**Scoping rule.** The three palettes below are *scoped*: class hues,
-condition hues, and model hues are pairwise disjoint, and no panel mixes two
-scopes as colour. Where class and condition both appear (e.g. condition x
+**Scoping rule.** The palettes below are *scoped*: class hues and condition
+hues are disjoint, the eight model hues reuse some of both, and no panel
+mixes two scopes as colour. Where class and condition both appear (e.g. condition x
 class effects), class is on the x-axis and only condition is coloured. Where
 model and condition both appear (e.g. model time courses), condition is a
 facet and only model is coloured. This is why each palette can be validated
@@ -50,17 +50,26 @@ MODEL_ORDER: Final[tuple[str, ...]] = (
     "collapsing", "additive_urgency", "ddm", "ddm_variability",
 )
 MODEL_COLORS: Final[Mapping[str, str]] = {
-    "urgency": "#008300",  # green
-    "urgency_free_tau": "#5aa02c",  # light green (same family, free tau)
-    "filtered_fixed": "#4a6fa5",  # blue
-    "collapsing": "#7a5c3e",  # brown
-    "additive_urgency": "#008c95",  # teal
-    "ddm": "#e87ba4",  # magenta
-    "urgency_variability": "#2f5d2f",  # dark green (urgency family)
-    "ddm_variability": "#a3416a",  # dark magenta (ddm family)
+    "urgency": "#008a17",  # green
+    "urgency_free_tau": "#00b894",  # aqua
+    "urgency_variability": "#f47230",  # orange
+    "filtered_fixed": "#257de0",  # blue
+    "collapsing": "#ec4647",  # red
+    "additive_urgency": "#6a4ce2",  # violet
+    "ddm": "#ee7fac",  # magenta
+    "ddm_variability": "#f2a600",  # yellow
 }
-# urgency_free_tau, filtered_fixed and the two variability colours are not yet
-# checked: run validate_palette.js on all eight before the figures are used.
+# The eight categorical slots of the dataviz reference palette, ordered along
+# MODEL_ORDER so that neighbouring models pass the adjacent checks:
+# validate_palette.js "#008a17,#00b894,#f47230,#257de0,#ec4647,#6a4ce2,#ee7fac,#f2a600" --mode light
+#   CVD dE 12.6 (deutan) PASS - normal-vision dE 17.2 PASS - lightness and
+#   chroma PASS. Aqua, orange, magenta and yellow are below 3:1 on white ->
+#   relief rule: every model mark carries a legend entry or a direct label.
+# Eight hues cannot pass the all-pairs checks (the reference palette caps
+# all-pairs forms at three), so a panel that overlays many models relies on
+# its legend, and eight models necessarily reuse the class and condition
+# hues: the scoping rule (no panel mixes two scopes as colour) is what keeps
+# those meanings apart.
 MODEL_LABELS: Final[Mapping[str, str]] = {
     "urgency": "Urgency gating",
     "urgency_free_tau": "Urgency gating, free filter",
@@ -71,9 +80,6 @@ MODEL_LABELS: Final[Mapping[str, str]] = {
     "urgency_variability": "Urgency gating, trial variability",
     "ddm_variability": "Fixed-threshold integrator, trial variability",
 }
-# CVD dE 17.6 PASS - normal-vision dE 35.9 PASS
-# ddm (#e87ba4) is 2.62:1 on white -> relief rule applies here too: always a
-# direct label or legend text, never colour alone (same as CLASS_COLORS.easy).
 
 QC_ORDER: Final[tuple[str, ...]] = ("extreme_dt", "lapse", "anticipation")
 QC_COLORS: Final[Mapping[str, str]] = {
