@@ -605,13 +605,14 @@ Figure: `choiceside-asymmetry` (F03).
   one.
 
 Figure: `timeontask-drift` (F04) — two panels: session drift by condition,
-and the within-block profile observed against class-adjusted. The
-per-subject coefficient strips were folded into the panel annotations. Each
-panel's Fast-minus-Slow line carries its 90% interval rather than a
-significance marker, since the informative content of both nulls is how
-tightly the difference is bounded against the slope above it. Panel B reads
-its deciles and class adjustment from `withinblockdecile`, so the numbers
-quoted above and the drawn curve come from the same table.
+and the within-block profile observed against class-adjusted. The slopes and
+their Fast-minus-Slow 90% intervals are quoted above, not drawn: the
+informative content of both nulls is how tightly the difference is bounded
+against the slope, which a caption states better than in-panel text. Panel B
+reads its deciles and class adjustment from `withinblockdecile`, so the
+numbers quoted above and the drawn curve come from the same table. F02-F04
+and F19 share their panel functions, so the separate and combined versions
+always match.
 
 ### Trial-classification reference frame
 

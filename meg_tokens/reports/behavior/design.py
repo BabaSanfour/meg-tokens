@@ -11,10 +11,9 @@ from matplotlib.ticker import MaxNLocator, MultipleLocator
 from matplotlib.transforms import ScaledTranslation
 
 from meg_tokens.behavior.analyses.design_effects import _session_block_order
-from meg_tokens.behavior.math.inference import confidence_interval_from_t
 from meg_tokens.reports import style
 from meg_tokens.reports.annotations import (
-    annotate_anova, annotate_stat_block, marker_or_missing,
+    annotate_anova, marker_or_missing,
 )
 from meg_tokens.reports.behavior._tables import BehaviorTableSet
 from meg_tokens.reports.panels import group_line, subject_strip, within_subject_error
@@ -260,102 +259,163 @@ def build_summary_cohort(tables: BehaviorTableSet) -> tuple[Figure, dict[str, An
     return fig, metadata
 
 
+# F02-F04 and F19 share these panel functions, so the separate figures (for
+# slides) and the combined one (for written reports) always match. The panels
+# carry data, axes, legends and significance markers only; slopes, intervals
+# and bounds are quoted in the text or caption.
+
+_SIDE_MEASURES = (
+    ("choice_proportion", "proportion_left_choices", "proportion_right_choices",
+     "Left − right choice proportion"),
+    ("decision_time", "mean_left_dt_ms", "mean_right_dt_ms", "Left − right decision time (ms)"),
+    ("accuracy", "accuracy_left", "accuracy_right", "Left − right accuracy"),
+)
+
+
+def _order_panel(ax, order: pd.DataFrame, order_stats: pd.DataFrame) -> None:
+    """Slow - Fast decision time by starting condition, with the tests.
+
+    The order groups are not conditions, so they are drawn in neutral ink
+    rather than the condition hues.
+    """
+    groups = {
+        first: order.loc[order["first_condition"] == first, "slow_minus_fast_dt_ms"].to_numpy(dtype=float)
+        for first in ("fast", "slow")
+    }
+    subject_strip(
+        ax, groups=groups,
+        colors={"fast": style.INK_SECONDARY, "slow": style.INK_SECONDARY},
+        reference=0.0, ylabel="Slow − Fast decision time (ms)",
+    )
+    ax.set_xticklabels(["Fast\nfirst", "Slow\nfirst"])
+    ax.set_xlim(-0.45, 1.45)
+    rows = order_stats.loc[order_stats["measure"] == "slow_minus_fast_dt_ms"]
+    finite = np.concatenate([values[np.isfinite(values)] for values in groups.values()])
+    low, high = float(finite.min()), float(finite.max())
+    span = high - low
+    within = rows.loc[rows["test"] == "one_sample_vs_zero"].set_index("label_a")
+    for position, first in enumerate(("fast", "slow")):
+        key = f"first_{first}"
+        if key in within.index:
+            ax.text(
+                position, high + 0.04 * span, marker_or_missing(within.loc[key, "p"]),
+                ha="center", va="bottom", fontsize=style.SIGNIFICANCE_PT, color=style.INK,
+            )
+    between = rows.loc[rows["test"] == "welch_t_test"]
+    bracket = high + 0.20 * span
+    if len(between):
+        r = between.iloc[0]
+        ax.plot(
+            [0, 0, 1, 1], [bracket - 0.02 * span, bracket, bracket, bracket - 0.02 * span],
+            color=style.INK, linewidth=0.8,
+        )
+        ax.text(
+            0.5, bracket + 0.01 * span,
+            f"Δ = {abs(r['mean_difference']):.0f} ms {marker_or_missing(r['p'])}",
+            ha="center", va="bottom", fontsize=style.SIGNIFICANCE_PT, color=style.INK,
+        )
+    ax.set_ylim(low - 0.06 * span, bracket + 0.12 * span)
+    ax.yaxis.set_major_locator(MultipleLocator(200))
+
+
+def _side_panel(ax, side: pd.DataFrame, side_stats: pd.DataFrame, measure: str,
+                column_a: str, column_b: str, ylabel: str) -> None:
+    """Per-subject left - right difference over all trials, Fast and Slow.
+
+    Left - right, not left and right: the two choice proportions sum to one,
+    and the paired difference is what every test uses.
+    """
+    conditions = ("all", "fast", "slow")
+    values = {}
+    for condition in conditions:
+        subset = side.loc[side["condition"] == condition]
+        values[condition] = (subset[column_a] - subset[column_b]).to_numpy(dtype=float)
+    subject_strip(
+        ax, groups=values,
+        colors={"all": style.INK, "fast": style.CONDITION_COLORS["fast"], "slow": style.CONDITION_COLORS["slow"]},
+        reference=0.0, ylabel=ylabel,
+    )
+    ax.set_xticklabels(["All", "Fast", "Slow"])
+    ax.set_xlim(-0.5, 2.5)
+    for position, condition in enumerate(conditions):
+        row = side_stats.loc[(side_stats["measure"] == measure) & (side_stats["condition"] == condition)]
+        if len(row):
+            ax.text(
+                position, 1.01, marker_or_missing(row.iloc[0]["p"]),
+                transform=ax.get_xaxis_transform(), ha="center", va="bottom",
+                fontsize=style.ANNOTATION_PT, color=style.INK,
+            )
+
+
+def _block_panel(ax, trials: pd.DataFrame) -> None:
+    """Decision time over the four blocks of each condition.
+
+    Every subject runs four Fast and four Slow blocks, so indexing by the n-th
+    block of each condition keeps all 32 subjects at every point.
+    """
+    trials = trials.copy()
+    trials["block_position"] = _session_block_order(trials)
+    trials["nth_block"] = trials.groupby(["subject", "condition"])["block_position"].transform(
+        lambda values: values.rank(method="dense")
+    )
+    for condition, label in (("fast", "Fast"), ("slow", "Slow")):
+        means = trials.loc[trials["condition"] == condition].pivot_table(
+            index="subject", columns="nth_block", values="dt_ms", aggfunc="mean",
+        )
+        group_line(
+            ax, x=means.columns.to_numpy(dtype=float), subject_matrix=means.to_numpy(dtype=float),
+            color=style.CONDITION_COLORS[condition], label=label, error="within_ci95",
+        )
+    ax.set_xticks([1, 2, 3, 4])
+    ax.set_xlabel("Block of each condition")
+    ax.set_ylabel("Mean decision time (ms)")
+    ax.legend(loc="lower left", frameon=False)
+
+
+def _decile_panel(ax, deciles: pd.DataFrame) -> None:
+    """Decision time across each block in tenths, observed and class-adjusted.
+
+    Trial class is not spread evenly through a block, so part of the profile is
+    the schedule. The class-adjusted line removes each subject's per-class mean
+    and adds back their grand mean (`withinblockdecile`).
+    """
+    pooled = deciles.loc[deciles["condition"] == "all"]
+    for column, colour, label, linestyle in (
+        ("dt_ms", style.INK, "Observed", "-"),
+        ("dt_class_adjusted_ms", style.INK_MUTED, "Adjusted for trial class", "--"),
+    ):
+        means = pooled.pivot_table(index="subject", columns="decile", values=column, aggfunc="mean")
+        group_line(
+            ax, x=means.columns.to_numpy(dtype=float), subject_matrix=means.to_numpy(dtype=float),
+            color=colour, label=label, error="within_ci95",
+        )
+        ax.get_lines()[-1].set_linestyle(linestyle)
+    ax.set_xticks([1, 5, 10])
+    ax.yaxis.set_major_locator(MultipleLocator(100))
+    ax.set_xlabel("Tenth of the block")
+    ax.set_ylabel("Mean decision time (ms)")
+    ax.legend(loc="upper left", frameon=False)
+
+
 def build_conditionorder_balance(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
     """F02: the Slow-Fast effect split by which condition a subject started on.
 
-    Reframed from a between-group balance test to a within-group one. The
-    between-group Welch test (p = .33) was annotated as though it showed
-    balance; at n = 15 vs 17 it can only exclude an order effect larger than
-    ~116 ms, which is about the size of the whole Slow-Fast effect, so it
-    demonstrates nothing either way. What the design actually needs is that
-    the effect holds in *both* order groups, which is directly testable and
-    does hold. The between-group contrast is kept, bounded rather than
-    asserted.
+    The within-group tests are what the design needs: the effect must hold in
+    both order groups. The between-group Welch test is kept as a bracket, but
+    at n = 15 vs 17 its 90% interval (in `conditionorderstats`) is as wide as
+    the whole Slow-Fast effect, so its null is not read as balance.
     """
-    order = tables.analysis("conditionorder")
-    order_stats = tables.analysis("conditionorderstats")
-
     with style.apply_publication_style():
-        # Two categories only, so width is set by the title and the y-axis
-        # furniture rather than by the data. Short title plus label and
-        # ticks stepped down from the rc defaults keep the panel at 2.9in
-        # with no dead gap left or right.
-        fig, axes = style.figure_grid(1, 1, width=2.9, panel_height_in=3.8)
-        ax = axes[0, 0]
-        groups = {
-            label: order.loc[order["first_condition"] == label, "slow_minus_fast_dt_ms"].to_numpy(dtype=float)
-            for label in ("fast", "slow")
-        }
-        subject_strip(
-            ax, groups=groups,
-            colors={"fast": style.CONDITION_COLORS["fast"], "slow": style.CONDITION_COLORS["slow"]},
-            reference=0.0, ylabel="Slow − Fast (ms)",
-        )
-        ax.set_xticklabels(
-            [f"Fast-first\n(n = {np.isfinite(groups['fast']).sum()})",
-             f"Slow-first\n(n = {np.isfinite(groups['slow']).sum()})"]
-        )
-        # Trim the category margins hard; the jitter only spans about
-        # +-0.15, so anything beyond that is dead space at both edges.
-        ax.set_xlim(-0.3, 1.3)
-        ax.yaxis.label.set_fontsize(13)
-        ax.tick_params(axis="y", labelsize=11)
-
-        finite = {k: v[np.isfinite(v)] for k, v in groups.items()}
-        low = min(float(v.min()) for v in finite.values())
-        high = max(float(v.max()) for v in finite.values())
-        span = high - low
-
-        # Per-group "vs 0" markers, both at one shared height so they read as
-        # the same test rather than as two heights meaning something.
-        marker_y = high + 0.05 * span
-        # Read from `conditionorderstats`, not recomputed here. These are the
-        # tests counterbalancing has to pass, and the report quotes their t, p
-        # and interval -- so they are analysis results, and the figure renders
-        # them. Rows are selected on `test` as well as `measure`: three
-        # different tests report on slow_minus_fast_dt_ms.
-        within_rows = order_stats.loc[
-            (order_stats["measure"] == "slow_minus_fast_dt_ms")
-            & (order_stats["test"] == "one_sample_vs_zero")
-        ].set_index("label_a")
-        within = {}
-        for position, label in enumerate(("fast", "slow")):
-            key = f"first_{label}"
-            if key not in within_rows.index:
-                continue
-            r = within_rows.loc[key]
-            within[label] = {"mean": float(r["mean"]), "p": float(r["p"])}
-            ax.text(
-                position, marker_y,
-                marker_or_missing(r["p"]),
-                ha="center", va="bottom", fontsize=style.SIGNIFICANCE_PT, color=style.INK,
-            )
-
-        # Between-group contrast as a bracket spanning the two categories --
-        # the same 'Δ = value marker' form as F06/F07, and it occupies the gap
-        # the two-category layout leaves down the middle. Drawn inline rather
-        # than via significance_bracket(), which scales y by 0.98/1.02 and so
-        # misplaces itself on an axis that crosses zero.
-        row = order_stats.loc[
-            (order_stats["measure"] == "slow_minus_fast_dt_ms")
-            & (order_stats["test"] == "welch_t_test")
-        ]
-        if len(row):
-            r = row.iloc[0]
-            bracket_y = high + 0.24 * span
-            ax.plot(
-                [0, 0, 1, 1],
-                [bracket_y - 0.02 * span, bracket_y, bracket_y, bracket_y - 0.02 * span],
-                color=style.INK, linewidth=0.8,
-            )
-            ax.text(
-                0.5, bracket_y + 0.01 * span,
-                f"Δ = {abs(r['mean_difference']):.0f} ms {marker_or_missing(r['p'])}",
-                ha="center", va="bottom", fontsize=style.SIGNIFICANCE_PT, color=style.INK,
-            )
-            ax.set_ylim(low - 0.08 * span, bracket_y + 0.13 * span)
-            ax.set_yticks([-100, 200, 500])
-        fig.suptitle("Order check")
+        fig, axes = style.figure_grid(1, 1, width=3.0, panel_height_in=3.8)
+        _order_panel(axes[0, 0], tables.analysis("conditionorder"), tables.analysis("conditionorderstats"))
+    order_stats = tables.analysis("conditionorderstats")
+    within_rows = order_stats.loc[
+        (order_stats["measure"] == "slow_minus_fast_dt_ms") & (order_stats["test"] == "one_sample_vs_zero")
+    ]
+    within = {
+        str(r["label_a"]).removeprefix("first_"): {"mean": float(r["mean"]), "p": float(r["p"])}
+        for _, r in within_rows.iterrows()
+    }
 
     metadata = {
         "kind": "between_subject_balance_check",
@@ -376,99 +436,14 @@ def build_conditionorder_balance(tables: BehaviorTableSet) -> tuple[Figure, dict
 
 
 def build_choiceside_asymmetry(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
-    """F03: left-minus-right asymmetry in choice, decision time, and accuracy.
-
-    Three difference panels, not a 3x3 grid of left-vs-right slopes. Two
-    reasons. `proportion_left_choices` and `proportion_right_choices` sum to
-    one by construction, so drawing both produced a guaranteed mirror image
-    crossing at 0.5 -- one number plotted as two, and the apparent "effect"
-    was an artefact of the complement. And the paired difference is the
-    quantity every test here operates on, so plotting it directly puts the
-    data and the statistic on the same axis.
-    """
-    summary = tables.analysis("choiceside")
-    stats_table = tables.analysis("choicesidestats")
-
-    # Fixed limits, chosen to frame the bulk of the distribution rather than
-    # to contain every point: letting the axes stretch to the extremes leaves
-    # most of each panel empty. Two subjects fall outside (one in A, one in
-    # B) and are drawn as open circles on the limit with their value, so
-    # nothing is silently dropped. Each ceiling clears its top tick, which
-    # would otherwise sit under the panel letter.
-    measures = (
-        ("choice_proportion", "proportion_left_choices", "proportion_right_choices",
-         "Δ choice proportion", (-0.25, 0.15), [-0.2, -0.1, 0.0, 0.1], 2, ""),
-        ("decision_time", "mean_left_dt_ms", "mean_right_dt_ms",
-         "Δ decision time (ms)", (-140.0, 200.0), [-100, 0, 100], 1, " ms"),
-        ("accuracy", "accuracy_left", "accuracy_right",
-         "Δ accuracy", (-0.165, 0.165), [-0.15, -0.05, 0.05, 0.15], 2, ""),
-    )
-    conditions = ("all", "fast", "slow")
-
+    """F03: left-minus-right asymmetry in choice, decision time, and accuracy."""
+    side = tables.analysis("choiceside")
+    side_stats = tables.analysis("choicesidestats")
     with style.apply_publication_style():
         fig, axes = style.figure_grid(1, 3, width="double", panel_height_in=3.4)
-        for index, (measure, column_a, column_b, ylabel, limits, ticks, precision, unit) in enumerate(measures):
-            ax = axes[0, index]
-            style.panel_label(ax, "ABC"[index])
-            groups = {}
-            for condition in conditions:
-                rows = summary.loc[summary["condition"] == condition]
-                groups[condition] = (rows[column_a] - rows[column_b]).to_numpy(dtype=float)
-            subject_strip(
-                ax, groups=groups,
-                colors={"all": style.INK, "fast": style.CONDITION_COLORS["fast"],
-                        "slow": style.CONDITION_COLORS["slow"]},
-                reference=0.0, ylabel=ylabel,
-            )
-            ax.set_xlim(-0.45, 2.45)
-
-            bottom, top = limits
-            ax.set_ylim(bottom, top)
-            ax.set_yticks(ticks)
-
-            colours = {"all": style.INK, "fast": style.CONDITION_COLORS["fast"],
-                       "slow": style.CONDITION_COLORS["slow"]}
-            for position, condition in enumerate(conditions):
-                values = groups[condition]
-                values = values[np.isfinite(values)]
-                # Out-of-range subjects: open circles sitting on the limit, so
-                # the panel never implies a tighter spread than the data has.
-                for edge, outside in ((bottom, values[values < bottom]),
-                                      (top, values[values > top])):
-                    if not outside.size:
-                        continue
-                    offsets = np.linspace(-0.05, 0.05, outside.size)
-                    ax.plot(
-                        position + offsets, np.full(outside.size, edge),
-                        linestyle="none", marker="o", markersize=5,
-                        markerfacecolor=style.SURFACE,
-                        markeredgecolor=colours[condition], markeredgewidth=1.0,
-                        clip_on=False, zorder=5,
-                    )
-                    # An out-of-range marker is only useful with its value.
-                    # Set to the left of the circle: to the right it pushed
-                    # into the next panel's margin. No explicit plus sign --
-                    # the sign is already obvious from which limit it sits on.
-                    for offset, value in zip(offsets, np.sort(outside)):
-                        ax.text(
-                            position + offset - 0.10, edge, f"{value:.{precision}f}{unit}",
-                            ha="right", va="center", fontsize=style.ANNOTATION_PT,
-                            color=colours[condition], clip_on=False, zorder=5,
-                        )
-                # Significance marker, inset from the top so it clears any
-                # open circle sitting on the ceiling.
-                row = stats_table.loc[
-                    (stats_table["measure"] == measure) & (stats_table["condition"] == condition)
-                ]
-                if not len(row):
-                    continue
-                ax.text(
-                    position, 1.02, marker_or_missing(row.iloc[0]["p"]),
-                    transform=ax.get_xaxis_transform(), ha="center", va="bottom",
-                    fontsize=style.ANNOTATION_PT, color=style.INK,
-                )
-
-        fig.suptitle("Left − right asymmetry")
+        for index, (measure, column_a, column_b, ylabel) in enumerate(_SIDE_MEASURES):
+            _side_panel(axes[0, index], side, side_stats, measure, column_a, column_b, ylabel)
+            style.panel_label(axes[0, index], "ABC"[index])
 
     metadata = {
         "kind": "asymmetry_difference",
@@ -490,156 +465,20 @@ def build_choiceside_asymmetry(tables: BehaviorTableSet) -> tuple[Figure, dict[s
     return fig, metadata
 
 
-def _drift_lines(stats_table: pd.DataFrame, term: str, unit: str) -> list[str]:
-    """Compact 'value marker' lines for one time-on-task term.
-
-    Spelled-out stat text for two conditions does not fit a half-width panel;
-    t, df and p stay in `timeontaskstats` and the JSON sidecar.
-
-    The Fast-minus-Slow row carries its 90% interval instead of a significance
-    marker. Both contrasts in this figure are null, and the claim the figure
-    exists to support is that time on task acts on Fast and Slow *alike* --
-    which is an argument about how tightly the difference is bounded relative
-    to the slope above it. An 'n.s.' marker reports only that the test did not
-    reject, so it throws away the one thing worth reading here.
-    """
-    lines = []
-    for condition, prefix in (("all", ""), ("fast_vs_slow", "Fast − Slow  ")):
-        row = stats_table.loc[
-            (stats_table["term"] == term) & (stats_table["condition"] == condition)
-        ]
-        if not len(row):
-            continue
-        r = row.iloc[0]
-        value = r["mean"] if np.isfinite(r["mean"]) else r["mean_difference"]
-        if condition == "all":
-            # Unit spelled out on the slope line only; the contrast shares it.
-            marker = marker_or_missing(r["p"])
-            lines.append(f"{value:+.2f} ms per {unit}  {marker}")
-            continue
-        low, high = confidence_interval_from_t(value, r["t"], r["df"], coverage=0.90)
-        interval = (
-            f"  [{low:+.2f}, {high:+.2f}]"
-            if np.isfinite(low) and np.isfinite(high)
-            else f"  {marker_or_missing(r['p'])}"
-        )
-        lines.append(f"{prefix}{value:+.2f}{interval}")
-    return lines
-
-
 def build_timeontask_drift(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
-    """F04: session (block-order) and within-block drift. Data before coefficient.
+    """F04: session (block-order) and within-block drift.
 
     A and B show group means with within-subject 95% CI rather than subject
     traces: the traces spanned ~500-2300 ms and buried both the trend and the
-    band, and between-subject spread is not what the paired tests use.
-    B's deciles are now taken *within each block*; they were previously
-    binned on `run_trial_index` pooled across a subject's blocks, which mixes
-    positions because blocks run 50-85 trials.
+    band. The per-subject slopes and their Fast - Slow intervals are in
+    `timeontaskstats` and are quoted in the text, not drawn.
     """
-    trial_features = tables.trial_features()
-    timeontaskstats = tables.analysis("timeontaskstats")
-    # Panel B's deciles, class adjustment and shape statistics come from the
-    # `withinblockdecile` derivative rather than being cut here. The figure
-    # renders; it does not define the binning that the write-up's numbers are
-    # quoted from.
-    decile_profile = tables.analysis("withinblockdecile")
-
-    trials = trial_features.copy()
-    trials["block_position"] = _session_block_order(trials)
-
     with style.apply_publication_style():
         fig, axes = style.figure_grid(1, 2, width="double", panel_height_in=3.4)
+        _block_panel(axes[0, 0], tables.trial_features())
+        _decile_panel(axes[0, 1], tables.analysis("withinblockdecile"))
         for index, letter in enumerate("AB"):
             style.panel_label(axes[0, index], letter)
-
-        # A: session drift split by condition. Every subject runs exactly four
-        # Fast and four Slow blocks, so indexing by the n-th block *of that
-        # condition* keeps all 32 subjects at every point -- a within-subject
-        # comparison, unlike splitting on absolute session position where each
-        # point would average a different half of the cohort. It also shows
-        # the Fast/Slow gap holding at every session stage, which is the
-        # confound this panel exists to rule out.
-        trials["nth_block"] = trials.groupby(["subject", "condition"])["block_position"].transform(
-            lambda values: values.rank(method="dense")
-        )
-        ax_a = axes[0, 0]
-        for condition in style.CONDITION_ORDER:
-            subset = trials.loc[trials["condition"] == condition]
-            means = subset.pivot_table(index="subject", columns="nth_block", values="dt_ms", aggfunc="mean")
-            matrix = means.to_numpy(dtype=float)
-            x = means.columns.to_numpy(dtype=float)
-            group_line(ax_a, x=x, subject_matrix=matrix,
-                       color=style.CONDITION_COLORS[condition], label=condition,
-                       error="within_ci95")
-        # Fixed limits. The ceiling clears the top tick rather than sitting on
-        # it -- at 1500 the label collided with the panel letter -- and also
-        # uncovers the top of the Slow band at the first block (~1510).
-        ax_a.set_ylim(1050, 1525)
-        ax_a.set_yticks([1100, 1300, 1500])
-        ax_a.set_xlabel("n-th block")
-        ax_a.set_ylabel("Mean decision time (ms)")
-        ax_a.set_xticks(x)
-        ax_a.legend(loc="upper right")
-        # Session coefficient annotated here rather than given its own strip
-        # panel. Lower left is empty: both lines start high and fall away.
-        annotate_stat_block(
-            ax_a,
-            lines=_drift_lines(timeontaskstats, "dt_per_block_ms", "block"),
-            loc="lower left",
-        )
-
-        # B: observed against class-adjusted, not split by condition. The
-        # per-condition decile profiles do not replicate each other (Fast peaks
-        # at decile 9, Slow at 6 -- `withinblockdecilestats`, term
-        # `peak_decile`), so splitting would show two noisy sawtooths and lose
-        # the comparison that matters here -- how much of the profile is trial
-        # scheduling. The Fast/Slow comparison this figure does need is the
-        # bounded null annotated below, not a second pair of lines.
-        #
-        # Trial class is balanced across session blocks (25.1/21.4/10.5% in
-        # every one) but NOT across within-block positions: the first decile
-        # is 29% easy with almost no ambiguous trials, the second the reverse.
-        # Easy trials are ~450 ms faster, so part of B's profile is the
-        # schedule rather than the subject. The class-adjusted line removes
-        # each subject's per-class mean and adds back their grand mean, so
-        # the gap between the two lines *is* the compositional contribution.
-        ax_b = axes[0, 1]
-        pooled = decile_profile.loc[decile_profile["condition"] == "all"]
-        for value_column, label, colour, linestyle in (
-            ("dt_ms", "observed", style.INK, "-"),
-            ("dt_class_adjusted_ms", "class-adjusted", style.INK_SECONDARY, "--"),
-        ):
-            means = pooled.pivot_table(
-                index="subject", columns="decile", values=value_column, aggfunc="mean"
-            )
-            matrix = means.to_numpy(dtype=float)
-            x = means.columns.to_numpy(dtype=float)
-            group_line(ax_b, x=x, subject_matrix=matrix, color=colour,
-                       label=label, error="within_ci95")
-            if linestyle != "-":
-                ax_b.get_lines()[-1].set_linestyle(linestyle)
-        # Fixed limits: headroom for the upper-left annotation, and the
-        # ceiling clears the 1400 tick so it does not sit under the panel
-        # letter. The extra room over the tick is for the annotation's second
-        # line, which now carries an interval and reaches the decile-6 peak.
-        ax_b.set_ylim(1050, 1470)
-        ax_b.set_yticks([1100, 1200, 1300, 1400])
-        ax_b.set_xticks([1, 5, 10])
-        ax_b.set_xlabel("Block decile")
-        ax_b.set_ylabel("Mean decision time (ms)")
-        ax_b.legend(loc="lower right")
-        # The within-block coefficient and its Fast/Slow contrast, annotated
-        # here rather than given their own strip panel: the only thing the
-        # strip added beyond these two numbers was per-subject spread, which
-        # panel C already demonstrates for the session term.
-        annotate_stat_block(
-            ax_b,
-            lines=_drift_lines(timeontaskstats, "dt_per_within_block_trial_ms", "trial"),
-            loc="upper left",
-        )
-
-        fig.suptitle("Session drift and within-block drift")
 
     metadata = {
         "kind": "trend_and_coefficient",
@@ -664,135 +503,25 @@ def build_timeontask_drift(tables: BehaviorTableSet) -> tuple[Figure, dict[str, 
     return fig, metadata
 
 
-
 def build_designchecks_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
     """F19: F02-F04 in one figure for written reports.
 
-    Six panels: condition order (A), left - right choice proportion, decision
-    time and accuracy (B-D), decision time over the blocks of each condition
-    (E) and across each block (F). The panels carry data, axes, legends and
-    significance markers only; slopes, intervals and the Fast - Slow bounds of
-    E and F belong in the caption. F02-F04 remain the separate versions.
+    Condition order (A), left - right choice proportion, decision time and
+    accuracy (B-D), decision time over the blocks of each condition (E) and
+    across each block (F), drawn by the same panel functions as F02-F04.
     """
-    order = tables.analysis("conditionorder")
-    order_stats = tables.analysis("conditionorderstats")
     side = tables.analysis("choiceside")
     side_stats = tables.analysis("choicesidestats")
-    deciles = tables.analysis("withinblockdecile")
-    trials = tables.trial_features().copy()
-    trials["block_position"] = _session_block_order(trials)
-    trials["nth_block"] = trials.groupby(["subject", "condition"])["block_position"].transform(
-        lambda values: values.rank(method="dense")
-    )
-    fast, slow = style.CONDITION_COLORS["fast"], style.CONDITION_COLORS["slow"]
-
     with style.apply_publication_style():
         fig = Figure(figsize=(8.6, 6.4), layout="constrained")
         top, bottom = fig.subfigures(2, 1, hspace=0.04)
         ax_order, *ax_side = top.subplots(1, 4, gridspec_kw={"width_ratios": (0.75, 1, 1, 1)})
         ax_block, ax_decile = bottom.subplots(1, 2)
-
-        # A: Slow - Fast in each order group. Order groups are not conditions,
-        # so they are drawn in neutral ink rather than the condition hues.
-        groups = {
-            first: order.loc[order["first_condition"] == first, "slow_minus_fast_dt_ms"].to_numpy(dtype=float)
-            for first in ("fast", "slow")
-        }
-        subject_strip(
-            ax_order, groups=groups,
-            colors={"fast": style.INK_SECONDARY, "slow": style.INK_SECONDARY},
-            reference=0.0, ylabel="Slow − Fast DT (ms)",
-        )
-        ax_order.set_xticklabels(["Fast\nfirst", "Slow\nfirst"])
-        ax_order.set_xlim(-0.45, 1.45)
-        rows = order_stats.loc[order_stats["measure"] == "slow_minus_fast_dt_ms"]
-        finite = np.concatenate([values[np.isfinite(values)] for values in groups.values()])
-        low, high = float(finite.min()), float(finite.max())
-        span = high - low
-        within = rows.loc[rows["test"] == "one_sample_vs_zero"].set_index("label_a")
-        for position, first in enumerate(("fast", "slow")):
-            key = f"first_{first}"
-            if key in within.index:
-                ax_order.text(
-                    position, high + 0.04 * span, marker_or_missing(within.loc[key, "p"]),
-                    ha="center", va="bottom", fontsize=style.SIGNIFICANCE_PT, color=style.INK,
-                )
-        between = rows.loc[rows["test"] == "welch_t_test"]
-        bracket = high + 0.20 * span
-        if len(between):
-            r = between.iloc[0]
-            ax_order.plot(
-                [0, 0, 1, 1], [bracket - 0.02 * span, bracket, bracket, bracket - 0.02 * span],
-                color=style.INK, linewidth=0.8,
-            )
-            ax_order.text(
-                0.5, bracket + 0.01 * span,
-                f"Δ = {abs(r['mean_difference']):.0f} ms {marker_or_missing(r['p'])}",
-                ha="center", va="bottom", fontsize=style.SIGNIFICANCE_PT, color=style.INK,
-            )
-        ax_order.set_ylim(low - 0.06 * span, bracket + 0.12 * span)
-        ax_order.yaxis.set_major_locator(MultipleLocator(200))
-
-        # B-D: per-subject left - right differences, all trials, Fast and Slow.
-        measures = (
-            ("choice_proportion", "proportion_left_choices", "proportion_right_choices",
-             "Left − right choice proportion"),
-            ("decision_time", "mean_left_dt_ms", "mean_right_dt_ms", "Left − right DT (ms)"),
-            ("accuracy", "accuracy_left", "accuracy_right", "Left − right accuracy"),
-        )
-        conditions = ("all", "fast", "slow")
-        for ax, (measure, column_a, column_b, ylabel) in zip(ax_side, measures):
-            values = {}
-            for condition in conditions:
-                subset = side.loc[side["condition"] == condition]
-                values[condition] = (subset[column_a] - subset[column_b]).to_numpy(dtype=float)
-            subject_strip(
-                ax, groups=values, colors={"all": style.INK, "fast": fast, "slow": slow},
-                reference=0.0, ylabel=ylabel,
-            )
-            ax.set_xticklabels(["All", "Fast", "Slow"])
-            ax.set_xlim(-0.5, 2.5)
-            for position, condition in enumerate(conditions):
-                row = side_stats.loc[(side_stats["measure"] == measure) & (side_stats["condition"] == condition)]
-                if len(row):
-                    ax.text(
-                        position, 1.01, marker_or_missing(row.iloc[0]["p"]),
-                        transform=ax.get_xaxis_transform(), ha="center", va="bottom",
-                        fontsize=style.ANNOTATION_PT, color=style.INK,
-                    )
-
-        # E: decision time over the four blocks of each condition.
-        for condition, label in (("fast", "Fast"), ("slow", "Slow")):
-            means = trials.loc[trials["condition"] == condition].pivot_table(
-                index="subject", columns="nth_block", values="dt_ms", aggfunc="mean",
-            )
-            group_line(
-                ax_block, x=means.columns.to_numpy(dtype=float), subject_matrix=means.to_numpy(dtype=float),
-                color=style.CONDITION_COLORS[condition], label=label, error="within_ci95",
-            )
-        ax_block.set_xticks([1, 2, 3, 4])
-        ax_block.set_xlabel("Block of each condition")
-        ax_block.set_ylabel("Mean DT (ms)")
-        ax_block.legend(loc="lower left", frameon=False)
-
-        # F: decision time across each block, observed and class-adjusted.
-        pooled = deciles.loc[deciles["condition"] == "all"]
-        for column, colour, label, linestyle in (
-            ("dt_ms", style.INK, "Observed", "-"),
-            ("dt_class_adjusted_ms", style.INK_MUTED, "Adjusted for trial class", "--"),
-        ):
-            means = pooled.pivot_table(index="subject", columns="decile", values=column, aggfunc="mean")
-            group_line(
-                ax_decile, x=means.columns.to_numpy(dtype=float), subject_matrix=means.to_numpy(dtype=float),
-                color=colour, label=label, error="within_ci95",
-            )
-            ax_decile.get_lines()[-1].set_linestyle(linestyle)
-        ax_decile.set_xticks([1, 5, 10])
-        ax_decile.yaxis.set_major_locator(MultipleLocator(100))
-        ax_decile.set_xlabel("Tenth of the block")
-        ax_decile.set_ylabel("Mean DT (ms)")
-        ax_decile.legend(loc="upper left", frameon=False)
-
+        _order_panel(ax_order, tables.analysis("conditionorder"), tables.analysis("conditionorderstats"))
+        for ax, (measure, column_a, column_b, ylabel) in zip(ax_side, _SIDE_MEASURES):
+            _side_panel(ax, side, side_stats, measure, column_a, column_b, ylabel)
+        _block_panel(ax_block, tables.trial_features())
+        _decile_panel(ax_decile, tables.analysis("withinblockdecile"))
         for ax, letter in zip([ax_order, *ax_side, ax_block, ax_decile], "ABCDEF"):
             style.panel_label(ax, letter)
 
@@ -813,6 +542,7 @@ def build_designchecks_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[s
         "statistics_source": "conditionorderstats, choicesidestats",
     }
     return fig, metadata
+
 
 def _additive_bound_text(contrasts: pd.DataFrame) -> str | None:
     """'[-54, +36] ms' for the easy-vs-misleading additive interaction."""
