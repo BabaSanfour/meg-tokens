@@ -34,6 +34,27 @@ def test_the_cleaning_operator_is_recovered_from_the_stream_output():
     assert record["operator_rank_gap"] > 1e3
 
 
+def test_a_flat_magnetometer_gets_a_zero_column_and_leaves_the_others_in_place():
+    rng = np.random.default_rng(1)
+    n_channels, n_times, flat = 12, 6000, 4
+    trunk = 1e-12 * rng.standard_normal((n_channels, n_times))
+    trunk[flat] = 0.0
+    patterns = rng.standard_normal((n_channels, 2))
+    cleaning = np.eye(n_channels) - patterns @ np.linalg.pinv(patterns)
+    coils = 1e-3 * np.cumsum(rng.standard_normal((9, n_times)), axis=1)
+    names = [f"M{i:02d}" for i in range(n_channels)]
+    info = mne.create_info(names + [f"{name}-2104" for name in HEAD_COILS], 600.0, ["mag"] * n_channels + ["misc"] * 9)
+    as_raw = lambda mags: mne.io.RawArray(np.vstack([mags, coils]), info, verbose=False)
+    cleaned = cleaning @ trunk
+
+    operator, _ = cleaning_operator(as_raw(cleaned), as_raw(trunk - cleaned), rank=n_channels - 2)
+
+    assert operator.shape == (n_channels, n_channels)
+    assert (operator[:, flat] == 0).all()
+    others = np.arange(n_channels) != flat
+    np.testing.assert_allclose(operator[:, others], cleaning[:, others], atol=1e-6)
+
+
 def test_an_outer_surface_is_cleared_of_the_inner_one_only_where_they_meet():
     from mne.surface import _get_ico_surface
 
