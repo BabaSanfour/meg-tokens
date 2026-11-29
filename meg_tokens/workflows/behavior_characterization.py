@@ -114,9 +114,11 @@ def _pooled_sequential_sampling_fits(
         ]
         if path.is_file():
             tables.append(load_table(path))
-        elif any(part.is_file() for part in parts):
-            tables.extend(load_table(part) for part in parts if part.is_file())
+        elif all(part.is_file() for part in parts):
+            tables.extend(load_table(part) for part in parts)
         else:
+            # No whole-subject table and not all three condition tables: the
+            # subject's fit is incomplete, so it is reported, not pooled.
             missing.append(subject)
     fits = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
     return fits, missing

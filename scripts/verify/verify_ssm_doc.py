@@ -4,6 +4,8 @@ from scripts.verify._root import group_beh
 
 import pandas as pd
 
+from meg_tokens.behavior.analyses.sequential_sampling import MECHANISTIC_MODELS
+
 
 R = group_beh()
 
@@ -113,14 +115,11 @@ check("urgency vs collapsing favouring",
       row["n_subjects"] - row["n_subjects_favoring_model_a"], 28, 0)
 
 # --- model recovery ---------------------------------------------------------
-# Rewritten 2026-08-22 for the re-run study (jobs 56148178 + 56176860), whose
-# truths come from the accepted fits rather than a hypercube over the optimizer
-# bounds. The previous assertions encoded the superseded claim that the urgency
-# parameters were unidentified.
+# Truths come from the accepted fits, each simulated on its own cell's trials.
 m = table("ssmmodelrecoverystats")
 m = m.loc[(m["truth_subset"] == "all") & (m["criterion"] == "bic")]
 diagonal = m.loc[m["true_model"] == m["selected_model"]]
-assert len(diagonal) == 4, len(diagonal)
+assert len(diagonal) == len(MECHANISTIC_MODELS), len(diagonal)
 check("recovery repetitions", diagonal["n_repetitions"].min(), 12, 0)
 # 47 of 48: one true-ddm case selects collapsing, so the diagonal is no longer
 # uniformly 1.0 and the doc says so.

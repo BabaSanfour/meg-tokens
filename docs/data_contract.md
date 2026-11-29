@@ -534,10 +534,10 @@ shares a path. `behavior ssm-aggregate` pools a subject's whole-subject table,
 or its three condition tables when there is none, checks that every
 condition × model row is present and that the parts come from one source
 tree, and is the only writer of the `ssm*` group tables. `behavior
-characterization` fits nothing and writes no `ssm*` table: it pools whichever
-whole-subject `ssmcomparison` tables exist for `speciescomparison` and names
-any subject missing one in `sequential_sampling_subjects_missing`; it does not
-read the per-condition tables. `behavior subjects` prints the subject list the
+characterization` fits nothing and writes no `ssm*` table: for
+`speciescomparison` it pools each subject's whole-subject `ssmcomparison`
+table, or all three condition tables when there is none, and names any subject
+without a complete set in `sequential_sampling_subjects_missing`. `behavior subjects` prints the subject list the
 steps agree on. Every model needs the optional `pyddm` dependency
 (`pip install meg-tokens[modeling]`). The code is the package
 `meg_tokens/behavior/analyses/sequential_sampling/` (`models`, `fitting`,

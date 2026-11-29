@@ -25,11 +25,13 @@ def test_condition_tables_are_pooled_like_a_whole_subject_table(tmp_path):
             layout.behavior_subject_analysis("H02", f"ssmcomparison{condition}"),
             _fits("H02", [condition]),
         )
-    features = pd.DataFrame({"subject": ["H01", "H02", "H03"]})
+    # H03 has only one of its three condition tables: incomplete, not pooled.
+    save_table(layout.behavior_subject_analysis("H03", "ssmcomparisonfast"), _fits("H03", ["fast"]))
+    features = pd.DataFrame({"subject": ["H01", "H02", "H03", "H04"]})
 
     fits, missing = _pooled_sequential_sampling_fits(layout, features)
 
-    assert missing == ["H03"]
+    assert missing == ["H03", "H04"]
     assert sorted(zip(fits["subject"], fits["condition"])) == [
         ("H01", "all"), ("H01", "fast"), ("H01", "slow"),
         ("H02", "all"), ("H02", "fast"), ("H02", "slow"),
