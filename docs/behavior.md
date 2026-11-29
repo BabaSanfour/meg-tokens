@@ -188,7 +188,7 @@ reference has to survive.
 | F15 | `ssmparameterrecovery-identifiability` | `ssmparameterrecovery`, `ssmparameterrecoverystats`, `ssmmodelrecoverystats` | Parameter and model recovery in the fitted region: the contested pair against truth, every model × parameter correlation, the selection confusion matrix, and recovery against solver resolution |
 | F16 | `posterror-slowing` | `posterror`, `posterrorstats` | Post-error slowing and pre-error speeding, and the two conventional measures that combine them |
 | F17 | `choicehistory-effects` | `choicehistory`, `choicehistorystats` | Win-stay/lose-shift and side autocorrelation |
-| F18 | `individualcorrelations-structure` | `individualprofile`, `individualcorrelations` | Correlation matrix (A) and the five cells that carry the argument (B–F) |
+| F18 | `individualcorrelations-structure` | `individualprofile`, `individualcorrelations` | Correlation matrix (A) and the five strongest significant cells (B–F) |
 
 ## Figure conventions and output contract
 
@@ -579,9 +579,12 @@ Figure: `choiceside-asymmetry` (F03).
   is projected onto the orthogonal polynomials above the line, and Hotelling's
   T² tests those eight components together (`withinblockdecilestats`, term
   `nonlinearity_omnibus`); each subject's quadratic coefficient gives the
-  curvature (`curvature_ms_per_decile_squared`). 6 of 10 deciles depart from each subject's line at Bonferroni
-  α = .005, the largest being +123 ms at decile 6. The linear coefficient is a
-  summary, not a description of the shape.
+  curvature (`curvature_ms_per_decile_squared`). The profile departs from a
+  line (T² = 100.4, F(8, 24) = 9.72, p = 6.5e-6) and bends downward
+  (curvature −3.43 ms per decile², t(31) = −4.02, p = 3.4e-4). 6 of 10 deciles
+  depart from each subject's line at Bonferroni α = .005, the largest being
+  +123 ms at decile 6. The linear coefficient is a summary, not a description
+  of the shape.
 
 **Interpretation.**
 
@@ -859,12 +862,13 @@ the quantity tested.
   the distribution instead of translating it. The unchanged CV is that
   signature — pure time-rescaling preserves relative spread.
 - **Converges with the model fit** by an independent route: urgency gating is
-  favored over bounded integration (ΔBIC = −239.6, t(31) = −8.14, p = 3.4e-9,
-  30/32 subjects individually favoring it), and its growth rate differs Fast
-  vs. Slow (`urgency_scale` Δ = −0.114, t(31) = −2.60, p = .014;
+  favored over fixed-threshold integration (ΔBIC = −239.6, t(31) = −7.99,
+  p = 5.0e-9, 30/32 subjects individually favoring it), and its growth rate
+  differs Fast
+  vs. Slow (`urgency_scale` Δ = −0.096, t(31) = −2.27, p = .030;
   `ssmcomparison`, `ssmcomparisonstats`). The proportional form is the more
-  specific of the two predictions — bounded integration with a moved
-  threshold does not produce it.
+  specific of the two predictions — integration with a moved threshold does
+  not produce it.
 
 **Scope.**
 
@@ -982,7 +986,7 @@ Figure: `dtdistribution-condition` (F06).
 
 Figure: `dtdistribution-class` (F07).
 
-### Success probability at decision: easy resolves at higher confidence; ambiguous and misleading resolve at the same confidence despite different timing
+### Success probability at decision: easy resolves at higher confidence; ambiguous and misleading resolve at similar confidence despite different timing
 
 **Result.**
 
@@ -997,15 +1001,15 @@ Figure: `dtdistribution-class` (F07).
 
 | Class | Mean SPD | SEM |
 | :--- | ---: | ---: |
-| Easy | 0.781 | 0.010 |
-| Ambiguous | 0.651 | 0.013 |
+| Easy | 0.792 | 0.011 |
+| Ambiguous | 0.664 | 0.013 |
 | Misleading | 0.647 | 0.006 |
 
 | Contrast | Δ | t(31) | p | dz |
 | :--- | ---: | ---: | ---: | ---: |
-| Easy − Ambiguous | 0.130 | 17.13 | 2.3e-17 | 3.03 |
-| Easy − Misleading | 0.134 | 16.86 | 3.7e-17 | 2.98 |
-| Ambiguous − Misleading | 0.0039 | 0.41 | .684 | 0.07 |
+| Easy − Ambiguous | 0.129 | 18.39 | 3.1e-18 | 3.25 |
+| Easy − Misleading | 0.145 | 18.52 | 2.5e-18 | 3.27 |
+| Ambiguous − Misleading | 0.0164 | 1.85 | .074 | 0.33 |
 
 - The cumulative distributions behind those means show the shape, not just the
   location (`spdcumulative`; pooled proportion of trials committed at or
@@ -1013,20 +1017,21 @@ Figure: `dtdistribution-class` (F07).
 
 | SPD at or below | Easy | Ambiguous | Misleading |
 | :--- | ---: | ---: | ---: |
-| 0.40 | 0.009 | 0.076 | 0.062 |
-| 0.60 | 0.045 | 0.284 | 0.247 |
-| 0.80 | 0.439 | 0.779 | **0.861** |
+| 0.40 | 0.008 | 0.058 | 0.059 |
+| 0.60 | 0.022 | 0.253 | 0.241 |
+| 0.80 | 0.427 | 0.806 | **0.875** |
 
   Ambiguous and misleading agree closely at the low thresholds and separate at
-  0.80, where misleading is the most tightly concentrated of the three: 86% of
-  those commitments are made below 0.80 SPD.
+  0.80, where misleading is the most tightly concentrated of the three: 87% of
+  those commitments are made at or below 0.80 SPD.
 - Easy vs. either harder class is about as large an effect as behavioral data
   gets (dz ≈ 3, near-zero group overlap).
-- **Ambiguous vs. misleading is stated as a bound, not an absence** —
-  p = .684 is not by itself evidence of equivalence. The 90% CI on the paired
-  difference is [−0.012, +0.020] SPD (`groupstats`, `ci_low`/`ci_high`).
-- Read directly: **the data rule out any difference larger than 0.0202 SPD
-  (dz = 0.372); a smaller one remains possible and this sample cannot exclude
+- **Ambiguous vs. misleading is small and stated as a bound, not an
+  absence.** The paired difference is +0.016 SPD, p = .074; its 90% CI is
+  [+0.001, +0.031] SPD (`groupstats`, `ci_low`/`ci_high`), so at the 90% level
+  ambiguous commitments sit slightly higher.
+- Read directly: **the data rule out any difference larger than 0.0315 SPD
+  (dz = 0.627); a smaller one remains possible and this sample cannot exclude
   it.** That is `groupstats`'s `equivalence_bound`/`equivalence_bound_dz`: the
   smallest bound a two-one-sided-tests check passes at α = .05, which is the
   90% interval's furthest endpoint. It is reported as one number rather than
@@ -1034,19 +1039,19 @@ Figure: `dtdistribution-class` (F07).
 
 **Interpretation.**
 
-- **A genuine dissociation from the decision-time result above.** In *time*,
-  ambiguous and misleading differ (misleading faster through the fast/typical
-  range). In *confidence-at-commitment*, any difference is at most a third
-  the size of a conventional "small" effect — subjects commit to both hard
-  classes at SPD ≈ 0.65 either way, despite reaching that point at different
-  speeds.
-- Time-to-decide and quality-of-decision are not the same knob here: whatever
-  produces the ambiguous-vs-misleading timing difference does not produce a
-  confidence difference of any consequential size.
+- **A partial dissociation from the decision-time result above.** In *time*,
+  ambiguous and misleading differ reliably (misleading faster through the
+  fast/typical range; dz = 0.95). In *confidence-at-commitment* the difference
+  is about 0.016 SPD and does not reach p < .05, though the equivalence bound
+  (dz = 0.63) does not exclude a medium effect — subjects commit to both hard
+  classes at SPD ≈ 0.65, despite reaching that point at different speeds.
+- Time-to-decide and quality-of-decision are not the same knob here: the
+  ambiguous-vs-misleading timing difference is large and reliable, while any
+  confidence difference is small.
 - **Not a fixed evidence threshold.** A single fixed confidence criterion
   would put SPD-at-decision in roughly the same place for every class — the
   threshold doesn't know how the evidence got there. Instead easy resolves at
-  0.78 against 0.65 for both hard classes.
+  0.79 against 0.65–0.66 for both hard classes.
 - **That fits urgency gating.** Easy trials reach high confidence fast,
   clearing a high bar before urgency would ever force the issue; hard trials
   take longer to reach any given confidence level, so a rising urgency signal
@@ -1067,18 +1072,18 @@ Figure: `spdcumulative-class` (F08).
   settling for weaker support the longer a trial runs — is the classic
   behavioral signature of urgency gating, and is what the first-order measure
   reports here.
-- Two scorings of "evidence" are available. On the same 10,849 trials, the same
+- Two scorings of "evidence" are available. On the same 16,181 trials, the same
   32 subjects and the same regression, they disagree in sign
   (`criterionscale`, `criterionscalestats`):
 
 | Evidence scale | Slope (per s) | 95% CI | t(31) | p | dz |
 | :--- | ---: | :--- | ---: | ---: | ---: |
-| First-order SumLogLR | **−0.133** | [−0.191, −0.075] | −4.66 | 5.8e-5 | −0.82 |
-| Exact posterior (log odds) | **+0.305** | [+0.186, +0.423] | 5.24 | 1.1e-5 | 0.93 |
+| First-order SumLogLR | **−0.081** | [−0.136, −0.026] | −3.02 | .0050 | −0.53 |
+| Exact posterior (log odds) | **+0.385** | [+0.294, +0.477] | 8.56 | 1.1e-9 | 1.51 |
 
-- The contrast is paired within subject: **Δ = −0.438 per s**, t(31) = −9.92,
-  p = 3.9e-11, dz = −1.75. The two measures nonetheless correlate across
-  subjects (r = 0.68, p = 2.2e-5) — the same people rank alike on both while
+- The contrast is paired within subject: **Δ = −0.466 per s**, t(31) = −12.47,
+  p = 1.3e-13, dz = −2.20. The two measures nonetheless correlate across
+  subjects (r = 0.56, p = 9.1e-4) — subjects rank similarly on both while
   the population sign is opposite, which is what a systematic change of scale
   looks like and what noise or an outlying subgroup does not.
 - **The reversal follows from the finite horizon.** SumLogLR is the
@@ -1102,16 +1107,19 @@ Figure: `spdcumulative-class` (F08).
   are contaminated in opposite directions, and this diagnostic cannot
   adjudicate between them.
 - **Neither scale shows a Fast/Slow difference, and both nulls are reported as
-  bounds.** First-order Fast − Slow = +0.041, 90% CI [−0.024, +0.106]; exact
-  −0.047, 90% CI [−0.226, +0.133]. The first-order bound is 0.8× the pooled
+  bounds.** First-order Fast − Slow = +0.004, 90% CI [−0.046, +0.053]; exact
+  −0.087, 90% CI [−0.208, +0.034]. The first-order bound is 0.66× the pooled
   slope it is measured against: this test could have missed a condition
-  difference nearly the size of the entire effect, so `p = .29` is close to
-  uninformative. Quote the bounds.
+  difference about two thirds the size of the entire effect, so `p = .90` is
+  close to uninformative. Quote the bounds.
 - **The profile is not a straight line.** Each subject's binned profile is
   projected onto the orthogonal polynomials above the line and tested with
   Hotelling's T² (`criterionscalestats`, term `nonlinearity_omnibus`), with
   each subject's quadratic coefficient as the curvature
-  (`curvature_per_s_squared`). The fitted slope is a summary, not
+  (`curvature_per_s_squared`). Both profiles depart from a line (first-order
+  T² = 110.0, F(8, 20) = 10.19, p = 1.4e-5; exact T² = 78.9, F(8, 20) = 7.31,
+  p = 1.5e-4, 28 subjects), without a reliable quadratic bend on either scale
+  (curvature p = .19 and .41). The fitted slope is a summary, not
   a claim that the criterion moves by the same amount at every token.
 
 **Method.**
@@ -1131,19 +1139,19 @@ Figure: `spdcumulative-class` (F08).
   the omnibus needs a complete profile from every subject it tests, and the
   display rule would have kept 14 bins but only 10 of 32
   subjects — those with unusually wide decision-time distributions. The
-  stricter rule tested nine bins spanning 0.5–2.1 s, holding 88% of trials, on
-  26 subjects.
+  stricter rule tested ten bins spanning 0.5–2.3 s, holding 92% of trials, on
+  28 subjects.
 
 **Interpretation.**
 
 - **A declining first-order criterion is not by itself evidence of urgency on
   this task.** Any fixed-horizon token design will produce one whether or not
   the decision policy changes, so the measure cannot distinguish a falling
-  bound from an unchanging one. This is a general caution for replications of
+  threshold from an unchanging one. This is a general caution for replications of
   Cisek et al. (2009), not a peculiarity of this dataset.
 - **The urgency account is unaffected.** It rests on the sequential-sampling
-  comparison — urgency gating beats bounded integration by ΔBIC −239.6
-  (t(31) = −8.14, p = 3.4e-9, 30/32 subjects), confirmed out of sample. What is
+  comparison — urgency gating beats fixed-threshold integration by ΔBIC −239.6
+  (t(31) = −7.99, p = 5.0e-9, 30/32 subjects), confirmed out of sample. What is
   withdrawn is the claim that a model-free measure independently corroborates
   it; the model comparison never depended on this figure.
 - A model-free criterion plot is interpretable only once the evidence scale
@@ -1307,7 +1315,7 @@ the derived one in every panel.
   so a subject who commits early on them is not failing to extract information
   that is there — they are committing before it arrives. That is a cost of a
   time-dependent commitment policy, and it is measured here rather than
-  assumed. It is not by itself evidence *for* urgency gating: a fixed bound
+  assumed. It is not by itself evidence *for* urgency gating: a fixed threshold
   reached at different times would also produce it. The mechanistic
   adjudication is F13–F14.
 - The tight Fast/Slow null adds a small constraint on that adjudication: the
@@ -1486,7 +1494,7 @@ so it cannot be mistaken for .05. Per-subject traces are not drawn: one subject
 reaches −3 while the group lines sit between 1.26 and 2.69, so the traces set
 the y-range and flatten the three series they exist to contextualise.
 
-### Urgency gating beats bounded integration, and beats a collapsing bound — but the mechanism is not thereby identified
+### Urgency gating beats fixed-threshold integration, and beats a collapsing threshold — but the mechanism is not thereby identified
 
 **Result.**
 
@@ -1506,55 +1514,71 @@ the y-range and flatten the three series they exist to contextualise.
 
 | Model | ΔBIC vs. `ddm` | t(31) | p | subjects favouring |
 | :--- | ---: | ---: | ---: | ---: |
-| `urgency` | **−239.6** | −8.14 | 3.4e-9 | 30/32 |
-| `collapsing` | **−169.0** | −10.34 | 1.4e-11 | 31/32 |
-| `additive_urgency` | −19.0 | −1.34 | .19 | 16/32 |
+| `urgency_free_tau` | **−252.9** | −7.97 | 5.3e-9 | 30/32 |
+| `urgency` | **−239.6** | −7.99 | 5.0e-9 | 30/32 |
+| `additive_urgency` | **−232.7** | −8.80 | 6.1e-10 | 31/32 |
+| `urgency_variability` | **−227.4** | −7.56 | 1.6e-8 | 30/32 |
+| `collapsing` | **−170.2** | −10.27 | 1.7e-11 | 31/32 |
+| `ddm_variability` | +11.1 | 9.18 | 2.4e-10 | 2/32 |
+| `filtered_fixed` | +85.5 | 11.64 | 7.6e-13 | 1/32 |
 
 - **Out of sample**, three-fold held-out log-likelihood per trial (positive
   favours the candidate; `ssmheldout`, `ssmheldoutstats`):
 
 | Model | Δ per-trial LL vs. `ddm` | 95% CI | p | subjects favouring |
 | :--- | ---: | :--- | ---: | ---: |
-| `urgency` | **+0.244** | [+0.183, +0.306] | 4.0e-9 | 30/32 |
-| `collapsing` | **+0.174** | [+0.139, +0.209] | 1.9e-11 | 31/32 |
-| `additive_urgency` | +0.009 | [−0.020, +0.038] | .52 | 13/32 |
+| `urgency_free_tau` | **+0.261** | [+0.194, +0.327] | 5.2e-9 | 30/32 |
+| `urgency` | **+0.245** | [+0.182, +0.308] | 5.8e-9 | 30/32 |
+| `urgency_variability` | **+0.245** | [+0.181, +0.308] | 7.2e-9 | 30/32 |
+| `additive_urgency` | **+0.237** | [+0.181, +0.294] | 1.1e-9 | 31/32 |
+| `collapsing` | **+0.176** | [+0.140, +0.211] | 3.1e-11 | 31/32 |
+| `ddm_variability` | −0.003 | [−0.011, +0.004] | .36 | 9/32 |
+| `filtered_fixed` | −0.096 | [−0.116, −0.076] | 4.4e-11 | 1/32 |
 
-- The two time-dependent accounts are therefore both real, and **the direct
-  contrast separates them**: urgency beats the collapsing bound out of sample
-  by +0.070 per-trial log-likelihood, 95% CI [+0.041, +0.100], t(31) = 4.87,
-  p = 3.1e-5, in 28 of 32 subjects (`ssmheldoutpairwise`). This is the
-  comparison that matters, because a collapsing bound can mimic a declining
-  behavioral criterion just as well as urgency gating can.
-- **Every comparison among the candidates points the same way**
+- The time-dependent accounts are therefore all real, and **the direct
+  contrast separates urgency from the collapsing threshold**: urgency beats it
+  out of sample by +0.070 per-trial log-likelihood, 95% CI [+0.040, +0.099],
+  t(31) = 4.76, p = 4.3e-5, in 28 of 32 subjects (`ssmheldoutpairwise`). This
+  is the comparison that matters, because a collapsing threshold can mimic a
+  declining behavioral criterion just as well as urgency gating can.
+- **Among the urgency models the differences are small**
   (`ssmheldoutpairwise`, `condition = all`, per-trial held-out
   log-likelihood, positive favours the first model):
 
 | Contrast | Δ per-trial LL | 95% CI | t(31) | p | dz | subjects favouring |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: |
-| urgency − collapsing | **+0.070** | [+0.041, +0.100] | 4.87 | 3.1e-5 | 0.86 | 28/32 |
-| urgency − additive | **+0.235** | [+0.179, +0.291] | 8.54 | 1.2e-9 | 1.51 | 30/32 |
-| collapsing − additive | **+0.165** | [+0.128, +0.201] | 9.24 | 2.0e-10 | 1.63 | 31/32 |
+| urgency − collapsing | **+0.070** | [+0.040, +0.099] | 4.76 | 4.3e-5 | 0.84 | 28/32 |
+| additive − collapsing | **+0.062** | [+0.036, +0.088] | 4.87 | 3.1e-5 | 0.86 | 26/32 |
+| urgency − additive | +0.008 | [−0.009, +0.025] | 0.94 | .35 | 0.17 | 24/32 |
+| `urgency_free_tau` − urgency | **+0.015** | [+0.009, +0.022] | 4.73 | 4.6e-5 | 0.84 | 24/32 |
+| `urgency_free_tau` − additive | +0.023 | [+0.006, +0.040] | 2.75 | .0098 | 0.49 | 28/32 |
+| `urgency_variability` − urgency | −0.0003 | [−0.0017, +0.0010] | −0.54 | .59 | −0.10 | 16/32 |
+| `ddm_variability` − `ddm` | −0.003 | [−0.011, +0.004] | −0.94 | .36 | −0.17 | 9/32 |
 
-  These three are the *complete* set of comparisons among the candidates. Note
-  what that leaves: the six pairwise means over four models are exactly
-  additive (urgency − collapsing plus collapsing − `ddm` equals urgency −
-  `ddm`, to the last digit), so the three candidate-versus-`ddm` means in the
-  table above are arithmetic on these three. Their intervals and p-values are
-  separately estimated and so are not redundant as tests, but they are not
-  independent evidence: four models yield three independent held-out
-  differences, not six.
+  The pairwise means are exactly additive (urgency − collapsing plus
+  collapsing − `ddm` equals urgency − `ddm`, to the last digit), so they are
+  arithmetic on the candidate-versus-`ddm` means above. Their intervals and
+  p-values are separately estimated and so are not redundant as tests, but
+  they are not independent evidence: eight models yield seven independent
+  held-out differences, not 28.
 - **These margins are group effects, not per-subject constants.** The
-  urgency-minus-collapsing difference ranges from −0.166 to +0.201 across
-  subjects, and absolute held-out fit varies six-fold (−1.27 to −0.186 per
-  trial). The ordering is consistent — 28 to 31 of 32 subjects in every
-  contrast — but no individual subject's margin is a measurement, for the
-  same reason the fitted urgency parameters are not (below).
+  urgency-minus-collapsing difference ranges from −0.170 to +0.201 across
+  subjects, and absolute held-out fit varies about seven-fold (−1.288 to
+  −0.193 per trial for `urgency`). The ordering is consistent — 26 to 31 of 32
+  subjects in every contrast against `ddm` or `collapsing` — but no individual
+  subject's margin is a measurement, for the same reason the fitted urgency
+  parameters are not (below).
 - **Additive against multiplicative urgency.** `additive_urgency` and
   `urgency` share the filtered evidence and differ only in how urgency
   combines with it: added, a threshold falling linearly with time;
   multiplied, a threshold falling as `1 / (t + onset)`. Their held-out
-  contrast is the test between the two (see "Model specification").
-- **Model selection and parameter recovery both hold in the region the fits
+  contrast is the test between the two (see "Model specification"), and it
+  does not separate them: +0.008 per trial, p = .35.
+- **Trial-to-trial variability adds nothing.** `ddm_variability` and
+  `urgency_variability` fit no better than the models they extend, held out
+  (p = .36 and .59) or in sample (`ddm_variability` ΔBIC +11.1 against `ddm`;
+  `urgency_variability` −227.4 against `urgency`'s −239.6).
+- **Model selection and parameter recovery are tested in the region the fits
   actually occupy** (F15; `ssmparameterrecoverystats`, `ssmmodelrecoverystats`).
   Truths are drawn from the accepted condition-specific fits, at the
   production estimator's three starts, and each synthetic dataset is the
@@ -1567,135 +1591,187 @@ the y-range and flatten the three series they exist to contextualise.
   by BIC and by AIC (`criterion`); the main comparison itself uses held-out
   scores.
 
-  The correct model wins in **47 of 48** cases — one true-`ddm` case selects
-  `collapsing` — with a median BIC margin between best and second of **22.8
-  points**; 18/48 cases are decided by under 10 points.
+  By BIC the correct model wins in **63 of 96** cases. `ddm`, `collapsing`,
+  `filtered_fixed` and `urgency` are recovered in 12 of 12, `additive_urgency`
+  in 10 of 12 (the other two select `urgency`), and `urgency_free_tau` in only
+  5 of 12 (4 select `urgency`, 2 `additive_urgency`, 1 `collapsing`). **The two
+  variability models are never recovered**: all 12 `ddm_variability` datasets
+  select `ddm`, and the 12 `urgency_variability` datasets select `urgency`
+  (10) or `additive_urgency` (2). Leaving out the truths at a nested limit
+  (10 of the 12 `ddm_variability` truths, 5 of the 12 `urgency_variability`
+  truths) does not change this: 0 of 2 and 0 of 7. AIC recovers
+  `urgency_free_tau` more often (9 of 12) but `ddm` (8 of 12) and `urgency`
+  (10 of 12) less often, and the variability models still almost never
+  (1 of 12, 0 of 12). Margins are small: the median BIC difference between
+  the best and second-best model is 5.3 points, and 82 of 96 cases are
+  decided by under 10 points.
 
-  The urgency parameters recover essentially perfectly:
+  The urgency parameters recover well:
 
 | parameter | r | 95% CI |
 | :--- | ---: | :--- |
-| `urgency_scale` | **0.994** | [+0.98, +1.00] |
-| `urgency_onset_s` | **0.986** | [+0.95, +1.00] |
-| `additive_scale` | **0.904** | [+0.69, +0.97] |
-| `drift_scale` (urgency) | 0.983 | [+0.94, +1.00] |
+| `urgency_scale` | **0.928** | [+0.76, +0.98] |
+| `urgency_onset_s` | **0.911** | [+0.71, +0.97] |
+| `additive_scale` | **0.967** | [+0.88, +0.99] |
+| `drift_scale` (urgency) | 0.990 | [+0.96, +1.00] |
+| `filter_tau_s` (`urgency_free_tau`) | 1.000 | [+1.00, +1.00] |
 
-  **This reverses an earlier finding that the urgency parameters are
-  unidentified**, which came from a recovery study that drew its truths from
-  the optimizer bounds, a region disjoint from the fitted values, and so asked
-  whether the models are separable *somewhere* in parameter space rather than
-  where the fits lie. The limits that remain (`nondecision_s`,
-  `boundary_rate`) are under "What is identified, and what is not," below.
-- **Robustness refits: the winner never changes** (`ssmrobustness`,
+  Truths drawn from the fitted values ask whether the models are separable
+  where the fits lie, not anywhere in parameter space. The limits that remain
+  (`nondecision_s`, the variability parameters, `boundary_rate`) are under
+  "What is identified, and what is not," below.
+- **Robustness refits: the ranking does not change** (`ssmrobustness`,
   `ssmrobustnessstats`). The configurations are the baseline refit, a 20 ms
   solver grid (`solver_20ms`), doubled upper limits for urgency scale, urgency
   onset and collapse rate (`expanded_bounds`), and
-  an extra delay allowed down to −0.3 s (`nondecision_below_zero`).
-  `expanded_bounds` did not change the winner, although many urgency-scale and
-  onset estimates sat near the original upper limit.
-- **Censoring at the bound attenuates the Fast/Slow urgency contrast rather
+  an extra delay allowed down to −0.3 s (`nondecision_below_zero`). In every
+  configuration `urgency_free_tau` has the most negative mean ΔBIC (−251.4 to
+  −273.8), the urgency models stay ahead of `collapsing`, and `collapsing`
+  stays ahead of `ddm`. Subject by subject, the baseline refit's lowest BIC
+  is `urgency_free_tau` in 17 subjects, `urgency` in 9, `collapsing` in 3,
+  `additive_urgency` in 2 and `filtered_fixed` in 1. `expanded_bounds` did not
+  change the ranking, although many urgency-scale and onset estimates sat near
+  the original upper limit.
+- **Non-decision time sits at its lower limit.** In the production fits
+  `nondecision_s` is at its lower limit of 0 in 27 to 32 of the 32 pooled
+  cells of every model, and in all 32 for the four urgency models and
+  `collapsing` (`ssmboundaryaudit`). Decision time is already corrected by each
+  subject's simple RT for the responding hand, so `nondecision_s` is the
+  residual delay beyond that correction. When it may go below zero
+  (`nondecision_below_zero`), the fitted value moves to a median of −0.07 to
+  −0.17 s across models, and the time-dependent models' advantage over `ddm`
+  grows by a further 21 to 33 BIC points on average (`urgency` and
+  `urgency_variability` in 32 of 32 subjects); the urgency models stay ahead
+  of `collapsing`, and `collapsing` ahead of `ddm`.
+- **Censoring at the limit attenuates the Fast/Slow urgency contrast rather
   than creating it.** The obvious objection to the `urgency_scale` condition
-  contrast is that estimates pinned at the upper bound manufacture it. Relaxing
-  the bound makes it **larger**, not smaller: Fast-minus-Slow goes from −0.118
-  (t(31) = −2.74, p = .010) at baseline to −0.181 (t(31) = −2.56, p = .016)
-  under `expanded_bounds`, where no cell is censored
+  contrast is that estimates pinned at the upper limit manufacture it.
+  Relaxing the limit makes it **larger**, not smaller: Fast-minus-Slow goes
+  from −0.093 (t(31) = −2.18, p = .037) in the baseline refit to −0.174
+  (t(31) = −2.48, p = .019) under `expanded_bounds`, where no cell is censored
   (`ssmrobustnessstats`, `analysis = ssm_robustness_parameter_contrast`). This
   bounds the censoring objection, and the recovery result corroborates it:
-  with `urgency_scale` recovering at r = 0.99 in the fitted region, a
+  with `urgency_scale` recovering at r = 0.93 in the fitted region, a
   subject's estimate is a measurement of that subject, so the contrast is a
   contrast between measured values.
-- **The win does not come from the subjects whose fit has no
-  observed-information SE.** The result does not depend on which subjects
-  yielded a finite Hessian (`ssmheldoutrobustness`,
+- **The win over the collapsing threshold does not come from the subjects
+  whose fit has no observed-information SE.** The result does not depend on
+  which subjects yielded a finite Hessian (`ssmheldoutrobustness`,
   `analysis = ssm_heldout_identifiability_subset`):
 
 | Subset | n | urgency − collapsing | t | p |
 | :--- | ---: | ---: | ---: | ---: |
-| all subjects | 32 | +0.0703 | 4.87 | 3.1e-5 |
-| `urgency_scale` not pinned at its bound | 24 | +0.0671 | 4.11 | .00043 |
-| finite observed-information SE | 17 | +0.0654 | 3.52 | .0029 |
+| all subjects | 32 | +0.0695 | 4.76 | 4.3e-5 |
+| `urgency_scale` not pinned at its limit | 24 | +0.0660 | 4.01 | .00055 |
+| finite observed-information SE | 15 | +0.0589 | 2.66 | .019 |
 
   Subjects with a pinned estimate and subjects without one show
-  indistinguishable advantages (Welch t = −0.36, p = .73), and the effect is
-  the same size in all three subsets.
+  indistinguishable advantages (Welch t = −0.38, p = .71), and the effect is
+  of similar size in all three subsets.
 - **No single subject carries it, and it does not need normality**
   (`analysis = ssm_heldout_influence`). Leave-one-subject-out on
   urgency − collapsing: the least favourable of all 32 deletions still gives
-  t = 4.61, p = 6.9e-5. Wilcoxon p = 2.27e-5; sign test p = 1.93e-5. H20 — the
-  subject flagged as influential elsewhere in this write-up — is the *least*
-  favourable one to drop, so removing it strengthens rather than weakens the
-  contrast.
+  t = 4.50, p = 9.5e-5. Wilcoxon p = 3.2e-5; sign test p = 1.9e-5. Dropping
+  H20 — the subject flagged as influential elsewhere in this write-up — gives
+  the most favourable result of the 32 deletions, so removing it strengthens
+  rather than weakens the contrast.
 - **Pooling check** (`analysis = ssm_heldout_condition_pooling`). If the
   flexible models were being rewarded for absorbing a condition mixture the
-  fixed bound cannot represent, their held-out advantage over `ddm` would be
-  larger for the pooled (`all`) fits than for the Fast and Slow fits scored
+  fixed threshold cannot represent, their held-out advantage over `ddm` would
+  be larger for the pooled (`all`) fits than for the Fast and Slow fits scored
   on the same trials. The check compares the two per trial, on held-out
   log-likelihood (summed over folds and divided by the trial count), and
   tests the per-subject difference against zero. Held-out scores carry no
   complexity penalty, so a pooled fit with more trials is not favoured by
-  the penalty arithmetic an in-sample BIC comparison would introduce.
-- **Urgency is the only model that reproduces the error-RT distribution.**
-  Selection says which model predicts best; it does not say whether any of
-  them fits. Observed minus predicted decision time in seconds,
-  subject-averaged (`ssmdistributioncheckstats`, `condition = all`,
+  the penalty arithmetic an in-sample BIC comparison would introduce. The
+  pooled advantage is the *smaller* one: −0.014 per trial for `urgency`
+  (t(31) = −3.33, p = .0022) and −0.010 for `collapsing` (t(31) = −2.73,
+  p = .010), so pooling does not inflate either model's advantage.
+- **The multiplicative urgency models are the only ones that reproduce the
+  error-RT distribution.** Selection says which model predicts best; it does
+  not say whether any of them fits. Observed minus predicted decision time in
+  seconds, subject-averaged (`ssmdistributioncheckstats`, `condition = all`,
   `trial_class = all`; negative means the model is too slow):
 
 | Model | correct q10 | correct q50 | correct q90 | error q10 | error q50 | error q90 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `urgency` | −0.023 | −0.001 | +0.054 | +0.090 | +0.048 | +0.009 |
-| `collapsing` | +0.009 | +0.042 | −0.055 | +0.169 | +0.178 | −0.085 |
-| `ddm` | +0.109 | +0.035 | **−0.375** | **+0.373** | **+0.337** | −0.157 |
-| `additive_urgency` | +0.150 | +0.014 | −0.111 | **+0.499** | +0.292 | +0.007 |
+| `urgency` | −0.021 | −0.001 | +0.045 | +0.086 | +0.041 | −0.033 |
+| `urgency_free_tau` | −0.024 | −0.017 | +0.050 | +0.082 | +0.036 | −0.015 |
+| `urgency_variability` | −0.020 | 0.000 | +0.047 | +0.088 | +0.043 | −0.030 |
+| `additive_urgency` | +0.027 | −0.018 | +0.010 | +0.164 | +0.014 | −0.059 |
+| `collapsing` | +0.012 | +0.041 | −0.069 | +0.167 | +0.171 | −0.150 |
+| `ddm` | +0.118 | +0.025 | **−0.492** | **+0.383** | **+0.324** | −0.326 |
+| `ddm_variability` | +0.109 | +0.025 | −0.468 | +0.372 | +0.325 | −0.298 |
+| `filtered_fixed` | +0.232 | +0.087 | −0.500 | **+0.564** | **+0.507** | −0.179 |
 
-  The fixed bound fails **qualitatively**, not marginally: it overshoots the
-  90th correct percentile by 375 ms and misses the fast errors by 373 ms.
-  Urgency is within ~50 ms everywhere and within 10 ms at the median. This is
-  an absolute-fit argument and is stronger than the BIC table, because it does
+  The fixed threshold fails **qualitatively**, not marginally: it overshoots
+  the 90th correct percentile by 492 ms and misses the fast errors by 383 ms.
+  The three multiplicative urgency models are within 90 ms everywhere and
+  within 17 ms at the correct median; `additive_urgency` matches the correct
+  distribution as closely but misses the fast errors by 164 ms. This is an
+  absolute-fit argument and is stronger than the BIC table, because it does
   not depend on the model set being complete.
-- **Every model under-predicts accuracy, and the winner is the worst at it.**
-  Held out, observed accuracy is 0.8373; predicted: `ddm` 0.8200,
-  `additive_urgency` 0.8129, `collapsing` 0.8073, `urgency` 0.8027
-  (`ssmheldoutpredictions`, `condition = all`). The ordering on accuracy is the
-  **reverse** of the ordering on likelihood. The gap is small (3.5 pp for
-  urgency) and systematic across all four models, which points at a shared
-  feature of the observation model — the 2% lapse mixture, or the non-decision
-  floor — rather than at a defect specific to urgency. It is stated here rather
-  than absorbed into a fit-quality panel, because a reader entitled to the
-  likelihood ranking is also entitled to know it does not transfer to accuracy.
+- **Every model under-predicts accuracy, and the urgency models are among the
+  worst at it.** Held out, observed accuracy is 0.8368; predicted: `ddm`
+  0.8299, `ddm_variability` 0.8233, `collapsing` 0.8058, `additive_urgency`
+  0.8055, `urgency` 0.8017, `urgency_variability` 0.8017, `urgency_free_tau`
+  0.8002, `filtered_fixed` 0.7993 (`ssmheldoutpredictions`,
+  `condition = all`). Apart from `filtered_fixed`, last on both, the ordering
+  on accuracy is the **reverse** of the ordering on likelihood. The gap is
+  small (3.5 pp for urgency) and systematic across all eight models, which
+  points at a shared feature of the observation model — the 2% lapse
+  mixture, or the non-decision floor — rather than at a defect specific to
+  urgency. It is stated here rather than absorbed into a fit-quality panel,
+  because a reader entitled to the likelihood ranking is also entitled to
+  know it does not transfer to accuracy.
 
 **What is identified, and what is not.**
 
-- **Identified: which of the four models predicts these data best**, in and
-  out of sample, among four models that recover 47 of 48 in the region these
-  fits occupy, at this design's trial count and estimator.
+- **Identified: that the time-dependent models predict these data better
+  than a fixed threshold, and that the multiplicative urgency models predict
+  them better than a collapsing threshold**, in and out of sample. `ddm`,
+  `collapsing`, `filtered_fixed`, `urgency` and `additive_urgency` are
+  recovered in 58 of 60 simulations in the region these fits occupy, at this
+  design's trial count and estimator.
 - **Identified: the individual fitted urgency parameters** —
-  `urgency_scale` r = 0.994, `urgency_onset_s` r = 0.986, `drift_scale`
-  r = 0.983, `additive_scale` r = 0.904, `collapse_rate` r = 0.939
+  `urgency_scale` r = 0.928, `urgency_onset_s` r = 0.911, `drift_scale`
+  r = 0.990, `additive_scale` r = 0.967, `collapse_rate` r = 0.912
   (`ssmparameterrecoverystats`, F15).
 
   Two cautions stand. Each correlation is
   estimated from **12 recovery cases**, so the intervals are wide enough that
   the parameters should not be ranked against one another by r. And
-  `boundary_rate` is 0.33–0.67, because truths drawn from real fits inherit
-  fits that sit at a bound — a subject whose `urgency_scale` is pinned at 2.0
-  is still censored, and F14 draws those points as rings for that reason.
-- **Not identified: `nondecision_s`, for `urgency`, `ddm` and `collapsing`**
-  (r = −0.29, 0.24, −0.44). This is a resolution limit rather than a statement
-  about the models: across the fitted cells those parameters span 0.007–0.009 s,
-  which is 0.7–0.9 of the solver's 10 ms step, while `additive_urgency`'s
-  non-decision spans 0.976 s — 98 steps — and recovers at r = 1.000. A
-  quantity finer than the discretisation that generated it cannot be estimated
-  from it. What is fitted is the
-  residual after motor correction, a few milliseconds, so this is the expected
-  result rather than a surprising one — but no individual non-decision estimate
-  should be read for those three models.
-- **Not identified: that the time dependence is multiplicative.** Both
-  `urgency` and `collapsing` implement a criterion that falls with time; the
-  held-out contrast prefers the multiplicative form, but "urgency-like time
-  dependence" is what the data establish, not "a growing urgency signal
-  multiplying a leaky evidence trace." F09 makes the complementary point from
-  the other side: a declining first-order criterion is produced by the finite
-  horizon whether or not the policy changes.
+  `boundary_rate` is 0.25–0.83, because truths drawn from real fits inherit
+  fits that sit at a range limit — a subject whose `urgency_scale` is pinned
+  at 2.0 is still censored, and F14 draws those points as rings for that
+  reason.
+- **Not identified: `urgency_free_tau` against `urgency`.** Its own
+  simulations select it in 5 of 12 cases and `urgency` in 4, so its lead over
+  `urgency` in the real data (+0.015 per trial held out) is a better fit, not
+  a demonstration that the filter time constant differs from 200 ms. Its
+  `urgency_onset_s` recovers at only r = 0.746 [+0.30, +0.92].
+- **Not identified: trial-to-trial variability.** The variability models are
+  never recovered (above), and their variability parameters do not recover
+  (`start_fraction` r = 0.05 and 0.28, `nondecision_spread_s` r = −0.08 and
+  0.32 for `ddm_variability` and `urgency_variability`).
+- **Not identified: `nondecision_s`, in seven of the eight models**
+  (r from −0.49 to +0.38); only `filtered_fixed` recovers it (r = 0.999).
+  This is mostly a resolution limit: in the four urgency models and
+  `additive_urgency` every fitted value lies within one 10 ms solver step
+  (0.0001–0.0099 s across the Fast and Slow cells), and in `ddm` and
+  `collapsing` the median is 0.006 s, with only a few cells far from the
+  floor. A quantity finer than the discretisation that generated it cannot be
+  estimated from it. What is fitted is the residual after motor correction,
+  which sits at its lower limit ("Non-decision time sits at its lower limit,"
+  above), so no individual non-decision estimate should be read.
+- **Not identified: that the time dependence is multiplicative.**
+  `urgency`, `additive_urgency` and `collapsing` all implement a criterion
+  that falls with time. The held-out contrasts prefer the multiplicative form
+  to the collapsing threshold, but not to additive urgency (+0.008 per trial,
+  p = .35), so "urgency-like time dependence" is what the data establish, not
+  "a growing urgency signal multiplying a leaky evidence trace." F09 makes the
+  complementary point from the other side: a declining first-order criterion
+  is produced by the finite horizon whether or not the policy changes.
 - **Not addressed: reward-rate optimality.** Verified payoff, error and
   timeout penalties, and the complete inter-trial timing were never
   established from the acquisition material, so no optimality claim is made.
@@ -1709,35 +1785,39 @@ the y-range and flatten the three series they exist to contextualise.
 
 - A frozen stimulus-only matching rule (opposite early evidence sign at jump 3
   with identical lead, equal lead at jump 6, response only after jump 6,
-  paired by RMSE) yields 310 Fast and 302 Slow pairs. **No behavioral effect is
+  paired by RMSE) yields 405 Fast and 396 Slow pairs. **No behavioral effect is
   statistically established**: decision-time and accuracy contrasts run
-  p = .49 and .67 (Fast) and p = .33 and .14 (Slow)
+  p = .10 and .62 (Fast) and p = .58 and .42 (Slow)
   (`ssmmatchedsequencestats`).
-- **The direction of that null points away from the winning model, and must be
-  stated.** This is the only prespecified, model-free test of what separates
-  urgency gating from integration — whether old evidence still counts once the
-  later evidence is matched — so reporting it as "no effect" without its sign
-  lets a null read as support. On the against-minus-for **accuracy** contrast
-  (`ssmmatchedsequencepredstats`, `ssmmatchedsequenceppc`):
+- **The direction of that null must be stated, and it differs between
+  conditions.** This is the only prespecified, model-free test of what
+  separates urgency gating from integration — whether old evidence still
+  counts once the later evidence is matched — so reporting it as "no effect"
+  without its sign lets a null read as support. On the against-minus-for
+  **accuracy** contrast (`ssmmatchedsequencepredstats`,
+  `ssmmatchedsequenceppc`):
 
 | Condition | observed | `urgency` | `collapsing` | `ddm` | `additive` | obs − urgency | p |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fast (27 subj, 310 pairs) | −0.020 | **+0.031** | −0.031 | −0.055 | +0.006 | −0.050 | .238 |
-| Slow (28 subj, 302 pairs) | −0.091 | **+0.023** | −0.074 | −0.101 | +0.008 | −0.114 | .070 |
+| Fast (29 subj, 405 pairs) | +0.027 | **+0.024** | −0.036 | −0.049 | +0.025 | +0.003 | .95 |
+| Slow (31 subj, 396 pairs) | −0.052 | **+0.018** | −0.074 | −0.101 | +0.020 | −0.070 | .28 |
 
-  The observed contrast is negative in both conditions. `urgency` is the only
-  model predicting a *significantly* positive contrast (p = .010 Fast,
-  p = .042 Slow); `additive_urgency` is also positive but indistinguishable
-  from zero (p = .79, p = .77), and its null is weak by construction. The
-  observed point estimates therefore sit closest to `ddm` and `collapsing` —
-  the models the likelihood comparison rejects.
-- **Tested properly as a posterior-predictive check, no model is rejected.**
-  Pairing observed and predicted contrasts within subject
-  (`ssmmatchedsequenceppc`), every observed-minus-predicted residual is
-  consistent with zero. `urgency` comes closest to rejection in both
-  conditions and is the only model whose predicted sign is wrong in both. The
-  honest summary is that this diagnostic cannot separate the models at this
-  n — not that it is silent, and not that it supports the winner.
+  The urgency models predict a positive contrast in both conditions
+  (`urgency` p = .0089 Fast, p = .095 Slow; `urgency_free_tau` p = .0040 and
+  .031; `additive_urgency` p = .011 and .098); `ddm` and `collapsing` predict a
+  negative one. The observed contrast is positive in Fast, where it sits with
+  the urgency models, and negative in Slow, where it sits closest to
+  `collapsing` and `ddm` — the models the likelihood comparison rejects.
+- **Tested properly as a posterior-predictive check, no model is rejected on
+  accuracy.** Pairing observed and predicted contrasts within subject
+  (`ssmmatchedsequenceppc`), every observed-minus-predicted accuracy residual
+  is consistent with zero (p ≥ .10). On **decision time** the check does
+  reject: in Fast every model predicts a negative against-minus-for contrast
+  (−24 to −55 ms) while the observed one is +56 ms, and the residual is
+  significant for all eight (p = .004 to .034); in Slow only `ddm`,
+  `ddm_variability` and `filtered_fixed` are rejected (p = .019 to .022). The
+  honest summary is that this diagnostic cannot separate the leading models
+  at this n — not that it is silent, and not that it supports the winner.
 - Some fitted-model contrasts on the same pairs are significant. That does not
   turn a null behavioral diagnostic into mechanism-identifying evidence, and
   the diagnostic is reported as complementary rather than as support.
@@ -1748,39 +1828,41 @@ the y-range and flatten the three series they exist to contextualise.
   point the same way: the proportional Fast/Slow stretch (F06), which bounded
   integration with a moved threshold does not produce, and the
   confidence-at-commitment pattern (F08). Three independent routes, one
-  conclusion — **the commitment policy on this task is time-dependent, and the
-  multiplicative form fits best.**
+  conclusion — **the commitment policy on this task is time-dependent, and
+  urgency fits better than a collapsing threshold.** Whether urgency
+  multiplies or adds to the evidence is not resolved by these data.
 - What this does *not* license is a claim that subjects behave optimally: the
   missing reward specification makes that unaskable. How fast a given
   subject's urgency grows *is* readable — `urgency_scale` recovers at
-  r = 0.994 in the fitted region (F15) — except where an estimate is censored
-  at its bound.
+  r = 0.928 in the fitted region (F15) — except where an estimate is censored
+  at its range limit.
 
 **Figure F13 `ssmcomparison-model`** — six panels, mechanism above
 adjudication.
 
 | | Panel | Shows |
 | :--- | :--- | :--- |
-| **A** | Criterion vs. time | What each model claims the policy is: flat integrator bound, multiplicatively falling urgency criterion, hyperbolically collapsing bound |
+| **A** | Criterion vs. time | What each model claims the policy is: flat integrator threshold, multiplicatively falling urgency criterion, hyperbolically collapsing threshold |
 | **B** | Decision variable by trial class, with the urgency criterion dashed | Where commitment happens, and why harder trials commit later |
-| **C** | Observed − predicted decision time at the 10th/50th/90th percentile; solid correct, dashed error | Absolute fit. `ddm` misses the 90th correct percentile by −375 ms and fast errors by +373 ms; urgency is within 54 ms and 90 ms |
-| **D** | Per-subject in-sample ΔBIC vs. the fixed bound | The in-sample ranking |
+| **C** | Observed − predicted decision time at the 10th/50th/90th percentile; solid correct, dashed error | Absolute fit. `ddm` misses the 90th correct percentile by −492 ms and fast errors by +383 ms; urgency is within 45 ms and 86 ms |
+| **D** | Per-subject in-sample ΔBIC vs. the fixed threshold | The in-sample ranking |
 | **E** | The same comparison, held out | The out-of-sample ranking |
-| **F** | The three candidate-pair held-out contrasts | Which candidate beats which |
+| **F** | Held-out contrasts between neighbouring candidates (seven pairs; all 21 are in `ssmheldoutpairwise`) | Which candidate beats which |
 
 Reading rules, each of which is a decision rather than a default:
 
-- **`ddm` is the zero line in D and E**, not a fourth column of zeros — every
+- **`ddm` is the zero line in D and E**, not a column of zeros — every
   delta is measured against it, and the axis label names it.
 - **Colour identifies a model in A, C, D and E only.** A paired difference
   belongs to neither model, so F is neutral and row-labelled. B colours by
   trial class, a disjoint palette scope, and carries its own legend.
-- **C is residuals, not an overlay of predicted densities.** Overlaid, the four
-  predictions are near-superimposed and the panel reads as "all four fit about
+- **C is residuals, not an overlay of predicted densities.** Overlaid, the
+  predictions are near-superimposed and the panel reads as "all fit about
   equally well", which is false. Correct and error share the x positions so a
   model's two outcomes sit side by side: a model can track the correct
   distribution and still miss the errors badly, which is precisely the fixed
-  bound's failure. The observation is C's zero line and has no legend entry.
+  threshold's failure. The observation is C's zero line and has no legend
+  entry.
 - **A and B are trimmed** to the last time every subject's fit contributes;
   past it the group mean is taken over a shrinking, self-selected subset.
 
@@ -1795,10 +1877,10 @@ change about urgency?
 
 | | Panel | Shows |
 | :--- | :--- | :--- |
-| **A** | Drift scale, Fast vs. Slow | Δ = +0.0264, p < .001 — gain rises under time pressure |
-| **B** | Criterion scale | Δ = −0.114 s, p = .014 — urgency rises **faster** under time pressure |
-| **C** | Urgency onset | Null, and bounded: \|Δ\| < 0.114 s |
-| **D** | Non-decision residual | Null, and bounded: \|Δ\| < 0.00226 s |
+| **A** | Drift scale, Fast vs. Slow | Δ = +0.0290, p < .001 — gain rises under time pressure |
+| **B** | Criterion scale | Δ = −0.096 s, p = .030 — urgency rises **faster** under time pressure |
+| **C** | Urgency onset | Null, and bounded: \|Δ\| < 0.104 s |
+| **D** | Non-decision residual | Null, and bounded: \|Δ\| < 0.00129 s |
 | **E** | The criterion-scale contrast: production fit, then the robustness refits | The effect size, and that it survives every refit |
 
 The argument is the *pattern* across A–D: the speed instruction acts on gain
@@ -1814,24 +1896,24 @@ The panels carry no explanatory text, so what they encode is recorded here:
   urgency slope, so B's Fast mean sitting *below* Slow **is** the effect. This
   is the one genuine sign trap in Act 3.
 - **Ringed points are censored, not estimated** — the optimizer left them
-  within 1% of the parameter's upper bound — and pairs touching one are
+  within 1% of the parameter's upper limit — and pairs touching one are
   **dashed**. A pair censored at both ends would otherwise draw a flat line
   that reads as a measured "no change" the fit never claimed.
-- **The censoring is asymmetric in the direction of the effect**: 3 cells in
-  Fast against 8 in Slow on criterion scale. E answers that objection: the
+- **The censoring is asymmetric in the direction of the effect**: 5 cells in
+  Fast against 9 in Slow on criterion scale. E answers that objection: the
   coloured row is the refit with no censored cell (`expanded_bounds`), whose
   contrast is the **largest** of the rows (see the censoring bullet under
   Result, above).
 - **E's top row is the production fit, below the rule; the rest are checks on
-  it.** Its baseline refit (−0.118) and the production fit (−0.114) are
+  it.** Its baseline refit (−0.093) and the production fit (−0.096) are
   different runs agreeing, which is why both are drawn rather than one being
   quoted for the other.
 
 **What this does license, and what it does not.** In the region these fits
-occupy, criterion scale recovers at r = 0.994 and urgency onset at 0.986
+occupy, criterion scale recovers at r = 0.928 and urgency onset at 0.911
 (F15), so a dot in A–C *is* that subject's fitted value and the panels are
 contrasts between measured quantities. Two limits remain: ringed points are
-censored at the bound and are not estimates at all, and D's non-decision
+censored at the range limit and are not estimates at all, and D's non-decision
 residual does **not** recover for this model ("What is identified, and what is
 not"), so no individual value there should be read.
 
@@ -1879,7 +1961,7 @@ estimator; no trimming or median is involved.
   so this is a lose-shift bias rather than a side preference.
 - The lag-1 autocorrelation of chosen side is **−0.029**, 95% CI
   [−0.052, −0.007], t(31) = −2.65, p = .012, dz = −0.47 — small but reliable,
-  and negative in 24 of 32 subjects (`choicehistory`, `choicehistorystats`;
+  and negative in 23 of 32 subjects (`choicehistory`, `choicehistorystats`;
   F17).
 
 **Interpretation.** Both effects are alternation, not perseveration: an error
@@ -1903,68 +1985,68 @@ the reason it is measured.
 | Mean decision time (ms) | 582 | 1199 | 2024 |
 | Accuracy (%) | 78.5 | 83.5 | 90.1 |
 | Evidence sensitivity (accuracy log odds per unit) | 4.74 | 9.21 | 17.97 |
-| Log-odds slope (per second) | −0.050 | +0.011 | +0.133 |
-| Criterion slope (SumLogLR per second) | −0.550 | −0.142 | +0.183 |
+| Log-odds slope (per second) | −0.137 | +0.380 | +0.890 |
+| Criterion slope (SumLogLR per second) | −0.423 | −0.094 | +0.211 |
 | SAT adjustment, Slow − Fast (ms) | −137 | +115 | +454 |
 | Lapse rate | 0 | 0 | 0.0056 |
 
   The two slope measures disagree on sign across subjects — the log-odds slope
-  is positive in 21 of 32 and the criterion slope in 7 of 32 — because they are
-  fitted on different evidence scales, not because subjects disagree about the
-  direction of the effect. The Fast/Slow adjustment is positive in 28 of 32.
-- **Five of the 21 pairwise correlations reach p < .05**, uncorrected
+  is positive in 31 of 32 and the criterion slope in 10 of 32 — because they
+  are fitted on different evidence scales, not because subjects disagree about
+  the direction of the effect. The Fast/Slow adjustment is positive in 28 of
+  32.
+- **Six of the 21 pairwise correlations reach p < .05**, uncorrected
   (`individualcorrelations`, Pearson, n = 32, df = 30; Spearman ρ alongside):
 
 | Pair | r | p | ρ |
 | :--- | ---: | ---: | ---: |
-| log-odds slope × criterion slope | **+0.887** | 1.4e-11 | +0.860 |
 | mean DT × evidence sensitivity | **−0.814** | 1.5e-8 | −0.842 |
-| mean DT × log-odds slope | −0.527 | .0019 | −0.503 |
+| mean DT × criterion slope | **−0.601** | 2.7e-4 | −0.633 |
+| log-odds slope × criterion slope | **+0.558** | 9.1e-4 | +0.469 |
 | mean DT × accuracy | +0.460 | .0080 | +0.435 |
-| mean DT × criterion slope | −0.372 | .036 | −0.357 |
+| accuracy × criterion slope | −0.405 | .021 | −0.329 |
+| criterion slope × evidence sensitivity | +0.398 | .024 | +0.452 |
 
-- **Mean decision time is in four of the five.** Slower subjects are more
-  accurate, have flatter log-odds and criterion slopes, and take less accuracy
-  per unit of early evidence.
-- **The two slope diagnostics converge, at r = +0.887.** The first-order
-  chosen-target criterion slope and the exact log-odds slope are the two
-  evidence scales of F09, fitted on the same trials, and across subjects they
-  order the cohort almost identically. Rank agreement is as strong
-  (ρ = +0.860), so the correlation is not carried by the extremes.
+- **Every one of the six involves mean decision time or the first-order
+  criterion slope**, and those two correlate with each other at r = −0.601.
+  Slower subjects are more accurate, have more negative first-order criterion
+  slopes, and gain less accuracy per unit of early evidence. Mean decision
+  time does not track the log-odds slope (r = +0.145, p = .43).
+- **The two slope diagnostics agree only moderately, at r = +0.558.** The
+  first-order chosen-target criterion slope and the exact log-odds slope are
+  the two evidence scales of F09, fitted on the same trials; across subjects
+  they order the cohort similarly but far from identically (ρ = +0.469).
 - **The Fast/Slow adjustment correlates with nothing.** Its largest
   correlation with any other measure is **+0.282** (lapse rate, p = .12), and
   with mean decision time it is −0.200, p = .27. Across the six pairs it
   enters, no p falls below **.12**.
-- **Rank and product-moment agree throughout.** Spearman reproduces every one
-  of the five significant Pearson correlations and adds none; the largest
-  disagreement in either direction is the log-odds-slope/evidence-sensitivity
-  pair (r = +0.262, p = .15 against ρ = +0.324, p = .070), which neither
-  method calls significant.
+- **Rank and product-moment mostly agree.** Spearman reproduces five of the
+  six significant Pearson correlations and adds none; the exception is
+  accuracy × criterion slope (r = −0.405, p = .021 against ρ = −0.329,
+  p = .066).
 - **No multiplicity correction is applied**, here or anywhere in this document
   (`docs/data_contract.md`). Twenty-one tests at α = .05 expect about one false
-  positive by chance, and the five are not equally secure: three sit at 1.4e-11,
-  1.5e-8 and .0019, while +0.460 (p = .0080) and −0.372 (p = .036) are the two
-  that would not survive any correction. The strongest three are the ones the
-  argument leans on.
-- The strongest correlation that does **not** reach significance is accuracy ×
-  criterion slope (−0.291, p = .106), followed by accuracy × log-odds slope
-  (−0.282, p = .117). Accuracy relates to the slope measures in the direction
-  the speed axis predicts, but not reliably at this n.
+  positive by chance, and the six are not equally secure: three sit at 1.5e-8,
+  2.7e-4 and 9.1e-4, while +0.460 (p = .0080), −0.405 (p = .021) and +0.398
+  (p = .024) are the three that would not survive a Bonferroni correction. The
+  strongest three are the ones the argument leans on.
+- The strongest correlation that does **not** reach significance is the SAT
+  adjustment × lapse rate (+0.282, p = .12), followed by accuracy × lapse rate
+  (−0.258, p = .15).
 
 **Interpretation.**
 
-- **The dominant structure is a single speed axis, and it is mean decision
-  time.** Four of the five reliable correlations involve it, and the fifth is
-  two measures of the same thing agreeing with each other. This cohort does not
-  show independent "accuracy" and "speed" traits that trade off; it shows one
-  ordering of subjects that everything else projects onto.
-- **The r = +0.887 convergence is a validity check, not a finding about
-  subjects.** It says the first-order and exact-posterior criterion diagnostics
-  identify the same subjects as steep or flat despite being different scales,
-  which is what licenses Acts 2 and 3 quoting either. It is not evidence that
-  the two are interchangeable: F09 shows their *group* slopes differ, and
-  agreeing on the ranking of subjects is a weaker claim than agreeing on a
-  value.
+- **The dominant structure is a single speed axis.** Mean decision time and
+  the first-order criterion slope correlate with each other, and every
+  reliable correlation involves one of them. This cohort does not show
+  independent "accuracy" and "speed" traits that trade off; it shows one
+  ordering of subjects that the other measures project onto.
+- **The r = +0.558 agreement is a validity check, not a finding about
+  subjects.** It says the first-order and exact-posterior criterion
+  diagnostics partly identify the same subjects as steep or flat despite being
+  different scales. It is not evidence that the two are interchangeable: F09
+  shows their *group* slopes differ in sign, and at r = +0.558 they do not
+  rank subjects interchangeably either.
 - **The Fast/Slow adjustment being unrelated to everything else is the useful
   null here.** The manipulation Acts 2–3 lean on is an independent trait in
   this cohort: how much a subject speeds up under time pressure is not
@@ -1974,21 +2056,23 @@ the reason it is measured.
   as a between-subject difference.
 - **This is a correlational description of 32 subjects and should be read as
   one.** At this n the individual coefficients are imprecisely estimated, the
-  tests are uncorrected, and four of five share a variable, so their apparent
-  agreement is partly arithmetic. The claim the document rests on is the
-  qualitative one — a single axis, with the SAT adjustment off it — not any
-  particular r.
+  tests are uncorrected, and all six involve one of two correlated variables,
+  so their apparent agreement is partly arithmetic. The claim the document
+  rests on is the qualitative one — a single axis, with the SAT adjustment off
+  it — not any particular r.
 
 Figure: `individualcorrelations-structure` (F18) — A is the full 7 × 7
 correlation matrix, lower triangle without the diagonal, colour for r and the
-significance marker in each cell; B–F magnify the five significant pairs,
-largest |r| first, with an OLS line and its 95% band (display only; r and its
-marker are read from the derivative). B–F are **selected on significance**, so
-they are a gallery of significant results by construction and cannot say how
-many pairs reached the bar — A is the only panel that can, and it says five of
-twenty-one. The figure carries no note of its own, so its caption must state:
-Pearson r, n = 32, uncorrected across 21 pairs; in A colour is r and a blank
-cell is tested and not significant.
+significance marker in each cell; B–F magnify the five significant pairs with
+the largest |r|, strongest first, with an OLS line and its 95% band (display
+only; r and its marker are read from the derivative). The sixth significant
+pair (criterion slope × evidence sensitivity, r = +0.398) appears only in A.
+B–F are **selected on significance**, so they are a gallery of significant
+results by construction and cannot say how many pairs reached the bar — A is
+the only panel that can, and it says six of twenty-one. The figure carries no
+note of its own, so its caption must state: Pearson r, n = 32, uncorrected
+across 21 pairs; in A colour is r and a blank cell is tested and not
+significant.
 
 ### Cross-species translation: where these numbers meet the monkey literature
 
@@ -2004,7 +2088,7 @@ is only the last column: which published analysis each one lines up against.
 | `decision_time_{easy,ambiguous,misleading}_ms` | "Decision time by trial class" (F07) | DT by class (Cisek et al. 2009) |
 | `success_probability_at_decision_{easy,ambiguous,misleading}` | "Success probability at decision" (F08) | SP at decision by class (Thura et al. 2012) |
 | `criterion_slope_sum_log_lr_per_second` | "The declining evidence criterion is an artifact of the evidence scale" (F09) | evidence at commitment (Cisek et al. 2009) |
-| `urgency_minus_integrator_bic` | "Urgency gating beats bounded integration" (F13) | urgency gating preferred over integration (Cisek 2009; Thura 2012) |
+| `urgency_minus_integrator_bic` | "Urgency gating beats fixed-threshold integration" (F13) | urgency gating preferred over integration (Cisek 2009; Thura 2012) |
 | `urgency_scale_criterion_seconds` | same, Act 3 (F14) | urgency signal fit (Thura & Cisek 2014; Carland et al. 2019) |
 | `urgency_scale_fast_minus_slow` | same, Act 3 (F14) | urgency differs Fast/Slow (Cisek et al. 2009) |
 
@@ -2054,14 +2138,14 @@ silently applied.
   subtracts one pooled RT latency per subject. The RT runs contain no
   deliberation, yet they show a reliable hand difference — right 442.1 ms vs.
   left 456.0 ms, Δ = 13.9 ms, t(31) = 3.29, p = .003 — so a pooled baseline
-  leaves a purely motor asymmetry inside `dt_ms`. Each trial is now corrected
+  leaves a purely motor asymmetry inside `dt_ms`. Each trial is corrected
   with the baseline for the hand that answered it (a hand with no usable RT
   response falls back to the pooled value). Effect: the left-minus-right
   asymmetry in decision time drops from +22.8 ms (p = .023) to +9.8 ms
   (p = .354), while **every conclusion elsewhere is unchanged** (Slow − Fast
   +127.4 → +127.1 ms with identical t and p). The decision time at which
-  `spd` counts the tokens seen shifts by 10.4 ms on average, so SPD was
-  recomputed after the change.
+  `spd` counts the tokens seen shifts by 10.4 ms on average under the
+  per-hand baseline, which SPD uses.
 - **Trial classification uses the correct-target design frame.** The
   preprint classified by the logged chosen-target success probability
   (`nProb`). This is the deviation that reverses the
@@ -2071,8 +2155,8 @@ silently applied.
 ## Act 3 method and provenance: the Thura et al. (2012) mechanistic test
 
 The result and its interpretation are above, under "Urgency gating beats
-bounded integration, and beats a collapsing bound." What follows is method and
-provenance, not result.
+fixed-threshold integration, and beats a collapsing threshold." What follows
+is method and provenance, not result.
 
 ### Model specification
 
@@ -2156,15 +2240,15 @@ trial-feature contract, so no reward-rate claim is made by default.
 starts), held-out three-fold evaluation, parameter and model recovery
 (12 repetitions), robustness refits in four configurations (`baseline`,
 `solver_20ms`, `expanded_bounds`, `nondecision_below_zero`), the frozen
-matched-sequence diagnostic, and the fitted-distribution checks. The previous
-run fitted four models: 384/384 production fits and 1,152/1,152 held-out cells
-converged, and its six robustness configurations gave 2,304 rows. Workflow
+matched-sequence diagnostic, and the fitted-distribution checks. All 768
+production fits and all 2,304 held-out cells converged, and the four
+robustness configurations give 3,072 rows. Workflow
 code lives in `meg_tokens/workflows/sequential_sampling.py`. Each stage's
 sidecar records its `git_commit` and `source_tree_sha256`.
 
 **Outputs.** Derivatives at
-`BIDS/derivatives/sub-group/beh/` (`desc-ssm*`; 230 files in the previous
-run). Figures F13-F15:
+`BIDS/derivatives/sub-group/beh/` (`desc-ssm*`, TSV with JSON sidecars).
+Figures F13-F15:
 `sub-group_task-tokens_desc-ssmcomparison-{model,urgency}_behavior.*` and
 `desc-ssmparameterrecovery-identifiability_behavior.*` in `.../sub-group/fig/`.
 
