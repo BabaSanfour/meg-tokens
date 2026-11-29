@@ -690,12 +690,11 @@ def build_criterionscale_comparison(
 ) -> tuple[Figure, dict[str, Any]]:
     """F09: the evidence criterion against decision time, on both scales.
 
-    Replaces the two figures that measured the same commitments with different
-    scorings and disagreed. Drawing them apart invited each to be read as a
-    result; drawing them together makes the disagreement the result, which is
-    what the data actually support.
+    The two scorings of the same commitments disagree. Drawing them apart
+    would invite each to be read as a result; drawing them together makes the
+    disagreement the result, which is what the data actually support.
 
-    A and B are the same 10,849 trials and the same subjects. Only the
+    A and B are the same trials and the same subjects. Only the
     definition of "evidence at commitment" differs, so the reversal between
     them is attributable to the scale and to nothing else. C shows it holding
     within subjects rather than only in the group mean.
@@ -815,9 +814,9 @@ def build_criterionscale_comparison(
         },
         "statistics_source": "criterionscalestats",
         "caveat": (
-            "Both panels are the same 10,849 trials: complete 15-token logs "
-            "with a post-first-token commitment, the only trials on which "
-            "either scale is defined. The exact posterior is read off a grid "
+            "Both panels are the same trials: every trial whose token log "
+            "aligns with the design, with a post-first-token commitment, the "
+            "only trials on which either scale is defined. The exact posterior is read off a grid "
             "that coarsens late in a trial, so part of B's positive slope is "
             "discretization; neither scale identifies the sign on its own."
         ),

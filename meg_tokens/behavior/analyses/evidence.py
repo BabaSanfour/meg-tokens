@@ -1794,7 +1794,7 @@ DISPLAY_BIN_SUBJECT_FRACTION: Final[float] = 0.5
 # missing any tested bin drops out entirely. At the display rule that costs
 # 22 of 32 subjects and keeps only those with unusually wide decision-time
 # distributions, which is a worse bias than the narrower window. Requiring
-# near-complete bins instead tests 0.5-2.1 s, holding 88% of the trials, on
+# near-complete bins instead tests 0.5-2.3 s, holding 92% of the trials, on
 # essentially the whole cohort.
 TEST_BIN_SUBJECT_FRACTION: Final[float] = 0.9
 
@@ -1930,8 +1930,8 @@ def criterion_scale_comparison_statistics(
     scale that bound is most of the pooled effect itself.
 
     Linearity is tested on deviations: each subject's binned profile has its
-    own least-squares line in time removed, and the residuals are submitted to
-    a one-factor repeated-measures ANOVA. Testing the means directly would
+    own least-squares line in time removed, and the residuals are tested with
+    Hotelling's T². Testing the means directly would
     reject on the slope, which is not in question. Only bins holding at least
     :data:`TEST_BIN_SUBJECT_FRACTION` of the cohort are tested; the figure draws
     a wider window under :data:`DISPLAY_BIN_SUBJECT_FRACTION`, so the tested

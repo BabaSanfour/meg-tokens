@@ -354,7 +354,7 @@ def build_spdcumulative_class(tables: BehaviorTableSet) -> tuple[Figure, dict[st
         ax.set_ylim(0, 1)
         ax.set_xticks([0.2, 0.6, 1.0])
         ax.set_yticks([0.3, 0.6, 0.9])
-        ax.set_xlabel("Logged SPD threshold")
+        ax.set_xlabel("SPD threshold")
         ax.set_ylabel("P(SPD ≤ threshold)")
         # Linestyle meaning as its own two legend rows (neutral gray, not
         # tied to a class color) instead of a text note explaining it --
