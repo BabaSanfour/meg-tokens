@@ -512,11 +512,12 @@ def test_parallel_starts_give_the_sequential_fit(monkeypatch):
     def _start(model, frame, start, *, seed=0, settings=None):
         # Start 1 is best, start 2 failed; deterministic stand-ins for PyDDM.
         if start == 2:
-            return {"start": 2, "objective": None, "estimates": None, "error": "start_2:Boom:x"}
+            return {"start": 2, "objective": None, "estimates": None, "message": "",
+                    "error": "start_2:Boom:x"}
         value = {0: 12.0, 1: 10.0}[start]
         return {"start": start, "objective": value,
                 "estimates": {name: float(start + 1) for name in MODEL_PARAMETERS[model]},
-                "error": ""}
+                "message": "Optimization terminated successfully.", "error": ""}
 
     monkeypatch.setattr(fitting, "_fit_start", _start)
     frame = pd.DataFrame({"rt": [0.6, 0.9], "correct": [1, 0], "lead_path": [(1,), (1,)]})
@@ -527,6 +528,15 @@ def test_parallel_starts_give_the_sequential_fit(monkeypatch):
     assert json.dumps(one, sort_keys=True) == json.dumps(finished, sort_keys=True)
     assert one["best_start"] == 1 and one["log_likelihood"] == -10.0
     assert one["bound"] == 2.0 and "start_2:Boom" in one["fit_error"]
+    assert one["optimizer_success"]
+
+    # A best start that stopped at the generation limit has not converged.
+    limited = [dict(start, message="Maximum number of iterations has been exceeded.")
+               if start["start"] == 1 else start for start in starts]
+    stopped = fitting._finish_fit("ddm", frame, limited, n_starts=3, compute_uncertainty=False)
+    assert stopped["best_start"] == 1 and not stopped["optimizer_success"]
+    assert json.loads(stopped["start_converged"]) == {"0": True, "1": False}
+    assert json.loads(stopped["start_messages"])["1"].startswith("Maximum number")
 
 
 def test_a_condition_subset_fits_only_those_cells(monkeypatch):

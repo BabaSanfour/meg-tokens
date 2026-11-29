@@ -29,6 +29,7 @@ from meg_tokens.behavior.trials import (
 
 from .models import (
     DEFAULT_SETTINGS,
+    FIT_MAXITER,
     FIT_SEED,
     HESSIAN_MIN_SOLVER_STEPS,
     HESSIAN_STEP_FRACTION,
@@ -217,13 +218,13 @@ def _fit_start(
             sample,
             _build_model(model, t_dur, settings=settings),
             lossfunction=pyddm.LossLikelihood,
-            fitparams={"seed": int(seed + start)},
+            fitparams={"seed": int(seed + start), "maxiter": FIT_MAXITER},
             verbose=False,
         )
     except Exception as error:  # pragma: no cover - solver-specific failures
         return {
             "start": int(start), "objective": None, "estimates": None,
-            "error": f"start_{start}:{type(error).__name__}:{error}",
+            "message": "", "error": f"start_{start}:{type(error).__name__}:{error}",
         }
     return {
         "start": int(start),
@@ -234,8 +235,19 @@ def _fit_start(
                 fitted.get_model_parameter_names(), fitted.get_model_parameters()
             )
         },
+        "message": str(fitted.fitresult.properties.get("mess", "")),
         "error": "",
     }
+
+
+def _start_converged(result: dict[str, object]) -> bool:
+    """A start converged when its objective is finite and the optimizer did
+    not stop at its iteration or evaluation limit."""
+    return (
+        result["objective"] is not None
+        and bool(np.isfinite(result["objective"]))
+        and not str(result.get("message", "")).startswith("Maximum number")
+    )
 
 
 def _finish_fit(
@@ -269,6 +281,7 @@ def _finish_fit(
             "boundary_parameters": "",
             "start_objectives": json.dumps({}, sort_keys=True),
             "start_converged": json.dumps({}, sort_keys=True),
+            "start_messages": json.dumps({}, sort_keys=True),
             "fit_error": " | ".join(fit_errors),
         }
     best = min(candidates, key=lambda result: result["objective"])
@@ -296,19 +309,19 @@ def _finish_fit(
     else:
         standard_errors = {name: float("nan") for name in MODEL_PARAMETERS[model]}
     start_objectives = {str(result["start"]): float(result["objective"]) for result in candidates}
-    start_converged = {
-        str(result["start"]): bool(np.isfinite(result["objective"])) for result in candidates
-    }
+    start_converged = {str(result["start"]): _start_converged(result) for result in candidates}
+    start_messages = {str(result["start"]): result.get("message", "") for result in candidates}
     return {
         "log_likelihood": -float(best["objective"]),
         "t_dur_s": t_dur,
         "n_starts": n_starts,
         "best_start": int(best["start"]),
-        "optimizer_success": True,
+        "optimizer_success": _start_converged(best),
         "boundary_hit": bool(boundary_parameters),
         "boundary_parameters": ",".join(boundary_parameters),
         "start_objectives": json.dumps(start_objectives, sort_keys=True),
         "start_converged": json.dumps(start_converged, sort_keys=True),
+        "start_messages": json.dumps(start_messages, sort_keys=True),
         "fit_error": " | ".join(fit_errors),
         **estimates,
         **{f"{name}_se": value for name, value in standard_errors.items()},
@@ -578,6 +591,7 @@ def fit_sequential_sampling_models(
         "boundary_parameters",
         "start_objectives",
         "start_converged",
+        "start_messages",
         "fit_error",
     )
     if conditions is not None:
@@ -620,6 +634,7 @@ def fit_sequential_sampling_models(
                 "boundary_parameters": "",
                 "start_objectives": "{}",
                 "start_converged": "{}",
+                "start_messages": "{}",
                 "fit_error": "insufficient_trials",
             }
             rows.append(

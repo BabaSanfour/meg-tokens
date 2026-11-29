@@ -187,6 +187,9 @@ MINIMUM_FIT_TRIALS: Final[int] = 50
 # Differential evolution starts from a random population, so the search is
 # seeded to make a derivative reproducible from the same trial table.
 FIT_SEED: Final[int] = 0
+# Differential-evolution generation limit. A start that stops at it has not
+# converged and is reported as such.
+FIT_MAXITER: Final[int] = 2000
 
 # Central-difference step for the observed-information Hessian, as a fraction
 # of each parameter's range. Non-decision time shifts the predicted density in

@@ -18,6 +18,7 @@ import pandas as pd
 
 from meg_tokens.behavior.analyses.sequential_sampling import (
     FILTER_TAU_S,
+    FIT_MAXITER,
     FIT_SEED,
     HESSIAN_MIN_SOLVER_STEPS,
     HESSIAN_STEP_FRACTION,
@@ -143,6 +144,11 @@ def _model_provenance(*, timecourse_dt_s: float | None = None) -> dict[str, obje
             "mixture_distribution": "uniform contaminant",
         },
         "fit_seed": FIT_SEED,
+        "optimizer": {
+            "method": "scipy differential_evolution via pyddm.fit_adjust_model",
+            "maxiter": FIT_MAXITER,
+            "converged": "finite best objective and no iteration-limit stop",
+        },
         "git_commit": subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
         ).stdout.strip(),

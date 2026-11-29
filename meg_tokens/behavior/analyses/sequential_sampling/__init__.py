@@ -86,6 +86,7 @@ from .fitting import (
 from .models import (
     DEFAULT_SETTINGS,
     FILTER_TAU_S,
+    FIT_MAXITER,
     FIT_SEED,
     HESSIAN_MIN_SOLVER_STEPS,
     HESSIAN_STEP_FRACTION,
@@ -147,6 +148,7 @@ __all__ = [
     "urgency_condition_contrast",
     "DEFAULT_SETTINGS",
     "FILTER_TAU_S",
+    "FIT_MAXITER",
     "FIT_SEED",
     "HESSIAN_MIN_SOLVER_STEPS",
     "HESSIAN_STEP_FRACTION",
