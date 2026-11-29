@@ -371,6 +371,8 @@ def deep_leakage(
     subjects_dir: str | Path,
     *,
     estimate: tuple[list[str], np.ndarray] | None = None,
+    carried: tuple[np.ndarray, mne.Forward] | None = None,
+    structures: dict[str, np.ndarray] | None = None,
 ) -> dict[str, dict[str, float]]:
     """How far each deep structure's estimate is its own, from the resolution matrix.
 
@@ -381,17 +383,19 @@ def deep_leakage(
     Per structure: ``own``, ``cortex`` and ``other_deep``, the shares of its
     estimate's cross-talk energy from each; ``found``, the share of its sources
     whose point-spread peaks inside it; ``ghosts``, the cortical sources whose
-    point-spread peaks inside it.
+    point-spread peaks inside it. ``carried`` (:func:`carried_gain` on the
+    estimate's sensors) and ``structures`` (:func:`deep_structures` of its
+    source space) can be passed when several estimates share them.
     """
     names, estimate = estimate or kernel(info, inv)
 
-    gain, carried = carried_gain(info, fwd, operator, names)
+    gain, carried = carried or carried_gain(info, fwd, operator, names)
     n_cortex = carried["src"][0]["nuse"] + carried["src"][1]["nuse"]
     n_sources = estimate.shape[0]
     columns = np.r_[3 * np.arange(n_cortex) + 2, np.arange(3 * n_cortex, 3 * n_sources)]
     true_source = np.r_[np.arange(n_cortex), n_cortex + np.arange(3 * (n_sources - n_cortex)) // 3]
 
-    structures = deep_structures(carried["src"], subjects_dir, mri_head_t=carried["mri_head_t"])
+    structures = structures or deep_structures(carried["src"], subjects_dir, mri_head_t=carried["mri_head_t"])
     region = np.full(n_sources, -1)
     for index, where in enumerate(structures.values()):
         region[n_cortex + where] = index
