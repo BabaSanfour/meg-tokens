@@ -2,7 +2,7 @@
 (``docs/meg.md``, Checks).
 
     line noise          raw recording, ZapLine as the trunk applies it, MNE's default notch
-    clean spectra       raw, trunk, each stream, outside the marks
+    clean spectra       raw, trunk, each stream, outside the same marks
     artifact-locked     averages locked to R peaks, blinks and saccades against random times
     token flicker       the 1 s before the press (tokens every 200 ms) against the 1 s before the first token
     inverse variants    resolution, visual response, motor lateralisation of each way of applying the inverse
@@ -100,22 +100,24 @@ def artifact_locked(
     versions: dict[str, mne.io.BaseRaw], events: dict[str, np.ndarray],
 ) -> tuple[np.ndarray, dict[str, np.ndarray], dict[str, int]]:
     """The root mean square over magnetometers of each version's average locked to each event kind (samples
-    from the recording's start); windows touching a BAD mark are dropped. Returns the times, the courses
-    keyed ``"{kind}/{version}"`` and the kept count of each kind (the versions share their marks' times)."""
-    courses, kept, times = {}, {}, None
+    from the recording's start); windows touching a BAD mark of that version are dropped. Returns the times,
+    and the courses and kept counts keyed ``"{kind}/{version}"``. The versions must share their rate; give
+    them the same marks to compare them over the same windows."""
+    sfreq = next(iter(versions.values())).info["sfreq"]
+    times = np.arange(round(LOCKED_WINDOW[0] * sfreq), round(LOCKED_WINDOW[1] * sfreq) + 1) / sfreq
+    courses, kept = {}, {}
     for kind, samples in events.items():
         samples = np.asarray(samples, dtype=int)
-        if not samples.size:
-            kept[kind] = 0
-            continue
         for label, version in versions.items():
+            kept[f"{kind}/{label}"] = 0
+            if not samples.size:
+                continue
             array = np.column_stack([samples + version.first_samp, np.zeros_like(samples), np.ones_like(samples)])
             epochs = mne.Epochs(version, array, tmin=LOCKED_WINDOW[0], tmax=LOCKED_WINDOW[1], baseline=None,
                                 picks="mag", reject_by_annotation=True, preload=True, verbose=False)
-            kept[kind] = len(epochs)
+            kept[f"{kind}/{label}"] = len(epochs)
             if len(epochs):
                 courses[f"{kind}/{label}"] = np.sqrt((epochs.average().data ** 2).mean(axis=0))
-                times = epochs.times
     return times, courses, kept
 
 

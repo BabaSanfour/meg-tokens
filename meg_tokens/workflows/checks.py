@@ -51,7 +51,11 @@ def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Option
     """Every staged run of one subject: the line-noise spectra of the raw recording (grade 3, flux jumps
     repaired), after ZapLine and after a notch; the clean spectra of the raw recording, the trunk (cleaned plus
     removed, the same from either stream) and each stream; the artifact-locked averages of the trunk and each
-    stream against as many random times as R peaks. One HDF5 file, a group per run."""
+    stream against as many random times as R peaks. One HDF5 file, a group per run.
+
+    Every version compared carries the same marks, the union of the two streams' (each holds the trunk's marks
+    and its own second pass), so the versions differ only in their data and not in the segments they leave out.
+    """
     layout, destination = _layouts(project, output_root)
     path = destination.checks(subject=subject, check="cleaning")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,15 +65,17 @@ def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Option
             runs.append(f"{run.condition}{run.run}")
             group = handle.create_group(f"{run.condition}{run.run}")
             source = raw_meg_path(project.bids_root, subject, run.condition, run.run, task=project.task)
+            streams = {stream: stream_paths(layout, subject, run.condition, run.run, stream) for stream in STREAMS}
+            held = [mne.io.read_raw_fif(paths["cleaned"], verbose=False).annotations for paths in streams.values()]
+            marks = sum(held[1:], held[0])
             raw, _ = read_staged_raw(source)
             repair_flux_jumps(raw)
             names = magnetometer_names(raw.info)
             line_freqs, lines = line_noise(raw)
-            raw_freqs, raw_spectrum = clean_spectra({"raw": raw})
+            raw_freqs, raw_spectrum = clean_spectra({"raw": raw.set_annotations(marks, verbose=False)})
             del raw
 
-            streams = {stream: stream_paths(layout, subject, run.condition, run.run, stream) for stream in STREAMS}
-            cleaned = {stream: mne.io.read_raw_fif(paths["cleaned"], preload=True, verbose=False)
+            cleaned = {stream: mne.io.read_raw_fif(paths["cleaned"], preload=True, verbose=False).set_annotations(marks)
                        for stream, paths in streams.items()}
             trunk = cleaned["dss"].copy()
             picks = mne.pick_types(trunk.info, meg="mag", ref_meg=False, exclude=[])
@@ -93,7 +99,7 @@ def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Option
                 group.create_dataset(name, data=np.asarray(data, dtype=np.float32 if data.ndim > 1 else None))
             group.create_dataset("rim", data=rim_index(names))
             group.attrs.update({"condition": run.condition, "run": str(run.run), "trunk_mismatch_t": mismatch,
-                                **{f"kept_{kind}": int(n) for kind, n in kept.items()},
+                                **{f"kept_{key.replace('/', '_')}": int(n) for key, n in kept.items()},
                                 **{f"events_{kind}": int(len(s)) for kind, s in events.items()}})
             inputs.extend([source, *(p for paths in streams.values() for p in (paths["cleaned"], paths["artifact"]))])
             del cleaned, trunk, versions
@@ -235,7 +241,8 @@ def checks_group(
     outputs, inputs = [], []
 
     # Cleaning: per recording, log10 power on the median magnetometer and over the rim; the line spectra; the
-    # artifact-locked courses over the random level rescaled to each kind's count (noise falls as 1/sqrt(n)).
+    # artifact-locked courses over the random level rescaled to each kind's count in that version (noise falls
+    # as 1/sqrt(n)).
     collect, owners = {}, []
     for subject in selected:
         source = require_file(layout.checks(subject=subject, check="cleaning"),
@@ -248,13 +255,13 @@ def checks_group(
                 for version in ("raw", "trunk", "dss", "ica"):
                     power = np.log10(group[f"spectrum_{version}"][:])
                     entry[f"{version}_median"], entry[f"{version}_rim"] = np.median(power, axis=0), power[rim].mean(axis=0)
-                kept = {kind: group.attrs.get(f"kept_{kind}", 0) for kind in LOCKED_KINDS}
                 for kind in LOCKED_KINDS[:-1]:
                     for version in ("trunk", "dss", "ica"):
+                        n, n_random = (group.attrs.get(f"kept_{k}_{version}", 0) for k in (kind, "random"))
                         key, floor = f"locked/{kind}/{version}", f"locked/random/{version}"
-                        usable = kept[kind] >= 10 and key in group and floor in group
+                        usable = n >= 10 and key in group and floor in group
                         entry[f"locked_{kind}_{version}"] = (
-                            20 * np.log10(group[key][:] / (group[floor][:] * np.sqrt(kept["random"] / kept[kind])))
+                            20 * np.log10(group[key][:] / (group[floor][:] * np.sqrt(n_random / n)))
                             if usable else np.full(group["locked_times"].shape, np.nan))
                 for key, value in entry.items():
                     collect.setdefault(key, []).append(value)
