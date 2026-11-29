@@ -30,6 +30,7 @@ from .fitting import (
     _fit_cost,
     _fit_one,
     _paired_contrast_from_differences,
+    _sample,
     fit_mechanistic_model_set,
     near_upper_bound,
     urgency_condition_contrast,
@@ -123,8 +124,8 @@ def heldout_model_evaluation(
 
     Fold assignment is deterministic and stratified by observed response
     within each subject/condition cell.  The same primary-eligibility and
-    first-passage rules as the full fit are used.  The solver horizon is the
-    maximum RT in *both* train and held-out data.  Set ``return_predictions``
+    first-passage rules as the full fit are used, and the held-out fold is
+    scored under the fit's own horizon ``settings.t_dur_s``.  Set ``return_predictions``
     to receive ``(aggregate, per_trial)``; otherwise only the aggregate table
     is returned. ``settings`` defaults to :data:`DEFAULT_SETTINGS`.
     ``n_jobs`` worker processes fit the training folds (``1`` stays in this
@@ -173,7 +174,6 @@ def heldout_model_evaluation(
                     "observed_q90_rt_s": float(np.quantile(test["rt"], 0.9)) if len(test) else float("nan"),
                     "predicted_q50_rt_s": float("nan"),
                     "predicted_q90_rt_s": float("nan"),
-                    "solver_horizon_s": float("nan"),
                     "n_starts": int(fit.get("n_starts", n_starts)) if fit else int(n_starts),
                     "best_start": int(fit.get("best_start", -1)) if fit else -1,
                     "optimizer_success": False,
@@ -185,8 +185,8 @@ def heldout_model_evaluation(
                     "converged": False,
                 })
                 continue
-            horizon = float(np.ceil(max(train["rt"].max(), test["rt"].max()) + 0.5))
-            fitted_model = _build_model(model_name, horizon, {
+            _sample(test, settings)  # the horizon check
+            fitted_model = _build_model(model_name, {
                 name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]
             }, settings=settings)
             solution_by_path = {
@@ -226,7 +226,6 @@ def heldout_model_evaluation(
                 "observed_q90_rt_s": float(np.quantile(observed_rt, 0.9)),
                 "predicted_q50_rt_s": predicted_quantiles[0.5],
                 "predicted_q90_rt_s": predicted_quantiles[0.9],
-                "solver_horizon_s": horizon,
                 "boundary_hit": bool(fit.get("boundary_hit", False)),
                 "n_starts": int(fit.get("n_starts", n_starts)),
                 "best_start": int(fit.get("best_start", -1)),
@@ -250,7 +249,6 @@ def heldout_model_evaluation(
                     "observed_correct": trial["correct"],
                     "predicted_accuracy": float(pred_acc),
                     "heldout_log_score": float(log_score),
-                    "solver_horizon_s": horizon,
                 })
     aggregate = pd.DataFrame(rows)
     predictions = pd.DataFrame(trial_rows)
@@ -884,9 +882,7 @@ def matched_sequence_model_predictions(
         if selected.empty:
             continue
         values = {name: float(fit[name]) for name in MODEL_PARAMETERS[str(fit["model"])]}
-        model = _build_model(
-            str(fit["model"]), float(fit["t_dur_s"]), values, settings=settings
-        )
+        model = _build_model(str(fit["model"]), values, settings=settings)
         for record in selected.to_dict("records"):
             path = _matched_path(record["lead_path"])
             solution = model.solve(conditions={"lead_path": path})
@@ -1457,9 +1453,7 @@ def fitted_distribution_checks(
         solutions = {}
         if timecourse is None:
             values = {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]}
-            model = _build_model(
-                model_name, float(fit["t_dur_s"]), values, settings=settings
-            )
+            model = _build_model(model_name, values, settings=settings)
         for trial_class, group in _class_groups(frame):
             if group.empty:
                 continue
@@ -1746,8 +1740,7 @@ def fitted_predictions(
     features
         Canonical trial-feature table, the same one the models were fitted to.
     fits
-        Output of :func:`fit_sequential_sampling_models`, including
-        ``t_dur_s``.
+        Output of :func:`fit_sequential_sampling_models`.
     settings
         Settings the fits were made under; :data:`DEFAULT_SETTINGS` when
         omitted.
@@ -1804,7 +1797,7 @@ def _cell_predictions(
     """Evaluate one fitted subject, condition and model over its own trials."""
     model_name = str(fit["model"])
     values = {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]}
-    model = _build_model(model_name, float(fit["t_dur_s"]), values, settings=settings)
+    model = _build_model(model_name, values, settings=settings)
     step = settings.solver_step_s
     times = np.asarray(model.t_domain(), dtype=float)
     bound = model.get_dependence("bound")

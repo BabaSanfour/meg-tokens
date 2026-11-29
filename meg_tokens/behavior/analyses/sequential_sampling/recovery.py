@@ -55,7 +55,7 @@ def _synthetic_frame(
         for path in lead_paths
     ):
         raise TypeError("lead_paths must be non-empty tuples of integer leads")
-    model = _build_model(model_name, 4.0, values, settings=settings)
+    model = _build_model(model_name, values, settings=settings)
     rows = []
     for sequence_index, path in enumerate(lead_paths):
         solution = model.solve(conditions={"lead_path": path})

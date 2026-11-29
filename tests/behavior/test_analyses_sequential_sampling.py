@@ -144,7 +144,7 @@ def test_every_model_builder_carries_the_explicit_lapse_overlay():
         values = {
             parameter: sum(PARAMETER_RANGES[parameter]) / 2 for parameter in parameters
         }
-        model = _build_model(model_name, 3.0, values)
+        model = _build_model(model_name, values)
         assert model.get_dependence("overlay").overlays[-1].name == "easy_mixture_model"
 
 
@@ -158,7 +158,7 @@ def test_the_fit_recovers_a_planted_urgency_signal():
         "urgency_scale": 0.6,
         "urgency_onset_s": 0.15,
     }
-    model = _build_model("urgency", 4.0, planted)
+    model = _build_model("urgency", planted)
     decision_times, correct, directions = [], [], []
     for sequence in ("111211121112111", "121212121212121", "211211211221122"):
         solution = model.solve(conditions={"lead_path": _lead_path(sequence, correct_target=1)})
@@ -429,7 +429,7 @@ def test_the_two_by_two_cells_share_their_drift_or_their_threshold():
     path = (1, 2, 3, 2, 3, 4)
 
     def bound(model, values, t):
-        built = _build_model(model, 3.0, values)
+        built = _build_model(model, values)
         return built.get_dependence("bound").get_bound(t=t, conditions={})
 
     # The collapsing threshold bound / (1 + rate t) is the urgency threshold
@@ -442,8 +442,8 @@ def test_the_two_by_two_cells_share_their_drift_or_their_threshold():
     # filtered_fixed is the urgency drift against the ddm threshold.
     filtered = {"drift_scale": 1.0, "bound": 1.5, "nondecision_s": 0.0}
     assert bound("filtered_fixed", filtered, 2.0) == pytest.approx(1.5)
-    drift = _build_model("filtered_fixed", 3.0, filtered).get_dependence("drift")
-    reference = _build_model("urgency", 3.0, urgency).get_dependence("drift")
+    drift = _build_model("filtered_fixed", filtered).get_dependence("drift")
+    reference = _build_model("urgency", urgency).get_dependence("drift")
     for t, x in ((0.5, 0.3), (1.1, -0.2)):
         assert drift.get_drift(t=t, x=x, conditions={"lead_path": path}) == pytest.approx(
             reference.get_drift(t=t, x=x, conditions={"lead_path": path})
@@ -456,12 +456,12 @@ def test_additive_urgency_is_the_filtered_evidence_against_a_linear_fall():
     pytest.importorskip("pyddm")
     path = (1, 2, 3, 2, 3, 4)
     values = {"drift_scale": 1.0, "additive_scale": 0.5, "bound": 1.5, "nondecision_s": 0.0}
-    additive = _build_model("additive_urgency", 3.0, values)
+    additive = _build_model("additive_urgency", values)
     for t in (0.0, 0.4, 1.3, 2.9):
         expected = max(1.5 - 0.5 * t, 0.01)
         assert additive.get_dependence("bound").get_bound(t=t, conditions={}) == pytest.approx(expected)
     filtered = _build_model(
-        "filtered_fixed", 3.0, {"drift_scale": 1.0, "bound": 1.5, "nondecision_s": 0.0}
+        "filtered_fixed", {"drift_scale": 1.0, "bound": 1.5, "nondecision_s": 0.0}
     ).get_dependence("drift")
     for t, x in ((0.5, 0.3), (1.1, -0.2)):
         conditions = {"lead_path": path}
@@ -478,9 +478,9 @@ def test_the_free_filter_is_the_published_filter_at_200_ms_and_integrates_when_l
     free = {"leak_gain": 10.0, "filter_tau_s": 0.2, "urgency_scale": 1.0,
             "urgency_onset_s": 0.5, "nondecision_s": 0.0}
     long = dict(free, filter_tau_s=1e6)
-    fixed = _build_model("urgency", 3.0, urgency).get_dependence("drift")
-    leak = _build_model("urgency_free_tau", 3.0, free).get_dependence("drift")
-    integrator = _build_model("urgency_free_tau", 3.0, long).get_dependence("drift")
+    fixed = _build_model("urgency", urgency).get_dependence("drift")
+    leak = _build_model("urgency_free_tau", free).get_dependence("drift")
+    integrator = _build_model("urgency_free_tau", long).get_dependence("drift")
     for t, x in ((0.5, 0.3), (1.1, -0.2)):
         conditions = {"lead_path": path}
         assert leak.get_drift(t=t, x=x, conditions=conditions) == pytest.approx(
@@ -499,14 +499,14 @@ def test_variability_models_reduce_to_their_base_without_variability():
     urgency = {"drift_scale": 1.5, "urgency_scale": 0.8, "urgency_onset_s": 0.4, "nondecision_s": 0.1}
     none = {"start_fraction": 0.0, "nondecision_spread_s": 0.0}
     for base, values in (("ddm", ddm), ("urgency", urgency)):
-        reference = _build_model(base, 3.0, values).solve(conditions={"lead_path": path})
-        same = _build_model(f"{base}_variability", 3.0, {**values, **none}).solve(
+        reference = _build_model(base, values).solve(conditions={"lead_path": path})
+        same = _build_model(f"{base}_variability", {**values, **none}).solve(
             conditions={"lead_path": path}
         )
         assert np.allclose(same.pdf("correct"), reference.pdf("correct"), atol=1e-8)
         # With variability the prediction changes but stays a distribution.
         spread = _build_model(
-            f"{base}_variability", 3.0,
+            f"{base}_variability",
             {**values, "start_fraction": 0.5, "nondecision_spread_s": 0.1},
         ).solve(conditions={"lead_path": path})
         assert not np.allclose(spread.pdf("correct"), reference.pdf("correct"), atol=1e-6)
@@ -516,8 +516,8 @@ def test_variability_models_reduce_to_their_base_without_variability():
     # The delay is uniform on [nondecision_s, nondecision_s + spread]: nothing
     # moves before nondecision_s, so no decision mass is shifted off the grid.
     values = {**ddm, "nondecision_s": 0.0, "start_fraction": 0.0, "nondecision_spread_s": 0.3}
-    delayed = _build_model("ddm_variability", 3.0, values).solve(conditions={"lead_path": path})
-    base = _build_model("ddm", 3.0, {**ddm, "nondecision_s": 0.0}).solve(
+    delayed = _build_model("ddm_variability", values).solve(conditions={"lead_path": path})
+    base = _build_model("ddm", {**ddm, "nondecision_s": 0.0}).solve(
         conditions={"lead_path": path}
     )
     lost = (base.prob("correct") + base.prob("error")) - (
@@ -561,6 +561,17 @@ def test_parallel_starts_give_the_sequential_fit(monkeypatch):
     assert stopped["best_start"] == 1 and not stopped["optimizer_success"]
     assert json.loads(stopped["start_converged"]) == {"0": True, "1": False}
     assert json.loads(stopped["start_messages"])["1"].startswith("Maximum number")
+
+
+def test_every_fit_shares_one_horizon_that_must_outlast_each_decision():
+    from meg_tokens.behavior.analyses.sequential_sampling import DEFAULT_SETTINGS
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _sample
+
+    assert DEFAULT_SETTINGS.t_dur_s == 8.0
+    frame = pd.DataFrame({"rt": [0.6, 7.98], "correct": [1, 0], "lead_path": [(1,), (1,)]})
+    assert len(_sample(frame, DEFAULT_SETTINGS)) == 2
+    with pytest.raises(ValueError, match="horizon"):
+        _sample(frame.assign(rt=[0.6, 7.995]), DEFAULT_SETTINGS)
 
 
 def test_a_condition_subset_fits_only_those_cells(monkeypatch):
@@ -694,7 +705,7 @@ def test_heldout_trial_scores_sum_to_the_fold_log_likelihood(monkeypatch):
     sample = pyddm.Sample.from_pandas_dataframe(
         test, rt_column_name="rt", choice_column_name="correct"
     )
-    model = _build_model("ddm", float(fold["solver_horizon_s"]), values)
+    model = _build_model("ddm", values)
     assert -pyddm.get_model_loss(model, sample) == pytest.approx(
         fold["heldout_log_likelihood"]
     )

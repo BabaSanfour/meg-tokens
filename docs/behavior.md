@@ -2126,8 +2126,10 @@ delay to the integrator and to urgency.
 Shared conventions: decision time runs from the go cue, the first token jumps
 about 214 ms after it and the rest every 200 ms; after the 15th token the
 evidence holds its last value; PyDDM absorbing finite-grid first passage
-(`dt=0.01`, `dx=0.01`, no separate overshoot correction); 2% uniform
-contaminant/lapse mixture; hand-specific motor-corrected nondecision time per
+(`dt=0.01`, `dx=0.01`, no separate overshoot correction) over one 8 s horizon
+for every fit, held-out score, simulation and prediction (the longest decision
+time is shorter; a decision time within one solver step of it is an error);
+2% uniform contaminant/lapse mixture over that horizon; hand-specific motor-corrected nondecision time per
 subject x condition x model; the canonical `primary_analysis_eligible` trial
 set; maximum-likelihood fitting with three seeded starts for production
 full-data fits, finite-difference Hessian SEs on final fits (steps of 1% of

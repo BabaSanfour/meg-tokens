@@ -88,6 +88,29 @@ def _decision_frame(trials: pd.DataFrame) -> pd.DataFrame:
     return frame.astype({"correct": int}).reset_index(drop=True)
 
 
+def _sample(frame: pd.DataFrame, settings: FitSettings):
+    """Return the ``pyddm`` sample of a decision frame.
+
+    Raises
+    ------
+    ValueError
+        If a decision time does not end at least one solver step before the
+        horizon ``settings.t_dur_s``.
+    """
+    import pyddm
+
+    latest = float(frame["rt"].max())
+    if latest >= settings.t_dur_s - settings.solver_step_s:
+        raise ValueError(
+            f"decision time {latest:.3f} s reaches the {settings.t_dur_s} s horizon"
+        )
+    return pyddm.Sample.from_pandas_dataframe(
+        frame[["rt", "correct", "lead_path"]],
+        rt_column_name="rt",
+        choice_column_name="correct",
+    )
+
+
 def _observed_information_se(
     loss,
     centre: np.ndarray,
@@ -150,7 +173,6 @@ def _standard_errors(
     model: str,
     sample,
     estimates: dict[str, float],
-    t_dur: float,
     held: Sequence[str] = (),
     *,
     settings: FitSettings = DEFAULT_SETTINGS,
@@ -173,7 +195,7 @@ def _standard_errors(
     def loss(values: np.ndarray) -> float:
         return float(
             pyddm.get_model_loss(
-                _build_model(model, t_dur, dict(zip(names, values)), settings=settings),
+                _build_model(model, dict(zip(names, values)), settings=settings),
                 sample,
                 lossfunction=pyddm.LossLikelihood,
             )
@@ -207,16 +229,11 @@ def _fit_start(
     """
     import pyddm
 
-    sample = pyddm.Sample.from_pandas_dataframe(
-        frame[["rt", "correct", "lead_path"]],
-        rt_column_name="rt",
-        choice_column_name="correct",
-    )
-    t_dur = float(np.ceil(frame["rt"].max() + 0.5))
+    sample = _sample(frame, settings)
     try:
         fitted = pyddm.fit_adjust_model(
             sample,
-            _build_model(model, t_dur, settings=settings),
+            _build_model(model, settings=settings),
             lossfunction=pyddm.LossLikelihood,
             fitparams={"seed": int(seed + start), "maxiter": FIT_MAXITER},
             verbose=False,
@@ -264,16 +281,13 @@ def _finish_fit(
     ``starts`` are the results of :func:`_fit_start` in start order; the
     lowest objective wins and the earliest start breaks a tie.
     """
-    import pyddm
-
-    t_dur = float(np.ceil(frame["rt"].max() + 0.5))
     starts = sorted(starts, key=lambda result: result["start"])
     candidates = [result for result in starts if result["objective"] is not None]
     fit_errors = [result["error"] for result in starts if result["error"]]
     if not candidates:
         return {
             "log_likelihood": float("nan"),
-            "t_dur_s": t_dur,
+            "t_dur_s": settings.t_dur_s,
             "n_starts": n_starts,
             "best_start": -1,
             "optimizer_success": False,
@@ -298,13 +312,9 @@ def _finish_fit(
         )
     ]
     if compute_uncertainty:
-        sample = pyddm.Sample.from_pandas_dataframe(
-            frame[["rt", "correct", "lead_path"]],
-            rt_column_name="rt",
-            choice_column_name="correct",
-        )
         standard_errors = _standard_errors(
-            model, sample, estimates, t_dur, boundary_parameters, settings=settings
+            model, _sample(frame, settings), estimates, boundary_parameters,
+            settings=settings,
         )
     else:
         standard_errors = {name: float("nan") for name in MODEL_PARAMETERS[model]}
@@ -313,7 +323,7 @@ def _finish_fit(
     start_messages = {str(result["start"]): result.get("message", "") for result in candidates}
     return {
         "log_likelihood": -float(best["objective"]),
-        "t_dur_s": t_dur,
+        "t_dur_s": settings.t_dur_s,
         "n_starts": n_starts,
         "best_start": int(best["start"]),
         "optimizer_success": _start_converged(best),
@@ -361,7 +371,7 @@ def _fit_cost(model: str, frame: pd.DataFrame) -> float:
     """Rough relative cost of one fit, used only to order pool tasks.
 
     A likelihood solves the diffusion once per distinct token sequence over
-    the trial horizon; differential evolution's population grows with the
+    the horizon; differential evolution's population grows with the
     number of parameters; a drift that depends on the state ``x`` is slower
     to solve.
     """
@@ -370,7 +380,6 @@ def _fit_cost(model: str, frame: pd.DataFrame) -> float:
         len(MODEL_PARAMETERS[model])
         * (2.0 if state_dependent else 1.0)
         * max(int(frame["lead_path"].nunique()), 1)
-        * float(np.ceil(frame["rt"].max() + 0.5))
     )
 
 

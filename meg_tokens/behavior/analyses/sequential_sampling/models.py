@@ -148,6 +148,12 @@ NONDECISION_FLOOR_S: Final[float] = -0.3
 # identifiable from a handful of trials.
 SOLVER_STEP_S: Final[float] = 0.01
 
+# Integration horizon of every fit, held-out score, simulation and prediction.
+# One horizon for all of them keeps the uniform lapse density (MIXTURE_COEF /
+# horizon) the same everywhere. It is longer than any decision time in the
+# data; a decision time within one solver step of it is an error.
+T_DUR_S: Final[float] = 8.0
+
 
 @dataclass(frozen=True)
 class FitSettings:
@@ -155,6 +161,9 @@ class FitSettings:
 
     Parameters
     ----------
+    t_dur_s
+        Integration horizon in seconds. Every decision time must end at least
+        one solver step before it.
     filter_tau_s
         Time constant, in seconds, of the low-pass filter in the models that
         hold it fixed (``urgency``, ``filtered_fixed``, ``additive_urgency``
@@ -167,6 +176,7 @@ class FitSettings:
         Optimizer bounds for every parameter in :data:`MODEL_PARAMETERS`.
     """
 
+    t_dur_s: float = T_DUR_S
     filter_tau_s: float = FILTER_TAU_S
     solver_step_s: float = SOLVER_STEP_S
     parameter_ranges: Mapping[str, tuple[float, float]] = field(
@@ -290,7 +300,6 @@ def _evidence(t: float, lead_path: tuple[int, ...]) -> float:
 
 def _build_model(
     model: str,
-    t_dur: float,
     values: dict[str, float] | None = None,
     *,
     settings: FitSettings = DEFAULT_SETTINGS,
@@ -306,13 +315,11 @@ def _build_model(
         threshold, ``"urgency_free_tau"`` for the urgency model with a fitted
         filter time constant (leak form), or ``"additive_urgency"`` for
         filtered evidence with additive urgency.
-    t_dur
-        Integration horizon in seconds; it must exceed every decision time.
     values
         Parameter values to hold fixed. When omitted every parameter is left
         free within ``settings.parameter_ranges``.
     settings
-        Filter time constant, solver step and parameter ranges.
+        Horizon, filter time constant, solver step and parameter ranges.
 
     Returns
     -------
@@ -427,7 +434,7 @@ def _build_model(
         nondecision=nondecision,
         parameters=parameters,
         conditions=["lead_path"],
-        T_dur=t_dur,
+        T_dur=settings.t_dur_s,
         dt=settings.solver_step_s,
         dx=settings.solver_step_s,
         mixture_coef=MIXTURE_COEF,

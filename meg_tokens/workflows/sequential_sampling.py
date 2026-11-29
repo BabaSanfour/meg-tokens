@@ -29,6 +29,7 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     PARAMETER_RANGES,
     ROBUSTNESS_CONFIGURATIONS,
     SOLVER_STEP_S,
+    T_DUR_S,
     TIME_COURSE_STEP_S,
     TOKEN_INTERVAL_S,
     boundary_convergence_audit,
@@ -116,6 +117,7 @@ def _model_provenance(*, timecourse_dt_s: float | None = None) -> dict[str, obje
     stage's own metadata layers its stage-specific fields on top.
     """
     solver: dict[str, object] = {
+        "t_dur_s": T_DUR_S,
         "dt_s": SOLVER_STEP_S,
         "state_grid_step": SOLVER_STEP_S,
         "state_grid_units": "decision-variable/noise units (not seconds)",
@@ -141,7 +143,7 @@ def _model_provenance(*, timecourse_dt_s: float | None = None) -> dict[str, obje
         "likelihood": {
             "loss": "PyDDM LossLikelihood",
             "mixture_coef": MIXTURE_COEF,
-            "mixture_distribution": "uniform contaminant",
+            "mixture_distribution": "uniform contaminant over [0, t_dur_s], the same horizon for every fit",
         },
         "fit_seed": FIT_SEED,
         "optimizer": {
