@@ -228,3 +228,72 @@ def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker
     flicker = json.loads(sidecar_path(layout.checks(subject="group", check="flicker")).read_text())
     assert flicker["excess_over_neighbours"]["crossfit_dss_5hz"]["n"] == 1
     assert flicker["excess_over_neighbours"]["original_dss_5hz"]["n"] == 2
+
+
+def test_an_identity_resolution_matrix_has_no_peak_error_or_spread():
+    from meg_tokens.meg.checks import resolution
+
+    root = mne.datasets.testing.data_path(download=False)
+    path = root / "MEG" / "sample" / "sample_audvis_trunc-meg-eeg-oct-4-meg-inv.fif" if str(root) else None
+    if path is None or not path.is_file():
+        pytest.skip("MNE's testing data are not on this machine")
+    src = mne.minimum_norm.read_inverse_operator(path, verbose=False)["src"]
+    n = src[0]["nuse"] + src[1]["nuse"]
+    estimate = np.zeros((n, 3, n))
+    estimate[:, 1, :] = np.eye(n)  # any one axis: the measure takes the magnitude
+    scores = resolution(estimate, np.eye(n), src)
+    assert scores == {"psf_peak_err_mm": 0.0, "psf_sd_ext_mm": 0.0, "ctf_peak_err_mm": 0.0, "ctf_sd_ext_mm": 0.0}
+
+
+def test_a_label_mask_orders_the_left_hemisphere_first():
+    from meg_tokens.meg.checks import label_mask
+
+    src = [{"nuse": 3, "vertno": np.array([1, 5, 9])}, {"nuse": 2, "vertno": np.array([2, 4])}]
+    labels = {"precentral-lh": mne.Label(np.array([5, 9, 30]), hemi="lh"),
+              "precentral-rh": mne.Label(np.array([2]), hemi="rh")}
+    assert label_mask(src, labels, ("precentral",)).tolist() == [False, True, True, True, False]
+    assert label_mask(src, labels, ("precentral",), hemis=("rh",)).tolist() == [False, False, False, True, False]
+
+
+def test_window_spectra_sum_the_windows_the_marks_leave():
+    from meg_tokens.meg.checks import FLICKER_RANGE, window_spectra
+
+    sfreq = 600.0
+    times = np.arange(int(30 * sfreq)) / sfreq
+    raw = _marked(1e-12 * np.tile(np.sin(2 * np.pi * 10 * times), (2, 1)), sfreq, 20.0)
+    freqs, total, n = window_spectra(raw, np.array([2.0, 5.0, 20.5]))  # the last inside the mark
+    assert n == 2 and total.shape == (2, freqs.size)
+    assert FLICKER_RANGE[0] <= freqs[0] and freqs[-1] <= FLICKER_RANGE[1]
+    assert abs(freqs[total.mean(axis=0).argmax()] - 10.0) <= 1.0
+    empty = window_spectra(raw, np.array([]))
+    assert empty[0].size == 0 and empty[2] == 0
+
+
+def test_token_times_are_read_per_logged_trial():
+    from meg_tokens.meg.checks import parse_token_times
+
+    behavior = pd.DataFrame({"nTrialIndex": [3, 4, 5], "tTime": ["[714, 914.5]", np.nan, "[]"]})
+    parsed = parse_token_times(behavior)
+    assert list(parsed) == [3, 5]
+    np.testing.assert_array_equal(parsed[3], [714.0, 914.5])
+    assert parsed[5].size == 0
+
+
+def test_the_check_files_are_where_the_data_contract_puts_them(tmp_path):
+    from meg_tokens.io import DerivativeLayout
+
+    layout = DerivativeLayout(tmp_path, task="tokens")
+    found = [layout.checks(subject="H01", check="cleaning"),
+             layout.checks(subject="H01", check="flicker", stream="dss"),
+             layout.checks(subject="H01", check="inverses", stream="dss", extension=".tsv"),
+             layout.checks(subject="group", check="flicker"),
+             layout.checks(subject="group", check="inverses", extension=".tsv"),
+             layout.checks_figure(view="linenoise", extension=".pdf")]
+    assert [str(path.relative_to(tmp_path)) for path in found] == [
+        "derivatives/sub-H01/meg/sub-H01_task-tokens_desc-cleaning_checks.h5",
+        "derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-flicker_checks.h5",
+        "derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-inverses_checks.tsv",
+        "derivatives/sub-group/meg/sub-group_task-tokens_desc-flicker_checks.h5",
+        "derivatives/sub-group/meg/sub-group_task-tokens_desc-inverses_checks.tsv",
+        "derivatives/sub-group/fig/sub-group_task-tokens_desc-checks-linenoise_meg.pdf",
+    ]
