@@ -197,9 +197,12 @@ sources found in the subject's own `aseg`.
   `flicker`) it takes the 5 Hz excess from +7.8% to +1.6% (DSS, p 0.13; ICA
   +8.5% to +2.0%, p 0.07) and the 10 Hz excess from +13.4% to +10.1%, so most
   of the 10 Hz excess is not the tokens' response. Fitted on other trials than
-  the ones it cleans, it leaves the 5 Hz excess at +7.9% (ICA +8.1%), so what
-  it removes at 5 Hz does not repeat from trial to trial. The first copy stays;
-  every result can be read with and without the evoked responses.
+  the ones it cleans, it leaves the 5 Hz excess at +7.9% (ICA +8.1%): what it
+  removes at 5 Hz does not repeat from trial to trial, so the in-sample
+  reduction is overfit and is no evidence that the tokens' response was
+  removed. The first copy stays. Every result can be read with and without the
+  regressed responses, but a result that holds in the induced copy has not
+  been shown to be free of the token flicker at 5 Hz.
 
 **Event-related fields → twelve condition averages per subject, signed, in
 regions, deep structures, fsaverage and sensors.** For each subject, stream and
@@ -629,8 +632,11 @@ over every subject's epochs). What the marks leave is abnormal against the
 other people, not within its own recording (see the unmarked artifacts below),
 so only a cohort reference finds it; the thresholds are computed from every
 subject before any epoch is written.
-No sensor is repaired; each recording's bad sensors are left out of its
-forward and inverse model. For decoding, Fast and Slow trial counts are
+No sensor is repaired or marked bad: the detectors' flags are recorded in
+the trunk's sidecar only (§4, Bad channels), so every forward and inverse
+model uses all 270 magnetometers. MNE itself marks bad any sensor a
+recording's `BadChannels` file lists, and the inverse would leave it out; 526
+of the 527 files are empty (§5, Bad channels). For decoding, Fast and Slow trial counts are
 equalised within each subject.
 
 On all 256 Fast and Slow recordings (DSS stream; the ICA stream loses up to
@@ -927,7 +933,10 @@ over runs), paired over the 32:
 | method | sLORETA | against dSPM: no PSF peak error (0 against 13.0 mm, DSS; ICA 19.3), a slightly narrower PSF (39.2 against 39.9 mm), the same CTF and motor lateralisation (within 0.002); eLORETA widens the CTF (16.5 against 14.6 mm, 32 of 32); MNE misplaces PSF peaks by 9 mm; LCMV loses 40% of the beta lateralisation (0.043 against 0.072, better in 0–1 of 32) and spreads widest (46.6 mm) | dSPM, eLORETA, MNE, LCMV |
 
 Method and λ² do not enter the stored operator; the measures above are for the
-stage that applies it. Those two rows were measured again on the final
+stage that applies it. The orientation and depth rows are from the two
+rounds and were not measured again; their visual comparisons used the measure
+as the rounds took it, which on the final operators does not separate the
+minimum-norm methods (below). The method and λ² rows were measured again on the final
 operators, all 508 Fast and Slow recordings and streams with a kept epoch,
 each subject's runs averaged (Checks, `inverses`): the PSF and CTF are the
 magnitude of each estimate's three components to cortical sources along their
@@ -1099,7 +1108,7 @@ Every entry must be defensible in a methods section.
 
 | Deviation | Paper | Here | Why |
 |---|---|---|---|
-| Line noise | notch 60/120 Hz | ZapLine, fixed frequency | On the median magnetometer of all 319 recordings the 60 Hz line stands 12.5 dB above the local floor; ZapLine leaves 0.3 dB of it (120 Hz: 0.7 dB) and changes the spectrum 0.2–0.4 Hz from the line by −0.2 dB; MNE's default notch cuts the line 34 dB *below* the floor and takes 13 dB out at 0.2–0.4 Hz from it (26 dB at 120 Hz), a gap about 1 Hz wide (Checks, `cleaning`). A notch removes real signal beside the line. |
+| Line noise | notch 60/120 Hz | ZapLine, fixed frequency | On the median magnetometer, each subject's recordings averaged (all 319) and the median subject taken, the 60 Hz line stands 12.5 dB above the local floor; ZapLine leaves 0.3 dB of it (120 Hz: 0.7 dB) and changes the spectrum 0.2–0.4 Hz from the line by −0.2 dB; MNE's default notch cuts the line 34 dB *below* the floor and takes 13 dB out at 0.2–0.4 Hz from it (26 dB at 120 Hz), a gap about 1 Hz wide (Checks, `cleaning`). A notch removes real signal beside the line. |
 | Gradient compensation | not stated | grade 3, raised at read time where absent | H11 Fast 3/4 and Slow 3/4 were acquired at grade 0. Applying it moves them from 0.41 dB to 0.10 dB median distance from the same subject's grade-3 runs across 1–150 Hz. |
 | Resample position | before ICA | last | Resampling before the low-pass aliases; before ZapLine it folds harmonics onto signal. |
 | Bad channels | visual inspection of power spectra | automated spectral outlier + LOF | 526 of 527 raw `.ds` carry an empty `BadChannels` file. The original selection left no record and is not reproducible. |
@@ -1176,12 +1185,12 @@ about 39 trials and no recorded go cue at all, is an RT run and is not epoched.
 
 ### H02 motor baseline
 
-Thomas's notebooks use only `RT2` for `H02`, consistent with `H02RT1`'s
+The preprint's analysis notebooks use only `RT2` for `H02`, consistent with `H02RT1`'s
 go-cue defect above. We keep both runs for every subject: `H02RT1` mean
 508.6 ms vs `RT2` 588.4 ms — an 80 ms gap, unexceptional across the cohort
-(mean |gap| 30.4 ms, max 95.5 ms at H08, where Thomas also kept both runs).
+(mean |gap| 30.4 ms, max 95.5 ms at H08, where the notebooks also keep both runs).
 With both runs and a baseline per hand, H02's is 530 ms (right) and 561 ms
-(left), 44 ms below Thomas's RT2-only baseline over its trials; this cancels
+(left), 44 ms below the notebooks' RT2-only baseline over its trials; this cancels
 in paired within-subject contrasts and shifts absolute group means by
 ~1.6 ms.
 
@@ -1227,14 +1236,14 @@ myographic (EMG) artifact, 1× MEG system interruption.
 
 ### Identification
 
-Ten of Thomas's scripts (six MEG under
+Ten of the preprint's analysis scripts (six MEG under
 `archive/replicated/DDM_scripts/scripts_new/` — `04_compute_sources*.py`,
 `05_compute_resample_raw.py`, `05_compute_power_new_baseline.py`,
 `08_Decoding_SRC_POWER_Trial_types_time_Trial_Types.py` — plus four behavior
 notebooks) hardcode the same 28-subject list. By elimination: **H06, H07,
 H10, H20**.
 
-The *already-saved output cells* of his behavior notebooks, on exactly that
+The *already-saved output cells* of its behavior notebooks, on exactly that
 list, reproduce the published numbers:
 
 | Contrast (source notebook) | Notebook output | Preprint | |
@@ -1248,8 +1257,8 @@ list, reproduce the published numbers:
 | Fast vs Slow DT (`00_44_Behavior_Slow_Fast`) | t=-6.08 | t=-6.08 | exact |
 | Fast/Slow errors | 45.11 vs 36.0; t=6.08 | 45.1 vs 36; t=6.10 | within tolerance |
 
-No other subset was tried or needed — this is his unmodified code producing
-his reported numbers, not curve-fitting.
+No other subset was tried or needed — this is the preprint's unmodified code producing
+its reported numbers, not curve-fitting.
 
 Earlier notebook versions carry 22-26 subjects, dropping `H20` first, then
 `H07`/`H10`, then `H06`, so the four were removed one at a time and `H06`'s

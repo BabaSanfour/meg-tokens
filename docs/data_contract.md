@@ -282,7 +282,9 @@ and the artifact-locked root mean squares (`locked/<kind>/<version>`,
 `no_tokens`) with their window counts. `inverses` is one row per run and
 variant: resolution in mm, `visual_share`, `occipital_chance`,
 `motor_beta_li`, `motor_field_li`, and `own:` and `cortex:` per deep
-structure. The group files hold each subject's means; their sidecars hold the
+structure. The group `cleaning` and `flicker` files hold one entry per
+subject, its runs averaged; the group `inverses` table holds every run row, and
+its sidecar's numbers average them within subject first. The sidecars hold the
 numbers the report quotes.
 
 ## Trajectory derivatives
