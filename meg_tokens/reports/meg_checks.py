@@ -198,6 +198,8 @@ def plot_inverse_methods(table: pd.DataFrame) -> Figure:
                 data = subjects[subjects.stream == stream]
                 for i, variant in enumerate(INVERSE_VARIANTS):
                     values = data.loc[data.variant == variant, measure].dropna()
+                    if values.empty:
+                        continue
                     low, mid, high = np.percentile(values, [25, 50, 75])
                     ax.errorbar(i + offset, mid, yerr=[[mid - low], [high - mid]], fmt="o", ms=4, capsize=0,
                                 color=style.STREAM_COLORS[stream], label=style.STREAM_LABELS[stream] if i == 0 else None)

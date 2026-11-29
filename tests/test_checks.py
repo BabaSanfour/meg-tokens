@@ -170,9 +170,61 @@ def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_mar
     result = workflow.cleaning_checks(ProjectConfig(data_root=tmp_path), "H01")
 
     path, = result.outputs
+    assert not path.with_name(path.name + ".partial").exists()
     with h5py.File(path, "r") as handle:
         group = handle["Fast1"]
         for version in ("trunk", "dss", "ica"):
             np.testing.assert_allclose(group[f"spectrum_{version}"][:], group["spectrum_raw"][:], rtol=1e-5)
             assert group.attrs[f"kept_ecg_{version}"] == group.attrs["kept_ecg_trunk"] < beats.size
         assert group.attrs["kept_random_dss"] == group.attrs["kept_random_ica"]
+
+
+def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker_version(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    import json
+
+    from meg_tokens.core import ProjectConfig
+    from meg_tokens.io import DerivativeLayout, save_table
+    from meg_tokens.io.contract import sidecar_path
+    from meg_tokens.meg.checks import INVERSE_VARIANTS
+    from meg_tokens.workflows.checks import FLICKER_VERSIONS, LOCKED_KINDS, checks_group
+
+    project = ProjectConfig(data_root=tmp_path)
+    layout = DerivativeLayout(project.bids_root, task=project.task)
+    line_freqs, freqs, times = np.arange(50.0, 130.0, 0.1), np.arange(1.0, 150.0, 0.5), np.linspace(-0.5, 0.8, 27)
+    flicker_freqs = np.arange(1.0, 45.0, 0.5)
+    for subject in ("H01", "H05"):
+        path = layout.checks(subject=subject, check="cleaning")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(path, "w") as handle:
+            group = handle.create_group("Fast1")
+            for name, values in {"line_freqs": line_freqs, "freqs": freqs, "locked_times": times, "rim": np.array([0]),
+                                 **{f"line_{v}": np.ones((3, line_freqs.size)) for v in ("raw", "zapline", "notch")},
+                                 **{f"spectrum_{v}": np.ones((3, freqs.size)) for v in ("raw", "trunk", "dss", "ica")},
+                                 **{f"locked/{k}/{v}": np.ones(times.size) for k in LOCKED_KINDS for v in ("trunk", "dss", "ica")},
+                                 }.items():
+                group[name] = values
+            # Five R peaks kept, fewer than the ten a curve needs, in every version.
+            group.attrs.update({f"kept_{k}_{v}": 5 if k == "ecg" else 20 for k in LOCKED_KINDS for v in ("trunk", "dss", "ica")})
+        for stream in ("dss", "ica"):
+            with h5py.File(layout.checks(subject=subject, check="flicker", stream=stream), "w") as handle:
+                handle["freqs"] = flicker_freqs
+                for version in FLICKER_VERSIONS:
+                    if subject == "H01" and version == "crossfit":
+                        continue  # no window survived
+                    handle[f"{version}/tokens"] = np.full((3, flicker_freqs.size), 2.0)
+                    handle[f"{version}/no_tokens"] = np.ones((3, flicker_freqs.size))
+            rows = [{"subject": subject, "condition": "Fast", "run": "1", "stream": stream, "variant": variant,
+                     "psf_peak_err_mm": 1.0, "psf_sd_ext_mm": 1.0, "ctf_peak_err_mm": 1.0, "ctf_sd_ext_mm": 1.0,
+                     "visual_share": 0.1, "occipital_chance": 0.08, "motor_beta_li": 0.05, "motor_field_li": 0.3,
+                     "own:Left-Caudate": 0.2, "cortex:Left-Caudate": 0.5} for variant in INVERSE_VARIANTS]
+            save_table(layout.checks(subject=subject, check="inverses", stream=stream, extension=".tsv"), pd.DataFrame(rows))
+
+    checks_group(project, subjects=["H01", "H05"])
+
+    cleaning = json.loads(sidecar_path(layout.checks(subject="group", check="cleaning")).read_text())
+    assert cleaning["numbers"]["artifact_peak_db"]["ecg"] is None
+    assert cleaning["numbers"]["artifact_peak_db"]["blink"]["dss"] == 0.0
+    flicker = json.loads(sidecar_path(layout.checks(subject="group", check="flicker")).read_text())
+    assert flicker["excess_over_neighbours"]["crossfit_dss_5hz"]["n"] == 1
+    assert flicker["excess_over_neighbours"]["original_dss_5hz"]["n"] == 2
