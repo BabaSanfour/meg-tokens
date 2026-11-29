@@ -47,6 +47,18 @@ def _band(ax, x: np.ndarray, values: np.ndarray, color: str, **kw) -> None:
     ax.plot(x, np.nanmedian(values, axis=0), color=color, **kw)
 
 
+def _finite_rows(values: np.ndarray) -> np.ndarray:
+    """The subjects (rows) with a value everywhere: a subject without a version's windows is NaN."""
+    return values[np.isfinite(values).all(axis=tuple(range(1, values.ndim)))]
+
+
+def _sem(values: np.ndarray) -> np.ndarray:
+    """Standard error over rows, zero when there is a single row."""
+    if len(values) < 2:
+        return np.zeros(values.shape[1:])
+    return values.std(axis=0, ddof=1) / np.sqrt(len(values))
+
+
 def _db(log10_power: np.ndarray) -> np.ndarray:
     """log10 T²/Hz as dB re 1 fT²/Hz."""
     return 10 * log10_power + 300
@@ -92,6 +104,8 @@ def plot_sensor_spectra(cleaning: dict[str, np.ndarray]) -> Figure:
             for stream in style.STREAM_ORDER:
                 change = 10 * (cleaning[f"{stream}_{place}"] - cleaning[f"trunk_{place}"])
                 for group, ls, label in ((~nine, "-", "the other 23"), (nine, (0, (3, 2)), "the nine with tonic muscle")):
+                    if not group.any():
+                        continue
                     ax.plot(freqs, np.median(change[group], axis=0), color=style.STREAM_COLORS[stream], ls=ls,
                             label=f"{style.STREAM_LABELS[stream]}, {label}")
             ax.set_xscale("log")
@@ -145,8 +159,10 @@ def plot_flicker(flicker: dict[str, np.ndarray]) -> Figure:
                 ax.axvline(h, color=style.INK_MUTED, lw=0.6, ls=":", zorder=0)
             ax.axhline(0, color=style.INK_MUTED, lw=0.8, zorder=0)
             for version, (color, ls, label) in versions.items():
-                data = flicker[f"{version}_{stream}"]
-                mean, sem = data.mean(axis=0), data.std(axis=0, ddof=1) / np.sqrt(len(data))
+                data = _finite_rows(flicker[f"{version}_{stream}"])
+                if not len(data):
+                    continue
+                mean, sem = data.mean(axis=0), _sem(data)
                 ax.fill_between(freqs[shown], percent(mean - sem)[shown], percent(mean + sem)[shown], color=color,
                                 alpha=0.15, lw=0)
                 ax.plot(freqs[shown], percent(mean)[shown], color=color, ls=ls, label=label)
@@ -156,12 +172,14 @@ def plot_flicker(flicker: dict[str, np.ndarray]) -> Figure:
             ax = axes[1, col]
             ax.axhline(0, color=style.INK_MUTED, lw=0.8, zorder=0)
             for offset, (version, (color, ls, label)) in zip((-0.25, 0.0, 0.25), versions.items()):
-                data = flicker[f"{version}_{stream}"]
+                data = _finite_rows(flicker[f"{version}_{stream}"])
+                if not len(data):
+                    continue
                 for i, h in enumerate(harmonics):
                     at = np.argmin(np.abs(freqs - h))
                     side = [np.argmin(np.abs(freqs - (h - 2))), np.argmin(np.abs(freqs - (h + 2)))]
                     excess = data[:, at] - data[:, side].mean(axis=1)
-                    mean, ci = excess.mean(), 1.96 * excess.std(ddof=1) / np.sqrt(len(excess))
+                    mean, ci = excess.mean(), 1.96 * _sem(excess[:, np.newaxis])[0]
                     ax.errorbar(i + offset, percent(mean), yerr=[[percent(mean) - percent(mean - ci)],
                                                                  [percent(mean + ci) - percent(mean)]],
                                 fmt="o", color=color, mfc=color if ls == "-" else "white", mew=1.4, capsize=0)
@@ -223,7 +241,7 @@ def plot_deep_leakage(table: pd.DataFrame) -> Figure:
             for r, aseg in enumerate(DEEP_GROUPS.values()):
                 columns = [c for c in data.columns if c.startswith("own:") and c.endswith(aseg)]
                 for c, variant in enumerate(INVERSE_VARIANTS):
-                    grid[r, c] = 100 * np.median(data.loc[data.variant == variant, columns].mean(axis=1))
+                    grid[r, c] = 100 * np.nanmedian(data.loc[data.variant == variant, columns].mean(axis=1))
             ax.imshow(np.log10(np.clip(grid, 0.05, 100)), cmap="Greys", vmin=-1.3, vmax=2, aspect="auto")
             for (r, c), value in np.ndenumerate(grid):
                 ax.text(c, r, f"{value:.1f}" if value < 10 else f"{value:.0f}", ha="center", va="center",
