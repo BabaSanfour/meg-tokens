@@ -232,13 +232,23 @@ def inverse_checks(
                           settings={"subject": subject, "stream": stream})
 
 
+def _finite(value):
+    """``value`` with every non-finite number as None: JSON has no NaN."""
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
+    return value
+
+
 def _share_test(values: np.ndarray) -> dict:
     """A per-subject log10 ratio: its geometric mean as a percentage, t, p and the subjects above zero, over the
-    subjects that have it."""
+    subjects that have it; no t or p from fewer than two."""
     values = values[np.isfinite(values)]
-    test = ttest_1samp(values, 0.0)
-    return {"percent": round(float(100 * (10 ** values.mean() - 1)), 2), "t": round(float(test.statistic), 2),
-            "p": float(test.pvalue), "higher": int((values > 0).sum()), "n": int(values.size)}
+    test = ttest_1samp(values, 0.0) if values.size >= 2 else None
+    return {"percent": round(float(100 * (10 ** values.mean() - 1)), 2) if values.size else None,
+            "t": round(float(test.statistic), 2) if test else None, "p": float(test.pvalue) if test else None,
+            "higher": int((values > 0).sum()), "n": int(values.size)}
 
 
 def checks_group(
@@ -261,6 +271,9 @@ def checks_group(
         with h5py.File(source, "r") as handle:
             for run in handle:
                 group, rim = handle[run], handle[run]["rim"][:]
+                if "kept_ecg_trunk" not in group.attrs:
+                    raise ValueError(f"{source} {run}: kept counts not stored per version, a file from before the "
+                                     "versions shared their marks; rerun `meg checks --check cleaning`")
                 entry = {f"line_{v}": np.median(np.log10(group[f"line_{v}"][:]), axis=0) for v in ("raw", "zapline", "notch")}
                 for version in ("raw", "trunk", "dss", "ica"):
                     power = np.log10(group[f"spectrum_{version}"][:])
@@ -269,7 +282,7 @@ def checks_group(
                     for version in ("trunk", "dss", "ica"):
                         n, n_random = (group.attrs.get(f"kept_{k}_{version}", 0) for k in (kind, "random"))
                         key, floor = f"locked/{kind}/{version}", f"locked/random/{version}"
-                        usable = n >= 10 and key in group and floor in group
+                        usable = n >= 10 and n_random > 0 and key in group and floor in group
                         entry[f"locked_{kind}_{version}"] = (
                             20 * np.log10(group[key][:] / (group[floor][:] * np.sqrt(n_random / n)))
                             if usable else np.full(group["locked_times"].shape, np.nan))
@@ -306,8 +319,8 @@ def checks_group(
             change = 10 * (by_subject[f"{stream}_{place}"] - by_subject[f"trunk_{place}"])
             for lo, hi, name in ((9, 13, "alpha"), (16, 24, "beta"), (65, 100, "65-100")):
                 numbers["stream_change_db"][f"{place}_{stream}_{name}"] = {
-                    "the_23": round(float(np.median(band(change[~nine], freqs, lo, hi))), 2),
-                    "the_nine": round(float(np.median(band(change[nine], freqs, lo, hi))), 2)}
+                    label: round(float(np.median(band(change[members], freqs, lo, hi))), 2) if members.any() else None
+                    for label, members in (("the_23", ~nine), ("the_nine", nine))}
     window = (times >= -0.1) & (times <= 0.3)
     for kind in LOCKED_KINDS[:-1]:
         curves = {v: np.nanmedian(by_subject[f"locked_{kind}_{v}"], axis=0) for v in ("trunk", "dss", "ica")}
@@ -319,7 +332,7 @@ def checks_group(
                                              **{v: round(float(c[peak]), 1) for v, c in curves.items()},
                                              **{f"{v}_max": round(float(np.nanmax(c[window])), 1) for v, c in curves.items()}}
     save_sidecar(cleaning, {"stage": "cleaning_checks_group", "subjects": selected, "n_recordings": int(owners.size),
-                            "tonic_muscle_subjects": list(TONIC_MUSCLE_SUBJECTS), "numbers": numbers, "inputs": [str(p) for p in inputs]})
+                            "tonic_muscle_subjects": list(TONIC_MUSCLE_SUBJECTS), "numbers": _finite(numbers), "inputs": [str(p) for p in inputs]})
     outputs.append(cleaning)
 
     # Flicker: per subject and version, log10 power with tokens over without, mean over magnetometers.
@@ -348,7 +361,7 @@ def checks_group(
             at = np.argmin(np.abs(flicker_freqs - harmonic))
             side = [np.argmin(np.abs(flicker_freqs - (harmonic - 2))), np.argmin(np.abs(flicker_freqs - (harmonic + 2)))]
             flicker_numbers[f"{key}_{harmonic:.0f}hz"] = _share_test(values[:, at] - values[:, side].mean(axis=1))
-    save_sidecar(flicker, {"stage": "flicker_checks_group", "subjects": selected, "excess_over_neighbours": flicker_numbers,
+    save_sidecar(flicker, {"stage": "flicker_checks_group", "subjects": selected, "excess_over_neighbours": _finite(flicker_numbers),
                            "inputs": [str(p) for p in flicker_inputs]})
     outputs.append(flicker)
 
@@ -383,7 +396,7 @@ def checks_group(
                 for column in numeric if column.startswith("own:")}
         inverse_numbers[f"{stream}/occipital_chance"] = round(float(base["occipital_chance"].median()), 3)
     save_sidecar(inverses, {"stage": "inverse_checks_group", "subjects": selected, "n_rows": int(len(table)),
-                            "numbers": inverse_numbers})
+                            "numbers": _finite(inverse_numbers)})
     outputs.append(inverses)
     return WorkflowResult(stage="checks_group", inputs=tuple(inputs + flicker_inputs), outputs=tuple(outputs),
                           settings={"subjects": selected})
