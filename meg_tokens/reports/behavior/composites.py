@@ -20,7 +20,16 @@ from meg_tokens.reports.behavior.distributions import (
     condition_quantile_panel,
     spd_cumulative_panel,
 )
-from meg_tokens.reports.behavior.evidence import criterion_legend, criterion_profile_panel, criterion_slope_panel
+from meg_tokens.reports.behavior.evidence import (
+    caf_class_panel,
+    caf_pooled_panel,
+    criterion_legend,
+    criterion_profile_panel,
+    criterion_slope_panel,
+    early_evidence_panel,
+    kernel_difference_panel,
+    kernel_panel,
+)
 
 
 def build_timing_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
@@ -81,5 +90,51 @@ def build_commitment_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str
             "criterionscalestats": ["term", "estimate", "p"],
         },
         "statistics_source": "criterionscalestats; groupstats[analysis=spd] quoted in the text",
+    }
+    return fig, metadata
+
+
+def build_evidenceuse_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
+    """F23: how evidence is used, for written reports (F10-F12 in one figure).
+
+    A: accuracy against decision-time bin by trial class (F10 A). B: pooled
+    accuracy, observed and adjusted for trial class (F10 B). C, D: mean
+    decision time and accuracy by the chance of winning after 3 tokens, by
+    class (F11). E: weight of each of the first eight token jumps on the
+    choice, All, Fast and Slow (F12 A). F: Fast - Slow weight per jump (F12 B).
+    """
+    with style.apply_publication_style():
+        fig = Figure(figsize=(10.0, 5.0), layout="constrained")
+        top, bottom = fig.subfigures(2, 1, hspace=0.03)
+        ax_a, ax_b, ax_c = top.subplots(1, 3)
+        ax_d, ax_e, ax_f = bottom.subplots(1, 3)
+        caf_class_panel(ax_a, tables)
+        caf_pooled_panel(ax_b, tables)
+        early_evidence_panel(ax_c, tables, "mean_dt_ms")
+        early_evidence_panel(ax_d, tables, "accuracy")
+        ax_d.legend(loc="lower right", frameon=False, handlelength=1.0, handletextpad=0.4, labelspacing=0.3)
+        kernel_panel(ax_e, tables)
+        kernel_difference_panel(ax_f, tables)
+        for ax, letter in zip((ax_a, ax_b, ax_c, ax_d, ax_e, ax_f), "ABCDEF"):
+            style.panel_label(ax, letter)
+
+    metadata = {
+        "kind": "evidence_use_summary",
+        "title": "Conditional accuracy, early evidence and the psychophysical kernel",
+        "columns_read": {
+            "conditionalaccuracy": ["subject", "condition", "trial_class_name", "dt_bin",
+                                    "mean_dt_ms", "accuracy", "accuracy_class_adjusted"],
+            "continuousevidenceprofile": ["subject", "condition", "trial_class_name",
+                                          "sp_design_early", "mean_dt_ms", "accuracy"],
+            "continuousevidencestats": ["term", "measure", "trial_class_name", "sp_design_early", "p"],
+            "reversecorrelation": ["subject", "condition", "jump", "logistic_weight"],
+            "reversecorrelationstats": ["metric", "condition", "jump", "mean_difference",
+                                        "ci_low", "ci_high", "p", "p_threshold"],
+        },
+        "statistics_source": (
+            "continuousevidencestats[term=class_contrast_at_level] (C, D markers); "
+            "reversecorrelationstats[metric=logistic_weight, condition=fast_vs_slow] (F); "
+            "conditionalaccuracystats quoted in the text"
+        ),
     }
     return fig, metadata

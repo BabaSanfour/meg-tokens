@@ -163,7 +163,7 @@ with the horizon-dependent exact posterior.
 `meg-tokens report behavior --figures <keys or groups>` renders the figure
 battery; `--list-figures` prints the full registry. The rules every figure
 obeys, the output/sidecar contract, and the result families that get no figure
-are in "Figure conventions and output contract" below. The registry contains 22
+are in "Figure conventions and output contract" below. The registry contains 23
 figures. F01-F18 are numbered in scientific-narrative order (foundation,
 commitment policy, mechanistic adjudication, sequential adaptation, individual
 differences) rather than implementation order; F19-F21 are report composites
@@ -194,6 +194,7 @@ reference has to survive.
 | F20 | `timing-summary` | `conditionclass`, `dtdistribution`, `dtdistributionstats` | F05-F07 in one figure: decision time (A) and accuracy (B) by condition and trial class, Fast and Slow quantiles (C), participant means (D) and quantiles (E) by trial class |
 | F21 | `commitment-summary` | `spdcumulative`, `criterionscale`, `criterionscaleprofile`, `criterionscalestats` | F08-F09 in one figure: success probability at decision by class (A), evidence at commitment against decision time on the first-order (B) and exact-posterior (C) scales, criterion slopes on both (D) |
 | F22 | `ssmcomparison-evidence` | `ssmheldoutstats`, `ssmheldoutpairwise`, `ssmmodelrecoverystats` | The six rules on the token lead and on the log odds of winning: held-out fit against the lead integrator (A), log odds minus lead per rule (B), urgency against a fixed threshold on filtered evidence on each input (C), model recovery for the log-odds models (D) |
+| F23 | `evidenceuse-summary` | `conditionalaccuracy`, `continuousevidenceprofile`, `continuousevidencestats`, `reversecorrelation`, `reversecorrelationstats` | F10-F12 in one figure for reports: accuracy by decision-time bin and class (A), pooled observed vs class-adjusted (B), decision time and accuracy by the chance of winning after 3 tokens (C, D), kernel by jump (E), Fast − Slow weight per jump (F) |
 
 ## Figure conventions and output contract
 
@@ -1339,10 +1340,10 @@ between-scale correlation are quoted, not drawn; C keeps the Δ bracket.
 Figure: `conditionalaccuracy-caf` (F10) — A is the four strata against the same
 bins with chance drawn in; B is the pooled function against its class-adjusted
 counterpart, the same construction as F04's panel B, so the gap between the two
-lines *is* the compositional part. Slopes are annotated per second because the
-axis is time; the per-quintile values quoted above are registered alongside
-them. The ambiguous slope carries its equivalence bound in place of a
-significance marker.
+lines *is* the compositional part. The slopes (per second, because the axis
+is time) and the ambiguous slope's equivalence bound are quoted above, not
+drawn; the per-quintile values are registered alongside them. F10-F12 and the
+report composite F23 share their panel functions.
 
 ### Early evidence constrains the trial but does not determine it — and it is not a continuous predictor
 
@@ -1451,7 +1452,9 @@ significance marker.
   is measured: real in easy and unclassified, absent in ambiguous.
 
 Figure: `continuousevidence-effects` (F11) — A and B are **clustered by
-evidence level**, one marker per class within each cluster, chance marked on B.
+evidence level**, one marker per class within each cluster, chance drawn on B,
+and the x axis gives only the chance of winning after 3 tokens (the token lead
+and trial count per level are in `continuousevidenceprofile`).
 The encoding follows the claim: the comparison is *within* a level, so it is
 the vertical spread inside a cluster rather than a gap between the ends of two
 lines. Error bars are within-subject across the classes in a cluster, which is
@@ -1503,8 +1506,9 @@ derivative names follow the key rather than the claim.
 
 Figure: `reversecorrelation-kernel` (F12) — A is the kernel with within-subject
 intervals, B the Fast-minus-Slow difference at each jump with 95% intervals on
-the paired difference. Rings mark the corrected threshold, printed on the panel
-so it cannot be mistaken for .05. Per-subject traces are not drawn: one subject
+the paired difference. A marker (*) flags each jump below the Bonferroni
+threshold for the eight jumps (p < .05/8), stated in the caption rather than
+on the panel. Per-subject traces are not drawn: one subject
 reaches −3 while the group lines sit between 1.26 and 2.69, so the traces set
 the y-range and flatten the three series they exist to contextualise.
 

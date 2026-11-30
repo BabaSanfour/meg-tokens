@@ -239,6 +239,14 @@ REGISTRY: tuple[FigureSpec, ...] = (
         requires=("spdcumulative", "criterionscale", "criterionscaleprofile", "criterionscalestats"),
         builder=composites.build_commitment_summary,
     ),
+    FigureSpec(
+        key="evidenceuse-summary", analysis="evidenceuse", view="summary",
+        title="Conditional accuracy, early evidence and the psychophysical kernel",
+        kind="evidence_use_summary", groups=("evidence", "report"),
+        requires=("conditionalaccuracy", "continuousevidenceprofile", "continuousevidencestats",
+                  "reversecorrelation", "reversecorrelationstats"),
+        builder=composites.build_evidenceuse_summary,
+    ),
     # --- Evidence input (F22) ---
     FigureSpec(
         key="ssmcomparison-evidence", analysis="ssmcomparison", view="evidence",
