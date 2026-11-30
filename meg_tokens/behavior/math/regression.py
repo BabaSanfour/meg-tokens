@@ -29,6 +29,7 @@ def firth_logistic(
     max_iter: int = 200,
     tol: float = 1e-8,
     max_step: float = 5.0,
+    stall_tol: float = 1e-4,
 ) -> dict[str, object]:
     """Logistic regression with Firth's bias-reducing penalty.
 
@@ -42,7 +43,13 @@ def firth_logistic(
     The solver is Newton-Raphson on the modified score
     ``X'(y - p + h(0.5 - p))``, where ``h`` is the diagonal of the weighted hat
     matrix, with each step capped at ``max_step`` in every coordinate and
-    halved until the penalized log-likelihood does not decrease.
+    halved until the penalized log-likelihood does not decrease. The fit has
+    converged when the largest step coordinate falls below ``tol``, or when it
+    has stopped shrinking (at least 90% of the previous step) while below
+    ``stall_tol`` and the penalized log-likelihood changes by less than
+    1e-10: with near-certain predictions on some trials, floating-point
+    precision can hold the step at that size although the estimate no longer
+    moves.
 
     Parameters
     ----------
@@ -51,9 +58,10 @@ def firth_logistic(
         an intercept column when one is wanted.
     response
         Binary response of length ``n_observations`` (0 or 1).
-    max_iter, tol, max_step
+    max_iter, tol, max_step, stall_tol
         Iteration limit, convergence tolerance on the largest coordinate of the
-        Newton step, and the per-coordinate step cap.
+        Newton step, the per-coordinate step cap, and the step tolerance that
+        applies once the penalized log-likelihood has stopped changing.
 
     Returns
     -------
@@ -80,6 +88,7 @@ def firth_logistic(
     current = _penalized_log_likelihood(x, y, beta)
     converged = False
     iteration = 0
+    previous_size = float("inf")
     for iteration in range(1, max_iter + 1):
         probability = expit(x @ beta)
         weight = probability * (1.0 - probability)
@@ -98,10 +107,14 @@ def firth_logistic(
             candidate_value = _penalized_log_likelihood(x, y, beta + step)
             halvings += 1
         beta = beta + step
+        change = abs(candidate_value - current)
         current = candidate_value
-        if float(np.max(np.abs(step))) < tol:
+        size = float(np.max(np.abs(step)))
+        stalled = size < stall_tol and size >= 0.9 * previous_size and change < 1e-10
+        if size < tol or stalled:
             converged = True
             break
+        previous_size = size
     return {
         "params": beta,
         "converged": converged,
