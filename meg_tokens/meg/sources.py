@@ -303,17 +303,22 @@ def beamformer(
     operator: np.ndarray,
     rank: int,
 ) -> mne.beamformer.Beamformer:
-    """LCMV filters through the same map, the check a deep result is held to.
+    """LCMV filters for one frequency band, through the stream's map: the check a deep result is held to.
 
     A beamformer estimates each location on its own, from the data's own
     covariance, so cortical activity does not spread into the deep structures
-    the way a minimum-norm estimate spreads it (Andersen et al., 2020). Three
-    orientations per source, unit-noise-gain normalised so that depth does not
-    set the scale.
+    the way a minimum-norm estimate spreads it (Andersen et al., 2020).
+    ``data_cov`` is the covariance of the recording band-passed to one band,
+    so the filters suppress the sources active in that band; a broadband
+    covariance would be set by the slow and alpha activity that dominate the
+    recording. Each source keeps one orientation, the one of largest power,
+    and ``reduce_rank`` drops the weakest direction of its leadfield, which
+    MEG barely sees, before the inversion. Unit-noise-gain normalised so that
+    depth does not set the scale.
     """
     return mne.beamformer.make_lcmv(
         info, cleaned_forward(info, fwd, operator), data_cov, reg=BEAMFORMER_REG,
-        noise_cov=cleaned_noise(info, cov, operator), pick_ori="vector",
+        noise_cov=cleaned_noise(info, cov, operator), pick_ori="max-power", reduce_rank=True,
         weight_norm="unit-noise-gain-invariant", rank={"mag": rank}, verbose=False,
     )
 
@@ -347,13 +352,25 @@ def kernel(
 
 
 def beamformer_kernel(info: mne.Info, filters: mne.beamformer.Beamformer, names: list[str]) -> np.ndarray:
-    """LCMV filters as a matrix on the sensors, sources x 3 x sensors, sensors in ``names``' order."""
+    """LCMV filters as a matrix on the sensors, sources x 3 x sensors, sensors in ``names``' order.
+
+    Each source's single filter is placed along its orientation, so the three
+    rows carry the filter's output in that direction and the energy of any
+    true source through them is the filter's own.
+    """
     channels = list(filters["ch_names"])
     if set(channels) != set(names):
         raise ValueError(f"the filters and the sensors asked for differ: only in the filters "
                          f"{sorted(set(channels) - set(names))}, only asked for {sorted(set(names) - set(channels))}")
     data = mne.beamformer.apply_lcmv(_identity(info, channels), filters).data
-    return data[:, :, [channels.index(name) for name in names]]
+    data = data[..., [channels.index(name) for name in names]]
+    if data.ndim == 3:
+        return data
+    # Max-power filters come back complex; the imaginary part is rounding error.
+    if np.iscomplexobj(data) and np.abs(data.imag).max() > 1e-6 * np.abs(data.real).max():
+        raise ValueError("the beamformer filters have a non-negligible imaginary part")
+    orientation = np.real(np.asarray(filters["max_power_ori"]))
+    return orientation[:, :, np.newaxis] * np.real(data)[:, np.newaxis, :]
 
 
 def carried_gain(info: mne.Info, fwd: mne.Forward, operator: np.ndarray, names: list[str]) -> tuple[np.ndarray, mne.Forward]:

@@ -38,6 +38,8 @@ from meg_tokens.meg.sources import (
 from meg_tokens.workflows.band_power import paired_trials
 
 CHECKS = ("cleaning", "flicker", "inverses")
+# The beamformer the inverse check scores: the beta-band LCMV filters.
+CHECK_BAND = "beta"
 FLICKER_VERSIONS = ("original", "regression", "crossfit")
 # The regression fitted on the run itself, and on other trials than the ones it cleans (10 folds).
 REGRESSION_FOLDS = {"regression": None, "crossfit": 10}
@@ -181,7 +183,8 @@ def inverse_checks(
         del raw, artifact
         fwd = mne.read_forward_solution(layout.forward(**entities), verbose=False)
         inv = mne.minimum_norm.read_inverse_operator(layout.inverse(**entities, stream=stream), verbose=False)
-        filters = mne.beamformer.read_beamformer(layout.beamformer(**entities, stream=stream))
+        # The beta-band filters: the motor lateralisation they are scored on is beta.
+        filters = mne.beamformer.read_beamformer(layout.beamformer(**entities, stream=stream, band=CHECK_BAND))
         names = list(inv["eigen_fields"]["col_names"])
         gain, carried = carried_gain(info, fwd, operator, names)
         structures = deep_structures(carried["src"], subjects_dir, mri_head_t=carried["mri_head_t"])
@@ -221,7 +224,7 @@ def inverse_checks(
                    for share in ("own", "cortex")},
             })
         inputs.extend([enter_path, paths["cleaned"], paths["artifact"], paths["sidecar"], layout.forward(**entities),
-                       layout.inverse(**entities, stream=stream), layout.beamformer(**entities, stream=stream)])
+                       layout.inverse(**entities, stream=stream), layout.beamformer(**entities, stream=stream, band=CHECK_BAND)])
     if not rows:
         raise FileNotFoundError(f"{subject} {stream}: no Fast or Slow run with kept epochs")
     path = destination.checks(subject=subject, check="inverses", stream=stream, extension=".tsv")

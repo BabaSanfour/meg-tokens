@@ -433,10 +433,11 @@ class DerivativeLayout:
             extension=".fif",
         )
 
-    def beamformer(self, *, subject: str, run: str, condition: str, stream: str) -> Path:
-        """One recording's LCMV filters for one stream, the check on deep-structure results."""
+    def beamformer(self, *, subject: str, run: str, condition: str, stream: str, band: str) -> Path:
+        """One recording's LCMV filters for one stream and frequency band, the check on deep-structure results."""
         return self.source(
-            subject=subject, run=run, condition=condition, processing=stream, suffix="lcmv", extension=".h5",
+            subject=subject, run=run, condition=condition, description=band, processing=stream,
+            suffix="lcmv", extension=".h5",
         )
 
     def find_source_manifest(

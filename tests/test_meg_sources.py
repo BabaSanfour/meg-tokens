@@ -156,3 +156,20 @@ def test_the_beamformer_kernel_is_what_apply_lcmv_gives_in_the_order_asked():
     expected = mne.beamformer.apply_lcmv(evoked, filters).data
     data = evoked.copy().pick(names).data  # the sensors in the order the matrix reads them
     np.testing.assert_allclose(np.einsum("sak,kt->sat", matrix, data), expected, rtol=1e-8, atol=1e-10 * np.abs(expected).max())
+
+
+def test_a_max_power_beamformer_kernel_carries_each_filter_along_its_orientation():
+    from meg_tokens.meg.sources import beamformer_kernel
+
+    info, fwd, cov, _ = _testing_sample()
+    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
+    info["bads"] = []
+    fwd = mne.pick_channels_forward(fwd, info.ch_names, verbose=False)
+    filters = mne.beamformer.make_lcmv(info, fwd, cov, reg=0.05, noise_cov=cov, pick_ori="max-power",
+                                       reduce_rank=True, weight_norm="unit-noise-gain-invariant", verbose=False)
+    names = list(filters["ch_names"])
+    matrix = beamformer_kernel(info, filters, names)
+    evoked = mne.EvokedArray(1e-12 * np.random.default_rng(3).standard_normal((len(names), 4)), info, verbose=False)
+    expected = mne.beamformer.apply_lcmv(evoked, filters).data
+    along = np.einsum("sak,kt,sa->st", matrix, evoked.copy().pick(names).data, filters["max_power_ori"])
+    np.testing.assert_allclose(along, expected, rtol=1e-8, atol=1e-10 * np.abs(expected).max())

@@ -69,6 +69,11 @@ def half_length(sfreq: float, band: str) -> int:
     return mne.filter.create_filter(None, sfreq, **_filter_kwargs(band), verbose=False).size // 2
 
 
+def band_passed(raw: mne.io.BaseRaw, band: str, *, n_jobs: int = 1) -> mne.io.BaseRaw:
+    """The magnetometers band-passed with the band's filter, as band power filters them."""
+    return raw.copy().pick("mag").filter(**_filter_kwargs(band), pad="reflect_limited", n_jobs=n_jobs, verbose=False)
+
+
 def analytic(raw: mne.io.BaseRaw, band: str, *, n_jobs: int = 1) -> mne.io.BaseRaw:
     """The magnetometers' band-passed analytic signal, as a complex Raw."""
     return (

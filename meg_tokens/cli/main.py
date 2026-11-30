@@ -290,6 +290,16 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--condition")
     source.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
 
+    source_beamformers = meg_commands.add_parser(
+        "source-beamformers",
+        help="LCMV filters per frequency band, per recording and stream, from the stored forward models.",
+    )
+    source_beamformers.add_argument("--subjects", nargs="+", required=True)
+    source_beamformers.add_argument("--run", help="one recording; default every Fast and Slow run")
+    source_beamformers.add_argument("--condition")
+    source_beamformers.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
+    source_beamformers.add_argument("--bands", nargs="+", help="default: every band")
+
     band_power = meg_commands.add_parser(
         "band-power",
         help="Single-trial band power in source space for one run, stream and band, every lock.",
@@ -939,6 +949,24 @@ def _meg_source(project: ProjectConfig, args: argparse.Namespace) -> object:
     )
 
 
+def _meg_source_beamformers(project: ProjectConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.meg.band_power import BANDS
+    from meg_tokens.workflows.sources import source_beamformer_subjects, source_beamformers
+
+    bands = args.bands or list(BANDS)
+    unknown = sorted(set(bands) - set(BANDS))
+    if unknown:
+        raise SystemExit(f"--bands must be among {', '.join(BANDS)}; got {', '.join(unknown)}")
+    if args.run is None:
+        return source_beamformer_subjects(project, subjects=args.subjects, streams=args.streams, bands=bands)
+    if len(args.subjects) != 1:
+        raise SystemExit("--run narrows to a single recording, so it needs exactly one --subjects.")
+    return source_beamformers(
+        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
+        streams=args.streams, bands=bands,
+    )
+
+
 def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.meg.band_power import BANDS, LOCKS
     from meg_tokens.workflows.band_power import band_power_part
@@ -1462,6 +1490,7 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("meg", "epoch"): _meg_epoch,
     ("meg", "source-models"): _meg_source_models,
     ("meg", "source"): _meg_source,
+    ("meg", "source-beamformers"): _meg_source_beamformers,
     ("meg", "band-power"): _meg_band_power,
     ("meg", "band-power-merge"): _meg_band_power_merge,
     ("meg", "band-power-tasks"): _meg_band_power_tasks,

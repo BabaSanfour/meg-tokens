@@ -807,7 +807,7 @@ reference sensors recovers under one percentage point more.
 | source space | subject | `oct6`, 8,196 sources; and 17 deep structures of the subject's `aseg` on a 5 mm grid, one volume (1,700 sources in H02) |
 | forward | run | the run's own transform; grade-3 compensation through the 29 reference sensors; sources 5 mm inside the inner skull |
 | inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors; the deep structures' leakage in its sidecar |
-| beamformer | run × stream | LCMV through the same map, the stream's own data covariance (the cleaned recording outside the marks), regularisation 0.05, three orientations, unit-noise-gain (rotation-invariant) |
+| beamformer | run × stream × band | LCMV through the same map, one filter set per band (theta to high gamma) from the shrunk covariance of the cleaned recording band-passed to that band, outside the marks; regularisation 0.05 and the stream's rank; one orientation per source (maximum power) with the leadfield's weakest direction dropped (`reduce_rank`); unit-noise-gain (`meg source-beamformers`) |
 
 No source estimate is stored (§2). Method, λ², orientation, morphing to
 `fsaverage` and parcels are chosen where the operator is applied.
@@ -840,8 +840,18 @@ estimate is its own, the cortex's and the other structures'; where its
 sources' point-spreads peak; and how many cortical sources peak inside it. A
 beamformer estimates each location from the data's own covariance and is the
 method recommended where artifacts may be reconstructed as cerebellar
-sources (Andersen et al., 2020): an LCMV filter per run and stream is stored
-beside the inverse, and a deep-structure result must hold through it. The
+sources (Andersen et al., 2020): LCMV filters per run, stream and band are
+stored beside the inverse, and a deep-structure result must hold through them.
+Each band's filters come from that band's covariance, so they suppress the
+sources active in the band rather than the slow and alpha activity that set a
+broadband covariance; reducing the leadfield's rank is advised for MEG, where
+one direction of each source is barely seen (Westner et al., 2022). The
+deep-source check (`meg_tokens.workflows.deep_check`) applies the filters to
+the covariance of each epoch window and press hand and sets each result
+beside a cortex-only null: the window's covariance re-projected through the
+minimum-norm estimate of the cortex alone and the forward model the data
+carry. A deep effect the null reproduces is cortical activity seen through
+the beamformer. The
 cerebellum from `aseg` is a volume, not its folded surface, which
 overestimates its net signal (Samuelsson et al., 2020); its magnitudes are
 upper bounds. The choices below were measured on the cortex-only operator; the
