@@ -177,6 +177,6 @@ def window_spectra(raw: mne.io.BaseRaw, onsets: np.ndarray) -> tuple[np.ndarray,
 
 __all__ = [
     "LINE_RANGE", "SPECTRUM_RANGE", "TONIC_MUSCLE_SUBJECTS", "LOCKED_WINDOW", "RIM",
-    "rim_index", "line_noise", "clean_spectra", "random_times", "artifact_locked",
+    "rim_index", "line_noise", "line_noise_qa", "clean_spectra", "random_times", "artifact_locked",
     "token_windows", "parse_token_times", "window_spectra",
 ]
