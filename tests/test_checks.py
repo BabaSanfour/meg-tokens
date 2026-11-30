@@ -15,6 +15,7 @@ def _raw(data: np.ndarray, sfreq: float, names=None) -> mne.io.RawArray:
 
 
 def test_zapline_leaves_the_line_near_the_floor_where_a_notch_cuts_a_hole():
+    pytest.importorskip("mne_denoise")
     sfreq, rng = 1200.0, np.random.default_rng(0)
     times = np.arange(int(60 * sfreq)) / sfreq
     line = np.sin(2 * np.pi * 60 * times) + 0.5 * np.sin(2 * np.pi * 120 * times)
