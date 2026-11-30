@@ -324,6 +324,12 @@ def heldout_model_statistics(heldout: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+# Upper limits that the ``expanded_bounds`` robustness refit doubles; the
+# robustness summary counts fits still near each of these limits.
+_EXPANDED_UPPER_PARAMETERS = (
+    "urgency_scale", "urgency_onset_s", "collapse_rate", "bound", "drift_scale", "leak_gain",
+)
+
 _MATCHING_RULE = "stimulus_only_equal_early_abs_and_jump6_lead_greedy_rmse"
 
 
@@ -970,9 +976,7 @@ def _robustness_settings(configuration: str) -> FitSettings:
     """
     ranges = dict(PARAMETER_RANGES)
     if configuration == "expanded_bounds":
-        for parameter in (
-            "urgency_scale", "urgency_onset_s", "collapse_rate", "bound", "drift_scale", "leak_gain",
-        ):
+        for parameter in _EXPANDED_UPPER_PARAMETERS:
             lower, upper = ranges[parameter]
             ranges[parameter] = (lower, 2.0 * upper)
     if configuration == "nondecision_below_zero":
@@ -1048,7 +1052,7 @@ def robustness_statistics(
         contrast = _paired_contrast_from_differences(pd.to_numeric(group["delta_bic"], errors="coerce"))
         censored = {
             parameter: near_upper_bound(group, parameter)
-            for parameter in ("urgency_scale", "urgency_onset_s", "collapse_rate")
+            for parameter in _EXPANDED_UPPER_PARAMETERS
         }
         converged = group["converged"].fillna(False).astype(bool)
         boundary = group["boundary_hit"].fillna(False).astype(bool)

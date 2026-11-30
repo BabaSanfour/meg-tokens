@@ -683,7 +683,9 @@ def departure_from_linearity(
     }
     if df_error >= 1:
         mean = projected.mean(axis=0)
-        covariance = np.cov(projected, rowvar=False, ddof=1)
+        # atleast_2d: with three positions there is one direction off the line
+        # and np.cov returns a scalar.
+        covariance = np.atleast_2d(np.cov(projected, rowvar=False, ddof=1))
         t2 = float(n_subjects * mean @ np.linalg.solve(covariance, mean))
         f_value = t2 * df_error / (df_effect * (n_subjects - 1))
         omnibus.update(
