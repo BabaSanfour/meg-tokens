@@ -7,8 +7,8 @@
     inversemethods   the inverse applied seven ways, on resolution, visual and motor measures
     deepleakage      how much of each deep structure's estimate is its own, per inverse
 
-Lines are the median subject and shading the interquartile range over subjects unless a figure says
-otherwise; every number the report quotes is in the group files' sidecars, not computed here.
+Lines are the median subject and shading the bootstrap 95 % CI of the median over subjects unless a
+figure says otherwise; every number the report quotes is in the group files' sidecars, not computed here.
 """
 
 from __future__ import annotations
@@ -50,6 +50,11 @@ def _median_ci(values: np.ndarray, *, n_boot: int = 2000, seed: int = 0) -> tupl
     quotes the median subject, of the mean (t interval) where it quotes a mean.
     """
     values = np.asarray(values, dtype=float)
+    if len(values) == 0:
+        empty = np.full(values.shape[1:], np.nan)
+        return empty, empty.copy()
+    if len(values) == 1:
+        return values[0].copy(), values[0].copy()
     rng = np.random.default_rng(seed)
     rows = rng.integers(0, len(values), size=(n_boot, len(values)))
     medians = np.nanmedian(values[rows], axis=1)
