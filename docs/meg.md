@@ -536,15 +536,16 @@ jump came out identical in every sidecar field after it.
   Slow 2, H13 Fast 4, H19 Fast 3, H21 Slow 3, H22 RT 2, H23 Fast 2, H24 RT 2,
   H25 Slow 3, H27 Slow 4, H30 Fast 2. With the repair the jumped channels peak
   at 1-4 pT after either cleaner, from as much as 190 pT without it.
-- *Bad channels.* The detectors flagged 270 channels in 72 recordings and none
-  is a faulty sensor, so nothing is interpolated or dropped. 90 flags were the
-  flux jumps. 119 were ocular field on the anterior temporal sensors
-  (`MRT41`, `MLT31`, `MRT32` and neighbours), which both cleaners remove. 34
-  were neck muscle. The rest were large slow deflections shared with the
-  neighbouring sensors. Flagged channels correlate with their neighbours like
-  any other (0.93 against 0.94), no channel is flat, and only 16 of 142
-  subject-channel pairs recur in half the subject's runs. Fitting DSS on the
-  unflagged channels only changes nothing on them. A power measure pooled
+- *Bad channels.* Run after the flux-jump repair, the detectors flag 180
+  channels in 61 of the 319 recordings, and none is a faulty sensor, so
+  nothing is interpolated or dropped. Most carry the ocular field on the
+  anterior temporal sensors (`MRT41`, `MLT31`, `MRT32` and neighbours), which
+  both cleaners remove; the others carry neck muscle or large slow deflections
+  shared with the neighbouring sensors. Run on the cleaned recordings, the
+  same three detectors flag 18 of the 180 channels after DSS and 22 after
+  ICA, plus 19 and 7 channels not flagged before. In each stream these flags
+  sit in recordings of H10 (right temporal sensors), apart from one recording
+  (H20 Fast run 2 after DSS, H32 Slow run 2 after ICA). A power measure pooled
   over channels is dominated by any channel carrying a jump or a burst;
   measure per channel.
 - *Neck muscle.* A plateau from about 20 to 100 Hz on the occipital rim
