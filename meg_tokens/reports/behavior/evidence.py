@@ -664,8 +664,8 @@ def build_reversecorrelation_kernel(tables: BehaviorTableSet) -> tuple[Figure, d
 
 
 _SCALE_LABELS: dict[str, str] = {
-    "first_order": "Evidence at commitment,\nfirst-order (SumLogLR)",
-    "exact_log_odds": "Evidence at commitment,\nexact posterior (log odds)",
+    "first_order": "Token lead at commitment\n(SumLogLR)",
+    "exact_log_odds": "Chance of winning at commitment\n(log odds)",
 }
 
 
@@ -734,7 +734,7 @@ def criterion_slope_panel(ax, tables: BehaviorTableSet) -> None:
     values_b = wide["exact_log_odds"].to_numpy(dtype=float)
     paired_slope(
         ax, values_a=values_a, values_b=values_b,
-        label_a="First-order", label_b="Exact\nposterior",
+        label_a="Token lead", label_b="Chance of\nwinning",
         color_a=style.INK, color_b=style.INK_SECONDARY,
         ylabel="Criterion slope (per s)", reference=0.0,
     )
