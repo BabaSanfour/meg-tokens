@@ -61,3 +61,27 @@ def test_covariance_quality_finds_the_cliff_at_the_rank():
     cov = np.diag([4.0, 2.0, 1.0, 1e-9])
     quality = covariance_quality(cov, rank=3)
     assert np.isclose(quality["condition_within_rank"], 4.0) and quality["cliff_at_rank"] > 1e8
+
+
+def test_summary_reads_fast_minus_slow_from_the_shared_filters(tmp_path):
+    import json
+
+    from meg_tokens.workflows.deep_summary import summarize
+
+    def window(power):
+        return {"Left-Cerebellum-Cortex": {"power": power, "null": 1.0},
+                "Right-Cerebellum-Cortex": {"power": power, "null": 1.0}}
+
+    def record(subject, condition, pre):
+        windows = {f"{w}_{h}": window(pre if w == "enter_pre" else 1.0)
+                   for w in ("enter_pre", "enter_post", "go_baseline") for h in ("left", "right")}
+        band = {"windows": windows, "pooled_windows": windows, "crosstalk": {}}
+        return {"subject": subject, "condition": condition, "run": "1", "stream": "dss", "bands": {"beta": band}}
+
+    for index in range(3):
+        for condition, pre in (("Fast", 0.5), ("Slow", 1.0)):
+            path = tmp_path / f"deep_H0{index}_{condition}1_dss.json"
+            path.write_text(json.dumps(record(f"H0{index}", condition, pre + 0.01 * index)))
+    tests = summarize(tmp_path)["tests"]
+    fast_slow = tests["dss|beta|enter_pre|modulation|Left-Cerebellum-Cortex"]["fast_minus_slow"]
+    assert fast_slow["n"] == 3 and fast_slow["mean"] < -2.5

@@ -103,7 +103,9 @@ def summarize(directory: Path) -> dict:
             item = {}
             for kind, source, label in (("power", "windows", "power"), ("null", "windows", "null"),
                                         ("power", "broadband_windows", "broadband"),
-                                        ("null", "broadband_windows", "broadband_null")):
+                                        ("null", "broadband_windows", "broadband_null"),
+                                        ("power", "pooled_windows", "pooled"),
+                                        ("null", "pooled_windows", "pooled_null")):
                 mod = modulations(record, band, kind, source=source)
                 item[label] = {
                     "modulation": {window: {name: float(np.mean([mod[window][hand][name] for hand in HANDS
@@ -134,7 +136,8 @@ def summarize(directory: Path) -> dict:
                 for quantity, names in (("modulation", names_mod), ("laterality", list(PAIRS))):
                     for name in names:
                         rows = {"data": [], "null": [], "data_minus_null": [], "fast_minus_slow": [],
-                                "fast_minus_slow_null": [], "data_the23": [], "data_the9": [],
+                                "fast_minus_slow_null": [], "fast_minus_slow_per_run": [],
+                                "fast_minus_slow_per_run_null": [], "data_the23": [], "data_the9": [],
                                 "broadband": [], "broadband_minus_null": []}
                         for subject, by_stream in per.items():
                             conditions = by_stream.get(stream, {}).get(band, {})
@@ -152,7 +155,13 @@ def summarize(directory: Path) -> dict:
                             rows["broadband"].append(broad)
                             rows["broadband_minus_null"].append(broad - broad_null)
                             if "Fast" in conditions and "Slow" in conditions:
-                                for kind, key in (("power", "fast_minus_slow"), ("null", "fast_minus_slow_null")):
+                                # Fast - Slow through the filters shared by both conditions; the per-run
+                                # filters' version is kept beside it for comparison.
+                                pooled = any("pooled" in item for c in conditions.values() for item in c)
+                                pairs = ((("pooled", "fast_minus_slow"), ("pooled_null", "fast_minus_slow_null"))
+                                         if pooled else ())
+                                pairs += (("power", "fast_minus_slow_per_run"), ("null", "fast_minus_slow_per_run_null"))
+                                for kind, key in pairs:
                                     rows[key].append(mean_over_runs(conditions["Fast"], kind, quantity, window, name)
                                                      - mean_over_runs(conditions["Slow"], kind, quantity, window, name))
                         summary["tests"][f"{stream}|{band}|{window}|{quantity}|{name}"] = {

@@ -112,20 +112,26 @@ def band_covariance(project: ProjectConfig, run: RunSpec, stream: str, band: str
 
 def pooled_covariances(project: ProjectConfig, runs: Sequence[RunSpec], stream: str,
                        bands: Sequence[str]) -> dict[str, tuple[mne.Covariance, int]]:
-    """Per band, one covariance over all the given runs' clean time (sample-weighted), and the lowest rank."""
+    """Per band, one covariance shared by all of a participant's Fast and Slow runs, and the lowest rank.
+
+    Each condition's covariance is the sample-weighted mean over its runs'
+    clean time, and the two conditions weigh equally, so the filters built from
+    it favour neither (Westner et al., 2022, common spatial filters).
+    """
     pooled = {}
     for band in bands:
-        total, count, names, rank = None, 0, None, None
+        by_condition, names, rank, count = {}, None, None, 0
         for run in runs:
             cov, channels, n, run_rank = band_covariance(project, run, stream, band)
             if names is None:
                 names = channels
             order = [channels.index(name) for name in names]
-            cov = cov[np.ix_(order, order)]
-            total = cov * n if total is None else total + cov * n
-            count += n
+            total, samples = by_condition.get(run.condition, (0.0, 0))
+            by_condition[run.condition] = (total + cov[np.ix_(order, order)] * n, samples + n)
             rank = run_rank if rank is None else min(rank, run_rank)
-        pooled[band] = (mne.Covariance(total / count, names, [], [], count, verbose=False), rank)
+            count += n
+        shared = np.mean([total / samples for total, samples in by_condition.values()], axis=0)
+        pooled[band] = (mne.Covariance(shared, names, [], [], count, verbose=False), rank)
     return pooled
 
 
