@@ -1464,35 +1464,42 @@ across-level claim. Only the three designed classes are drawn. The key and the
 derivative names still say "continuous": keys are the durable reference, and
 derivative names follow the key rather than the claim.
 
-### The choice kernel shows primacy; the Fast/Slow reweighting survives correction only at jumps 2–4
+### The choice kernel shows primacy; Fast weights jumps 1–6 above Slow, and only jump 5 survives correction
 
 **Result.**
 
 - Per-subject logistic weights for each of the first eight token jumps, with
   tokens after commitment coded as unseen (`reversecorrelation`,
-  `reversecorrelationstats`, n = 32). **Every jump carries weight**: 8 of 8
-  depart from zero at the corrected threshold (`all_jumps_vs_zero`).
-- **The kernel shows clear primacy**, falling monotonically and more than
-  halving across the window:
+  `reversecorrelationstats`, n = 32). Each subject and condition is fitted by
+  logistic regression with Firth's penalty
+  (`meg_tokens.behavior.math.regression.firth_logistic`; Firth 1993, Heinze
+  and Schemper 2002). Six subjects (H01, H03, H15, H20, H26, H29) have choices
+  fully determined by the jump directions on part of the trials in Fast or in
+  Slow, where maximum likelihood does not converge; the penalty keeps their
+  weights finite, so all 32 subjects enter every condition.
+- **Every jump carries weight**: 8 of 8 depart from zero at the corrected
+  threshold in each condition (`all_jumps_vs_zero`; largest p = 1.2e-7 pooled).
+- **The kernel shows clear primacy**, falling across the window to less than
+  half its first value:
 
 | Jump | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Weight | 2.69 | 2.39 | 2.40 | 2.07 | 1.75 | 1.75 | 1.65 | 1.26 |
+| Weight | 2.55 | 2.26 | 2.27 | 1.96 | 1.66 | 1.65 | 1.49 | 1.13 |
 
-- **The condition effect is confined to jumps 2–4.** Eight independent
-  per-jump tests need a corrected threshold; at Bonferroni α = .00625 the
-  Fast-minus-Slow difference survives at **jumps 2, 3 and 4 only**. Earlier
-  drafts reported "jumps 1–5", which holds only at an uncorrected .05 and is
-  withdrawn.
-- **"Identical from jump 6" is not established.** The late differences are
-  small but their bounds are wide relative to the weights they sit on:
-  jump 6 Δ = +0.29 excluding only differences above 0.74, jump 7 Δ = +0.24
-  excluding above 0.72, jump 8 Δ = +0.005 excluding above 0.48 — against a
-  jump-8 weight of 1.26. The data are consistent with Fast and Slow weighting
-  late tokens alike and cannot demonstrate it.
-- Fits converged for all 32 subjects pooled and 28 of 32 within each condition;
-  the rest are separated data and are reported as non-converged rather than as
-  large arbitrary weights.
+- **Fast weights the first six jumps above Slow.** The Fast-minus-Slow
+  difference is positive at jumps 1–6 (+0.28 to +0.64). At Bonferroni
+  α = .00625 for the eight jumps it survives at **jump 5 only** (p = .0012);
+  jumps 1, 3, 4 and 6 have p between .011 and .029 uncorrected, jump 2
+  p = .066.
+- **Where the conditions become equal is not established.** Jump 6 Δ = +0.55
+  excludes only differences above 0.94, jump 7 Δ = −0.25 excludes above 0.72,
+  jump 8 Δ = +0.16 excludes above 0.52, against a jump-8 weight of 1.13.
+- Restricted to the 26 subjects that maximum likelihood fits in both
+  conditions, the same Firth estimates give a Fast-minus-Slow difference that
+  survives correction at jumps 1–4. Among the six added subjects, H01, H03 and
+  H20 weight jumps 1–4 more in Fast, as the 26 do on average, and H15 is
+  mixed; H26 weights jumps 1–4 more in Slow (by 1.3–2.3) and H29 jumps 2–3
+  (by 2.9–3.1). These two widen the intervals at the early jumps.
 
 **Interpretation.**
 
@@ -1500,17 +1507,16 @@ derivative names follow the key rather than the claim.
   weight on the eighth jump is less than half that on the first. That is the
   expected signature of a decision that commits before the sequence ends, and
   it is consistent with the urgency account without being specific to it.
-- The reweighting result should be stated as **jumps 2–4**, not 1–5, and
-  described as "Fast weights early tokens more heavily" rather than as a
-  crossover at a particular jump. Where the difference vanishes is not
-  identified by this analysis.
+- The condition effect should be stated as "Fast puts more weight than Slow
+  on the first six jumps", with jump 5 the only jump that survives correction.
+  Where the difference vanishes is not identified by this analysis.
 
 Figure: `reversecorrelation-kernel` (F12) — A is the kernel with within-subject
 intervals, B the Fast-minus-Slow difference at each jump with 95% intervals on
 the paired difference. A marker (*) flags each jump below the Bonferroni
 threshold for the eight jumps (p < .05/8), stated in the caption rather than
 on the panel. Per-subject traces are not drawn: one subject
-reaches −3 while the group lines sit between 1.26 and 2.69, so the traces set
+reaches −3 while the group lines sit between 1.1 and 2.8, so the traces set
 the y-range and flatten the three series they exist to contextualise.
 
 ### Urgency gating beats fixed-threshold integration, and beats a collapsing threshold — but the mechanism is not thereby identified
