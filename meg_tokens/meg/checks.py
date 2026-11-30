@@ -82,6 +82,28 @@ def line_noise(raw: mne.io.BaseRaw) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     return freqs, spectra
 
 
+def line_noise_qa(freqs: np.ndarray, spectra: dict[str, np.ndarray]) -> dict[str, float]:
+    """mne-denoise's standard line-noise numbers for ZapLine and the notch against the raw recording, median
+    over magnetometers: attenuation of the 60 and 120 Hz peaks, the peak over its surround after cleaning,
+    and the mean absolute change elsewhere in the line range (1 Hz either side of each line excluded)."""
+    from mne_denoise.qa import below_noise_distortion_db, noise_surround_ratio, peak_attenuation_db
+
+    raw = spectra["raw"]
+    record = {}
+    for version in ("zapline", "notch"):
+        after = spectra[version]
+        for harmonic in range(1, LINE_HARMONICS + 1):
+            line = LINE_FREQ * harmonic
+            record[f"qa_{version}_peak_attenuation_db_{line:.0f}"] = float(np.median(
+                peak_attenuation_db(freqs, raw, after, line, bandwidth=0.5)))
+            record[f"qa_{version}_surround_ratio_{line:.0f}"] = float(np.median(
+                noise_surround_ratio(freqs, after, line, peak_bw=0.5, surround_bw=2.0)))
+        record[f"qa_{version}_distortion_db"] = float(np.median(below_noise_distortion_db(
+            freqs, raw, after, exclude_freq=LINE_FREQ, exclude_bw=1.0, fmin=LINE_RANGE[0], fmax=LINE_RANGE[1],
+            n_harmonics=LINE_HARMONICS - 1)))
+    return record
+
+
 def clean_spectra(versions: dict[str, mne.io.BaseRaw]) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """Magnetometer spectra of each version outside its BAD marks (Welch, 2 s segments), on one frequency
     grid: the versions must share their rate."""

@@ -25,7 +25,7 @@ from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import DerivativeLayout, load_table, require_file, save_sidecar, save_table
 from meg_tokens.meg.band_power import remove_event_responses
 from meg_tokens.meg.checks import (
-    INVERSE_VARIANTS, VARIANT_LAMBDA2, MOTOR, OCCIPITAL, TONIC_MUSCLE_SUBJECTS, artifact_locked, clean_spectra, label_mask, line_noise,
+    INVERSE_VARIANTS, VARIANT_LAMBDA2, MOTOR, OCCIPITAL, TONIC_MUSCLE_SUBJECTS, artifact_locked, clean_spectra, label_mask, line_noise, line_noise_qa,
     magnetometer_names, motor_lateralisation, parse_token_times, random_times, resolution, rim_index,
     token_windows, visual_share, window_spectra,
 )
@@ -102,6 +102,7 @@ def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Option
                 group.create_dataset(name, data=np.asarray(data, dtype=np.float32 if data.ndim > 1 else None))
             group.create_dataset("rim", data=rim_index(names))
             group.attrs.update({"condition": run.condition, "run": str(run.run), "trunk_mismatch_t": mismatch,
+                                **line_noise_qa(line_freqs, lines),
                                 **{f"kept_{key.replace('/', '_')}": int(n) for key, n in kept.items()},
                                 **{f"events_{kind}": int(len(s)) for kind, s in events.items()}})
             inputs.extend([source, *(p for paths in streams.values() for p in (paths["cleaned"], paths["artifact"]))])
