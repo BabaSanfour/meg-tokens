@@ -36,6 +36,7 @@ from meg_tokens.behavior.math.inference import (
     subject_bootstrap,
 )
 from meg_tokens.behavior.math.evidence import FIRST_ORDER_TOKEN_LOG_LR
+from meg_tokens.behavior.math.regression import firth_logistic
 from meg_tokens.behavior.schema import (
     parse_token_directions,
     validate_boolean_values,
@@ -385,10 +386,13 @@ def reverse_correlation(
     -----
     The logistic response is target 1 versus target 2. Tokens occurring after
     commitment enter the regression design as zero and are excluded from the
-    model-free mean. A logistic model is reported only when both choices are
-    present, the design is full rank, and statsmodels converges without a
-    separation, Hessian, or convergence warning. Failed models produce
-    ``NaN`` weights; they are not replaced with another estimator. Invalid or
+    model-free mean. The weights are estimated by logistic regression with
+    Firth's penalty (:func:`~meg_tokens.behavior.math.regression.firth_logistic`)
+    for every subject and condition, so a subject whose choices are fully
+    determined by the jump directions on part of the trials (quasi-separation)
+    still gets finite weights, and every subject is estimated the same way.
+    A model is reported only when both choices are present, the design is full
+    rank and the solver converges; otherwise the weights are ``NaN``. Invalid or
     missing choices and decision-token indices raise rather than being guessed.
     """
     if n_jumps < 1:
@@ -431,23 +435,11 @@ def reverse_correlation(
             and len(np.unique(choices)) == 2
             and np.linalg.matrix_rank(design) == design.shape[1]
         ):
-            try:
-                with warnings.catch_warnings(record=True) as caught:
-                    warnings.simplefilter("always")
-                    candidate = sm.Logit(choices, design).fit(disp=False)
-                invalid = any(
-                    isinstance(item.message, INVALID_LOGIT_WARNINGS)
-                    for item in caught
-                )
-                if (
-                    not invalid
-                    and candidate.mle_retvals.get("converged", False)
-                ):
-                    fit = candidate
-            except (np.linalg.LinAlgError, PerfectSeparationError):
-                pass
+            candidate = firth_logistic(design, choices)
+            if candidate["converged"]:
+                fit = candidate
         weights = (
-            dict(zip(["intercept", *jumps], fit.params))
+            dict(zip(["intercept", *jumps], fit["params"]))
             if fit is not None
             else {}
         )
