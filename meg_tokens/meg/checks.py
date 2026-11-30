@@ -262,7 +262,7 @@ def motor_lateralisation(
 
 __all__ = [
     "LINE_RANGE", "SPECTRUM_RANGE", "TONIC_MUSCLE_SUBJECTS", "LOCKED_WINDOW", "RIM", "INVERSE_VARIANTS", "VARIANT_LAMBDA2", "OCCIPITAL", "MOTOR",
-    "magnetometer_names", "rim_index", "line_noise", "clean_spectra", "random_times", "artifact_locked",
+    "magnetometer_names", "rim_index", "line_noise", "line_noise_qa", "clean_spectra", "random_times", "artifact_locked",
     "token_windows", "parse_token_times", "window_spectra", "label_mask", "resolution", "visual_share",
     "motor_lateralisation",
 ]

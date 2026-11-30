@@ -266,6 +266,7 @@ def checks_group(
     # artifact-locked courses over the random level rescaled to each kind's count in that version (noise falls
     # as 1/sqrt(n)).
     collect, owners = {}, []
+    qa = {}  # mne-denoise line-noise numbers per subject, from runs that store them
     for subject in selected:
         source = require_file(layout.checks(subject=subject, check="cleaning"),
                               purpose=f"{subject} cleaning checks; run `meg checks --check cleaning` first")
@@ -291,6 +292,9 @@ def checks_group(
                 for key, value in entry.items():
                     collect.setdefault(key, []).append(value)
                 owners.append(subject)
+                for key, value in group.attrs.items():
+                    if key.startswith("qa_"):
+                        qa.setdefault(key, {}).setdefault(subject, []).append(float(value))
                 freqs, line_freqs, times = group["freqs"][:], group["line_freqs"][:], group["locked_times"][:]
     owners = np.array(owners)
     by_subject = {key: np.stack([np.nanmean(np.stack(values)[owners == s], axis=0) for s in selected])
@@ -307,6 +311,11 @@ def checks_group(
         return values[:, (f >= lo) & (f <= hi)].mean(axis=1)
 
     numbers = {"line": {}, "stream_change_db": {}, "artifact_peak_db": {}}
+    # Median over subjects of each subject's mean over runs; absent for cohorts checked before these were stored.
+    numbers["line_qa"] = {
+        key: {"median": round(float(np.median([np.mean(v) for v in per.values()])), 3), "n_subjects": len(per)}
+        for key, per in qa.items()
+    }
     for centre in (60.0, 120.0):
         raw = 10 * by_subject["line_raw"]
         floor = (band(raw, line_freqs, centre - 4, centre - 1) + band(raw, line_freqs, centre + 1, centre + 4)) / 2
