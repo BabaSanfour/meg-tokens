@@ -39,9 +39,9 @@ from .models import (
     MODEL_PARAMETERS,
     NESTED_LIMITS,
     PARAMETER_RANGES,
-    VARIABILITY_BASE,
     FitSettings,
     _build_model,
+    base_model,
     _lead_path,
 )
 
@@ -406,7 +406,7 @@ def _fit_cost(model: str, frame: pd.DataFrame) -> float:
     differential evolution's population grows with the number of parameters;
     a drift that depends on the state ``x`` is slower to solve.
     """
-    state_dependent = VARIABILITY_BASE.get(model, model) not in ("ddm", "collapsing")
+    state_dependent = base_model(model) not in ("ddm", "collapsing")
     return (
         len(MODEL_PARAMETERS[model])
         * (2.0 if state_dependent else 1.0)

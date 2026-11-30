@@ -140,6 +140,41 @@ def test_the_evidence_is_the_correct_target_lead_stepping_on_each_jump_and_holdi
     assert _evidence(10 * TOKEN_INTERVAL_S, (1, 2, 1)) == 1.0
 
 
+def test_log_odds_evidence_is_the_design_success_probability_as_log_odds():
+    """The *_logodds models' evidence: log(SP / (1 - SP)) of the correct
+    target's design success probability (Cisek et al. 2009, Eq. 5) after each
+    jump, 0 before the first token, and held at +/- LOG_ODDS_CAP once the
+    outcome is decided."""
+    from math import log
+
+    from meg_tokens.behavior.analyses.sequential_sampling.models import (
+        LOG_ODDS_CAP,
+        _evidence_log_odds,
+    )
+    from meg_tokens.behavior.math.probability import success_probability_profile
+
+    sequence = "121121122112212"
+    path = _lead_path(sequence, correct_target=1)
+    profile = success_probability_profile([int(c) for c in sequence], target=1)
+    assert _evidence_log_odds(0.0, path) == 0.0
+    for jump, sp in enumerate(profile, start=1):
+        value = _evidence_log_odds(round(jump * TOKEN_INTERVAL_S, 2), path)
+        expected = LOG_ODDS_CAP if sp >= 1.0 else -LOG_ODDS_CAP if sp <= 0.0 else log(sp / (1 - sp))
+        assert value == pytest.approx(expected)
+    assert LOG_ODDS_CAP == pytest.approx(log(255.0))
+
+
+def test_log_odds_models_are_their_base_model_with_the_log_odds_input():
+    """Same parameters as the base model; only the evidence differs, so with
+    the evidence pinned to a constant the two drifts agree."""
+    from meg_tokens.behavior.analyses.sequential_sampling.models import LOGODDS_BASE, base_model
+
+    for model, base in LOGODDS_BASE.items():
+        assert MODEL_PARAMETERS[model] == MODEL_PARAMETERS[base]
+        assert base_model(model) == base
+        assert model in MECHANISTIC_MODELS
+
+
 # --- model definitions --------------------------------------------------------
 
 

@@ -51,8 +51,24 @@ CONDITION_LABELS: Final[Mapping[str, str]] = {"fast": "Fast", "slow": "Slow", "a
 MODEL_ORDER: Final[tuple[str, ...]] = (
     "urgency", "urgency_free_tau", "urgency_variability", "filtered_fixed",
     "collapsing", "additive_urgency", "ddm", "ddm_variability",
+    "urgency_logodds", "urgency_free_tau_logodds", "filtered_fixed_logodds",
+    "collapsing_logodds", "additive_urgency_logodds", "ddm_logodds",
 )
-MODEL_COLORS: Final[Mapping[str, str]] = {
+# The evidence a model receives: the token lead, or the log odds of winning
+# (the *_logodds models). A log-odds model wears its lead version's colour and
+# is told apart by line style and marker, so the two factors (rule, evidence)
+# read separately and identity never rests on colour alone.
+LOGODDS_SUFFIX: Final[str] = "_logodds"
+EVIDENCE_LINESTYLES: Final[Mapping[str, str]] = {"lead": "-", "logodds": "--"}
+EVIDENCE_MARKERS: Final[Mapping[str, str]] = {"lead": "o", "logodds": "s"}
+
+
+def model_evidence(model: str) -> str:
+    """'logodds' for a *_logodds model, 'lead' otherwise."""
+    return "logodds" if model.endswith(LOGODDS_SUFFIX) else "lead"
+
+
+_BASE_MODEL_COLORS: Final[Mapping[str, str]] = {
     "urgency": "#008a17",  # green
     "urgency_free_tau": "#00b894",  # aqua
     "urgency_variability": "#f47230",  # orange
@@ -61,6 +77,11 @@ MODEL_COLORS: Final[Mapping[str, str]] = {
     "additive_urgency": "#6a4ce2",  # violet
     "ddm": "#ee7fac",  # magenta
     "ddm_variability": "#f2a600",  # yellow
+}
+MODEL_COLORS: Final[Mapping[str, str]] = {
+    **_BASE_MODEL_COLORS,
+    **{model + LOGODDS_SUFFIX: _BASE_MODEL_COLORS[model]
+       for model in ("urgency", "urgency_free_tau", "filtered_fixed", "collapsing", "additive_urgency", "ddm")},
 }
 # The eight categorical slots of the dataviz reference palette, ordered along
 # MODEL_ORDER so that neighbouring models pass the adjacent checks:
@@ -82,6 +103,12 @@ MODEL_LABELS: Final[Mapping[str, str]] = {
     "ddm": "Fixed-threshold integrator",
     "urgency_variability": "Urgency gating, trial variability",
     "ddm_variability": "Fixed-threshold integrator, trial variability",
+    "urgency_logodds": "Urgency gating, log odds",
+    "urgency_free_tau_logodds": "Urgency gating, free filter, log odds",
+    "filtered_fixed_logodds": "Filtered evidence, fixed threshold, log odds",
+    "collapsing_logodds": "Collapsing threshold, log odds",
+    "additive_urgency_logodds": "Additive urgency, log odds",
+    "ddm_logodds": "Fixed-threshold integrator, log odds",
 }
 
 QC_ORDER: Final[tuple[str, ...]] = ("extreme_dt", "lapse", "anticipation")

@@ -1,13 +1,15 @@
 """Constants, fit settings and the accumulator models.
 
-The evidence a trial delivers (the running token lead of the correct target),
-its value at each moment, and the PyDDM model built for each candidate in
-:data:`MECHANISTIC_MODELS`.
+The evidence a trial delivers (the running token lead of the correct target,
+or the log odds that the correct target wins), its value at each moment, and
+the PyDDM model built for each candidate in :data:`MECHANISTIC_MODELS`.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
+from math import comb, log
 from types import MappingProxyType
 from typing import Final, Mapping
 
@@ -55,7 +57,29 @@ MECHANISTIC_MODELS: Final[tuple[str, ...]] = (
     "additive_urgency",
     "ddm_variability",
     "urgency_variability",
+    "ddm_logodds",
+    "collapsing_logodds",
+    "filtered_fixed_logodds",
+    "urgency_logodds",
+    "urgency_free_tau_logodds",
+    "additive_urgency_logodds",
 )
+# The *_logodds models are their base model with one change: the evidence that
+# enters the drift is the log odds that the correct target wins, given the
+# tokens shown and the remaining tokens equally likely to go either way
+# (Cisek et al. 2009, Eq. 5), instead of the token lead. Cisek et al. (2009,
+# Eq. 23) write the evidence of the urgency-gating model as these log odds and
+# use the token lead (SumLogLR) as its first-order estimate; the two diverge
+# late in a trial, where the same lead is worth more. Every equation,
+# parameter, range and fit setting is the base model's.
+LOGODDS_BASE: Final[dict[str, str]] = {
+    "ddm_logodds": "ddm",
+    "collapsing_logodds": "collapsing",
+    "filtered_fixed_logodds": "filtered_fixed",
+    "urgency_logodds": "urgency",
+    "urgency_free_tau_logodds": "urgency_free_tau",
+    "additive_urgency_logodds": "additive_urgency",
+}
 # A variability model uses its base model's drift and threshold.
 VARIABILITY_BASE: Final[dict[str, str]] = {
     "ddm_variability": "ddm",
@@ -106,6 +130,13 @@ MODEL_PARAMETERS: Final[dict[str, tuple[str, ...]]] = {
         "start_fraction", "nondecision_spread_s",
     ),
 }
+MODEL_PARAMETERS.update({model: MODEL_PARAMETERS[base] for model, base in LOGODDS_BASE.items()})
+
+
+def base_model(model: str) -> str:
+    """The model whose drift and threshold ``model`` uses (itself for a base model)."""
+    model = LOGODDS_BASE.get(model, model)
+    return VARIABILITY_BASE.get(model, model)
 PARAMETER_RANGES: Final[Mapping[str, tuple[float, float]]] = MappingProxyType({
     "drift_scale": (0.0, 5.0),
     "bound": (0.1, 5.0),
@@ -263,6 +294,49 @@ def _lead_path(directions: str, correct_target: int) -> tuple[int, ...]:
     return tuple(path)
 
 
+# Largest finite log odds of winning before the outcome is decided: 7 tokens on
+# one target and none on the other leave 8 to come, and the leading target
+# loses only if all 8 go the other way, so p = 1 - 2**-8 and log(p / (1 - p))
+# = log(255). Once a target holds 8 tokens the log odds are infinite; they are
+# held at this value, so a decided trial carries the strongest evidence any
+# undecided trial can.
+LOG_ODDS_CAP: Final[float] = log(255.0)
+TOTAL_TOKENS: Final[int] = 15
+WINNING_TOKENS: Final[int] = 8
+
+
+@lru_cache(maxsize=None)
+def _log_odds_of_winning(jumps: int, lead: int) -> float:
+    """Log odds that the correct target ends with at least 8 of 15 tokens.
+
+    ``jumps`` tokens have moved and the correct target leads by ``lead``; each
+    remaining token goes either way with probability 1/2 (Cisek et al. 2009,
+    Eq. 5). Clipped to +/- :data:`LOG_ODDS_CAP` once the outcome is decided.
+    """
+    correct = (jumps + lead) // 2
+    remaining = TOTAL_TOKENS - jumps
+    needed = WINNING_TOKENS - correct
+    if needed <= 0:
+        return LOG_ODDS_CAP
+    if needed > remaining:
+        return -LOG_ODDS_CAP
+    p = sum(comb(remaining, k) for k in range(needed, remaining + 1)) / 2.0**remaining
+    return float(np.clip(log(p / (1.0 - p)), -LOG_ODDS_CAP, LOG_ODDS_CAP))
+
+
+def _evidence_log_odds(t: float, lead_path: tuple[int, ...]) -> float:
+    """Evaluate the log odds of winning at one moment of one trial.
+
+    Same timing as :func:`_evidence`: 0 (even odds) before the first token,
+    the value after jump k from jump k on, held after the last jump.
+    """
+    jump = int(np.floor(t / TOKEN_INTERVAL_S + 1e-9))
+    if jump <= 0:
+        return 0.0
+    jump = min(jump, len(lead_path))
+    return _log_odds_of_winning(jump, int(lead_path[jump - 1]))
+
+
 def _evidence(t: float, lead_path: tuple[int, ...]) -> float:
     """Evaluate the token lead at one moment of one trial.
 
@@ -354,12 +428,13 @@ def _build_model(
         for name in MODEL_PARAMETERS[model]
     }
     filter_tau_s = settings.filter_tau_s
+    evidence = _evidence_log_odds if model in LOGODDS_BASE else _evidence
 
     def integrator_drift(t, lead_path, drift_scale):
-        return drift_scale * _evidence(t, lead_path)
+        return drift_scale * evidence(t, lead_path)
 
     def filter_drift(t, x, lead_path, drift_scale):
-        return (drift_scale * _evidence(t, lead_path) - x) / filter_tau_s
+        return (drift_scale * evidence(t, lead_path) - x) / filter_tau_s
 
     def fixed_bound(bound):
         return bound
@@ -371,7 +446,7 @@ def _build_model(
         return bound / (1.0 + collapse_rate * max(float(t), 0.0))
 
     def leak_drift(t, x, lead_path, leak_gain, filter_tau_s):
-        return leak_gain * _evidence(t, lead_path) - x / filter_tau_s
+        return leak_gain * evidence(t, lead_path) - x / filter_tau_s
 
     def additive_bound(t, bound, additive_scale):
         return max(bound - additive_scale * t, ADDITIVE_BOUND_FLOOR)
@@ -383,7 +458,7 @@ def _build_model(
         "urgency": (filter_drift, urgency_bound),
         "urgency_free_tau": (leak_drift, urgency_bound),
         "additive_urgency": (filter_drift, additive_bound),
-    }[VARIABILITY_BASE.get(model, model)]
+    }[base_model(model)]
 
     def start_range(x, start_fraction):
         # Uniform over |x| <= start_fraction * (initial threshold); the x

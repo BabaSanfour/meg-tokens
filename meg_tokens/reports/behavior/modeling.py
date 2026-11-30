@@ -91,6 +91,12 @@ _SHORT_MODEL_LABELS = {
     "ddm": "Fixed threshold",
     "urgency_variability": "Urgency (variability)",
     "ddm_variability": "Fixed threshold (variability)",
+    "urgency_logodds": "Urgency (log odds)",
+    "urgency_free_tau_logodds": "Urgency (free filter, log odds)",
+    "filtered_fixed_logodds": "Filtered (log odds)",
+    "collapsing_logodds": "Collapsing (log odds)",
+    "additive_urgency_logodds": "Additive (log odds)",
+    "ddm_logodds": "Fixed threshold (log odds)",
 }
 
 # Tick labels for panels that set the candidates side by side: two short lines,
@@ -104,6 +110,12 @@ _TICK_MODEL_LABELS = {
     "additive_urgency": "Additive",
     "ddm": "Fixed\nthreshold",
     "ddm_variability": "Fixed thr.,\nvariability",
+    "urgency_logodds": "Urgency,\nlog odds",
+    "urgency_free_tau_logodds": "Urg. free filt.,\nlog odds",
+    "filtered_fixed_logodds": "Filtered,\nlog odds",
+    "collapsing_logodds": "Collapsing,\nlog odds",
+    "additive_urgency_logodds": "Additive,\nlog odds",
+    "ddm_logodds": "Fixed thr.,\nlog odds",
 }
 
 # Panel F of F13 draws the held-out contrasts between neighbouring accounts,
