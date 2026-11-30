@@ -111,7 +111,10 @@ def condition_means_panel(ax, tables: BehaviorTableSet) -> None:
         top = float(max(fast_values.max(), slow_values.max()))
         span = top - float(min(fast_values.min(), slow_values.min()))
         bracket_y = top + 0.08 * span
-        _bracket(ax, 0, 1, bracket_y, 0.02 * span, f"Δ = {result.mean:.0f} ms {marker_or_missing(result.p)}")
+        # The stored contrast is Fast minus Slow; the bracket reads right minus
+        # left (Slow - Fast), as in F07, with a Unicode minus.
+        value = f"{-result.mean:+.0f}".replace("-", "−")
+        _bracket(ax, 0, 1, bracket_y, 0.02 * span, f"Δ = {value} ms {marker_or_missing(result.p)}")
         ax.set_ylim(top=bracket_y + 0.14 * span)
     ax.yaxis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 5, 10]))
 
