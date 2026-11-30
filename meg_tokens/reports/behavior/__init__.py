@@ -239,6 +239,14 @@ REGISTRY: tuple[FigureSpec, ...] = (
         requires=("spdcumulative", "criterionscale", "criterionscaleprofile", "criterionscalestats"),
         builder=composites.build_commitment_summary,
     ),
+    # --- Evidence input (F22) ---
+    FigureSpec(
+        key="ssmcomparison-evidence", analysis="ssmcomparison", view="evidence",
+        title="Token lead against log odds of winning as the evidence input",
+        kind="evidence_input_comparison", groups=("modeling",),
+        requires=("ssmheldoutstats", "ssmheldoutpairwise", "ssmmodelrecoverystats"),
+        builder=modeling.build_ssmcomparison_evidence,
+    ),
 )
 
 GROUP_NAMES: tuple[str, ...] = (

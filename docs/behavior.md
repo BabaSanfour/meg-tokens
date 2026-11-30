@@ -126,19 +126,20 @@ with the horizon-dependent exact posterior.
 ### `behavior/analyses/sequential_sampling/`
 
 - `ssmcomparison` — sequential-sampling model fits, one row per subject,
-  condition, and model. `behavior ssm-fit` fits eight models to the same
+  condition, and model. `behavior ssm-fit` fits fourteen models to the same
   trials under one observation model: the Thura et al. (2012) urgency-gating
   reproduction, doi:10.1152/jn.01071.2011, a fixed-threshold integrator, a
   collapsing-threshold integrator, filtered evidence against a fixed
   threshold, urgency gating with a fitted filter time constant, filtered
   evidence with additive urgency, and the integrator and urgency models
-  with trial-to-trial variability. The compute-node-only aggregation and
+  with trial-to-trial variability, and six of these driven by the log odds of
+  winning instead of the token lead. The compute-node-only aggregation and
   evaluation stages follow (order: `README.md`, "Stage ordering for the
   sequential-sampling models"). Every candidate is reported with
   log-likelihood, AIC, BIC, and the criterion difference against the
   integrator fit; the group table counts the subjects each model wins, tests
   that difference across subjects, and carries the paired Fast-minus-Slow
-  contrast on every fitted urgency parameter. The eight models, why each is
+  contrast on every fitted urgency parameter. The fourteen models, why each is
   included, and the shared conventions: "Model specification," below.
 
 ### `behavior/analyses/individual.py`
@@ -162,7 +163,7 @@ with the horizon-dependent exact posterior.
 `meg-tokens report behavior --figures <keys or groups>` renders the figure
 battery; `--list-figures` prints the full registry. The rules every figure
 obeys, the output/sidecar contract, and the result families that get no figure
-are in "Figure conventions and output contract" below. The registry contains 21
+are in "Figure conventions and output contract" below. The registry contains 22
 figures. F01-F18 are numbered in scientific-narrative order (foundation,
 commitment policy, mechanistic adjudication, sequential adaptation, individual
 differences) rather than implementation order; F19-F21 are report composites
@@ -183,15 +184,16 @@ reference has to survive.
 | F10 | `conditionalaccuracy-caf` | `conditionalaccuracy`, `conditionalaccuracystats` | Conditional accuracy by trial class, observed vs. class-adjusted |
 | F11 | `continuousevidence-effects` | `continuousevidenceprofile`, `continuousevidencestats` | Early evidence by trial class (incl. unclassified trials) |
 | F12 | `reversecorrelation-kernel` | `reversecorrelation`, `reversecorrelationstats` | Psychophysical kernel by token jump |
-| F13 | `ssmcomparison-model` | `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`, `ssmdistributioncheckstats`, `ssmheldout`, `ssmheldoutstats`, `ssmheldoutpairwise` | H1: the models' criterion, decision variable and absolute fit (A-C), then the adjudication in sample and out (D-F) |
+| F13 | `ssmcomparison-model` | `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`, `ssmdistributioncheckstats`, `ssmheldout`, `ssmheldoutstats`, `ssmheldoutpairwise` | H1: the models' criterion, decision variable and absolute fit (A-C), then the adjudication in sample and out (D-F) (token-lead models; the log-odds versions are F22) |
 | F14 | `ssmcomparison-urgency` | `ssmcomparison`, `ssmcomparisonstats`, `ssmboundaryaudit`, `ssmrobustnessstats` | H2: all four urgency parameters Fast vs. Slow, and the contrast on the one that moves against its robustness refits |
-| F15 | `ssmparameterrecovery-identifiability` | `ssmparameterrecovery`, `ssmparameterrecoverystats`, `ssmmodelrecoverystats` | Parameter and model recovery in the fitted region: the contested pair against truth, every model × parameter correlation, the selection confusion matrix, and recovery against solver resolution |
+| F15 | `ssmparameterrecovery-identifiability` | `ssmparameterrecovery`, `ssmparameterrecoverystats`, `ssmmodelrecoverystats` | Parameter and model recovery in the fitted region: the contested pair against truth, every model × parameter correlation, the selection confusion matrix, and recovery against solver resolution (token-lead models; the log-odds versions are F22) |
 | F16 | `posterror-slowing` | `posterror`, `posterrorstats` | Post-error slowing and pre-error speeding, and the two conventional measures that combine them |
 | F17 | `choicehistory-effects` | `choicehistory`, `choicehistorystats` | Win-stay/lose-shift and side autocorrelation |
 | F18 | `individualcorrelations-structure` | `individualprofile`, `individualcorrelations` | Correlation matrix (A) and the five strongest significant cells (B–F) |
 | F19 | `designchecks-summary` | `conditionorder`, `conditionorderstats`, `choiceside`, `choicesidestats`, `withinblockdecile` | F02-F04 in one figure: condition order (A), left − right choice, decision time and accuracy (B-D), decision time over blocks (E) and within blocks (F) |
 | F20 | `timing-summary` | `conditionclass`, `dtdistribution`, `dtdistributionstats` | F05-F07 in one figure: decision time (A) and accuracy (B) by condition and trial class, Fast and Slow quantiles (C), participant means (D) and quantiles (E) by trial class |
 | F21 | `commitment-summary` | `spdcumulative`, `criterionscale`, `criterionscaleprofile`, `criterionscalestats` | F08-F09 in one figure: success probability at decision by class (A), evidence at commitment against decision time on the first-order (B) and exact-posterior (C) scales, criterion slopes on both (D) |
+| F22 | `ssmcomparison-evidence` | `ssmheldoutstats`, `ssmheldoutpairwise`, `ssmmodelrecoverystats` | The six rules on the token lead and on the log odds of winning: held-out fit against the lead integrator (A), log odds minus lead per rule (B), urgency against a fixed threshold on filtered evidence on each input (C), model recovery for the log-odds models (D) |
 
 ## Figure conventions and output contract
 
@@ -2224,6 +2226,27 @@ delay to the integrator and to urgency.
    initial threshold and a delay drawn uniformly between `nondecision_s` and
    `nondecision_s + nondecision_spread_s` (0–0.3 s), so the delay is never
    below `nondecision_s` (Smith & Ratcliff 2022; Hawkins et al. 2015).
+9–14. `ddm_logodds`, `collapsing_logodds`, `filtered_fixed_logodds`,
+   `urgency_logodds`, `urgency_free_tau_logodds` and `additive_urgency_logodds`:
+   models 1–6 with one change, the evidence they receive. Models 1–8 receive
+   the token lead of the correct target; these receive the log odds that the
+   correct target wins, `log(SP / (1 − SP))`, with `SP` the probability that it
+   ends with at least 8 of the 15 tokens given the tokens shown and the
+   remaining tokens equally likely to go either way (Cisek et al. 2009,
+   Eq. 5). Cisek et al. (2009, Eq. 23) write the evidence of the
+   urgency-gating model as these log odds and use the token lead (SumLogLR) as
+   its first-order estimate; the two agree early in a trial and diverge late,
+   where the same lead is worth more. The log odds enter exactly where the
+   lead does: the integrators sum `drift_scale · evidence`, the filtered
+   models filter it. Once a target holds 8 tokens the log odds are infinite;
+   they are held at `log(255)` (`LOG_ODDS_CAP`), the largest finite value
+   before the outcome is decided (7 tokens to none, 8 to come). Equations,
+   parameters, ranges and fit settings are those of the base model.
+   `filtered_fixed_logodds` commits when the low-pass filtered chance of
+   winning reaches a fixed level, the rule a falling token-lead criterion
+   cannot rule out (F09); `urgency_logodds` against it is the urgency test on
+   that input (F22). The variability models have no log-odds version: their
+   variability terms were not recovered on the lead.
 
 Shared conventions: decision time runs from the go cue, the first token jumps
 about 214 ms after it and the rest every 200 ms; after the 15th token the

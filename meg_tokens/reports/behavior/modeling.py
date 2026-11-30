@@ -159,6 +159,7 @@ def _pairwise_contrast(
     sign = 1.0 if row["model_a"] == first else -1.0
     low, high = sign * float(row["ci95_low"]), sign * float(row["ci95_high"])
     return {
+        "p": float(row["p"]),
         "mean": sign * float(row["mean"]),
         # Flipping an interval reverses its ends, so re-sort rather than
         # trusting the stored order.
@@ -237,9 +238,11 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
     checks = tables.analysis("ssmdistributioncheckstats")
 
     converged = fits.loc[fits["converged"].astype(bool) & (fits["condition"] == "all")]
+    # F13 compares the rules on the token lead; the log-odds versions are F22.
     candidates = [
         model for model in style.MODEL_ORDER
         if model != BASELINE_MODEL and model in set(converged["model"])
+        and style.model_evidence(model) == "lead"
     ]
     delta_bic = converged.pivot(index="subject", columns="model", values="delta_bic")
     comparison = stats_table.loc[
@@ -263,7 +266,10 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
     pooled = pooled.loc[pooled["time_s"] <= common_horizon]
     model_colors = style.MODEL_COLORS
     model_labels = style.MODEL_LABELS
-    models = [model for model in style.MODEL_ORDER if model in set(fits["model"])]
+    models = [
+        model for model in style.MODEL_ORDER
+        if model in set(fits["model"]) and style.model_evidence(model) == "lead"
+    ]
 
     def subject_matrix(rows: pd.DataFrame, value: str) -> tuple[np.ndarray, np.ndarray]:
         """Return a subject x time matrix after explicit within-subject dedup."""
@@ -850,6 +856,169 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
     }
 
 
+def _selection_matrix(ax: Axes, model_stats: pd.DataFrame, evidence: str) -> None:
+    """Model recovery for the models of one evidence input, in percent.
+
+    Rows are the simulated models of `evidence`; columns are the fitted models
+    of the same input plus one column for every model of the other input
+    together, so each row still sums to 100 and a dataset taken for the other
+    evidence input is counted rather than dropped.
+    """
+    other = "logodds" if evidence == "lead" else "lead"
+    other_label = "Any log-odds\nmodel" if other == "logodds" else "Any lead\nmodel"
+    confusion = model_stats.pivot_table(
+        index="true_model", columns="selected_model", values="selection_rate", aggfunc="sum",
+    )
+    rows = [name for name in style.MODEL_ORDER
+            if name in confusion.index and style.model_evidence(name) == evidence]
+    same = [name for name in style.MODEL_ORDER if style.model_evidence(name) == evidence]
+    others = [name for name in confusion.columns if style.model_evidence(name) == other]
+    matrix = confusion.reindex(index=rows, columns=same).fillna(0.0)
+    matrix[other_label] = confusion.reindex(index=rows, columns=others).fillna(0.0).sum(axis=1)
+    values = matrix.to_numpy(dtype=float)
+    image = ax.imshow(values, cmap="Greys", vmin=0.0, vmax=1.0, aspect="auto")
+    columns = [_TICK_MODEL_LABELS.get(name, name) for name in same] + [other_label]
+    ax.set_xticks(range(len(columns)), columns, fontsize=style.DENSE_PT)
+    ax.set_yticks(range(len(rows)), [_SHORT_MODEL_LABELS.get(name, name) for name in rows],
+                  fontsize=style.DENSE_PT)
+    for row in range(values.shape[0]):
+        for column in range(values.shape[1]):
+            rate = float(values[row, column])
+            if rate > 0:
+                ax.text(column, row, f"{100 * rate:.0f}", ha="center", va="center",
+                        fontsize=style.DENSE_PT, color=style.SURFACE if rate > 0.5 else style.INK)
+    ax.set(xlabel="Selected (% of datasets)", ylabel="Simulated")
+    image.set_rasterized(True)
+
+
+_EVIDENCE_RULES: tuple[str, ...] = (
+    "urgency", "urgency_free_tau", "additive_urgency", "collapsing", "filtered_fixed", "ddm",
+)
+
+
+def build_ssmcomparison_evidence(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
+    """F22: the same six rules driven by the token lead or by the log odds of winning.
+
+    A: held-out log-likelihood per trial against the lead fixed-threshold
+    integrator, each rule on both inputs (circle: token lead; square: log
+    odds). B: each rule's log-odds version minus its lead version. C: urgency
+    gating against a fixed threshold on filtered evidence, on each input; on
+    the log odds this is the contrast between urgency and committing at a
+    fixed chance of winning. D: model recovery for the log-odds models.
+    Intervals are the registered 95% CIs; markers are the registered tests.
+    """
+    heldout = tables.analysis("ssmheldoutstats")
+    pairwise = tables.analysis("ssmheldoutpairwise")
+    model_stats = tables.analysis("ssmmodelrecoverystats")
+    model_stats = model_stats.loc[
+        (model_stats["truth_subset"] == "all") & (model_stats["criterion"] == "bic")
+    ]
+    versus_ddm = heldout.loc[
+        (heldout["condition"] == "all") & (heldout["criterion"] == HELDOUT_SCORE)
+    ].set_index("model")
+
+    with style.apply_publication_style():
+        fig = Figure(figsize=(style.WIDTH_DOUBLE_IN, 9.2), layout="constrained")
+        top, middle, bottom = fig.subfigures(3, 1, hspace=0.04, height_ratios=(1.0, 0.8, 1.15))
+        ax_a = top.subplots(1, 1)
+        ax_b, ax_c = middle.subplots(1, 2, gridspec_kw={"width_ratios": (1.3, 1.0)})
+        ax_d = bottom.subplots(1, 1)
+
+        # --- A: every rule on both inputs, against the lead integrator -------
+        for index, rule in enumerate(_EVIDENCE_RULES):
+            for offset, model in ((-0.16, rule), (0.16, rule + style.LOGODDS_SUFFIX)):
+                evidence = style.model_evidence(model)
+                if model == BASELINE_MODEL:
+                    mean, low, high = 0.0, np.nan, np.nan
+                elif model in versus_ddm.index:
+                    row = versus_ddm.loc[model]
+                    mean, low, high = float(row["mean"]), float(row["ci95_low"]), float(row["ci95_high"])
+                else:
+                    continue
+                ax_a.errorbar(
+                    index + offset, mean,
+                    yerr=None if not np.isfinite(low) else [[mean - low], [high - mean]],
+                    fmt=style.EVIDENCE_MARKERS[evidence], color=style.MODEL_COLORS[rule],
+                    markerfacecolor=style.MODEL_COLORS[rule] if evidence == "lead" else style.SURFACE,
+                    markersize=6, capsize=2, linewidth=1.2,
+                )
+        ax_a.axhline(0.0, color=style.INK_MUTED, linewidth=0.8, zorder=0)
+        ax_a.set_xticks(range(len(_EVIDENCE_RULES)), [_TICK_MODEL_LABELS[r] for r in _EVIDENCE_RULES],
+                        fontsize=style.DENSE_PT)
+        ax_a.set_ylabel("Held-out log-likelihood per trial\nminus fixed threshold (lead)")
+        ax_a.legend(
+            handles=[
+                Line2D([0], [0], marker="o", linestyle="none", color=style.INK, label="Token lead"),
+                Line2D([0], [0], marker="s", linestyle="none", color=style.INK,
+                       markerfacecolor=style.SURFACE, label="Log odds of winning"),
+            ],
+            loc="lower left", frameon=False, fontsize=style.DENSE_PT,
+        )
+
+        # --- B: log odds minus lead, rule by rule ----------------------------
+        rows_b = []
+        for rule in _EVIDENCE_RULES:
+            contrast = _pairwise_contrast(pairwise, rule + style.LOGODDS_SUFFIX, rule)
+            if contrast is not None:
+                rows_b.append((rule, contrast))
+        if rows_b:
+            forest(
+                ax_b,
+                labels=[_SHORT_MODEL_LABELS[rule] for rule, _ in rows_b],
+                centres=np.array([c["mean"] for _, c in rows_b]),
+                lows=np.array([c["ci_low"] for _, c in rows_b]),
+                highs=np.array([c["ci_high"] for _, c in rows_b]),
+                reference=0.0,
+            )
+            for position, (_, contrast) in enumerate(rows_b):
+                ax_b.text(1.01, position, marker_or_missing(contrast["p"]), transform=ax_b.get_yaxis_transform(),
+                          ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
+        ax_b.set_xlabel("Log odds minus token lead\n(held-out log-likelihood per trial)")
+        ax_b.tick_params(axis="y", labelsize=style.DENSE_PT)
+
+        # --- C: urgency against a fixed threshold on filtered evidence -------
+        rows_c = []
+        for evidence, label in (("", "Token lead"), (style.LOGODDS_SUFFIX, "Log odds")):
+            contrast = _pairwise_contrast(pairwise, "urgency" + evidence, "filtered_fixed" + evidence)
+            if contrast is not None:
+                rows_c.append((label, contrast))
+        if rows_c:
+            forest(
+                ax_c,
+                labels=[label for label, _ in rows_c],
+                centres=np.array([c["mean"] for _, c in rows_c]),
+                lows=np.array([c["ci_low"] for _, c in rows_c]),
+                highs=np.array([c["ci_high"] for _, c in rows_c]),
+                reference=0.0,
+            )
+            for position, (_, contrast) in enumerate(rows_c):
+                ax_c.text(1.01, position, marker_or_missing(contrast["p"]), transform=ax_c.get_yaxis_transform(),
+                          ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
+        ax_c.set_xlabel("Urgency minus fixed threshold\non filtered evidence")
+        ax_c.tick_params(axis="y", labelsize=style.DENSE_PT)
+        ax_c.set_ylim(-0.6, len(rows_c) - 0.4)
+
+        # --- D: model recovery for the log-odds models -----------------------
+        _selection_matrix(ax_d, model_stats, "logodds")
+
+        for ax, letter in zip((ax_a, ax_b, ax_c, ax_d), "ABCD"):
+            style.panel_label(ax, letter)
+
+    metadata = {
+        "kind": "evidence_input_comparison",
+        "title": "Token lead against log odds of winning as the evidence input",
+        "columns_read": {
+            "ssmheldoutstats": ["model", "condition", "criterion", "mean", "ci95_low", "ci95_high"],
+            "ssmheldoutpairwise": ["model_a", "model_b", "condition", "criterion", "mean",
+                                   "ci95_low", "ci95_high", "p"],
+            "ssmmodelrecoverystats": ["truth_subset", "criterion", "true_model", "selected_model",
+                                      "selection_rate"],
+        },
+        "statistics_source": "ssmheldoutstats (A), ssmheldoutpairwise (B, C), ssmmodelrecoverystats (D)",
+    }
+    return fig, metadata
+
+
 def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
     """F15: can this design recover its own parameters and tell its models apart?
 
@@ -882,6 +1051,10 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
     model_stats = model_stats.loc[
         (model_stats["truth_subset"] == "all") & (model_stats["criterion"] == "bic")
     ]
+    # F15 is the token-lead models; the log-odds versions' recovery is F22.
+    lead_truth = parameter_stats["true_model"].map(style.model_evidence) == "lead"
+    parameter_stats = parameter_stats.loc[lead_truth]
+    parameter = parameter.loc[parameter["true_model"].map(style.model_evidence) == "lead"]
 
     with style.apply_publication_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 11.0))
@@ -944,34 +1117,7 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
         ax_b.set_xlabel("Recovery r")
 
         # --- C: model selection, true against selected ----------------------
-        confusion = model_stats.pivot(
-            index="true_model", columns="selected_model", values="selection_rate"
-        )
-        order = [name for name in style.MODEL_ORDER if name in confusion.index]
-        confusion = confusion.reindex(index=order, columns=order).fillna(0.0)
-        image = ax_c.imshow(
-            confusion.to_numpy(dtype=float), cmap="Greys", vmin=0.0, vmax=1.0,
-            # Fill the full-width row: square cells would leave the eight
-            # two-line column labels too little room.
-            aspect="auto",
-        )
-        ticks = range(len(order))
-        labels = [_SHORT_MODEL_LABELS.get(name, name) for name in order]
-        ax_c.set_xticks(list(ticks), [_TICK_MODEL_LABELS.get(name, name) for name in order],
-                        fontsize=style.DENSE_PT)
-        ax_c.set_yticks(list(ticks), labels, fontsize=style.DENSE_PT)
-        for row in ticks:
-            for column in ticks:
-                rate = float(confusion.to_numpy()[row, column])
-                if rate <= 0:
-                    continue
-                ax_c.text(
-                    column, row, f"{100 * rate:.0f}", ha="center", va="center",
-                    fontsize=style.DENSE_PT,
-                    color=style.SURFACE if rate > 0.5 else style.INK,
-                )
-        ax_c.set(xlabel="Selected (% of datasets)", ylabel="Simulated")
-        image.set_rasterized(True)
+        _selection_matrix(ax_c, model_stats, "lead")
 
         # --- D: why the non-decision rows in B fail -------------------------
         spans = (
