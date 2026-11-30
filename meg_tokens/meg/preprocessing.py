@@ -479,7 +479,7 @@ def clean_dss(raw: mne.io.BaseRaw, events: dict[str, np.ndarray]) -> tuple[mne.i
 CLEANERS = {"dss": clean_dss, "ica": clean_ica}
 
 
-def remove_muscle(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
+def remove_muscle(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, dict]:
     """ASR on the magnetometers, in place -- the same step after either cleaner.
 
     Calibrated on the recording itself and run on the arrays, annotated spans
@@ -488,6 +488,8 @@ def remove_muscle(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
     at this frequency; calibration sees the filtered data, reconstruction acts
     on the unfiltered recording.
     """
+    if copy:
+        raw = raw.copy()
     from mne_denoise.asr import calibrate_asr, process_asr
 
     sfreq = float(raw.info["sfreq"])
@@ -534,7 +536,7 @@ def _spectral_slope(sources: np.ndarray, sfreq: float) -> np.ndarray:
     return np.polyfit(np.log10(freqs[fit]), np.log10(power[:, fit]).T, 1)[0]
 
 
-def remove_tonic_muscle_dss(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, dict]:
+def remove_tonic_muscle_dss(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, int, dict]:
     """DSS biased to 30-140 Hz power, in place.
 
     Components are ordered by the share of their power in the band, on the
@@ -543,6 +545,8 @@ def remove_tonic_muscle_dss(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, d
     the run ends at the first component that looks like brain. A recording
     where no candidate looks like brain raises: the run would have no end.
     """
+    if copy:
+        raw = raw.copy()
     sfreq = float(raw.info["sfreq"])
     picks = mne.pick_types(raw.info, meg=True, ref_meg=False, eeg=False, exclude=[])
     data = raw.get_data(picks=picks)
@@ -571,7 +575,7 @@ def remove_tonic_muscle_dss(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, d
     return raw, n_removed, {"components": n_removed}
 
 
-def remove_tonic_muscle_ica(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, dict]:
+def remove_tonic_muscle_ica(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, int, dict]:
     """A second ICA, in place, removing every component whose spectrum does
     not fall steeply enough.
 
@@ -579,6 +583,8 @@ def remove_tonic_muscle_ica(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, d
     converging; the sidecar says which. A recording where every component
     would be removed raises rather than emptying the data.
     """
+    if copy:
+        raw = raw.copy()
     picks = mne.pick_types(raw.info, meg=True, ref_meg=False, eeg=False, exclude=[])
     ica = ICA(n_components=TONIC_ICA_N_COMPONENTS, random_state=0, max_iter="auto")
     with warnings.catch_warnings(record=True) as caught:
@@ -599,10 +605,13 @@ def remove_tonic_muscle_ica(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, d
     }
 
 
+# The cleaning stages after the cleaner change the recording they are given
+# and return it; the pipeline hands each one the stream's own copy. Pass
+# ``copy=True`` to leave the input untouched (checks that reuse one recording).
 TONIC_MUSCLE = {"dss": remove_tonic_muscle_dss, "ica": remove_tonic_muscle_ica}
 
 
-def remove_head_movement(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
+def remove_head_movement(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, dict]:
     """Regress the head-coil positions out of the magnetometers, in place.
 
     When the head moves, every sensor sees the head from another place, so its
@@ -610,6 +619,8 @@ def remove_head_movement(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
     In a still head they predict nothing and nothing changes. A recording
     without the coil channels raises: continuing would leave the movement in.
     """
+    if copy:
+        raw = raw.copy()
     coils = []
     for name in HEAD_COILS:
         found = [channel for channel in raw.ch_names if channel.startswith(name)]

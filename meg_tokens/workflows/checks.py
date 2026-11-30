@@ -22,8 +22,8 @@ from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.band_power import remove_event_responses
 from meg_tokens.meg.checks import (
-    TONIC_MUSCLE_SUBJECTS, artifact_locked, clean_spectra, line_noise, parse_token_times, random_times, rim_index,
-    token_windows, window_spectra,
+    TONIC_MUSCLE_SUBJECTS, artifact_locked, clean_spectra, line_noise, line_noise_qa, parse_token_times,
+    random_times, rim_index, token_windows, window_spectra,
 )
 from meg_tokens.meg.epoching import task_events
 from meg_tokens.meg.meg_bids import epoched_meg_runs, raw_meg_path, raw_meg_sessions, staged_subjects
@@ -97,6 +97,7 @@ def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Option
                 group.create_dataset(name, data=np.asarray(data, dtype=np.float32 if data.ndim > 1 else None))
             group.create_dataset("rim", data=rim_index(names))
             group.attrs.update({"condition": run.condition, "run": str(run.run), "trunk_mismatch_t": mismatch,
+                                **line_noise_qa(line_freqs, lines),
                                 **{f"kept_{key.replace('/', '_')}": int(n) for key, n in kept.items()},
                                 **{f"events_{kind}": int(len(s)) for kind, s in events.items()}})
             inputs.extend([source, *(p for paths in streams.values() for p in (paths["cleaned"], paths["artifact"]))])

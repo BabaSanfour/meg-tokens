@@ -266,3 +266,16 @@ def test_the_check_files_are_where_the_data_contract_puts_them(tmp_path):
         "derivatives/sub-group/meg/sub-group_task-tokens_desc-flicker_checks.h5",
         "derivatives/sub-group/fig/sub-group_task-tokens_desc-checks-linenoise_meg.pdf",
     ]
+
+
+def test_line_noise_qa_reports_a_removed_peak_as_attenuation_and_leaves_other_frequencies():
+    pytest.importorskip("mne_denoise")
+    from meg_tokens.meg.checks import line_noise_qa
+
+    freqs = np.arange(50.0, 130.0, 0.1)
+    raw = np.ones((3, freqs.size))
+    for line in (60.0, 120.0):
+        raw[:, np.abs(freqs - line) < 0.15] = 100.0
+    clean = np.ones_like(raw)
+    record = line_noise_qa(freqs, {"raw": raw, "zapline": clean, "notch": clean})
+    assert record["qa_zapline_peak_attenuation_db_60"] > 19 and record["qa_zapline_distortion_db"] < 1e-9
