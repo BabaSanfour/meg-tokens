@@ -118,10 +118,19 @@ def condition_means_panel(ax, tables: BehaviorTableSet) -> None:
 
 def class_means_panel(ax, tables: BehaviorTableSet) -> None:
     """Participant mean decision time by trial class, with the three paired
-    contrasts on the medians (q50) as brackets."""
+    contrasts on those means as brackets (`groupstats`, analysis
+    decision_time, primary view).
+
+    Every bracket reads right-hand class minus left-hand class in the panel
+    order Easy, Ambiguous, Misleading, so its sign says which is slower. The
+    stored rows are first-named minus second-named, so the sign is flipped
+    here; nothing is recomputed.
+    """
     rows = _class_rows(tables)
-    stats_rows = tables.analysis("dtdistributionstats")
-    medians = stats_rows.loc[(stats_rows["stratum_type"] == "class") & (stats_rows["metric"] == "q50")]
+    groupstats = tables.group_statistics()
+    contrasts = groupstats.loc[
+        (groupstats["analysis"] == "decision_time") & (groupstats["view"] == "primary")
+    ].set_index("contrast")
     means = {
         style.CLASS_LABELS[name]: rows.loc[rows["stratum"] == name].set_index("subject")["mean"].to_numpy(dtype=float)
         for name in style.CLASS_ORDER
@@ -138,14 +147,16 @@ def class_means_panel(ax, tables: BehaviorTableSet) -> None:
     top = float(max(values.max() for values in means.values()))
     span = top - float(min(values.min() for values in means.values()))
     pairs = (("easy", "ambiguous"), ("ambiguous", "misleading"), ("easy", "misleading"))
-    for offset, (first, second) in enumerate(pairs):
-        row = medians.loc[medians["contrast"] == f"{first}_vs_{second}"]
-        if not len(row):
+    for offset, (left, right) in enumerate(pairs):
+        key = f"{left}_vs_{right}"
+        if key not in contrasts.index:
             continue
-        result = stat_from_row(row.iloc[0], label=f"{first}_vs_{second}")
-        _bracket(ax, style.CLASS_ORDER.index(first), style.CLASS_ORDER.index(second),
+        row = contrasts.loc[key]
+        right_minus_left = -float(row["mean_difference"])
+        value = f"{right_minus_left:+.0f}".replace("-", "−")
+        _bracket(ax, style.CLASS_ORDER.index(left), style.CLASS_ORDER.index(right),
                  top + (0.08 + 0.13 * offset) * span, 0.02 * span,
-                 f"Δ = {result.mean:.0f} ms {marker_or_missing(result.p)}")
+                 f"Δ = {value} ms {marker_or_missing(row['p'])}")
     ax.set_ylim(top=top + (0.08 + 0.13 * len(pairs)) * span)
     ax.yaxis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 5, 10]))
 
@@ -260,8 +271,9 @@ def build_dtdistribution_class(tables: BehaviorTableSet) -> tuple[Figure, dict[s
         "columns_read": {
             "dtdistribution": ["subject", "stratum_type", "stratum", "mean", "q10", "q25", "q50", "q75", "q90"],
             "dtdistributionstats": ["stratum_type", "contrast", "metric", "mean_a", "mean_b", "t", "p", "df", "cohens_dz"],
+            "groupstats": ["analysis", "view", "contrast", "mean_difference", "p"],
         },
-        "statistics_source": "dtdistributionstats[stratum_type=class]",
+        "statistics_source": "groupstats[analysis=decision_time, view=primary] for A; dtdistributionstats[stratum_type=class] for B",
         "palette": dict(style.CLASS_COLORS),
         "excludes": "unclassified",
     }
