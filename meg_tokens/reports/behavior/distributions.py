@@ -210,7 +210,7 @@ def spd_cumulative_panel(ax, tables: BehaviorTableSet, *, linestyle_legend: bool
     ax.set_xticks([0.2, 0.6, 1.0])
     ax.set_yticks([0.0, 0.5, 1.0])
     ax.set_xlabel("Success probability at decision")
-    ax.set_ylabel("Cumulative proportion of trials")
+    ax.set_ylabel("Cumulative proportion\nof trials")
     class_handles, _ = ax.get_legend_handles_labels()
     if not linestyle_legend:
         ax.legend(handles=class_handles, loc="upper left", frameon=False)

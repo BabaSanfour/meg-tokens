@@ -32,7 +32,7 @@ def build_timing_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, An
     """
     cells = tables.analysis("conditionclass")
     with style.apply_publication_style():
-        fig = Figure(figsize=(10.0, 3.3), layout="constrained")
+        fig = Figure(figsize=(10.0, 2.8), layout="constrained")
         ax_dt, ax_acc, ax_quant, ax_class_quant = fig.subplots(1, 4)
         _condition_class_panel(ax_dt, cells, "mean_dt_ms", "Decision time (ms)")
         _condition_class_panel(ax_acc, cells, "accuracy", "Accuracy")
@@ -60,7 +60,7 @@ def build_commitment_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str
     criterion against decision time on the first-order and exact-posterior
     scales with each participant's slope on both (F09)."""
     with style.apply_publication_style():
-        fig = Figure(figsize=(8.6, 3.8), layout="constrained")
+        fig = Figure(figsize=(8.6, 3.1), layout="constrained")
         axes = fig.subplots(1, 4, gridspec_kw={"width_ratios": (1.15, 1, 1, 1)})
         spd_cumulative_panel(axes[0], tables, linestyle_legend=False)
         criterion_profile_panel(axes[1], tables, "first_order")

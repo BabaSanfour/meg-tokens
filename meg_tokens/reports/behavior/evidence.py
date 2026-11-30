@@ -664,8 +664,8 @@ def build_reversecorrelation_kernel(tables: BehaviorTableSet) -> tuple[Figure, d
 
 
 _SCALE_LABELS: dict[str, str] = {
-    "first_order": "Token lead at commitment\n(SumLogLR)",
-    "exact_log_odds": "Chance of winning at commitment\n(log odds)",
+    "first_order": "Token lead at\ncommitment (SumLogLR)",
+    "exact_log_odds": "Chance of winning at\ncommitment (log odds)",
 }
 
 
