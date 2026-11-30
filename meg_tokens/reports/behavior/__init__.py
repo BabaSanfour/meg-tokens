@@ -84,7 +84,7 @@ REGISTRY: tuple[FigureSpec, ...] = (
         key="dtdistribution-class", analysis="dtdistribution", view="class",
         title="Decision time by trial class",
         kind="class_distribution", groups=("core", "distributions"),
-        requires=("dtdistribution", "dtdistributionstats"),
+        requires=("dtdistribution", "dtdistributionstats", "groupstats"),
         builder=distributions.build_dtdistribution_class,
         caveat="Unclassified trials excluded (~43% of the sample; see "
         "docs/behavior.md, \"Trial-classification reference frame\").",
@@ -115,7 +115,7 @@ REGISTRY: tuple[FigureSpec, ...] = (
         key="conditionalaccuracy-caf", analysis="conditionalaccuracy", view="caf",
         title="Conditional accuracy function, by trial class",
         kind="conditional_accuracy_function", groups=("evidence",),
-        requires=("conditionalaccuracy", "conditionalaccuracystats"),
+        requires=("conditionalaccuracy",),
         builder=evidence.build_conditionalaccuracy_caf,
     ),
     FigureSpec(

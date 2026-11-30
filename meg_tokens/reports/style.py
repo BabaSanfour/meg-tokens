@@ -85,9 +85,9 @@ MODEL_COLORS: Final[Mapping[str, str]] = {
 }
 # The eight categorical slots of the dataviz reference palette, ordered along
 # MODEL_ORDER so that neighbouring models pass the adjacent checks:
-# validate_palette.js "#008a17,#00b894,#f47230,#257de0,#ec4647,#6a4ce2,#ee7fac,#f2a600" --mode light
-#   CVD dE 12.6 (deutan) PASS - normal-vision dE 17.2 PASS - lightness and
-#   chroma PASS. Aqua, orange, magenta and yellow are below 3:1 on white ->
+# "#008a17,#00b894,#f47230,#257de0,#ec4647,#6a4ce2,#ee7fac,#f2a600" on a light
+#   background: colour-vision-deficiency dE 12.6 (deutan), normal-vision dE
+#   17.2, lightness and chroma checks all pass. Aqua, orange, magenta and yellow are below 3:1 on white ->
 #   relief rule: every model mark carries a legend entry or a direct label.
 # Eight hues cannot pass the all-pairs checks (the reference palette caps
 # all-pairs forms at three), so a panel that overlays many models relies on

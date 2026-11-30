@@ -166,8 +166,9 @@ obeys, the output/sidecar contract, and the result families that get no figure
 are in "Figure conventions and output contract" below. The registry contains 23
 figures. F01-F18 are numbered in scientific-narrative order (foundation,
 commitment policy, mechanistic adjudication, sequential adaptation, individual
-differences) rather than implementation order; F19-F21 are report composites
-(group `report`) built from the panels of F02-F04, F05-F07 and F08-F09. F-numbers are not durable identifiers; cite the figure key when a
+differences) rather than implementation order; F19-F21 and F23 are report
+composites (group `report`) built from the panels of F02-F04, F05-F07, F08-F09
+and F10-F12. F22 is a report figure with no single-figure counterpart. F-numbers are not durable identifiers; cite the figure key when a
 reference has to survive.
 
 | F# | Key | Derivative(s) | Shows |
@@ -178,10 +179,10 @@ reference has to survive.
 | F04 | `timeontask-drift` | `timeontaskstats`, `withinblockdecile` | Session and within-block drift |
 | F05 | `conditionclass-anova` | `conditionclass`, `conditionclassstats`, `conditionclasscontrasts` | Decision time and accuracy by condition x difficulty |
 | F06 | `dtdistribution-condition` | `dtdistribution`, `dtdistributionstats`, `dtgeometry`, `groupstats` | Decision time, Fast vs. Slow (`dt_ms`, not `rawRT`) |
-| F07 | `dtdistribution-class` | `dtdistribution`, `dtdistributionstats` | Decision time by trial class |
+| F07 | `dtdistribution-class` | `dtdistribution`, `dtdistributionstats`, `groupstats` | Decision time by trial class |
 | F08 | `spdcumulative-class` | `spdcumulative`, `groupstats` | SPD at decision, cumulative by class |
 | F09 | `criterionscale-comparison` | `criterionscale`, `criterionscaleprofile`, `criterionscalestats` | Evidence criterion vs. decision time, on the first-order and exact-posterior scales |
-| F10 | `conditionalaccuracy-caf` | `conditionalaccuracy`, `conditionalaccuracystats` | Conditional accuracy by trial class, observed vs. class-adjusted |
+| F10 | `conditionalaccuracy-caf` | `conditionalaccuracy` | Conditional accuracy by trial class, observed vs. class-adjusted |
 | F11 | `continuousevidence-effects` | `continuousevidenceprofile`, `continuousevidencestats` | Early evidence by trial class (incl. unclassified trials) |
 | F12 | `reversecorrelation-kernel` | `reversecorrelation`, `reversecorrelationstats` | Psychophysical kernel by token jump |
 | F13 | `ssmcomparison-model` | `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`, `ssmdistributioncheckstats`, `ssmheldout`, `ssmheldoutstats`, `ssmheldoutpairwise` | H1: the models' criterion, decision variable and absolute fit (A-C), then the adjudication in sample and out (D-F) (token-lead models; the log-odds versions are F22) |
@@ -191,7 +192,7 @@ reference has to survive.
 | F17 | `choicehistory-effects` | `choicehistory`, `choicehistorystats` | Win-stay/lose-shift and side autocorrelation |
 | F18 | `individualcorrelations-structure` | `individualprofile`, `individualcorrelations` | Correlation matrix (A) and the five strongest significant cells (B–F) |
 | F19 | `designchecks-summary` | `conditionorder`, `conditionorderstats`, `choiceside`, `choicesidestats`, `withinblockdecile` | F02-F04 in one figure: condition order (A), left − right choice, decision time and accuracy (B-D), decision time over blocks (E) and within blocks (F) |
-| F20 | `timing-summary` | `conditionclass`, `dtdistribution`, `dtdistributionstats` | F05-F07 in one figure: decision time (A) and accuracy (B) by condition and trial class, Fast and Slow quantiles (C), participant means (D) and quantiles (E) by trial class |
+| F20 | `timing-summary` | `conditionclass`, `dtdistribution`, `dtdistributionstats` | F05-F07 in one figure: decision time (A) and accuracy (B) by condition and trial class, Fast and Slow quantiles (C), quantiles by trial class (D) |
 | F21 | `commitment-summary` | `spdcumulative`, `criterionscale`, `criterionscaleprofile`, `criterionscalestats` | F08-F09 in one figure: success probability at decision by class (A), evidence at commitment against decision time on the first-order (B) and exact-posterior (C) scales, criterion slopes on both (D) |
 | F22 | `ssmcomparison-evidence` | `ssmheldoutstats`, `ssmheldoutpairwise`, `ssmmodelrecoverystats` | The six rules on the token lead and on the log odds of winning: held-out fit against the lead integrator (A), log odds minus lead per rule (B), urgency against a fixed threshold on filtered evidence on each input (C), model recovery for the log-odds models (D) |
 | F23 | `evidenceuse-summary` | `conditionalaccuracy`, `continuousevidenceprofile`, `continuousevidencestats`, `reversecorrelation`, `reversecorrelationstats` | F10-F12 in one figure for reports: accuracy by decision-time bin and class (A), pooled observed vs class-adjusted (B), decision time and accuracy by the chance of winning after 3 tokens (C, D), kernel by jump (E), Fast − Slow weight per jump (F) |

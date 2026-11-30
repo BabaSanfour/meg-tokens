@@ -1,5 +1,5 @@
 #!/bin/bash
-# Restartable Slurm array for the complete four-model Thura et al. (2012) fit.
+# Restartable Slurm array for the sequential-sampling model fits (every model in the config).
 # Never run this command directly on a login node.
 #
 #   sbatch --array=0-31%8 scripts/ssm_fit_array.sh tokens.toml 3

@@ -826,9 +826,9 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
             ],
         },
         "statistics_source": (
-            "ssmcomparisonstats[analysis=ssm_urgency_condition_contrast] for A-E, "
+            "ssmcomparisonstats[analysis=ssm_urgency_condition_contrast] for A-D, "
             "intervals and equivalence bounds registered; "
-            "ssmrobustnessstats[analysis=ssm_robustness_parameter_contrast] for F"
+            "ssmrobustnessstats[analysis=ssm_robustness_parameter_contrast] for E"
         ),
         "palette": {
             condition: style.CONDITION_COLORS[condition]
@@ -871,6 +871,9 @@ def _selection_matrix(ax: Axes, model_stats: pd.DataFrame, evidence: str) -> Non
     )
     rows = [name for name in style.MODEL_ORDER
             if name in confusion.index and style.model_evidence(name) == evidence]
+    if not rows:
+        ax.set_axis_off()
+        return
     same = [name for name in style.MODEL_ORDER if style.model_evidence(name) == evidence]
     others = [name for name in confusion.columns if style.model_evidence(name) == other]
     matrix = confusion.reindex(index=rows, columns=same).fillna(0.0)
@@ -996,7 +999,8 @@ def build_ssmcomparison_evidence(tables: BehaviorTableSet) -> tuple[Figure, dict
                           ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
         ax_c.set_xlabel("Urgency minus fixed threshold\non filtered evidence")
         ax_c.tick_params(axis="y", labelsize=style.DENSE_PT)
-        ax_c.set_ylim(-0.6, len(rows_c) - 0.4)
+        # Top-to-bottom order, as forest() draws it and as in panel B.
+        ax_c.set_ylim(len(rows_c) - 0.4, -0.6)
 
         # --- D: model recovery for the log-odds models -----------------------
         _selection_matrix(ax_d, model_stats, "logodds")

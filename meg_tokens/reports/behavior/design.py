@@ -211,20 +211,15 @@ def build_summary_cohort(tables: BehaviorTableSet) -> tuple[Figure, dict[str, An
         ]
         fig.legend(
             [handles_by_label[label] for label in column_major_order],
-            column_major_order,
+            [label[0].upper() + label[1:] for label in column_major_order],
             loc="outside lower center", ncol=5,
             frameon=False, handlelength=1.2,
             columnspacing=1.4, handletextpad=0.45,
         )
 
-        # Retention belongs in the caveat, not the title: spelled out here the
-        # suptitle is wider than the figure and clips at both ends.
+        # No figure title: the cohort size and trial count are in the caption.
         retained = 100.0 * dt_trials.sum() / float(
             (ordered["n_fast_trials"] + ordered["n_slow_trials"]).sum()
-        )
-        fig.suptitle(
-            f"Cohort overview ({len(subjects)} subjects, "
-            f"{int(dt_trials.sum()):,} task trials)"
         )
 
     metadata = {

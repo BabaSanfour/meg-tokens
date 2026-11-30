@@ -1,7 +1,7 @@
-"""Report composites F20 and F21: the Section 2 figures for written reports.
+"""Report composites F20, F21 and F23: the Section 2 and 3 figures for written reports.
 
 Each panel is drawn by the same function as in the separate figure it comes
-from (F05-F09), so the slide and report versions always match. Panels carry
+from (F05-F12), so the slide and report versions always match. Panels carry
 data, axes, legends, panel letters and significance markers only; the
 statistics they leave out are quoted in the text.
 """

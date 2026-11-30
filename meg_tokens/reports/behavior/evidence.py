@@ -135,16 +135,8 @@ def build_conditionalaccuracy_caf(tables: BehaviorTableSet) -> tuple[Figure, dic
                 "subject", "condition", "trial_class_name", "dt_bin",
                 "mean_dt_ms", "accuracy", "accuracy_class_adjusted",
             ],
-            "conditionalaccuracystats": [
-                "term", "measure", "condition", "trial_class_name",
-                "min_cell_trials", "estimate", "p", "equivalence_bound",
-                "first_bin_proportion", "last_bin_proportion",
-            ],
         },
-        "statistics_source": (
-            "conditionalaccuracystats[term=accuracy_slope_per_second, "
-            "min_cell_trials=1]"
-        ),
+        "statistics_source": "none (conditionalaccuracystats quoted in the text)",
         "palette": {**style.CLASS_COLORS, "unclassified": style.INK_MUTED},
         "caveat": (
             "Bins are within-subject decision-time quintiles cut on all of a "
@@ -244,8 +236,8 @@ def early_evidence_panel(ax, tables: BehaviorTableSet, measure: str) -> None:
         present = np.isfinite(matrix).any(axis=0)
         if not present.any():
             continue
-        means = np.nanmean(matrix, axis=0)
-        ax.plot(x[present] + _CLUSTER_OFFSETS[stratum], means[present], color=colour,
+        means = np.nanmean(matrix[:, present], axis=0)
+        ax.plot(x[present] + _CLUSTER_OFFSETS[stratum], means, color=colour,
                 linewidth=1.0, alpha=0.45, zorder=1)
         ax.plot([], [], color=colour, marker="o", label=_CLASS_DISPLAY[stratum])
     for index, level in enumerate(levels):
@@ -507,7 +499,7 @@ def criterion_slope_panel(ax, tables: BehaviorTableSet) -> None:
         bracket_y = top + 0.10
         ax.plot([0, 0, 1, 1], [bracket_y - 0.04, bracket_y, bracket_y, bracket_y - 0.04],
                 color=style.INK, linewidth=0.8)
-        ax.text(0.5, bracket_y + 0.03, f"Δ = {d['estimate']:+.2f} {marker_or_missing(d['p'])}",
+        ax.text(0.5, bracket_y + 0.03, f"Δ = {d['estimate']:+.2f} {marker_or_missing(d['p'])}".replace("-", "−"),
                 ha="center", va="bottom", fontsize=style.SIGNIFICANCE_PT, color=style.INK)
 
 
