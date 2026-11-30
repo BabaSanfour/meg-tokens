@@ -960,15 +960,19 @@ def _robustness_settings(configuration: str) -> FitSettings:
     """Settings of one robustness configuration.
 
     ``solver_20ms`` doubles the solver step; ``expanded_bounds`` doubles the
-    upper limits of ``urgency_scale``, ``urgency_onset_s`` and
-    ``collapse_rate``; ``nondecision_below_zero`` lowers the limit of
+    upper limits of ``urgency_scale``, ``urgency_onset_s``,
+    ``collapse_rate``, ``bound``, ``drift_scale`` and ``leak_gain``, so no
+    model's threshold or evidence gain is held at the primary fit's limit;
+    ``nondecision_below_zero`` lowers the limit of
     ``nondecision_s`` to :data:`NONDECISION_FLOOR_S` (decision time already
     has the simple RT removed, so the remaining delay may want to be
     negative); ``baseline`` is the primary fit's settings.
     """
     ranges = dict(PARAMETER_RANGES)
     if configuration == "expanded_bounds":
-        for parameter in ("urgency_scale", "urgency_onset_s", "collapse_rate"):
+        for parameter in (
+            "urgency_scale", "urgency_onset_s", "collapse_rate", "bound", "drift_scale", "leak_gain",
+        ):
             lower, upper = ranges[parameter]
             ranges[parameter] = (lower, 2.0 * upper)
     if configuration == "nondecision_below_zero":

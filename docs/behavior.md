@@ -1641,7 +1641,8 @@ the y-range and flatten the three series they exist to contextualise.
 - **Robustness refits: the ranking does not change** (`ssmrobustness`,
   `ssmrobustnessstats`). The configurations are the baseline refit, a 20 ms
   solver grid (`solver_20ms`), doubled upper limits for urgency scale, urgency
-  onset and collapse rate (`expanded_bounds`), and
+  onset, collapse rate, starting threshold (`bound`), drift scale and leak
+  gain (`expanded_bounds`), and
   an extra delay allowed down to −0.3 s (`nondecision_below_zero`). In every
   configuration `urgency_free_tau` has the most negative mean ΔBIC (−251.4 to
   −273.8), the urgency models stay ahead of `collapsing`, and `collapsing`
