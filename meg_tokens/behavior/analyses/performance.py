@@ -184,7 +184,8 @@ def analyze_post_error_slowing(features: pd.DataFrame) -> dict:
     by ``run_trial_index``. Only started Fast/Slow rows participate. A pair is
     excluded when the preceding correctness value is missing or the following
     decision time is non-finite. Intervening rows are not skipped to create a
-    new adjacency. This is the classical descriptive summary; the extended
+    new adjacency: two started trials pair only when their ``run_trial_index``
+    values differ by exactly one, so a never-started row breaks the pair. This is the classical descriptive summary; the extended
     robust sequential analysis lives in ``analyses.sequential``.
     """
     require_columns(
@@ -210,7 +211,12 @@ def analyze_post_error_slowing(features: pd.DataFrame) -> dict:
     group_columns = ["subject", "condition", "run"]
     for _, run in trials.groupby(group_columns, sort=False):
         run = run.sort_values("run_trial_index")
+        position = pd.to_numeric(run["run_trial_index"], errors="raise").to_numpy()
         for index in range(len(run) - 1):
+            # A never-started row between two started trials leaves a gap in
+            # ``run_trial_index``; the two are not adjacent and form no pair.
+            if position[index + 1] - position[index] != 1:
+                continue
             is_correct = run.iloc[index]["isCorrect"]
             next_dt = pd.to_numeric(run.iloc[index + 1]["dt_ms"], errors="coerce")
             if pd.isna(is_correct) or not np.isfinite(next_dt):
