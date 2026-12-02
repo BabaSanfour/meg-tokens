@@ -255,6 +255,29 @@ REGISTRY: tuple[FigureSpec, ...] = (
         requires=("ssmheldoutstats", "ssmheldoutpairwise", "ssmmodelrecoverystats"),
         builder=modeling.build_ssmcomparison_evidence,
     ),
+    # --- Report composite (F24): Section 4 of written reports ---
+    FigureSpec(
+        key="ssmcomparison-summary", analysis="ssmcomparison", view="summary",
+        title="Sequential-sampling models: comparison and the Fast/Slow contrast",
+        kind="model_summary", groups=("modeling", "report"),
+        requires=("ssmheldoutstats", "ssmheldoutpairwise", "ssmcomparison", "ssmcomparisonstats"),
+        builder=composites.build_ssmcomparison_summary,
+    ),
+    # --- Report supplement (F25, F26) ---
+    FigureSpec(
+        key="ssmparameterrecovery-summary", analysis="ssmparameterrecovery", view="summary",
+        title="Model and parameter recovery",
+        kind="recovery_summary", groups=("modeling", "report"),
+        requires=("ssmmodelrecoverystats", "ssmparameterrecoverystats"),
+        builder=modeling.build_ssmrecovery_summary,
+    ),
+    FigureSpec(
+        key="ssmcomparison-fitchecks", analysis="ssmcomparison", view="fitchecks",
+        title="Fit to decision times and robustness of the Fast/Slow contrast",
+        kind="model_fit_checks", groups=("modeling", "report"),
+        requires=("ssmdistributioncheckstats", "ssmcomparisonstats", "ssmrobustnessstats"),
+        builder=modeling.build_ssmfitchecks_summary,
+    ),
 )
 
 GROUP_NAMES: tuple[str, ...] = (

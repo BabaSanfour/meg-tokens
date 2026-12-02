@@ -1,7 +1,7 @@
-"""Report composites F20, F21 and F23: the Section 2 and 3 figures for written reports.
+"""Report composites F20, F21, F23 and F24: the Section 2-4 figures for written reports.
 
 Each panel is drawn by the same function as in the separate figure it comes
-from (F05-F12), so the slide and report versions always match. Panels carry
+from (F05-F14, F22), so the slide and report versions always match. Panels carry
 data, axes, legends, panel letters and significance markers only; the
 statistics they leave out are quoted in the text.
 """
@@ -29,6 +29,14 @@ from meg_tokens.reports.behavior.evidence import (
     early_evidence_panel,
     kernel_difference_panel,
     kernel_panel,
+)
+from meg_tokens.reports.behavior.modeling import (
+    REPORT_RULE_NAMES,
+    REPORT_RULE_TICKS,
+    heldout_by_evidence_panel,
+    logodds_minus_lead_panel,
+    urgency_condition_panel,
+    urgency_minus_filtered_panel,
 )
 
 
@@ -135,6 +143,51 @@ def build_evidenceuse_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[st
             "continuousevidencestats[term=class_contrast_at_level] (C, D markers); "
             "reversecorrelationstats[metric=logistic_weight, condition=fast_vs_slow] (F); "
             "conditionalaccuracystats quoted in the text"
+        ),
+    }
+    return fig, metadata
+
+
+def build_ssmcomparison_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
+    """F24: the model section of written reports in one figure.
+
+    A: held-out fit of the six rules on each evidence input (F22 A).
+    B: log odds minus token lead per rule (F22 B). C: multiplicative urgency
+    minus the fixed threshold on filtered evidence, on each input (F22 C).
+    D-F: urgency scale, urgency onset and drift scale of multiplicative
+    urgency, Fast against Slow (F14 B, C, A). Model recovery is in F25.
+    Model names are the report's (`REPORT_RULE_TICKS`), so the caption needs
+    no label key.
+    """
+    with style.apply_publication_style():
+        fig = Figure(figsize=(style.WIDTH_DOUBLE_IN, 7.4), layout="constrained")
+        top, middle, bottom = fig.subfigures(3, 1, hspace=0.03, height_ratios=(1.0, 0.72, 0.95))
+        ax_a = top.subplots(1, 1)
+        ax_b, ax_c = middle.subplots(1, 2, gridspec_kw={"width_ratios": (1.35, 1.0)})
+        ax_d, ax_e, ax_f = bottom.subplots(1, 3)
+        heldout_by_evidence_panel(ax_a, tables, labels=REPORT_RULE_TICKS)
+        logodds_minus_lead_panel(ax_b, tables, labels=REPORT_RULE_NAMES)
+        urgency_minus_filtered_panel(ax_c, tables)
+        urgency_condition_panel(ax_d, tables, "urgency_scale", ylabel="Urgency scale s (s)")
+        urgency_condition_panel(ax_e, tables, "urgency_onset_s", ylabel="Urgency onset t0 (s)")
+        urgency_condition_panel(ax_f, tables, "drift_scale")
+        for ax, letter in zip((ax_a, ax_b, ax_c, ax_d, ax_e, ax_f), "ABCDEF"):
+            style.panel_label(ax, letter)
+
+    metadata = {
+        "kind": "model_summary",
+        "title": "Sequential-sampling models: comparison and the Fast/Slow contrast",
+        "columns_read": {
+            "ssmheldoutstats": ["model", "condition", "criterion", "mean", "ci95_low", "ci95_high"],
+            "ssmheldoutpairwise": ["model_a", "model_b", "condition", "criterion", "mean",
+                                   "ci95_low", "ci95_high", "p", "direction"],
+            "ssmcomparison": ["subject", "condition", "model", "converged", "urgency_scale",
+                              "urgency_onset_s", "drift_scale"],
+            "ssmcomparisonstats": ["analysis", "parameter", "mean_difference", "p", "equivalence_bound"],
+        },
+        "statistics_source": (
+            "ssmheldoutstats (A), ssmheldoutpairwise (B, C), "
+            "ssmcomparisonstats[analysis=ssm_urgency_condition_contrast] (D-F)"
         ),
     }
     return fig, metadata

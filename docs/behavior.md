@@ -163,12 +163,13 @@ with the horizon-dependent exact posterior.
 `meg-tokens report behavior --figures <keys or groups>` renders the figure
 battery; `--list-figures` prints the full registry. The rules every figure
 obeys, the output/sidecar contract, and the result families that get no figure
-are in "Figure conventions and output contract" below. The registry contains 23
+are in "Figure conventions and output contract" below. The registry contains 26
 figures. F01-F18 are numbered in scientific-narrative order (foundation,
 commitment policy, mechanistic adjudication, sequential adaptation, individual
 differences) rather than implementation order; F19-F21 and F23 are report
 composites (group `report`) built from the panels of F02-F04, F05-F07, F08-F09
-and F10-F12. F22 is a report figure with no single-figure counterpart. F-numbers are not durable identifiers; cite the figure key when a
+and F10-F12. F22 is a report figure with no single-figure counterpart; F24-F26
+are the report's model figures (Section 4 and its supplement). F-numbers are not durable identifiers; cite the figure key when a
 reference has to survive.
 
 | F# | Key | Derivative(s) | Shows |
@@ -196,6 +197,9 @@ reference has to survive.
 | F21 | `commitment-summary` | `spdcumulative`, `criterionscale`, `criterionscaleprofile`, `criterionscalestats` | F08-F09 in one figure: success probability at decision by class (A), evidence at commitment against decision time on the first-order (B) and exact-posterior (C) scales, criterion slopes on both (D) |
 | F22 | `ssmcomparison-evidence` | `ssmheldoutstats`, `ssmheldoutpairwise`, `ssmmodelrecoverystats` | The six rules on the token lead and on the log odds of winning: held-out fit against the lead integrator (A), log odds minus lead per rule (B), urgency against a fixed threshold on filtered evidence on each input (C), model recovery for the log-odds models (D) |
 | F23 | `evidenceuse-summary` | `conditionalaccuracy`, `continuousevidenceprofile`, `continuousevidencestats`, `reversecorrelation`, `reversecorrelationstats` | F10-F12 in one figure for reports: accuracy by decision-time bin and class (A), pooled observed vs class-adjusted (B), decision time and accuracy by the chance of winning after 3 tokens (C, D), kernel by jump (E), Fast − Slow weight per jump (F) |
+| F24 | `ssmcomparison-summary` | `ssmheldoutstats`, `ssmheldoutpairwise`, `ssmcomparison`, `ssmcomparisonstats` | The model section in one figure for reports, with the report's model names: F22 A-C (A-C); urgency scale, urgency onset and drift scale of multiplicative urgency, Fast vs. Slow (D-F; F14 B, C and A) |
+| F25 | `ssmparameterrecovery-summary` | `ssmmodelrecoverystats`, `ssmparameterrecoverystats` | Recovery of all fourteen models for reports, with the report's model names: datasets simulated from each model by the model BIC selects, as counts (A); correlation between true and recovered values for every parameter of every model, italic where the 95% CI includes zero (B) |
+| F26 | `ssmcomparison-fitchecks` | `ssmdistributioncheckstats`, `ssmcomparisonstats`, `ssmrobustnessstats` | Model checks for reports: observed minus predicted decision time at the 10th, 50th and 90th percentiles, correct and error trials, six rules on the token lead (A) and on the log odds (B); the Fast − Slow urgency-scale contrast in the main fit and each robustness refit (C) |
 
 ## Figure conventions and output contract
 

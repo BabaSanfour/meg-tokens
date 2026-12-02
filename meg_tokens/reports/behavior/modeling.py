@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -641,37 +641,13 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
       direction of the effect, the refit with wider bounds, where no cell is
       censored, is the one that matters: it is coloured.
     """
-    fits = tables.analysis("ssmcomparison")
     stats_table = tables.analysis("ssmcomparisonstats")
     boundary = tables.analysis("ssmboundaryaudit")
     robustness = tables.analysis("ssmrobustnessstats")
 
-    urgency = fits.loc[
-        (fits["model"] == "urgency") & fits["converged"].astype(bool)
-    ]
     contrast_rows = stats_table.loc[
         stats_table["analysis"] == "ssm_urgency_condition_contrast"
     ].set_index("parameter")
-
-    def paired(parameter: str):
-        """Fast/Slow arrays and the censoring mask, aligned on paired subjects."""
-        marked = urgency.assign(
-            censored=lambda frame, name=parameter: near_upper_bound(frame, name)
-        )
-        by_condition = {
-            condition: marked.loc[marked["condition"] == condition].set_index("subject")
-            for condition in ("fast", "slow")
-        }
-        index = by_condition["fast"].index.intersection(by_condition["slow"].index)
-        values = {
-            condition: frame.loc[index, parameter].to_numpy(dtype=float)
-            for condition, frame in by_condition.items()
-        }
-        censored = {
-            condition: frame.loc[index, "censored"].to_numpy(dtype=bool)
-            for condition, frame in by_condition.items()
-        }
-        return index, values, censored
 
     with style.apply_publication_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 2.75))
@@ -691,62 +667,9 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
         parameter_axes = [fig.add_subplot(grid[0, column]) for column in range(4)]
         ax_robust = fig.add_subplot(grid[0, 4])
 
-        for index, (ax, parameter) in enumerate(
-            zip(parameter_axes, _URGENCY_PARAMETERS)
-        ):
+        for index, (ax, parameter) in enumerate(zip(parameter_axes, _URGENCY_PARAMETERS)):
             style.panel_label(ax, "ABCD"[index])
-            _, values, censored = paired(parameter)
-            scale = _PARAMETER_DISPLAY_SCALE.get(parameter, 1.0)
-            if scale != 1.0:
-                values = {
-                    condition: array * scale for condition, array in values.items()
-                }
-            paired_slope(
-                ax,
-                values_a=values["fast"], values_b=values["slow"],
-                label_a="Fast", label_b="Slow",
-                color_a=style.CONDITION_COLORS["fast"],
-                color_b=style.CONDITION_COLORS["slow"],
-                ylabel=_PARAMETER_LABELS[parameter],
-                dashed_mask=censored["fast"] | censored["slow"],
-            )
-            finite = np.isfinite(values["fast"]) & np.isfinite(values["slow"])
-            for x, condition in ((0.0, "fast"), (1.0, "slow")):
-                pinned = values[condition][finite & censored[condition]]
-                ax.scatter(
-                    np.full(pinned.shape, x), pinned,
-                    facecolors="none", edgecolors=style.INK, linewidths=1.0,
-                    s=44, zorder=4,
-                )
-            ax.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=[1, 2, 5, 10]))
-            if parameter not in contrast_rows.index:
-                continue
-            row = contrast_rows.loc[parameter]
-            mean = float(row["mean_difference"]) * scale
-            marker = marker_or_missing(row["p"])
-            if not is_significant(row["p"]):
-                # The bound is registered on the contrast; the figure reads it
-                # rather than rebuilding it from the t statistic.
-                bound = float(row.get("equivalence_bound", np.nan)) * scale
-                if np.isfinite(bound):
-                    marker = f"|Δ| < {_compact_effect(bound)}"
-            # Effect over marker, on two lines: side by side they are wider
-            # than a seventh of a 180 mm figure. Two significant digits, and
-            # the unit stated once on the y label rather than repeated here --
-            # at three digits the equivalence bounds still overran the
-            # neighbouring panels even stacked.
-            sign = "+" if mean >= 0 else "−"
-            # DENSE_PT, not ANNOTATION_PT. These four axes are 0.57 in wide --
-            # the y label and ticks take most of each 1.13 in column -- and at
-            # 9 pt the longer annotations rendered 0.74 in, half again the
-            # width of the panel they describe. Widening the axes to fit is not
-            # available: the forest's row labels alone are 1.16 in, so the
-            # 0.66 in needed would leave it under 0.6 in of plotting range.
-            ax.set_title(
-                f"Δ = {sign}{_compact_effect(abs(mean))}\n{marker}",
-                fontsize=style.DENSE_PT, fontweight="normal",
-                color=style.INK, linespacing=1.25,
-            )
+            urgency_condition_panel(ax, tables, parameter)
 
         # --- E: the effect size, and the refits that defend it ---------------
         #
@@ -899,6 +822,211 @@ _EVIDENCE_RULES: tuple[str, ...] = (
 )
 
 
+# Report names for the six rules (report Section 4), one per model, so a
+# report figure needs no caption key mapping panel labels to the text. The
+# slide figures keep the shorter `_TICK_MODEL_LABELS`.
+REPORT_RULE_TICKS: dict[str, str] = {
+    "urgency": "Multiplicative\nurgency",
+    "urgency_free_tau": "Urgency with\nfitted filter",
+    "additive_urgency": "Additive\nurgency",
+    "collapsing": "Collapsing\nthreshold",
+    "filtered_fixed": "Fixed threshold\non filtered evidence",
+    "ddm": "DDM",
+}
+REPORT_RULE_NAMES: dict[str, str] = {
+    rule: label.replace("\n", " ") for rule, label in REPORT_RULE_TICKS.items()
+}
+
+
+def _heldout_versus_ddm(tables: BehaviorTableSet) -> pd.DataFrame:
+    heldout = tables.analysis("ssmheldoutstats")
+    return heldout.loc[
+        (heldout["condition"] == "all") & (heldout["criterion"] == HELDOUT_SCORE)
+    ].set_index("model")
+
+
+def heldout_by_evidence_panel(
+    ax: Axes, tables: BehaviorTableSet, labels: dict[str, str] | None = None,
+) -> None:
+    """Held-out log-likelihood per trial against the token-lead DDM, each
+    rule on both inputs (filled circle: token lead; open square: log odds)."""
+    labels = labels or _TICK_MODEL_LABELS
+    versus_ddm = _heldout_versus_ddm(tables)
+    for index, rule in enumerate(_EVIDENCE_RULES):
+        for offset, model in ((-0.16, rule), (0.16, rule + style.LOGODDS_SUFFIX)):
+            evidence = style.model_evidence(model)
+            if model == BASELINE_MODEL:
+                mean, low, high = 0.0, np.nan, np.nan
+            elif model in versus_ddm.index:
+                row = versus_ddm.loc[model]
+                mean, low, high = float(row["mean"]), float(row["ci95_low"]), float(row["ci95_high"])
+            else:
+                continue
+            ax.errorbar(
+                index + offset, mean,
+                yerr=None if not np.isfinite(low) else [[mean - low], [high - mean]],
+                fmt=style.EVIDENCE_MARKERS[evidence], color=style.MODEL_COLORS[rule],
+                markerfacecolor=style.MODEL_COLORS[rule] if evidence == "lead" else style.SURFACE,
+                markersize=6, capsize=2, linewidth=1.2,
+            )
+    ax.axhline(0.0, color=style.INK_MUTED, linewidth=0.8, zorder=0)
+    ax.set_xticks(range(len(_EVIDENCE_RULES)), [labels[r] for r in _EVIDENCE_RULES],
+                  fontsize=style.DENSE_PT)
+    ax.set_ylabel("Held-out log-likelihood per trial\nminus DDM (token lead)"
+                  if labels is REPORT_RULE_TICKS else
+                  "Held-out log-likelihood per trial\nminus fixed threshold (lead)")
+    ax.legend(
+        handles=[
+            Line2D([0], [0], marker="o", linestyle="none", color=style.INK, label="Token lead"),
+            Line2D([0], [0], marker="s", linestyle="none", color=style.INK,
+                   markerfacecolor=style.SURFACE, label="Log odds of winning"),
+        ],
+        loc="lower left", frameon=False, fontsize=style.DENSE_PT,
+    )
+
+
+def _contrast_forest(ax: Axes, rows: list[tuple[str, dict[str, Any]]]) -> None:
+    """Paired held-out contrasts, top to bottom in the order given, with the
+    registered test marker to the right of each row."""
+    if not rows:
+        ax.set_axis_off()
+        return
+    forest(
+        ax,
+        labels=[label for label, _ in rows],
+        centres=np.array([c["mean"] for _, c in rows]),
+        lows=np.array([c["ci_low"] for _, c in rows]),
+        highs=np.array([c["ci_high"] for _, c in rows]),
+        reference=0.0,
+    )
+    for position, (_, contrast) in enumerate(rows):
+        ax.text(1.01, position, marker_or_missing(contrast["p"]), transform=ax.get_yaxis_transform(),
+                ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
+    ax.tick_params(axis="y", labelsize=style.DENSE_PT)
+
+
+def logodds_minus_lead_panel(
+    ax: Axes, tables: BehaviorTableSet, labels: dict[str, str] | None = None,
+) -> None:
+    """Each rule's log-odds version minus its token-lead version, held out."""
+    labels = labels or _SHORT_MODEL_LABELS
+    pairwise = tables.analysis("ssmheldoutpairwise")
+    rows = []
+    for rule in _EVIDENCE_RULES:
+        contrast = _pairwise_contrast(pairwise, rule + style.LOGODDS_SUFFIX, rule)
+        if contrast is not None:
+            rows.append((labels[rule], contrast))
+    _contrast_forest(ax, rows)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 5, 10]))
+    ax.set_xlabel("Log odds minus token lead\n(held-out log-likelihood per trial)")
+
+
+def urgency_minus_filtered_panel(ax: Axes, tables: BehaviorTableSet) -> None:
+    """Multiplicative urgency against a fixed threshold on filtered evidence,
+    on each input; on the log odds this is urgency against committing at a
+    fixed chance of winning."""
+    pairwise = tables.analysis("ssmheldoutpairwise")
+    rows = []
+    for evidence, label in (("", "Token lead"), (style.LOGODDS_SUFFIX, "Log odds")):
+        contrast = _pairwise_contrast(pairwise, "urgency" + evidence, "filtered_fixed" + evidence)
+        if contrast is not None:
+            rows.append((label, contrast))
+    _contrast_forest(ax, rows)
+    ax.set_title("Multiplicative urgency minus\nfixed threshold on filtered evidence",
+                 fontsize=style.DENSE_PT, fontweight="normal", color=style.INK)
+    ax.set_xlabel("Held-out log-likelihood\nper trial")
+    # Top-to-bottom order, as forest() draws it.
+    ax.set_ylim(len(rows) - 0.4, -0.6)
+
+
+def _falls_with_time(model: str) -> bool:
+    rule = model.removesuffix(style.LOGODDS_SUFFIX)
+    return "urgency" in rule or rule == "collapsing"
+
+
+# Each question asked of a selected model, against the model that simulated
+# the data: does it get the threshold's course (fixed or falling), the
+# evidence input, the rule (whatever the input)?
+_RECOVERY_QUESTIONS: tuple[tuple[str, Callable[[str, str], bool]], ...] = (
+    ("Fixed or\nfalling threshold", lambda true, chosen: _falls_with_time(true) == _falls_with_time(chosen)),
+    ("Evidence\ninput", lambda true, chosen: style.model_evidence(true) == style.model_evidence(chosen)),
+    ("Rule", lambda true, chosen: true.removesuffix(style.LOGODDS_SUFFIX)
+     == chosen.removesuffix(style.LOGODDS_SUFFIX)),
+)
+
+
+def recovery_by_question(model_stats: pd.DataFrame) -> pd.DataFrame:
+    """Datasets (of those simulated from each model) in which the BIC-selected
+    model answers each question as the simulating model does.
+
+    Reads the registered confusion counts (`n_selected` of `n_repetitions`);
+    nothing is refitted. Rows are the twelve rule x input models.
+    """
+    rows = []
+    for rule in _EVIDENCE_RULES:
+        for model in (rule, rule + style.LOGODDS_SUFFIX):
+            cells = model_stats.loc[model_stats["true_model"] == model]
+            if cells.empty:
+                continue
+            record = {"true_model": model, "n_repetitions": int(cells["n_repetitions"].iloc[0])}
+            for question, agrees in _RECOVERY_QUESTIONS:
+                hit = cells["selected_model"].map(lambda chosen, t=model: agrees(t, chosen))
+                record[question] = int(cells.loc[hit, "n_selected"].sum())
+            rows.append(record)
+    return pd.DataFrame(rows)
+
+
+def urgency_condition_panel(
+    ax: Axes, tables: BehaviorTableSet, parameter: str, ylabel: str | None = None,
+) -> None:
+    """One multiplicative-urgency parameter, Fast against Slow, one line per
+    participant; ringed points sit within 1% of the parameter's upper limit
+    and pairs touching one are dashed. The title gives the Fast - Slow mean
+    and its registered test (or, when not significant, the registered bound)."""
+    fits = tables.analysis("ssmcomparison")
+    stats_table = tables.analysis("ssmcomparisonstats")
+    urgency = fits.loc[(fits["model"] == "urgency") & fits["converged"].astype(bool)]
+    contrast_rows = stats_table.loc[
+        stats_table["analysis"] == "ssm_urgency_condition_contrast"
+    ].set_index("parameter")
+    marked = urgency.assign(censored=near_upper_bound(urgency, parameter))
+    by_condition = {
+        condition: marked.loc[marked["condition"] == condition].set_index("subject")
+        for condition in ("fast", "slow")
+    }
+    index = by_condition["fast"].index.intersection(by_condition["slow"].index)
+    scale = _PARAMETER_DISPLAY_SCALE.get(parameter, 1.0)
+    values = {c: f.loc[index, parameter].to_numpy(dtype=float) * scale for c, f in by_condition.items()}
+    censored = {c: f.loc[index, "censored"].to_numpy(dtype=bool) for c, f in by_condition.items()}
+    paired_slope(
+        ax,
+        values_a=values["fast"], values_b=values["slow"],
+        label_a="Fast", label_b="Slow",
+        color_a=style.CONDITION_COLORS["fast"],
+        color_b=style.CONDITION_COLORS["slow"],
+        ylabel=ylabel or _PARAMETER_LABELS[parameter],
+        dashed_mask=censored["fast"] | censored["slow"],
+    )
+    finite = np.isfinite(values["fast"]) & np.isfinite(values["slow"])
+    for x, condition in ((0.0, "fast"), (1.0, "slow")):
+        pinned = values[condition][finite & censored[condition]]
+        ax.scatter(np.full(pinned.shape, x), pinned, facecolors="none", edgecolors=style.INK,
+                   linewidths=1.0, s=44, zorder=4)
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=[1, 2, 5, 10]))
+    if parameter not in contrast_rows.index:
+        return
+    row = contrast_rows.loc[parameter]
+    mean = float(row["mean_difference"]) * scale
+    marker = marker_or_missing(row["p"])
+    if not is_significant(row["p"]):
+        bound = float(row.get("equivalence_bound", np.nan)) * scale
+        if np.isfinite(bound):
+            marker = f"|Δ| < {_compact_effect(bound)}"
+    sign = "+" if mean >= 0 else "−"
+    ax.set_title(f"Δ = {sign}{_compact_effect(abs(mean))}\n{marker}",
+                 fontsize=style.DENSE_PT, fontweight="normal", color=style.INK, linespacing=1.25)
+
+
 def build_ssmcomparison_evidence(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
     """F22: the same six rules driven by the token lead or by the log odds of winning.
 
@@ -910,15 +1038,10 @@ def build_ssmcomparison_evidence(tables: BehaviorTableSet) -> tuple[Figure, dict
     fixed chance of winning. D: model recovery for the log-odds models.
     Intervals are the registered 95% CIs; markers are the registered tests.
     """
-    heldout = tables.analysis("ssmheldoutstats")
-    pairwise = tables.analysis("ssmheldoutpairwise")
     model_stats = tables.analysis("ssmmodelrecoverystats")
     model_stats = model_stats.loc[
         (model_stats["truth_subset"] == "all") & (model_stats["criterion"] == "bic")
     ]
-    versus_ddm = heldout.loc[
-        (heldout["condition"] == "all") & (heldout["criterion"] == HELDOUT_SCORE)
-    ].set_index("model")
 
     with style.apply_publication_style():
         fig = Figure(figsize=(style.WIDTH_DOUBLE_IN, 9.2), layout="constrained")
@@ -926,85 +1049,10 @@ def build_ssmcomparison_evidence(tables: BehaviorTableSet) -> tuple[Figure, dict
         ax_a = top.subplots(1, 1)
         ax_b, ax_c = middle.subplots(1, 2, gridspec_kw={"width_ratios": (1.3, 1.0)})
         ax_d = bottom.subplots(1, 1)
-
-        # --- A: every rule on both inputs, against the lead integrator -------
-        for index, rule in enumerate(_EVIDENCE_RULES):
-            for offset, model in ((-0.16, rule), (0.16, rule + style.LOGODDS_SUFFIX)):
-                evidence = style.model_evidence(model)
-                if model == BASELINE_MODEL:
-                    mean, low, high = 0.0, np.nan, np.nan
-                elif model in versus_ddm.index:
-                    row = versus_ddm.loc[model]
-                    mean, low, high = float(row["mean"]), float(row["ci95_low"]), float(row["ci95_high"])
-                else:
-                    continue
-                ax_a.errorbar(
-                    index + offset, mean,
-                    yerr=None if not np.isfinite(low) else [[mean - low], [high - mean]],
-                    fmt=style.EVIDENCE_MARKERS[evidence], color=style.MODEL_COLORS[rule],
-                    markerfacecolor=style.MODEL_COLORS[rule] if evidence == "lead" else style.SURFACE,
-                    markersize=6, capsize=2, linewidth=1.2,
-                )
-        ax_a.axhline(0.0, color=style.INK_MUTED, linewidth=0.8, zorder=0)
-        ax_a.set_xticks(range(len(_EVIDENCE_RULES)), [_TICK_MODEL_LABELS[r] for r in _EVIDENCE_RULES],
-                        fontsize=style.DENSE_PT)
-        ax_a.set_ylabel("Held-out log-likelihood per trial\nminus fixed threshold (lead)")
-        ax_a.legend(
-            handles=[
-                Line2D([0], [0], marker="o", linestyle="none", color=style.INK, label="Token lead"),
-                Line2D([0], [0], marker="s", linestyle="none", color=style.INK,
-                       markerfacecolor=style.SURFACE, label="Log odds of winning"),
-            ],
-            loc="lower left", frameon=False, fontsize=style.DENSE_PT,
-        )
-
-        # --- B: log odds minus lead, rule by rule ----------------------------
-        rows_b = []
-        for rule in _EVIDENCE_RULES:
-            contrast = _pairwise_contrast(pairwise, rule + style.LOGODDS_SUFFIX, rule)
-            if contrast is not None:
-                rows_b.append((rule, contrast))
-        if rows_b:
-            forest(
-                ax_b,
-                labels=[_SHORT_MODEL_LABELS[rule] for rule, _ in rows_b],
-                centres=np.array([c["mean"] for _, c in rows_b]),
-                lows=np.array([c["ci_low"] for _, c in rows_b]),
-                highs=np.array([c["ci_high"] for _, c in rows_b]),
-                reference=0.0,
-            )
-            for position, (_, contrast) in enumerate(rows_b):
-                ax_b.text(1.01, position, marker_or_missing(contrast["p"]), transform=ax_b.get_yaxis_transform(),
-                          ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
-        ax_b.set_xlabel("Log odds minus token lead\n(held-out log-likelihood per trial)")
-        ax_b.tick_params(axis="y", labelsize=style.DENSE_PT)
-
-        # --- C: urgency against a fixed threshold on filtered evidence -------
-        rows_c = []
-        for evidence, label in (("", "Token lead"), (style.LOGODDS_SUFFIX, "Log odds")):
-            contrast = _pairwise_contrast(pairwise, "urgency" + evidence, "filtered_fixed" + evidence)
-            if contrast is not None:
-                rows_c.append((label, contrast))
-        if rows_c:
-            forest(
-                ax_c,
-                labels=[label for label, _ in rows_c],
-                centres=np.array([c["mean"] for _, c in rows_c]),
-                lows=np.array([c["ci_low"] for _, c in rows_c]),
-                highs=np.array([c["ci_high"] for _, c in rows_c]),
-                reference=0.0,
-            )
-            for position, (_, contrast) in enumerate(rows_c):
-                ax_c.text(1.01, position, marker_or_missing(contrast["p"]), transform=ax_c.get_yaxis_transform(),
-                          ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
-        ax_c.set_xlabel("Urgency minus fixed threshold\non filtered evidence")
-        ax_c.tick_params(axis="y", labelsize=style.DENSE_PT)
-        # Top-to-bottom order, as forest() draws it and as in panel B.
-        ax_c.set_ylim(len(rows_c) - 0.4, -0.6)
-
-        # --- D: model recovery for the log-odds models -----------------------
+        heldout_by_evidence_panel(ax_a, tables)
+        logodds_minus_lead_panel(ax_b, tables)
+        urgency_minus_filtered_panel(ax_c, tables)
         _selection_matrix(ax_d, model_stats, "logodds")
-
         for ax, letter in zip((ax_a, ax_b, ax_c, ax_d), "ABCD"):
             style.panel_label(ax, letter)
 
@@ -1191,3 +1239,270 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
     return fig, metadata
 
 
+# --- Report supplement figures (F25, F26) -----------------------------------
+#
+# The written report names models in prose ("multiplicative urgency with the
+# token lead"), so these figures use the same names and need no caption key.
+
+_REPORT_MODEL_ORDER: tuple[str, ...] = tuple(
+    model for rule in _EVIDENCE_RULES for model in (rule, rule + style.LOGODDS_SUFFIX)
+) + ("ddm_variability", "urgency_variability")
+
+_REPORT_VARIANT_NAMES: dict[str, str] = {
+    "ddm_variability": "DDM with variability",
+    "urgency_variability": "Urgency with variability",
+}
+
+# Parameter columns of the recovery grid, in the order the report introduces
+# them, with the report's names.
+_REPORT_PARAMETER_NAMES: dict[str, str] = {
+    "drift_scale": "Drift scale",
+    "leak_gain": "Evidence gain",
+    "bound": "Threshold height",
+    "collapse_rate": "Collapse rate",
+    "urgency_scale": "Urgency scale s",
+    "urgency_onset_s": "Urgency onset t0",
+    "additive_scale": "Additive urgency scale",
+    "filter_tau_s": "Filter time constant",
+    "nondecision_s": "Non-decision time",
+    "start_fraction": "Starting-point spread",
+    "nondecision_spread_s": "Non-decision spread",
+}
+
+_REPORT_ROBUSTNESS_LABELS: dict[str, str] = {
+    "baseline": "Refit, same settings",
+    "solver_20ms": "Solver step 20 ms",
+    "nondecision_below_zero": "Non-decision time\ndown to −0.3 s",
+    "expanded_bounds": "Upper limits doubled",
+}
+
+
+def report_model_name(model: str) -> str:
+    """The report's name for one of the fourteen fitted models."""
+    if model in _REPORT_VARIANT_NAMES:
+        return _REPORT_VARIANT_NAMES[model]
+    rule = model.removesuffix(style.LOGODDS_SUFFIX)
+    evidence = "log odds" if style.model_evidence(model) == "logodds" else "token lead"
+    return f"{REPORT_RULE_NAMES[rule]}, {evidence}"
+
+
+def _bic_recovery(tables: BehaviorTableSet) -> pd.DataFrame:
+    stats_table = tables.analysis("ssmmodelrecoverystats")
+    return stats_table.loc[
+        (stats_table["truth_subset"] == "all") & (stats_table["criterion"] == "bic")
+    ]
+
+
+def recovery_counts(model_stats: pd.DataFrame) -> pd.DataFrame:
+    """Datasets simulated from each model (rows) in which BIC selects each
+    model (columns), as registered counts, in the report's model order."""
+    counts = model_stats.pivot_table(
+        index="true_model", columns="selected_model", values="n_selected", aggfunc="sum",
+    )
+    rows = [model for model in _REPORT_MODEL_ORDER if model in counts.index]
+    return counts.reindex(index=rows, columns=list(_REPORT_MODEL_ORDER)).fillna(0).astype(int)
+
+
+def recovery_confusion_panel(ax: Axes, tables: BehaviorTableSet) -> None:
+    """Model recovery among all fourteen fitted models, as counts of datasets."""
+    model_stats = _bic_recovery(tables)
+    counts = recovery_counts(model_stats)
+    if counts.empty:
+        ax.set_axis_off()
+        return
+    n = int(model_stats["n_repetitions"].max())
+    values = counts.to_numpy(dtype=float)
+    image = ax.imshow(values / n, cmap="Greys", vmin=0.0, vmax=1.0, aspect="auto")
+    image.set_rasterized(True)
+    for row in range(values.shape[0]):
+        for column in range(values.shape[1]):
+            if values[row, column] > 0:
+                ax.text(column, row, f"{values[row, column]:.0f}", ha="center", va="center",
+                        fontsize=style.DENSE_PT,
+                        color=style.SURFACE if values[row, column] / n > 0.5 else style.INK)
+    ax.set_yticks(range(len(counts.index)), [report_model_name(m) for m in counts.index],
+                  fontsize=style.DENSE_PT)
+    ax.set_xticks(range(len(counts.columns)), [report_model_name(m) for m in counts.columns],
+                  fontsize=style.DENSE_PT, rotation=90)
+    ax.tick_params(length=0)
+    # White rules between rules: each pair of rows is one rule on both inputs.
+    for boundary in np.arange(1.5, 12, 2.0):
+        ax.axhline(boundary, color=style.SURFACE, linewidth=1.5)
+        ax.axvline(boundary, color=style.SURFACE, linewidth=1.5)
+    ax.set_xlabel(f"Selected by BIC (datasets, of {n})")
+    ax.set_ylabel("Simulated from")
+
+
+def parameter_recovery_grid_panel(ax: Axes, tables: BehaviorTableSet) -> None:
+    """Correlation between true and recovered values for every parameter of
+    every model; blank where a model has no such parameter. Values whose
+    registered 95% CI includes zero are printed in italics."""
+    stats_table = tables.analysis("ssmparameterrecoverystats")
+    stats_table = stats_table.loc[stats_table["truth_subset"] == "all"]
+    grid = stats_table.pivot(index="true_model", columns="parameter", values="correlation")
+    low = stats_table.pivot(index="true_model", columns="parameter", values="correlation_ci95_low")
+    rows = [model for model in _REPORT_MODEL_ORDER if model in grid.index]
+    columns = [name for name in _REPORT_PARAMETER_NAMES if name in grid.columns]
+    grid = grid.reindex(index=rows, columns=columns)
+    low = low.reindex(index=rows, columns=columns)
+    values = grid.to_numpy(dtype=float)
+    image = ax.imshow(np.clip(np.nan_to_num(values, nan=0.0), 0.0, 1.0), cmap="Greys",
+                      vmin=0.0, vmax=1.0, aspect="auto")
+    image.set_rasterized(True)
+    for row in range(values.shape[0]):
+        for column in range(values.shape[1]):
+            r = values[row, column]
+            if not np.isfinite(r):
+                continue
+            ax.text(column, row, f"{r:.2f}".replace("-", "−"), ha="center", va="center",
+                    fontsize=style.DENSE_PT,
+                    fontstyle="italic" if low.iat[row, column] <= 0 else "normal",
+                    color=style.SURFACE if r > 0.5 else style.INK)
+    ax.set_yticks(range(len(rows)), [report_model_name(m) for m in rows], fontsize=style.DENSE_PT)
+    ax.set_xticks(range(len(columns)), [_REPORT_PARAMETER_NAMES[c] for c in columns],
+                  fontsize=style.DENSE_PT, rotation=90)
+    ax.tick_params(length=0)
+    for boundary in np.arange(1.5, 12, 2.0):
+        ax.axhline(boundary, color=style.SURFACE, linewidth=1.5)
+    ax.set_xlabel("Correlation between true and recovered values")
+
+
+def build_ssmrecovery_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
+    """F25: model and parameter recovery of all fourteen models, report names.
+
+    A: datasets simulated from each model (rows) by the model BIC selects
+    (columns), counts. B: recovery correlation for every parameter of every
+    model; italic where the registered 95% CI includes zero.
+    """
+    with style.apply_publication_style():
+        fig = Figure(figsize=(style.WIDTH_DOUBLE_IN, 9.0), layout="constrained")
+        ax_a, ax_b = fig.subplots(2, 1, height_ratios=(1.25, 1.0))
+        recovery_confusion_panel(ax_a, tables)
+        parameter_recovery_grid_panel(ax_b, tables)
+        for ax, letter in zip((ax_a, ax_b), "AB"):
+            style.panel_label(ax, letter)
+
+    metadata = {
+        "kind": "recovery_summary",
+        "title": "Model and parameter recovery",
+        "columns_read": {
+            "ssmmodelrecoverystats": ["truth_subset", "criterion", "true_model", "selected_model",
+                                      "n_selected", "n_repetitions"],
+            "ssmparameterrecoverystats": ["truth_subset", "true_model", "parameter", "correlation",
+                                          "correlation_ci95_low"],
+        },
+        "statistics_source": "ssmmodelrecoverystats (A), ssmparameterrecoverystats (B)",
+    }
+    return fig, metadata
+
+
+def distribution_residual_panel(ax: Axes, tables: BehaviorTableSet, evidence: str) -> None:
+    """Observed minus predicted decision time at the 10th, 50th and 90th
+    percentiles, correct (solid) and error (dashed) trials, the six rules on
+    one evidence input; mean and 95% CI over participants, fits to all trials."""
+    checks = tables.analysis("ssmdistributioncheckstats")
+    checks = checks.loc[(checks["condition"] == "all") & (checks["trial_class"] == "all")]
+    ax.axhline(0.0, color=style.INK_MUTED, linewidth=0.6, zorder=0)
+    suffix = style.LOGODDS_SUFFIX if evidence == "logodds" else ""
+    for offset, rule in zip(np.linspace(-2.5, 2.5, len(_EVIDENCE_RULES)), _EVIDENCE_RULES):
+        rows = checks.loc[checks["model"] == rule + suffix]
+        for outcome, dashes in (("correct", None), ("error", (2.0, 1.4))):
+            subset = rows.loc[rows["outcome"] == outcome].sort_values("quantile")
+            if subset.empty:
+                continue
+            x = subset["quantile"].astype(float).to_numpy() * 100.0 + offset
+            y = subset["mean_residual_s"].to_numpy(dtype=float)
+            line, = ax.plot(x, y, color=style.MODEL_COLORS[rule], linewidth=1.2, marker="o",
+                            markersize=3, markerfacecolor=style.MODEL_COLORS[rule]
+                            if outcome == "correct" else style.SURFACE)
+            if dashes is not None:
+                line.set_dashes(dashes)
+            ax.vlines(x, subset["ci95_low"], subset["ci95_high"],
+                      color=style.MODEL_COLORS[rule], linewidth=0.8)
+    ax.set_xticks([10, 50, 90], ["10th", "50th", "90th"])
+    ax.set_xlim(0, 100)
+    ax.set(xlabel="Percentile of decision time",
+           ylabel="Observed − predicted\ndecision time (s)")
+    ax.set_title("Token lead" if evidence == "lead" else "Log odds of winning",
+                 fontsize=style.DENSE_PT, fontweight="normal", color=style.INK)
+
+
+def robustness_contrast_panel(ax: Axes, tables: BehaviorTableSet) -> None:
+    """Fast - Slow urgency scale of multiplicative urgency (token lead) in the
+    main fit and in each robustness refit, with the registered 95% CIs."""
+    stats_table = tables.analysis("ssmcomparisonstats")
+    robustness = tables.analysis("ssmrobustnessstats")
+    main = stats_table.loc[
+        (stats_table["analysis"] == "ssm_urgency_condition_contrast")
+        & (stats_table["parameter"] == URGENCY_SCALE)
+    ].iloc[0]
+    grid = robustness.loc[
+        (robustness["analysis"] == "ssm_robustness_parameter_contrast")
+        & (robustness["parameter"] == URGENCY_SCALE)
+    ].set_index("configuration")
+    order = [name for name in _REPORT_ROBUSTNESS_LABELS if name in grid.index]
+    labels = ["Main fit"] + [_REPORT_ROBUSTNESS_LABELS[name] for name in order]
+    centres = [float(main["mean_difference"])] + [float(grid.loc[n, "mean_difference"]) for n in order]
+    lows = [float(main["ci95_low"])] + [float(grid.loc[n, "ci95_low"]) for n in order]
+    highs = [float(main["ci95_high"])] + [float(grid.loc[n, "ci95_high"]) for n in order]
+    forest(ax, labels=labels, centres=np.asarray(centres), lows=np.asarray(lows),
+           highs=np.asarray(highs), reference=0.0)
+    ps = [float(main["p"])] + [float(grid.loc[n, "p"]) for n in order]
+    for position, p in enumerate(ps):
+        ax.text(1.01, position, marker_or_missing(p), transform=ax.get_yaxis_transform(),
+                ha="left", va="center", fontsize=style.ANNOTATION_PT, color=style.INK)
+    ax.set_ylim(len(labels) - 0.4, -0.6)
+    ax.axhline(0.5, color=style.INK_MUTED, linewidth=0.6, linestyle=":", zorder=0)
+    ax.tick_params(axis="y", labelsize=style.DENSE_PT)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=4, steps=[1, 2, 5, 10]))
+    ax.set_xlabel("Fast − Slow urgency scale s (s)")
+
+
+def build_ssmfitchecks_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
+    """F26: how well the fitted models reproduce decision times, and the
+    Fast/Slow urgency-scale contrast under each robustness refit.
+
+    A, B: observed minus predicted decision time at three percentiles, correct
+    and error trials, for the six rules on the token lead (A) and on the log
+    odds (B). C: the robustness of the Fast - Slow urgency-scale contrast.
+    """
+    with style.apply_publication_style():
+        fig = Figure(figsize=(style.WIDTH_DOUBLE_IN, 5.6), layout="constrained")
+        top, bottom = fig.subfigures(2, 1, hspace=0.04, height_ratios=(1.25, 1.0))
+        ax_a, ax_b = top.subplots(1, 2, sharey=True)
+        ax_c, ax_key = bottom.subplots(1, 2, gridspec_kw={"width_ratios": (1.2, 1.0)})
+        distribution_residual_panel(ax_a, tables, "lead")
+        distribution_residual_panel(ax_b, tables, "logodds")
+        ax_b.set_ylabel("")
+        robustness_contrast_panel(ax_c, tables)
+        ax_key.set_axis_off()
+        handles = [
+            Line2D([0], [0], color=style.MODEL_COLORS[rule], linewidth=1.4, label=REPORT_RULE_NAMES[rule])
+            for rule in _EVIDENCE_RULES
+        ] + [
+            Line2D([0], [0], color=style.INK, linewidth=1.2, marker="o", markersize=3,
+                   label="Correct trials"),
+            Line2D([0], [0], color=style.INK, linewidth=1.2, marker="o", markersize=3,
+                   markerfacecolor=style.SURFACE, dashes=(2.0, 1.4), label="Error trials"),
+        ]
+        ax_key.legend(handles=handles, loc="center left", frameon=False, fontsize=style.DENSE_PT)
+        for ax, letter in zip((ax_a, ax_b, ax_c), "ABC"):
+            style.panel_label(ax, letter)
+
+    metadata = {
+        "kind": "model_fit_checks",
+        "title": "Fit to decision times and robustness of the Fast/Slow contrast",
+        "columns_read": {
+            "ssmdistributioncheckstats": ["condition", "model", "trial_class", "outcome", "quantile",
+                                          "mean_residual_s", "ci95_low", "ci95_high"],
+            "ssmcomparisonstats": ["analysis", "parameter", "mean_difference", "ci95_low",
+                                   "ci95_high", "p"],
+            "ssmrobustnessstats": ["analysis", "configuration", "parameter", "mean_difference",
+                                   "ci95_low", "ci95_high", "p"],
+        },
+        "statistics_source": (
+            "ssmdistributioncheckstats (A, B); ssmcomparisonstats and "
+            "ssmrobustnessstats[analysis=ssm_robustness_parameter_contrast] (C)"
+        ),
+    }
+    return fig, metadata
