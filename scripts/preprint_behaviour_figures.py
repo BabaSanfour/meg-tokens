@@ -1,9 +1,17 @@
-"""Draft behaviour figures for the Study 1 preprint (main Figures 1-2, supplement).
+"""Behaviour figures of the Study 1 preprint: main Figure 1 and the supplement.
 
-Draft builder: every panel reuses the report's panel functions where one
-exists, and the predictive checks come from ``scripts/ssm_predictive_checks.py``.
-Panels carry data, axes, legends and panel letters; statistics go in the
-captions.
+Figure 1 and Figure S4 are drawn in Nature style by ``preprint_main_figures``;
+S1-S3 and S5-S7 reuse the report's figure builders. Model predictions and the
+urgency time course come from ``scripts/ssm_predictive_checks.py``.
+
+    Figure 1   task, behaviour and the commitment rule
+    Figure S1  cohort (report F01)
+    Figure S2  design checks (report F19)
+    Figure S3  accuracy over time, evidence at commitment, kernel by condition
+    Figure S4  model predictions against the data, percentiles, urgency scale
+    Figure S5  fixed chance of winning against urgency, residuals, robustness
+    Figure S6  model and parameter recovery
+    Figure S7  post-error slowing (a) and choice history (b)
 
 Usage::
 
@@ -17,7 +25,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
@@ -34,7 +41,7 @@ from meg_tokens.reports.behavior.evidence import (
     kernel_difference_panel,
     kernel_panel,
 )
-from preprint_main_figures import build_figure1, build_figure2, save
+from preprint_main_figures import build_figure1, build_supp_predictions, save
 
 from meg_tokens.reports.behavior.modeling import (
     REPORT_RULE_NAMES,
@@ -56,13 +63,6 @@ PREDICTIVE = (
 )
 
 
-def _ci(values: np.ndarray) -> tuple[float, float, float]:
-    values = values[np.isfinite(values)]
-    mean = float(values.mean())
-    half = 1.96 * float(values.std(ddof=1)) / np.sqrt(values.size) if values.size > 1 else np.nan
-    return mean, mean - half, mean + half
-
-
 def _model_line(model: str):
     color = style.MODEL_COLORS[model]
     dashes = style.EVIDENCE_LINESTYLES["logodds" if model.endswith(style.LOGODDS_SUFFIX) else "lead"]
@@ -70,18 +70,6 @@ def _model_line(model: str):
 
 
 RULES = ("urgency", "urgency_free_tau", "additive_urgency", "collapsing", "filtered_fixed", "ddm")
-
-
-def residual_legend(ax) -> None:
-    """Key for the decision-time residual panels: rule colours, and solid
-    (correct) against dashed (error) lines."""
-    handles = [Line2D([], [], color=style.MODEL_COLORS[r], linewidth=1.2, label=REPORT_RULE_NAMES[r])
-               for r in RULES]
-    handles += [Line2D([], [], color=style.INK, linewidth=1.2, marker="o", markersize=3, label="Correct"),
-                Line2D([], [], color=style.INK, linewidth=1.2, linestyle=(0, (2.0, 1.4)), marker="o",
-                       markersize=3, markerfacecolor=style.SURFACE, label="Error")]
-    ax.legend(handles=handles, frameon=False, fontsize=5.5, ncol=1, loc="upper left",
-              bbox_to_anchor=(1.01, 1.0), handlelength=1.6, labelspacing=0.25)
 
 
 # --- Supplementary --------------------------------------------------------------
@@ -127,7 +115,7 @@ def build_supp_evidence(tables: BehaviorTableSet, predictive: Path) -> Figure:
 
 
 def build_supp_models(tables: BehaviorTableSet) -> Figure:
-    """S4: fixed chance of winning against urgency, the log-odds residuals and
+    """S5: fixed chance of winning against urgency, the log-odds residuals and
     the robustness of the urgency-scale contrast."""
     with style.apply_publication_style():
         fig = Figure(figsize=(style.WIDTH_DOUBLE_IN, 3.4), layout="constrained")
@@ -176,14 +164,14 @@ def main() -> None:
         data_root / "derivatives" / "sub-group" / "beh" / "sub-group_task-tokens_desc-trialfeatures_beh.tsv"
     )
     save(build_figure1(tables, features, predictive), out, "Fig1_task_behaviour")
-    save(build_figure2(tables, predictive), out, "Fig2_commitment_rule")
     _save(design.build_summary_cohort(tables)[0], out, "FigS1_cohort")
     _save(design.build_designchecks_summary(tables)[0], out, "FigS2_design_checks")
     _save(build_supp_evidence(tables, predictive), out, "FigS3_evidence_use")
-    _save(build_supp_models(tables), out, "FigS4_model_checks")
-    _save(build_supp_recovery(tables), out, "FigS5_recovery")
-    _save(sequential.build_posterror_slowing(tables)[0], out, "FigS6a_posterror")
-    _save(sequential.build_choicehistory_effects(tables)[0], out, "FigS6b_choicehistory")
+    save(build_supp_predictions(tables, predictive), out, "FigS4_model_predictions")
+    _save(build_supp_models(tables), out, "FigS5_model_checks")
+    _save(build_supp_recovery(tables), out, "FigS6_recovery")
+    _save(sequential.build_posterror_slowing(tables)[0], out, "FigS7a_posterror")
+    _save(sequential.build_choicehistory_effects(tables)[0], out, "FigS7b_choicehistory")
 
 
 if __name__ == "__main__":

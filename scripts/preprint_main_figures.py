@@ -1,20 +1,18 @@
-"""Main behaviour figures of the Study 1 preprint (Figures 1 and 2), paper style.
+"""Behaviour figures of the Study 1 preprint drawn in Nature style: main
+Figure 1 and supplementary Figure S4 (model predictions).
 
-Layout and type follow the lab's PCA-trajectory paper: lowercase panel letters,
-short grey panel titles, few panels per row, and the colour key gathered in a
-legend column under spaced capital headings instead of legends inside panels.
-Colours are the poster codes (``rules/oral_deck_design_rules.md``): trial
-classes green / blue / orange, Fast red, Slow purple, urgency green, additive
-urgency teal, falling (collapsing) threshold brown, fixed thresholds grey or
-black. Panels carry no statistics or comments; those go in the captions.
+Nature final-artwork rules: 183 mm wide, at most 170 mm tall, Arial, text
+5-7 pt, bold lowercase panel letters. Report colours for trial classes (green,
+blue, orange) and conditions (Fast red, Slow violet); one colour per model
+rule, clear of those (``RULE_COLOR``). Statistics drawn on the panels come
+only from the stored derivative tables or the committed predictive-check
+outputs; nothing is tested here.
 
-The task schematic redraws the token board of the Cisek-lab talk and the
-example-trial profile of the 2022 preprint (Figure 1A-B).
+Figure 1 rows: the task (a-c, after the 2022 preprint Figure 1A-C and the
+talk's class slide), behaviour (d-f), the commitment rule (g-i).
 """
 
 from __future__ import annotations
-
-import re
 
 from contextlib import contextmanager
 from math import comb, log
@@ -40,12 +38,13 @@ CLASS = {"easy": "#1baf7a", "ambiguous": "#2a78d6", "misleading": "#eb6834"}
 CLASS_NAME = {"easy": "Easy", "ambiguous": "Ambiguous", "misleading": "Misleading"}
 COND = {"fast": "#e34948", "slow": "#4a3aa7"}
 COND_NAME = {"fast": "Fast", "slow": "Slow"}
-# Figure 2 colours: only the three models drawn over the data keep a colour
-# (urgency green, falling threshold brown as on the poster, fixed chance of
-# winning blue), so none clashes with Fast red and Slow violet; the DDM is
-# black and the other rules grey.
-MODEL = {"urgency": "#008a17", "urgency_free_tau": GREY, "additive_urgency": GREY, "collapsing": "#7a5c3e",
-         "filtered_fixed": "#257de0", "ddm": INK}
+# One colour per rule, clear of the class and condition colours: the urgency
+# family in teal (dark: multiplicative, mid: free filter, light: additive),
+# collapsing threshold brown (falling threshold, poster), filtered fixed
+# threshold ochre, DDM grey (fixed bound, poster). A log-odds model takes its
+# rule's colour.
+RULE_COLOR = {"urgency": "#00666e", "urgency_free_tau": "#2f9ca4", "additive_urgency": "#7cc4c9",
+              "collapsing": "#8c5a2b", "filtered_fixed": "#c99a06", "ddm": "#6b6a66"}
 RULE_NAME = {
     "urgency": "Multiplicative urgency",
     "urgency_free_tau": "Urgency, free filter",
@@ -54,23 +53,17 @@ RULE_NAME = {
     "filtered_fixed": "Filtered, fixed threshold",
     "ddm": "DDM",
 }
-# Model predictions drawn over the data in Figure 2 c-e.
+# Model predictions drawn over the data in Figure S4.
 PREDICTED = (
     ("urgency", "Multiplicative urgency", "-"),
     ("collapsing", "Collapsing threshold", "-"),
     ("filtered_fixed_logodds", "Fixed chance of winning", (0, (3, 1.5))),
 )
 
-WIDTH_IN = 7.09  # 180 mm, double column
-
-# The report's publication style (font, sizes, bold capital letters, no tick
-# marks), with the PCA-paper layout cues on top: short grey panel titles at
-# the left, and our own fixed grid instead of constrained layout.
 # Nature final-artwork rules (research-figure-guide.nature.com, checked
 # 2026-12-02): 183 mm wide (double column), at most 170 mm tall, Helvetica or
 # Arial, all text 5-7 pt, bold lowercase panel letters. The rest is the
-# report's style (no tick marks, open top and right spines, report colours)
-# with the PCA-paper cues (grey panel titles, legend on one line).
+# report's style (no tick marks, open top and right spines).
 NATURE_WIDTH_IN = 183 / 25.4
 NATURE_MAX_HEIGHT_IN = 170 / 25.4
 
@@ -118,26 +111,6 @@ def letter(ax, text: str, top_ax=None) -> None:
     ax.figure.text(x0 - 0.06, y1 + 0.022, text.lower(), fontsize=7, fontweight="bold", va="bottom", ha="left")
 
 
-def legend_column(ax, blocks) -> None:
-    """The colour key, PCA-paper style: spaced capital headings, short line or
-    marker samples. ``blocks`` is a list of (heading, [(sample, label), ...])
-    where ``sample`` is a dict of Line2D keyword arguments."""
-    ax.axis("off")
-    height_in = ax.get_position().height * ax.figure.get_figheight()
-    heading_step, entry_step, gap = 0.20 / height_in, 0.165 / height_in, 0.14 / height_in
-    y = 1.0
-    for heading, entries in blocks:
-        ax.text(0.0, y, " ".join(heading.upper()), transform=ax.transAxes, fontsize=6, color=GREY,
-                va="top")
-        y -= heading_step
-        for sample, label in entries:
-            xs = [0.065] if sample.get("lw", 1) == 0 else [0.0, 0.13]
-            ax.add_line(Line2D(xs, [y - 0.02] * len(xs), transform=ax.transAxes, clip_on=False, **sample))
-            ax.text(0.18, y - 0.02, label, transform=ax.transAxes, fontsize=6.5, va="center")
-            y -= entry_step
-        y -= gap
-
-
 def _ci(values) -> tuple[float, float]:
     values = np.asarray(values, dtype=float)
     values = values[np.isfinite(values)]
@@ -169,17 +142,6 @@ def bracket(ax, x0: float, x1: float, y: float, p: float, tick: float) -> None:
     ax.text((x0 + x1) / 2, y + 0.2 * tick, significance_marker(p), ha="center", va="bottom", fontsize=6.5)
 
 
-CLASS_PAIRS = (("easy", "ambiguous"), ("ambiguous", "misleading"), ("easy", "misleading"))
-
-
-def class_pair_tests(tables: BehaviorTableSet, analysis: str) -> dict[tuple[str, str], pd.Series]:
-    """The report's paired class contrasts (groupstats; Fast and Slow pooled):
-    per pair, the class means (participant means averaged) and p."""
-    rows = tables.analysis("groupstats")
-    rows = rows.loc[rows["analysis"] == analysis].set_index("contrast")
-    return {pair: rows.loc[f"{pair[0]}_vs_{pair[1]}"] for pair in CLASS_PAIRS}
-
-
 def spd_panel(ax, tables: BehaviorTableSet) -> None:
     spd = tables.analysis("spdcumulative")
     for name in CLASS:
@@ -196,46 +158,6 @@ def spd_panel(ax, tables: BehaviorTableSet) -> None:
     ax.set_xlabel("Chance of winning at commitment")
     ax.set_ylabel("Cumulative proportion of trials")
     ax.set_title("At commitment")
-
-
-def class_condition_panel(ax, tables: BehaviorTableSet, measure: str, ylabel: str, title: str) -> None:
-    """Participant means by class, Fast and Slow (mean and 95% CI over
-    participants); the corner gives the report's two-way repeated-measures
-    ANOVA (condition, class, their interaction)."""
-    cells = tables.analysis("conditionclass")
-    scale = 1e-3 if measure == "mean_dt_ms" else 1.0
-    rng = np.random.default_rng(0)
-    for offset, condition in ((-0.14, "fast"), (0.14, "slow")):
-        values = [scale * cells.loc[(cells["condition"] == condition) & (cells["trial_class_name"] == name),
-                                    measure].to_numpy(dtype=float) for name in CLASS]
-        for j, v in enumerate(values):
-            ax.scatter(j + offset + rng.uniform(-0.05, 0.05, v.size), v, s=2.5, color=COND[condition],
-                       alpha=0.3, linewidths=0, zorder=1)
-        stats = [_ci(v) for v in values]
-        x = np.arange(3) + offset
-        mean = np.array([m for m, _ in stats])
-        half = np.array([h for _, h in stats])
-        ax.plot(x, mean, color=COND[condition], lw=1.1, zorder=3)
-        ax.errorbar(x, mean, yerr=half, fmt="o", color=COND[condition], ms=3.5, capsize=0, elinewidth=0.9,
-                    markeredgecolor="white", markeredgewidth=0.4, zorder=4)
-    anova = tables.analysis("conditionclassstats")
-    anova = anova.loc[anova["measure"] == measure].set_index("effect")["p"]
-    lines = [f"{name} {significance_marker(float(anova[effect]))}" for name, effect in
-             (("Condition", "condition"), ("Class", "trial_class"), ("Interaction", "condition_x_trial_class"))]
-    corner = (0.03, 0.99, "top") if measure == "mean_dt_ms" else (0.03, 0.02, "bottom")
-    ax.text(corner[0], corner[1], "\n".join(lines), transform=ax.transAxes, ha="left", va=corner[2],
-            fontsize=6, color=INK, linespacing=1.3)
-    ax.set_xticks(range(3), ["Easy", "Ambig.", "Mislead."])
-    ax.set_xlim(-0.4, 2.4)
-    ax.set_ylabel(ylabel)
-    ax.set_title(title)
-    if measure == "accuracy":
-        ax.axhline(0.5, color=LIGHT, lw=0.6, zorder=0)
-        ax.set_ylim(0.0, 1.05)
-        ax.set_yticks([0, 0.5, 1], ["0.0", "0.5", "1.0"])
-    else:
-        ax.set_ylim(0.4, 2.9)
-        ax.set_yticks([0.5, 1, 1.5, 2, 2.5], ["0.5", "1.0", "1.5", "2.0", "2.5"])
 
 
 def quantile_panel(ax, tables: BehaviorTableSet) -> None:
@@ -508,14 +430,6 @@ def example_profile_panel(ax) -> None:
     ax.set_title("One trial")
 
 
-# Figure 1 rule colours, clear of the class and condition colours: the
-# urgency family in teal (dark: multiplicative, mid: free filter, light:
-# additive), collapsing threshold brown (falling threshold, poster), fixed
-# threshold ochre, DDM grey (fixed bound, poster).
-FIG1_RULE = {"urgency": "#00666e", "urgency_free_tau": "#2f9ca4", "additive_urgency": "#7cc4c9",
-             "collapsing": "#8c5a2b", "filtered_fixed": "#c99a06", "ddm": "#6b6a66"}
-
-
 def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: Path) -> Figure:
     """Three rows. Task: the preprint's a-c. Behaviour: chance of winning at
     commitment (d), decision time over accuracy by class and condition (e),
@@ -561,12 +475,12 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         g_grid = grid[2, 0].subgridspec(4, 2, hspace=0.75, wspace=0.12)
         axes_g = [[fig.add_subplot(g_grid[r + 1, c]) for c in range(2)] for r in range(3)]
         ax_g_input = fig.add_subplot(g_grid[0, 0])
-        rules_grid_panel(ax_g_input, axes_g, fits, FIG1_RULE)
+        rules_grid_panel(ax_g_input, axes_g, fits, RULE_COLOR)
         ax_h = fig.add_subplot(grid[2, 1])
-        heldout_panel(ax_h, tables, colours=FIG1_RULE, logodds=True, inline_names=True)
+        heldout_panel(ax_h, tables, colours=RULE_COLOR, logodds=True, inline_names=True)
         ax_h.set_xlabel("Held-out log-likelihood per trial\nminus the DDM")
         ax_i = fig.add_subplot(grid[2, 2])
-        urgency_course_panel(ax_i, course, _a2_tests(predictive), individuals=False)
+        urgency_course_panel(ax_i, course, _urgency_tests(predictive), individuals=False)
         for ax in (ax_b, ax_c, ax_d, ax_e1, ax_e2, ax_f1, ax_f2, ax_h, ax_i):
             ax.set_title("")
         legend_row(fig, [
@@ -587,7 +501,7 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
     return fig
 
 
-# --- Figure 2 -------------------------------------------------------------------
+# --- Figure 1, row 3, and Figure S4 ---------------------------------------------
 
 RULES = ("urgency", "urgency_free_tau", "additive_urgency", "collapsing", "filtered_fixed", "ddm")
 
@@ -598,89 +512,6 @@ def _log_odds(k: int) -> float:
     if p in (0.0, 1.0):
         return float(np.sign(p - 0.5) * log(255))
     return float(np.clip(log(p / (1 - p)), -log(255), log(255)))
-
-
-def example_rules_panels(axes, fits: pd.DataFrame, colours: dict[str, str] | None = None,
-                         logodds_strip: bool = False, fixed: bool = False) -> None:
-    """Token lead of the example trial (and, with ``logodds_strip``, its log
-    odds of winning) and the rules run on the token lead with the median
-    fitted parameters, noise left out. Each rule is drawn in its own form:
-    DDM and collapsing threshold integrate the token lead to a fixed or
-    falling threshold; the fixed threshold (``fixed``) compares the 200-ms
-    filtered token lead with a fixed threshold; multiplicative urgency
-    multiplies the filtered token lead by a growing urgency and compares it
-    with a fixed threshold."""
-    colours = colours or MODEL
-    ax_ev, *ax_rules = axes
-    dt = 0.002
-    time = np.arange(0, 3.0, dt)
-    jump = np.minimum(np.floor(time / 0.2 + 1e-9).astype(int), 15)
-    lead_after = np.concatenate([[0], np.cumsum([1 if s else -1 for s in EXAMPLE])])
-    evidence = lead_after[jump].astype(float)
-    ax_ev.step(time, evidence, where="post", color=INK, lw=1.2)
-    ax_ev.axhline(0, color=LIGHT, lw=0.6, zorder=0)
-    ax_ev.set_ylabel("Token lead")
-    ax_ev.set_yticks([0, 3, 6])
-    ax_ev.set_title("One trial, three rules")
-    if logodds_strip:
-        # Both inputs on one strip (same range on this trial), labelled inside.
-        log_odds = np.array([_log_odds(int(k)) for k in jump])
-        ax_ev.step(time, log_odds, where="post", color=GREY, lw=1.0)
-        ax_ev.set_ylabel("")
-        ax_ev.set_yticks([0, 6])
-        ax_ev.set_ylim(-0.5, 6.5)
-        ax_ev.text(0.0, 1.06, "Token lead", transform=ax_ev.transAxes, fontsize=6, color=INK, va="bottom")
-        ax_ev.text(0.3, 1.06, "Log odds of winning", transform=ax_ev.transAxes, fontsize=6, color=GREY,
-                   va="bottom")
-
-    medians = fits.loc[fits["condition"].eq("all") & fits["converged"].astype(bool)].groupby("model").median(
-        numeric_only=True)
-
-    def integrate(rate):
-        x = np.zeros_like(time)
-        for i in range(1, time.size):
-            x[i] = x[i - 1] + dt * rate(i - 1, x[i - 1])
-        return x
-
-    p = medians.loc["ddm"]
-    ddm = integrate(lambda i, x: p.drift_scale * evidence[i]) / p.bound
-    p = medians.loc["collapsing"]
-    collapsing = integrate(lambda i, x: p.drift_scale * evidence[i]) / p.bound
-    collapsing_threshold = 1.0 / (1.0 + p.collapse_rate * time)
-    p = medians.loc["filtered_fixed"]
-    fixed_dv = integrate(lambda i, x: (p.drift_scale * evidence[i] - x) / 0.2) / p.bound
-    p = medians.loc["urgency"]
-    filtered = integrate(lambda i, x: (p.drift_scale * evidence[i] - x) / 0.2)
-    gated = filtered * (time + p.urgency_onset_s) / p.urgency_scale
-    rows = (
-        ("ddm", "DDM: summed token lead", ddm, np.ones_like(time)),
-        ("collapsing", "Collapsing threshold: summed token lead", collapsing, collapsing_threshold),
-        *((("filtered_fixed", "Fixed threshold: filtered token lead", fixed_dv, np.ones_like(time)),)
-          if fixed else ()),
-        ("urgency", "Urgency: filtered token lead × urgency", gated, np.ones_like(time)),
-    )
-    for ax, (name, title, dv, threshold) in zip(ax_rules, rows):
-        cross = np.flatnonzero(dv >= threshold)
-        stop = cross[0] if cross.size else time.size - 1
-        ax.plot(time, threshold, color=GREY, lw=0.8, ls=(0, (3, 2)))
-        ax.plot(time[: stop + 1], dv[: stop + 1], color=colours[name], lw=1.3)
-        if cross.size:
-            ax.plot(time[stop], dv[stop], "o", color=colours[name], ms=3.5)
-        ax.set_ylim(0, 1.25)
-        ax.set_yticks([0, 1])
-        ax.text(0.0, 1.04, title, transform=ax.transAxes, fontsize=6, color=colours[name], va="bottom")
-    for ax in axes[:-1]:
-        ax.tick_params(labelbottom=False)
-    if logodds_strip:
-        fig = ax_rules[0].figure
-        top_box, bottom_box = ax_rules[0].get_position(), ax_rules[-1].get_position()
-        fig.text(top_box.x0 - 0.045, (top_box.y1 + bottom_box.y0) / 2, "Decision variable", rotation=90,
-                 ha="center", va="center", fontsize=7)
-    else:
-        ax_rules[1].set_ylabel("Decision variable")
-    ax_rules[-1].set_xlabel("Time since go cue (s)")
-    ax_rules[-1].set_xlim(0, 3)
-    ax_rules[-1].set_xticks([0, 1, 2, 3])
 
 
 # Rules drawn in panel g of Figure 1, by column: integrate-or-filter rules
@@ -780,7 +611,7 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame, colours: dict[str, str
 
 def heldout_panel(ax, tables: BehaviorTableSet, colours: dict[str, str] | None = None,
                   logodds: bool = True, inline_names: bool = False) -> None:
-    colours = colours or MODEL
+    colours = colours or RULE_COLOR
     versus = _heldout_versus_ddm(tables)
     inputs = ((-0.14, "", True), (0.14, "_logodds", False)) if logodds else ((0.0, "", True),)
     for row, rule in enumerate(RULES):
@@ -825,7 +656,7 @@ def predictive_profile_panel(ax, profile: pd.DataFrame, scale: str, ylabel: str,
         rows = profile.loc[(profile["source"] == source) & (profile["scale"] == scale)
                            & profile["time_bin_center_s"].isin(keep)]
         line = rows.groupby("time_bin_center_s")["criterion"].mean()
-        ax.plot(line.index, line.to_numpy(), color=MODEL[source.removesuffix("_logodds")], lw=1.2, ls=dashes)
+        ax.plot(line.index, line.to_numpy(), color=RULE_COLOR[source.removesuffix("_logodds")], lw=1.2, ls=dashes)
     data = observed.loc[observed["time_bin_center_s"].isin(keep)]
     stats = [(c, *_ci(g["criterion"])) for c, g in data.groupby("time_bin_center_s")]
     x, mean, half = map(np.array, zip(*stats))
@@ -840,7 +671,7 @@ def predictive_kernel_panel(ax, kernel: pd.DataFrame) -> None:
     rows = kernel.loc[kernel["condition"] == "all"]
     for source, _, dashes in PREDICTED:
         line = rows.loc[rows["source"] == source].groupby("jump")["logistic_weight"].mean()
-        ax.plot(line.index, line.to_numpy(), color=MODEL[source.removesuffix("_logodds")], lw=1.2, ls=dashes)
+        ax.plot(line.index, line.to_numpy(), color=RULE_COLOR[source.removesuffix("_logodds")], lw=1.2, ls=dashes)
     stats = [(j, *_ci(g["logistic_weight"])) for j, g in rows.loc[rows["source"] == "observed"].groupby("jump")]
     x, mean, half = map(np.array, zip(*stats))
     ax.errorbar(x, mean, yerr=half, fmt="o", color=INK, ms=3, capsize=0, elinewidth=0.8, zorder=5)
@@ -852,15 +683,12 @@ def predictive_kernel_panel(ax, kernel: pd.DataFrame) -> None:
     ax.set_title("Psychophysical kernel")
 
 
-def _a2_tests(predictive: Path) -> dict[float, float]:
-    """A2 paired Fast - Slow urgency tests at 0, 1 and 2 s, as written by
-    scripts/ssm_predictive_checks.py in summary.txt."""
-    tests: dict[float, float] = {}
-    for line in (predictive / "summary.txt").read_text().splitlines():
-        match = re.match(r"\s*t=([\d.]+): .*Fast-Slow .* p=([\d.e+-]+)", line)
-        if match:
-            tests[float(match.group(1))] = float(match.group(2))
-    return tests
+def _urgency_tests(predictive: Path) -> dict[float, float]:
+    """Paired Fast - Slow urgency tests of the token-lead model at 0, 1 and 2 s
+    (``urgency_time_course_stats.tsv``, ``scripts/ssm_predictive_checks.py``)."""
+    stats = pd.read_csv(predictive / "urgency_time_course_stats.tsv", sep="\t")
+    stats = stats.loc[stats["model"] == "urgency"]
+    return dict(zip(stats["time_s"].astype(float), stats["p"].astype(float)))
 
 
 def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float], individuals: bool = True) -> None:
@@ -926,49 +754,33 @@ def urgency_scale_panel(ax, tables: BehaviorTableSet, fits: pd.DataFrame) -> Non
     ax.set_ylabel("Urgency scale s (s)")
 
 
-def build_figure2(tables: BehaviorTableSet, predictive: Path) -> Figure:
-    """Two rows. Row 1: one trial run through three rules (a), held-out model
-    comparison (b), token lead at commitment, data and predictions (c).
-    Row 2: chance of winning at commitment (d), psychophysical kernel (e),
-    urgency over time (f), fitted urgency scale (g). No panel titles."""
+def build_supp_predictions(tables: BehaviorTableSet, predictive: Path) -> Figure:
+    """Figure S4, model predictions against the data. a, b: evidence held at
+    commitment over decision time, token lead and log odds of winning; c: the
+    psychophysical kernel; d: decision-time percentiles, Fast and Slow; e: the
+    fitted urgency scale per participant. Predictions come from 10 simulated
+    decisions per real trial (``scripts/ssm_predictive_checks.py``)."""
     profile = pd.read_csv(predictive / "predictive_criterion_profile.tsv", sep="\t")
     kernel = pd.read_csv(predictive / "predictive_kernel.tsv", sep="\t")
-    course = pd.read_csv(predictive / "urgency_time_course.tsv", sep="\t")
     fits = tables.analysis("ssmcomparison")
     with paper_style():
-        fig = Figure(figsize=(NATURE_WIDTH_IN, 150 / 25.4))
-        outer = fig.add_gridspec(2, 1, height_ratios=(1.15, 1.0), hspace=0.38, left=0.07, right=0.99, top=0.96,
-                                 bottom=0.15)
-        top = outer[0].subgridspec(1, 3, width_ratios=(1.1, 1.0, 0.95), wspace=0.75)
-        left = top[0].subgridspec(4, 1, height_ratios=(0.8, 1, 1, 1), hspace=0.5)
-        axes_a = [fig.add_subplot(left[i]) for i in range(4)]
-        for ax in axes_a[1:]:
-            ax.sharex(axes_a[0])
-        example_rules_panels(axes_a, fits)
-        ax_b = fig.add_subplot(top[1])
-        heldout_panel(ax_b, tables)
-        ax_c = fig.add_subplot(top[2])
-        predictive_profile_panel(ax_c, profile, "first_order", "Token lead at commitment", "")
-        bottom = outer[1].subgridspec(1, 4, wspace=0.55)
-        ax_d, ax_e, ax_f, ax_g = (fig.add_subplot(bottom[i]) for i in range(4))
-        predictive_profile_panel(ax_d, profile, "exact_log_odds", "Log odds of winning at commitment", "")
-        predictive_kernel_panel(ax_e, kernel)
-        urgency_course_panel(ax_f, course, _a2_tests(predictive))
-        urgency_scale_panel(ax_g, tables, fits)
-        for ax in (*axes_a, ax_b, ax_c, ax_d, ax_e, ax_f, ax_g):
+        fig = Figure(figsize=(NATURE_WIDTH_IN, 120 / 25.4))
+        grid = fig.add_gridspec(2, 3, hspace=0.55, wspace=0.42, left=0.075, right=0.99, top=0.95, bottom=0.17)
+        ax_a, ax_b, ax_c = (fig.add_subplot(grid[0, i]) for i in range(3))
+        predictive_profile_panel(ax_a, profile, "first_order", "Token lead at commitment", "")
+        predictive_profile_panel(ax_b, profile, "exact_log_odds", "Log odds of winning at commitment", "")
+        predictive_kernel_panel(ax_c, kernel)
+        ax_d, ax_e = fig.add_subplot(grid[1, 0]), fig.add_subplot(grid[1, 1])
+        quantile_panel(ax_d, tables)
+        urgency_scale_panel(ax_e, tables, fits)
+        for ax in (ax_a, ax_b, ax_c, ax_d, ax_e):
             ax.set_title("")
         legend_row(fig, [
             ("Data", [({"color": INK, "marker": "o", "markersize": 3, "lw": 0}, "Observed")]),
-            ("Models", [({"color": MODEL[s.removesuffix("_logodds")], "lw": 1.2, "ls": d}, n)
-                        for s, n, d in PREDICTED]),
-        ], y=0.05)
-        legend_row(fig, [
-            ("Evidence input", [({"color": INK, "marker": "o", "markersize": 4, "lw": 0}, "Token lead"),
-                           ({"color": INK, "marker": "s", "markersize": 4, "lw": 0, "markerfacecolor": "white"},
-                            "Log odds")]),
-            ("Condition", [({"color": COND[n], "lw": 1.4}, COND_NAME[n]) for n in COND]),
-        ], y=0.02)
-        letter(axes_a[1], "a", top_ax=axes_a[0])
-        for ax, text in zip((ax_b, ax_c, ax_d, ax_e, ax_f, ax_g), "bcdefg"):
+            ("Model predictions", [({"color": RULE_COLOR[s.removesuffix("_logodds")], "lw": 1.2, "ls": d}, n)
+                                   for s, n, d in PREDICTED]),
+        ], y=0.045)
+        legend_row(fig, [("Condition", [({"color": COND[n], "lw": 1.4}, COND_NAME[n]) for n in COND])], y=0.015)
+        for ax, text in zip((ax_a, ax_b, ax_c, ax_d, ax_e), "abcde"):
             letter(ax, text)
     return fig
