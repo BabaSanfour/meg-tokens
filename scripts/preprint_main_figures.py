@@ -574,7 +574,7 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
             ("Condition", [({"color": COND[n], "lw": 4}, COND_NAME[n]) for n in COND]),
         ], y=0.035)
         legend_row(fig, [
-            ("Evidence", [({"color": INK, "marker": "o", "markersize": 4, "lw": 0}, "Token lead"),
+            ("Evidence signal", [({"color": INK, "marker": "o", "markersize": 4, "lw": 0}, "Token lead"),
                                  ({"color": INK, "marker": "s", "markersize": 4, "lw": 0,
                                    "markerfacecolor": "white"}, "Log odds of winning")]),
         ], y=0.012)
