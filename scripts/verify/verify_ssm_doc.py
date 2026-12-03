@@ -5,6 +5,7 @@ from scripts.verify._root import group_beh
 import pandas as pd
 
 from meg_tokens.behavior.analyses.sequential_sampling import MECHANISTIC_MODELS
+from meg_tokens.reports.behavior.modeling import urgency_contrast_rows
 
 
 R = group_beh()
@@ -48,7 +49,7 @@ for model, delta, t_stat, p, favouring in (
 # --- the urgency-parameter entry (F14) --------------------------------------
 # Every number the F14 entry quotes, including the two equivalence bounds it
 # argues its nulls from. A bound is a claim; if it drifts, the entry is wrong.
-urgency = c.loc[c["analysis"] == "ssm_urgency_condition_contrast"].set_index("parameter")
+urgency = urgency_contrast_rows(c).set_index("parameter")
 for parameter, delta, p_value, bound in (
     ("drift_scale", +0.0290, 1.5e-5, 0.0385),
     ("urgency_scale", -0.0964, 0.0303, 0.1684),

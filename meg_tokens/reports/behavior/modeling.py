@@ -645,9 +645,7 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
     boundary = tables.analysis("ssmboundaryaudit")
     robustness = tables.analysis("ssmrobustnessstats")
 
-    contrast_rows = stats_table.loc[
-        stats_table["analysis"] == "ssm_urgency_condition_contrast"
-    ].set_index("parameter")
+    contrast_rows = urgency_contrast_rows(stats_table).set_index("parameter")
 
     with style.apply_publication_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 2.75))
@@ -986,9 +984,7 @@ def urgency_condition_panel(
     fits = tables.analysis("ssmcomparison")
     stats_table = tables.analysis("ssmcomparisonstats")
     urgency = fits.loc[(fits["model"] == "urgency") & fits["converged"].astype(bool)]
-    contrast_rows = stats_table.loc[
-        stats_table["analysis"] == "ssm_urgency_condition_contrast"
-    ].set_index("parameter")
+    contrast_rows = urgency_contrast_rows(stats_table).set_index("parameter")
     marked = urgency.assign(censored=near_upper_bound(urgency, parameter))
     by_condition = {
         condition: marked.loc[marked["condition"] == condition].set_index("subject")
@@ -1370,6 +1366,19 @@ def parameter_recovery_grid_panel(ax: Axes, tables: BehaviorTableSet) -> None:
     ax.set_xlabel("Correlation between true and recovered values")
 
 
+def urgency_contrast_rows(stats_table: pd.DataFrame, model: str = "urgency") -> pd.DataFrame:
+    """The Fast-minus-Slow parameter contrasts of one multiplicative-urgency
+    model in ``ssmcomparisonstats``.
+
+    The table holds them for ``urgency`` and ``urgency_logodds``, named in
+    ``model``; tables written before the log-odds rows were added leave
+    ``model`` empty on these rows, and those rows are ``urgency``.
+    """
+    rows = stats_table.loc[stats_table["analysis"] == "ssm_urgency_condition_contrast"]
+    names = rows["model"].fillna("urgency") if "model" in rows else pd.Series("urgency", index=rows.index)
+    return rows.loc[names.astype(str).replace("", "urgency") == model]
+
+
 def _ci_includes_zero(low: float, high: float) -> bool:
     """True when a 95% CI contains 0 or a bound is missing (shown in italics)."""
     return bool(pd.isna(low) or pd.isna(high) or (low <= 0.0 <= high))
@@ -1440,10 +1449,8 @@ def robustness_contrast_panel(ax: Axes, tables: BehaviorTableSet) -> None:
     main fit and in each robustness refit, with the registered 95% CIs."""
     stats_table = tables.analysis("ssmcomparisonstats")
     robustness = tables.analysis("ssmrobustnessstats")
-    main = stats_table.loc[
-        (stats_table["analysis"] == "ssm_urgency_condition_contrast")
-        & (stats_table["parameter"] == URGENCY_SCALE)
-    ].iloc[0]
+    contrast = urgency_contrast_rows(stats_table)
+    main = contrast.loc[contrast["parameter"] == URGENCY_SCALE].iloc[0]
     grid = robustness.loc[
         (robustness["analysis"] == "ssm_robustness_parameter_contrast")
         & (robustness["parameter"] == URGENCY_SCALE)

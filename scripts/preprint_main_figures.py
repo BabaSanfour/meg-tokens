@@ -31,7 +31,7 @@ from meg_tokens.behavior.analyses.sequential_sampling.models import PARAMETER_RA
 from meg_tokens.reports import style
 from meg_tokens.reports.behavior._tables import BehaviorTableSet
 from meg_tokens.reports.annotations import significance_marker
-from meg_tokens.reports.behavior.modeling import _heldout_versus_ddm
+from meg_tokens.reports.behavior.modeling import _heldout_versus_ddm, urgency_contrast_rows
 
 # --- style ----------------------------------------------------------------------
 
@@ -916,7 +916,8 @@ def urgency_scale_panel(ax, tables: BehaviorTableSet, fits: pd.DataFrame) -> Non
         ax.errorbar(x + (-0.18 if x == 0 else 0.18), mean, yerr=half, fmt="o", color=INK, ms=3.5, capsize=0,
                     elinewidth=1.0, zorder=3)
     stats = tables.analysis("ssmcomparisonstats")
-    stats = stats.loc[(stats["analysis"] == "ssm_urgency_condition_contrast") & (stats["parameter"] == "urgency_scale")]
+    stats = urgency_contrast_rows(stats)
+    stats = stats.loc[stats["parameter"] == "urgency_scale"]
     bracket(ax, 0, 1, upper + 0.12, float(stats["p"].iloc[0]), 0.05)
     ax.set_xticks([0, 1], ["Fast", "Slow"])
     ax.set_xlim(-0.4, 1.4)
