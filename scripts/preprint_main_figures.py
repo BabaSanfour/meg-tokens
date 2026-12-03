@@ -51,7 +51,7 @@ RULE_NAME = {
     "urgency_free_tau": "Urgency, free filter",
     "additive_urgency": "Additive urgency",
     "collapsing": "Collapsing threshold",
-    "filtered_fixed": "Fixed threshold",
+    "filtered_fixed": "Filtered, fixed threshold",
     "ddm": "DDM",
 }
 # Model predictions drawn over the data in Figure 2 c-e.
@@ -558,8 +558,8 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         ax_f1.set_yticks([1, 1.5], ["1.0", "1.5"])
         ax_f2.set_yticks([0, 1], ["0.0", "1.0"])
 
-        g_grid = grid[2, 0].subgridspec(4, 2, height_ratios=(0.75, 1, 1, 1), hspace=0.75, wspace=0.12)
-        ax_g_input = fig.add_subplot(g_grid[0, :])
+        g_grid = grid[2, 0].subgridspec(4, 2, hspace=0.75, wspace=0.12)
+        ax_g_input = [fig.add_subplot(g_grid[0, c]) for c in range(2)]
         axes_g = [[fig.add_subplot(g_grid[r + 1, c]) for c in range(2)] for r in range(3)]
         rules_grid_panel(ax_g_input, axes_g, fits, FIG1_RULE)
         ax_h = fig.add_subplot(grid[2, 1])
@@ -581,7 +581,7 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         fig.text(0.008, ax_b.get_position().y1 + 0.022, "a", fontsize=7, fontweight="bold", va="bottom")
         letter(ax_c, "c", top_ax=ax_b)
         letter(ax_b, "b")
-        letter(axes_g[0][0], "g", top_ax=ax_g_input)
+        letter(axes_g[0][0], "g", top_ax=ax_g_input[0])
         for ax, text in zip((ax_d, ax_e1, ax_f1, ax_h, ax_i), "defhi"):
             letter(ax, text)
     return fig
@@ -688,7 +688,7 @@ def example_rules_panels(axes, fits: pd.DataFrame, colours: dict[str, str] | Non
 GRID_RULES = (("ddm", "urgency"), ("collapsing", "urgency_free_tau"), ("filtered_fixed", "additive_urgency"))
 
 
-def rules_grid_panel(ax_input, axes, fits: pd.DataFrame, colours: dict[str, str]) -> None:
+def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame, colours: dict[str, str]) -> None:
     """The example trial's two inputs (token lead, log odds of winning) and
     the six rules run on its token lead with each rule's median fitted
     parameters (condition "all"), noise left out, in the forms of
@@ -703,16 +703,21 @@ def rules_grid_panel(ax_input, axes, fits: pd.DataFrame, colours: dict[str, str]
     lead_after = np.concatenate([[0], np.cumsum([1 if s else -1 for s in EXAMPLE])])
     evidence = lead_after[jump].astype(float)
     log_odds = np.array([_log_odds(int(k)) for k in jump])
-    ax_input.step(time, evidence, where="post", color=INK, lw=1.1)
-    ax_input.step(time, log_odds, where="post", color=GREY, lw=1.0)
-    ax_input.axhline(0, color=LIGHT, lw=0.6, zorder=0)
-    ax_input.set_ylim(-0.5, 6.5)
-    ax_input.set_yticks([0, 6])
-    ax_input.set_xlim(0, 3)
-    ax_input.tick_params(labelbottom=False)
-    ax_input.text(0.0, 1.06, "Token lead", transform=ax_input.transAxes, fontsize=6, color=INK, va="bottom")
-    ax_input.text(0.33, 1.06, "Log odds of winning", transform=ax_input.transAxes, fontsize=6, color=GREY,
-                  va="bottom")
+    # Top row, on the same two columns as the rules: the token lead (the
+    # input all six rules use here) and the log odds of winning (the input of
+    # their log-odds versions).
+    for c, (ax_in, values, label) in enumerate(zip(ax_inputs, (evidence, log_odds),
+                                                   ("Token lead", "Log odds of winning"))):
+        ax_in.step(time, values, where="post", color=INK, lw=1.1)
+        ax_in.axhline(0, color=LIGHT, lw=0.6, zorder=0)
+        ax_in.set_ylim(-0.5, 6.5)
+        ax_in.set_yticks([0, 6])
+        ax_in.set_xlim(0, 3)
+        ax_in.set_xticks([0, 1, 2])
+        ax_in.tick_params(labelbottom=False)
+        if c:
+            ax_in.tick_params(labelleft=False)
+        ax_in.text(0.0, 1.05, label, transform=ax_in.transAxes, fontsize=6, color=INK, va="bottom")
 
     medians = fits.loc[fits["condition"].eq("all") & fits["converged"].astype(bool)].groupby("model").median(
         numeric_only=True)
@@ -742,7 +747,7 @@ def rules_grid_panel(ax_input, axes, fits: pd.DataFrame, colours: dict[str, str]
     p = medians.loc["additive_urgency"]
     curves["additive_urgency"] = (filtered(p) / p.bound,
                                   np.maximum(p.bound - p.additive_scale * time, 0.01) / p.bound)
-    short = {"ddm": "DDM", "collapsing": "Collapsing threshold", "filtered_fixed": "Fixed threshold",
+    short = {"ddm": "DDM", "collapsing": "Collapsing threshold", "filtered_fixed": "Filtered, fixed threshold",
              "urgency": "Multiplicative urgency", "urgency_free_tau": "Urgency, free filter",
              "additive_urgency": "Additive urgency"}
     for r, row in enumerate(GRID_RULES):
@@ -764,7 +769,7 @@ def rules_grid_panel(ax_input, axes, fits: pd.DataFrame, colours: dict[str, str]
                 ax.tick_params(labelleft=False)
             if r < len(GRID_RULES) - 1:
                 ax.tick_params(labelbottom=False)
-    fig = ax_input.figure
+    fig = ax_inputs[0].figure
     top_box, bottom_box = axes[0][0].get_position(), axes[-1][0].get_position()
     fig.text(top_box.x0 - 0.04, (top_box.y1 + bottom_box.y0) / 2, "Decision variable", rotation=90,
              ha="center", va="center", fontsize=7)
