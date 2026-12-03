@@ -558,11 +558,11 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         ax_f1.set_yticks([1, 1.5], ["1.0", "1.5"])
         ax_f2.set_yticks([0, 1], ["0.0", "1.0"])
 
-        g_grid = grid[2, 0].subgridspec(4, 1, height_ratios=(0.8, 1, 1, 1), hspace=0.8)
-        axes_g = [fig.add_subplot(g_grid[i]) for i in range(4)]
+        g_grid = grid[2, 0].subgridspec(5, 1, height_ratios=(0.9, 1, 1, 1, 1), hspace=1.0)
+        axes_g = [fig.add_subplot(g_grid[i]) for i in range(5)]
         for ax in axes_g[1:]:
             ax.sharex(axes_g[0])
-        example_rules_panels(axes_g, fits, colours=FIG1_RULE)
+        example_rules_panels(axes_g, fits, colours=FIG1_RULE, logodds_strip=True, fixed=True)
         ax_h = fig.add_subplot(grid[2, 1])
         heldout_panel(ax_h, tables, colours=FIG1_RULE, logodds=True, inline_names=True)
         ax_h.set_xlabel("Held-out log-likelihood per trial\nminus the DDM")
@@ -601,12 +601,16 @@ def _log_odds(k: int) -> float:
     return float(np.clip(log(p / (1 - p)), -log(255), log(255)))
 
 
-def example_rules_panels(axes, fits: pd.DataFrame, colours: dict[str, str] | None = None) -> None:
-    """Token lead of the example trial and three rules run on it with the
-    median fitted parameters, noise left out. Each rule is drawn in its own
-    form: DDM and collapsing threshold integrate the token lead to a fixed or
-    falling threshold; multiplicative urgency multiplies the 200-ms filtered
-    token lead by a growing urgency and compares it with a fixed threshold."""
+def example_rules_panels(axes, fits: pd.DataFrame, colours: dict[str, str] | None = None,
+                         logodds_strip: bool = False, fixed: bool = False) -> None:
+    """Token lead of the example trial (and, with ``logodds_strip``, its log
+    odds of winning) and the rules run on the token lead with the median
+    fitted parameters, noise left out. Each rule is drawn in its own form:
+    DDM and collapsing threshold integrate the token lead to a fixed or
+    falling threshold; the fixed threshold (``fixed``) compares the 200-ms
+    filtered token lead with a fixed threshold; multiplicative urgency
+    multiplies the filtered token lead by a growing urgency and compares it
+    with a fixed threshold."""
     colours = colours or MODEL
     ax_ev, *ax_rules = axes
     dt = 0.002
@@ -619,6 +623,16 @@ def example_rules_panels(axes, fits: pd.DataFrame, colours: dict[str, str] | Non
     ax_ev.set_ylabel("Token lead")
     ax_ev.set_yticks([0, 3, 6])
     ax_ev.set_title("One trial, three rules")
+    if logodds_strip:
+        # Both inputs on one strip (same range on this trial), labelled inside.
+        log_odds = np.array([_log_odds(int(k)) for k in jump])
+        ax_ev.step(time, log_odds, where="post", color=GREY, lw=1.0)
+        ax_ev.set_ylabel("")
+        ax_ev.set_yticks([0, 6])
+        ax_ev.set_ylim(-0.5, 6.5)
+        ax_ev.text(0.0, 1.06, "Token lead", transform=ax_ev.transAxes, fontsize=6, color=INK, va="bottom")
+        ax_ev.text(0.3, 1.06, "Log odds of winning", transform=ax_ev.transAxes, fontsize=6, color=GREY,
+                   va="bottom")
 
     medians = fits.loc[fits["condition"].eq("all") & fits["converged"].astype(bool)].groupby("model").median(
         numeric_only=True)
@@ -634,12 +648,16 @@ def example_rules_panels(axes, fits: pd.DataFrame, colours: dict[str, str] | Non
     p = medians.loc["collapsing"]
     collapsing = integrate(lambda i, x: p.drift_scale * evidence[i]) / p.bound
     collapsing_threshold = 1.0 / (1.0 + p.collapse_rate * time)
+    p = medians.loc["filtered_fixed"]
+    fixed_dv = integrate(lambda i, x: (p.drift_scale * evidence[i] - x) / 0.2) / p.bound
     p = medians.loc["urgency"]
     filtered = integrate(lambda i, x: (p.drift_scale * evidence[i] - x) / 0.2)
     gated = filtered * (time + p.urgency_onset_s) / p.urgency_scale
     rows = (
         ("ddm", "DDM: summed token lead", ddm, np.ones_like(time)),
         ("collapsing", "Collapsing threshold: summed token lead", collapsing, collapsing_threshold),
+        *((("filtered_fixed", "Fixed threshold: filtered token lead", fixed_dv, np.ones_like(time)),)
+          if fixed else ()),
         ("urgency", "Urgency: filtered token lead × urgency", gated, np.ones_like(time)),
     )
     for ax, (name, title, dv, threshold) in zip(ax_rules, rows):
@@ -654,7 +672,13 @@ def example_rules_panels(axes, fits: pd.DataFrame, colours: dict[str, str] | Non
         ax.text(0.0, 1.04, title, transform=ax.transAxes, fontsize=6, color=colours[name], va="bottom")
     for ax in axes[:-1]:
         ax.tick_params(labelbottom=False)
-    ax_rules[1].set_ylabel("Decision variable")
+    if logodds_strip:
+        fig = ax_rules[0].figure
+        top_box, bottom_box = ax_rules[0].get_position(), ax_rules[-1].get_position()
+        fig.text(top_box.x0 - 0.045, (top_box.y1 + bottom_box.y0) / 2, "Decision variable", rotation=90,
+                 ha="center", va="center", fontsize=7)
+    else:
+        ax_rules[1].set_ylabel("Decision variable")
     ax_rules[-1].set_xlabel("Time since go cue (s)")
     ax_rules[-1].set_xlim(0, 3)
     ax_rules[-1].set_xticks([0, 1, 2, 3])
@@ -686,13 +710,13 @@ def heldout_panel(ax, tables: BehaviorTableSet, colours: dict[str, str] | None =
         ax.set_yticks([])
         ax.spines["left"].set_visible(False)
         for row, rule in enumerate(RULES):
-            ax.text(0.01, row - 0.36, RULE_NAME[rule].replace("\n", " "), transform=ax.get_yaxis_transform(),
+            ax.text(0.01, row - 0.47, RULE_NAME[rule].replace("\n", " "), transform=ax.get_yaxis_transform(),
                     ha="left", va="center", fontsize=6, color=INK, zorder=4,
                     bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.4})
     else:
         ax.set_yticks(range(len(RULES)), [RULE_NAME[r] for r in RULES])
     ax.set_xticks([-0.1, 0.0, 0.1, 0.2, 0.3])
-    ax.set_ylim(len(RULES) - 0.5, -0.75)
+    ax.set_ylim(len(RULES) - 0.5, -0.85)
     ax.tick_params(axis="y", length=0)
     ax.set_xlabel("Held-out log-likelihood per trial, minus the DDM")
     ax.set_title("Model comparison")
