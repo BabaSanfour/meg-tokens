@@ -48,8 +48,15 @@ from meg_tokens.meg.deep import filter_matrix
 from meg_tokens.meg.epoching import EPOCH_CONDITIONS
 from meg_tokens.meg.meg_bids import raw_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
-from meg_tokens.meg.sources import VOLUME_LABELS, beamformer, cleaning_operator, deep_structures
-from meg_tokens.workflows.deep_check import pooled_covariances
+from meg_tokens.meg.sources import (
+    BEAMFORMER_REG,
+    VOLUME_LABELS,
+    beamformer,
+    cleaning_operator,
+    deep_structures,
+    whitened_spectrum_metrics,
+)
+from meg_tokens.workflows.deep_check import band_covariance, pooled_covariances
 
 VARIANT = "lcmv"
 # Samples passed through the filters at once: sources x CHUNK complex values in memory.
@@ -99,11 +106,13 @@ def run_part(
     *,
     stream: str,
     band: str,
-    shared: tuple[mne.Covariance, int],
+    shared: mne.Covariance | None,
     locks: Sequence[str] = LOCKS,
     source_root: Optional[str | Path] = None,
     output_root: Optional[str | Path] = None,
     n_jobs: int = 1,
+    reg: float = BEAMFORMER_REG,
+    pick_ori: str = "max-power",
 ) -> Path | None:
     """One run's LCMV band power in one band, every lock with kept epochs; returns the part's path."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
@@ -127,11 +136,21 @@ def run_part(
     rank = json.loads(paths["sidecar"].read_text(encoding="utf-8"))["rank"]
     operator, _ = cleaning_operator(raw, artifact, rank)
     del artifact
-    cov = mne.read_cov(require_file(sources_layout.source_models(subject=run.subject)["cov"], purpose="noise covariance"),
-                       verbose=False)
+    band_cov_path = sources_layout.band_noise_cov(subject=run.subject, band=band)
+    cov = mne.read_cov(
+        require_file(band_cov_path, purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first"),
+        verbose=False,
+    )
     fwd = mne.read_forward_solution(require_file(sources_layout.forward(**entities), purpose="forward"), verbose=False)
-    data_cov, shared_rank = shared
-    filters = beamformer(raw.info, fwd, cov, data_cov, operator, min(rank, shared_rank))
+    if shared is None:
+        cov_arr, channels, n_valid, _ = band_covariance(project, run, stream, band)
+        data_cov = mne.Covariance(cov_arr, channels, [], [], n_valid, verbose=False)
+        cov_label = "band, per-run valid samples"
+    else:
+        data_cov = shared
+        cov_label = "band, pooled over Fast and Slow runs, conditions equal"
+    filters = beamformer(raw.info, fwd, cov, data_cov, operator, rank, reg=reg, pick_ori=pick_ori)
+    spectrum = whitened_spectrum_metrics(data_cov, filters, rank, reg)
     names = list(filters["ch_names"])
     weights, imaginary = filter_matrix(raw.info, filters, names)
 
@@ -157,7 +176,9 @@ def run_part(
         handle.attrs.update({
             "subject": run.subject, "run": run.run, "condition": run.condition, "stream": stream, "band": band,
             "method": "LCMV", "parcellation": PARCELLATION, "sfreq": sfreq, "event_responses": "kept",
-            "orientation": "max-power per source", "covariance": "band, pooled over Fast and Slow runs, conditions equal",
+            "orientation": f"{pick_ori} per source", "covariance": cov_label,
+            "noise_covariance": "band-matched empty room", "rank": rank, "reg": reg,
+            "loading_over_median_kept": spectrum["loading_over_median_kept"],
             "filter_imaginary_ratio": imaginary,
         })
         handle.create_dataset("sources", data=np.array([label.name for label in labels] + list(VOLUME_LABELS), dtype="S"))
@@ -176,8 +197,9 @@ def subject_band(
     project: ProjectConfig, subject: str, *, stream: str, band: str,
     source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
     n_jobs: int = 1, overwrite: bool = False, locks: Sequence[str] = LOCKS,
+    reg: float = BEAMFORMER_REG, covariance: str = "pooled",
 ) -> WorkflowResult:
-    """Every Fast and Slow run of one subject in one stream and band, through filters from the pooled covariance."""
+    """Every Fast and Slow run of one subject in one stream and band, through band LCMV filters."""
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     runs = [run for run, _ in raw_meg_sessions(project.bids_root, subject, task=project.task)
             if run.condition in EPOCH_CONDITIONS]
@@ -186,15 +208,16 @@ def subject_band(
         variant=VARIANT).is_file()]
     outputs = []
     if todo:
-        shared = pooled_covariances(project, runs, stream, [band])[band]
+        shared = pooled_covariances(project, runs, stream, [band])[band] if covariance == "pooled" else None
         for run in todo:
             written = run_part(project, run, stream=stream, band=band, shared=shared, locks=locks,
-                               source_root=source_root, output_root=output_root, n_jobs=n_jobs)
+                               source_root=source_root, output_root=output_root, n_jobs=n_jobs, reg=reg)
             if written is not None:
                 outputs.append(written)
                 print("wrote", written, flush=True)
     return WorkflowResult(stage="beamformer_power", inputs=(), outputs=tuple(outputs),
-                          settings={"subject": subject, "stream": stream, "band": band})
+                          settings={"subject": subject, "stream": stream, "band": band, "reg": reg,
+                                    "covariance": covariance})
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -206,13 +229,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--source-root", help="where source models and forwards are; defaults to --output-root or bids_root")
     parser.add_argument("--output-root")
     parser.add_argument("--n-jobs", type=int, default=1)
+    parser.add_argument("--reg", type=float, default=BEAMFORMER_REG)
+    parser.add_argument("--covariance", choices=("pooled", "per-run"), default="pooled")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
     args = parser.parse_args(argv)
     project = ProjectConfig.from_toml(args.config)
     subject_band(project, args.subject, stream=args.stream, band=args.band,
                  source_root=args.source_root, output_root=args.output_root,
-                 n_jobs=args.n_jobs, overwrite=args.overwrite, locks=args.locks or LOCKS)
+                 n_jobs=args.n_jobs, overwrite=args.overwrite, locks=args.locks or LOCKS,
+                 reg=args.reg, covariance=args.covariance)
 
 
 if __name__ == "__main__":

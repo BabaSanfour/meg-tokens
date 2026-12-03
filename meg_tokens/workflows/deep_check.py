@@ -40,7 +40,14 @@ from meg_tokens.meg.deep import (
 from meg_tokens.meg.epoching import EPOCH_CONDITIONS
 from meg_tokens.meg.meg_bids import raw_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
-from meg_tokens.meg.sources import cleaning_operator, cleaned_noise, deep_structures
+from meg_tokens.meg.sources import (
+    BEAMFORMER_REG,
+    cleaning_operator,
+    cleaned_noise,
+    deep_structures,
+    valid_sample_mask,
+    whitened_spectrum_metrics,
+)
 
 
 def _magnetometer_names(info: mne.Info) -> list[str]:
@@ -101,46 +108,47 @@ def dics_windows(
 
 
 def band_covariance(project: ProjectConfig, run: RunSpec, stream: str, band: str) -> tuple[np.ndarray, list[str], int, int]:
-    """The band's covariance over the recording's clean time, its channels, sample count and the stream's rank."""
+    """The band's empirical covariance over valid samples (outside BAD annotations and FIR edge/jump spillover)."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
     paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
     raw = mne.io.read_raw_fif(paths["cleaned"], preload=True, verbose=False)
     rank = json.loads(paths["sidecar"].read_text(encoding="utf-8"))["rank"]
-    band_raw = band_passed(raw, band)
-    data = band_raw.get_data(reject_by_annotation="omit")
+    band_raw = band_passed(raw, band, n_jobs=1)
+    valid = valid_sample_mask(raw, band)
+    data = band_raw.get_data()[:, valid]
     data = data - data.mean(axis=1, keepdims=True)
     return data @ data.T / data.shape[1], band_raw.ch_names, data.shape[1], rank
 
 
 def pooled_covariances(project: ProjectConfig, runs: Sequence[RunSpec], stream: str,
-                       bands: Sequence[str]) -> dict[str, tuple[mne.Covariance, int]]:
-    """Per band, one covariance shared by all of a participant's Fast and Slow runs, and the lowest rank.
+                       bands: Sequence[str]) -> dict[str, mne.Covariance]:
+    """Per band, one empirical covariance shared across a participant's Fast and Slow runs.
 
     Each condition's covariance is the sample-weighted mean over its runs'
-    clean time, and the two conditions weigh equally, so the filters built from
-    it favour neither (Westner et al., 2022, common spatial filters).
+    valid samples, and Fast and Slow carry equal weight. Each run retains its
+    own sidecar rank when filters are constructed (no minimum-rank clamping).
     """
     pooled = {}
     for band in bands:
-        by_condition, names, rank, count = {}, None, None, 0
+        by_condition, names, count = {}, None, 0
         for run in runs:
-            cov, channels, n, run_rank = band_covariance(project, run, stream, band)
+            cov, channels, n, _ = band_covariance(project, run, stream, band)
             if names is None:
                 names = channels
             order = [channels.index(name) for name in names]
             total, samples = by_condition.get(run.condition, (0.0, 0))
             by_condition[run.condition] = (total + cov[np.ix_(order, order)] * n, samples + n)
-            rank = run_rank if rank is None else min(rank, run_rank)
             count += n
         shared = np.mean([total / samples for total, samples in by_condition.values()], axis=0)
-        pooled[band] = (mne.Covariance(shared, names, [], [], count, verbose=False), rank)
+        pooled[band] = mne.Covariance(shared, names, [], [], count, verbose=False)
     return pooled
 
 
 def recording(
     project: ProjectConfig, run: RunSpec, stream: str, *, bands: Sequence[str] = tuple(BANDS), dics: bool = False,
-    pooled: dict[str, tuple[mne.Covariance, int]] | None = None,
+    pooled: dict[str, mne.Covariance] | None = None,
     source_root: str | Path | None = None,
+    reg: float = BEAMFORMER_REG,
 ) -> dict:
     layout = DerivativeLayout(project.bids_root, task=project.task)
     sources_layout = DerivativeLayout(source_root or project.bids_root, task=project.task)
@@ -209,8 +217,14 @@ def recording(
     if old_path.is_file():
         old_weights, _ = vector_filter_matrix(raw.info, mne.beamformer.read_beamformer(old_path), names)
     for band in bands:
-        band_raw = band_passed(raw, band)
+        band_raw = band_passed(raw, band, n_jobs=1)
         band_raw.pick(names)
+        band_noise_path = sources_layout.band_noise_cov(subject=run.subject, band=band)
+        band_cov = mne.read_cov(band_noise_path, verbose=False) if band_noise_path.is_file() else cov
+        band_noise = cleaned_noise(raw.info, band_cov, operator)
+        band_noise = band_noise.data[np.ix_(
+            [band_noise.ch_names.index(n) for n in names], [band_noise.ch_names.index(n) for n in names],
+        )]
         filters = mne.beamformer.read_beamformer(require_file(
             sources_layout.beamformer(**entities, stream=stream, band=band),
             purpose=f"{band} LCMV filters; run `meg source-beamformers` first",
@@ -233,7 +247,7 @@ def recording(
                 c = window_covariance(data[mask])
                 c_null = reprojector @ c @ reprojector.T
                 power, null = source_power(weights, c), source_power(weights, c_null)
-                floor = source_power(weights, noise)
+                floor = source_power(weights, band_noise)
                 entry["windows"][key] = {
                     name: {
                         "power": float(power[where].mean()),
@@ -261,10 +275,12 @@ def recording(
         if dics:
             entry["dics_windows"] = dics_windows(raw, epochs, band, fwd, operator, rank, names, reprojector, selected)
         if pooled is not None:
-            # Filters from the participant's covariance pooled over all their Fast and Slow runs.
+            # Filters from the participant's covariance pooled over all their Fast and Slow runs,
+            # using this run's own rank and the band-matched empty-room noise covariance.
             from meg_tokens.meg.sources import beamformer as make_beamformer
-            shared, shared_rank = pooled[band]
-            filters_pooled = make_beamformer(raw.info, fwd, cov, shared, operator, min(rank, shared_rank))
+            shared = pooled[band]
+            filters_pooled = make_beamformer(raw.info, fwd, band_cov, shared, operator, rank, reg=reg)
+            entry["pooled_whitened_spectrum"] = whitened_spectrum_metrics(shared, filters_pooled, rank, reg)
             pooled_weights, _ = filter_matrix(raw.info, filters_pooled, names)
             entry["pooled_windows"] = {}
             for (lock, window_name), window in windows.items():

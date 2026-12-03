@@ -802,12 +802,12 @@ reference sensors recovers under one percentage point more.
 
 | Step | Per | What |
 |---|---|---|
-| noise covariance | subject | the empty room nearest the subject's first run (the same day for 31, the next day for H05); raised to grade 3, flux jumps repaired, ZapLine, 0.5–150 Hz, 600 Hz, all 68 s; `diagonal_fixed` |
+| noise covariance | subject | the empty room nearest the subject's first run (the same day for 31, the next day for H05); raised to grade 3, flux jumps repaired, ZapLine, 0.5–150 Hz, 600 Hz, all 68 s; `diagonal_fixed` broadband (for sLORETA) plus five band-matched `diagonal_fixed` covariances through each band's FIR filter with edge/jump spillover trimmed (for band LCMV), and the preprocessed empty-room `Raw` saved for DICS `noise_csd` |
 | BEM | subject | 1 layer (inner skull, conductivity 0.3), ico 4, via MNE `make_bem_model` and `make_bem_solution` |
 | source space | subject | `oct6`, 8,196 sources; and 17 deep structures of the subject's `aseg` on a 5 mm grid, one volume (1,700 sources in H02) |
 | forward | run | the run's own transform; grade-3 compensation through the 29 reference sensors; sources 5 mm inside the inner skull |
 | inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors; the deep structures' leakage in its sidecar |
-| beamformer | run × stream × band | LCMV through the same map, one filter set per band (theta to high gamma) from the shrunk covariance of the cleaned recording band-passed to that band, outside the marks; regularisation 0.05 and the stream's rank; one orientation per source (maximum power) with the leadfield's weakest direction dropped (`reduce_rank`); unit-noise-gain (`meg source-beamformers`) |
+| beamformer | run × stream × band | LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (pooled equally across Fast and Slow runs as reference, or per-run shrunk covariance), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched empty-room noise covariance through `M`, each run's own sidecar rank, regularisation 0.05 (reference), one orientation per source (maximum power), `reduce_rank=True`, `weight_norm="unit-noise-gain-invariant"` |
 
 No source estimate is stored (§2). Method, λ², orientation, morphing to
 `fsaverage` and parcels are chosen where the operator is applied.

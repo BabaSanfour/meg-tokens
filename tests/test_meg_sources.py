@@ -360,3 +360,47 @@ def test_cleaned_forward_validates_inputs_and_preserves_MG_through_mne():
         mne.EvokedArray(np.eye(n_ch), info, verbose=False), bf_clean, verbose=False,
     ).data
     np.testing.assert_allclose(res_bf, W_bf @ expected_MG_surf, rtol=1e-10, atol=1e-11 * np.abs(res_bf).max())
+
+
+def test_valid_sample_mask_and_band_noise_covariances_and_whitened_spectrum():
+    from meg_tokens.meg.band_power import half_length
+    from meg_tokens.meg.sources import band_noise_covariances, valid_sample_mask, whitened_spectrum_metrics
+
+    sfreq, seconds = 600.0, 20
+    t = np.arange(int(sfreq * seconds)) / sfreq
+    info = mne.create_info(["M1", "M2", "M3"], sfreq, ["mag", "mag", "mag"])
+    # Channel M1 has strong beta (20 Hz) noise; M2 has strong alpha (11 Hz) noise; M3 has weak noise.
+    rng = np.random.default_rng(42)
+    data = np.vstack([
+        5.0 * np.sin(2 * np.pi * 20.0 * t) + 0.1 * rng.standard_normal(t.size),
+        5.0 * np.sin(2 * np.pi * 11.0 * t) + 0.1 * rng.standard_normal(t.size),
+        0.1 * rng.standard_normal(t.size),
+    ])
+    raw = mne.io.RawArray(data, info, verbose=False)
+    raw.set_annotations(mne.Annotations([5.0, 10.0], [0.2, 0.5], ["BAD_jump", "BAD_muscle"]))
+
+    mask = valid_sample_mask(raw, "beta")
+    half = half_length(sfreq, "beta")
+    assert not mask[:half].any() and not mask[-half:].any()
+    assert not mask[3000 - half: 3120 + half + 1].any()  # BAD_jump + spillover
+    assert not mask[6000: 6300].any()                    # BAD_muscle span
+    assert mask[6000 - 1] and mask[6300 + 1]             # BAD_muscle has no extra FIR spillover mask
+
+    covs, records = band_noise_covariances(raw, bands=("alpha", "beta"))
+    assert set(covs) == {"alpha", "beta"}
+    # In alpha, M2 dominates M1; in beta, M1 dominates M2 (diagonal_fixed shrinks 10% toward channel mean).
+    assert covs["alpha"].data[1, 1] > 20 * covs["alpha"].data[0, 0]
+    assert covs["beta"].data[0, 0] > 20 * covs["beta"].data[1, 1]
+    assert records["beta"]["valid_samples"] == int(mask.sum())
+
+    # Whitened spectrum metrics match MNE's _reg_pinv loading factor.
+    from mne.utils.numerics import _reg_pinv
+
+    white = np.diag([1.0, 2.0, 0.5])
+    cm = np.array([[4.0, 0.5, 0.0], [0.5, 1.0, 0.1], [0.0, 0.1, 0.2]])
+    data_cov = mne.Covariance(cm, ["M1", "M2", "M3"], [], [], 100)
+    fake_filters = {"ch_names": ["M1", "M2", "M3"], "whitener": white}
+    metrics = whitened_spectrum_metrics(data_cov, fake_filters, rank=2, reg=0.05)
+    _, mne_loading, _ = _reg_pinv(white @ cm @ white.T, reg=0.05, rank=2)
+    assert np.isclose(metrics["loading_factor"], mne_loading, rtol=1e-13)
+    assert metrics["rank"] == 2 and metrics["n_channels"] == 3

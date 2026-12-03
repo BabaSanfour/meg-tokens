@@ -54,15 +54,13 @@ LAMBDA2 = 1.0
 BEAMFORMER_REG = 0.05
 
 
-def noise_covariance(path: str | Path, *, method: str = COVARIANCE_METHOD) -> tuple[mne.Covariance, dict]:
-    """Noise covariance from an empty room, taken through the trunk's temporal steps.
+def preprocess_emptyroom(path: str | Path) -> tuple[mne.io.BaseRaw, dict]:
+    """Take an empty-room recording through the trunk's temporal steps.
 
     The cleaned recordings are at compensation grade 3, ZapLine'd, band-passed
     0.5-150 Hz and at 600 Hz; the empty rooms were acquired at grade 0 and
     unfiltered. A covariance of the empty room as acquired would describe other
-    sensors and another band. The spatial cleaning (DSS or ICA, the tonic
-    stage) has no counterpart in an empty room; the inverse passes the
-    covariance through the stream's own map (:func:`cleaning_operator`).
+    sensors and another band.
     """
     from mne_denoise.zapline import ZapLine
 
@@ -72,14 +70,67 @@ def noise_covariance(path: str | Path, *, method: str = COVARIANCE_METHOD) -> tu
     raw = ZapLine(sfreq=raw.info["sfreq"], line_freq=LINE_FREQ, n_harmonics=LINE_HARMONICS).fit_transform(raw)
     raw.filter(HIGH_PASS, LOW_PASS, picks="mag", fir_design="firwin", verbose=False)
     raw.resample(RESAMPLE_HZ, verbose=False)
-    cov = mne.compute_raw_covariance(raw, picks="mag", method=method, verbose=False)
-    return cov, {
+    return raw, {
         "emptyroom": Path(path).name,
         "compensation_grade_source": grade,
         "flux_jumps": len(jumps),
         "seconds": float(raw.times[-1]),
-        "method": method,
     }
+
+
+def noise_covariance(
+    path: str | Path,
+    *,
+    method: str = COVARIANCE_METHOD,
+    raw: mne.io.BaseRaw | None = None,
+    record: dict | None = None,
+) -> tuple[mne.Covariance, dict]:
+    """Broadband empty-room noise covariance (0.5-150 Hz, 600 Hz, grade 3)."""
+    if raw is None:
+        raw, record = preprocess_emptyroom(path)
+    else:
+        record = dict(record or {"emptyroom": Path(path).name, "seconds": float(raw.times[-1])})
+    cov = mne.compute_raw_covariance(raw, picks="mag", method=method, verbose=False)
+    return cov, {**record, "method": method}
+
+
+def valid_sample_mask(raw: mne.io.BaseRaw, band: str) -> np.ndarray:
+    """Boolean mask of samples outside all BAD annotations and outside FIR edge/jump spillover."""
+    from meg_tokens.meg.band_power import half_length, invalid_samples
+
+    annotated_bad = np.isnan(raw.get_data(picks=[0], reject_by_annotation="NaN", verbose=False)[0])
+    edge_bad = invalid_samples(raw, half_length(raw.info["sfreq"], band))
+    return ~(annotated_bad | edge_bad)
+
+
+def band_noise_covariances(
+    raw: mne.io.BaseRaw,
+    *,
+    bands: Sequence[str] | None = None,
+    method: str = COVARIANCE_METHOD,
+    n_jobs: int = 1,
+) -> tuple[dict[str, mne.Covariance], dict[str, dict]]:
+    """Empty-room noise covariance per band, filtered with the band-power FIR and trimmed of invalid samples."""
+    from meg_tokens.meg.band_power import BANDS, band_passed
+
+    selected = tuple(BANDS) if bands is None else tuple(bands)
+    covariances: dict[str, mne.Covariance] = {}
+    records: dict[str, dict] = {}
+    for band in selected:
+        band_raw = band_passed(raw, band, n_jobs=n_jobs)
+        valid = valid_sample_mask(raw, band)
+        if not valid.any():
+            raise ValueError(f"empty-room recording has no valid samples left after trimming {band} filter edges")
+        kept = mne.io.RawArray(band_raw.get_data()[:, valid], band_raw.info.copy(), verbose=False)
+        covariances[band] = mne.compute_raw_covariance(kept, picks="mag", method=method, verbose=False)
+        records[band] = {
+            "band": band,
+            "method": method,
+            "valid_samples": int(valid.sum()),
+            "valid_seconds": round(float(valid.sum() / raw.info["sfreq"]), 2),
+        }
+        del band_raw, kept
+    return covariances, records
 
 
 def head_model(
@@ -292,25 +343,62 @@ def beamformer(
     data_cov: mne.Covariance,
     operator: np.ndarray,
     rank: int,
+    *,
+    reg: float = BEAMFORMER_REG,
+    pick_ori: str = "max-power",
 ) -> mne.beamformer.Beamformer:
-    """LCMV filters for one frequency band, through the stream's map: the check a deep result is held to.
+    """LCMV filters for one frequency band, through the stream's map.
 
-    A beamformer estimates each location on its own, from the data's own
-    covariance, so cortical activity does not spread into the deep structures
-    the way a minimum-norm estimate spreads it (Andersen et al., 2020).
-    ``data_cov`` is the covariance of the recording band-passed to one band,
-    so the filters suppress the sources active in that band; a broadband
-    covariance would be set by the slow and alpha activity that dominate the
-    recording. Each source keeps one orientation, the one of largest power,
-    and ``reduce_rank`` drops the weakest direction of its leadfield, which
-    MEG barely sees, before the inversion. Unit-noise-gain normalised so that
-    depth does not set the scale.
+    ``cov`` is the band-matched empty-room noise covariance, ``data_cov`` is
+    the band-passed recording covariance (pooled over Fast and Slow runs or
+    per-run), and ``rank`` is the recording's own retained rank. Each source
+    keeps one orientation (default ``max-power``) with ``reduce_rank=True``
+    dropping the weakest direction of the 3-axis MEG leadfield before
+    inversion and ``unit-noise-gain-invariant`` normalisation.
     """
     return mne.beamformer.make_lcmv(
-        info, cleaned_forward(info, fwd, operator), data_cov, reg=BEAMFORMER_REG,
-        noise_cov=cleaned_noise(info, cov, operator), pick_ori="max-power", reduce_rank=True,
+        info, cleaned_forward(info, fwd, operator), data_cov, reg=reg,
+        noise_cov=cleaned_noise(info, cov, operator), pick_ori=pick_ori, reduce_rank=True,
         weight_norm="unit-noise-gain-invariant", rank={"mag": rank}, verbose=False,
     )
+
+
+def whitened_spectrum_metrics(
+    data_cov: mne.Covariance,
+    filters: mne.beamformer.Beamformer,
+    rank: int,
+    reg: float = BEAMFORMER_REG,
+) -> dict[str, float | int | list[float]]:
+    """Whitened data-covariance eigenvalue spectrum and effective Tikhonov loading (MNE ``_reg_pinv``)."""
+    names = list(filters["ch_names"])
+    white = np.asarray(filters["whitener"])
+    order = [data_cov.ch_names.index(name) for name in names]
+    cm = data_cov.data[np.ix_(order, order)]
+    cm_w = white @ cm @ white.T
+    cm_w = 0.5 * (cm_w + cm_w.T)
+    eig = np.linalg.eigvalsh(cm_w)[::-1]
+    kept = eig[:rank]
+    loading = float(reg * np.mean(eig))
+    median_kept = float(np.median(kept))
+    min_kept = float(kept[-1])
+    max_kept = float(kept[0])
+    return {
+        "rank": int(rank),
+        "n_channels": len(names),
+        "reg": float(reg),
+        "loading_factor": loading,
+        "mean_all_eig": float(np.mean(eig)),
+        "mean_kept_eig": float(np.mean(kept)),
+        "loading_over_mean_kept": float(loading / np.mean(kept)),
+        "loading_over_median_kept": float(loading / median_kept),
+        "loading_over_min_kept": float(loading / min_kept) if min_kept > 0 else float("inf"),
+        "loading_over_max_kept": float(loading / max_kept),
+        "kept_eig_max_med_min": [max_kept, median_kept, min_kept],
+        "condition_kept_unreg": float(max_kept / min_kept) if min_kept > 0 else float("inf"),
+        "condition_kept_reg": float((max_kept + loading) / (min_kept + loading)),
+        "n_kept_eig_below_loading": int(np.sum(kept < loading)),
+        "frac_kept_eig_below_loading": float(np.mean(kept < loading)),
+    }
 
 
 def _identity(info: mne.Info, names: list[str]) -> mne.EvokedArray:
@@ -441,7 +529,8 @@ def deep_leakage(
 __all__ = [
     "COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
     "METHOD", "LAMBDA2", "BEAMFORMER_REG",
-    "noise_covariance", "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
-    "cleaned_forward", "cleaned_noise", "inverse", "beamformer", "kernel", "beamformer_kernel", "carried_gain",
-    "deep_leakage",
+    "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "band_noise_covariances",
+    "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
+    "cleaned_forward", "cleaned_noise", "inverse", "beamformer", "whitened_spectrum_metrics",
+    "kernel", "beamformer_kernel", "carried_gain", "deep_leakage",
 ]

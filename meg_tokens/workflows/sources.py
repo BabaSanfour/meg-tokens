@@ -17,10 +17,12 @@ from meg_tokens.meg.epoching import EPOCH_CONDITIONS
 from meg_tokens.meg.meg_bids import nearest_emptyroom, raw_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
+    BEAMFORMER_REG,
     DEPTH,
     LOOSE,
     SPACING,
     VOLUME_SPACING_MM,
+    band_noise_covariances,
     beamformer,
     cleaning_operator,
     deep_leakage,
@@ -29,6 +31,9 @@ from meg_tokens.meg.sources import (
     head_model,
     inverse,
     noise_covariance,
+    preprocess_emptyroom,
+    valid_sample_mask,
+    whitened_spectrum_metrics,
 )
 
 
@@ -54,9 +59,22 @@ def source_models(
         paths["cov"].parent.mkdir(parents=True, exist_ok=True)
 
         emptyroom, hours = nearest_emptyroom(project.bids_root, subject)
-        cov, record = noise_covariance(emptyroom)
+        er_raw, er_record = preprocess_emptyroom(emptyroom)
+        er_path = layout.emptyroom_raw(subject=subject)
+        er_raw.save(er_path, overwrite=True, verbose=False)
+        cov, record = noise_covariance(emptyroom, raw=er_raw, record=er_record)
         cov.save(paths["cov"], overwrite=True, verbose=False)
         save_sidecar(paths["cov"], {**record, "hours_from_recording": round(hours, 1)})
+        band_covs, band_records = band_noise_covariances(er_raw)
+        for band, band_cov in band_covs.items():
+            band_path = layout.band_noise_cov(subject=subject, band=band)
+            band_cov.save(band_path, overwrite=True, verbose=False)
+            save_sidecar(band_path, {
+                **er_record, **band_records[band], "hours_from_recording": round(hours, 1),
+            })
+            outputs.append(band_path)
+        outputs.append(er_path)
+        del er_raw
 
         bem, src, bem_record = head_model(subject, subjects_dir)
         mne.write_bem_solution(paths["bem"], bem, overwrite=True, verbose=False)
@@ -121,6 +139,14 @@ def source_operators(
     outputs = [fwd_path]
 
     cov = mne.read_cov(models["cov"], verbose=False)
+    band_covs = {
+        band: mne.read_cov(
+            require_file(destination.band_noise_cov(subject=run.subject, band=band),
+                         purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first"),
+            verbose=False,
+        )
+        for band in BANDS
+    }
     for stream, paths in recordings.items():
         raw = mne.io.read_raw_fif(paths["cleaned"], preload=True, verbose=False)
         artifact = mne.io.read_raw_fif(paths["artifact"], preload=True, verbose=False)
@@ -134,7 +160,7 @@ def source_operators(
             "deep_leakage": deep_leakage(raw.info, operator, fwd, cleaning, _subjects_dir(project)),
         })
         outputs.append(inv_path)
-        outputs.extend(band_beamformers(raw, fwd, cov, cleaning, rank, destination, entities, stream))
+        outputs.extend(band_beamformers(raw, fwd, band_covs, cleaning, rank, destination, entities, stream))
 
     return WorkflowResult(
         stage="source_operators",
@@ -147,7 +173,7 @@ def source_operators(
 def band_beamformers(
     raw: mne.io.BaseRaw,
     fwd: mne.Forward,
-    cov: mne.Covariance,
+    cov: mne.Covariance | dict[str, mne.Covariance],
     operator,
     rank: int,
     destination: DerivativeLayout,
@@ -155,26 +181,36 @@ def band_beamformers(
     stream: str,
     *,
     bands: Sequence[str] = tuple(BANDS),
+    reg: float = BEAMFORMER_REG,
 ) -> list[Path]:
-    """One LCMV filter set per band, each from the covariance of the recording band-passed to that band.
+    """One LCMV filter set per band, each from the band-passed recording and band-matched empty-room noise.
 
-    The covariance is shrunk and taken over the recording's clean time, so
-    the marked segments do not set the filters.
+    Data covariance excludes both BAD annotations and samples within half an FIR
+    filter length of run ends and flux jumps (matching band-power scoring).
     """
     written = []
     for band in bands:
-        band_raw = band_passed(raw, band)
+        band_cov = cov[band] if isinstance(cov, dict) else cov
+        band_raw = band_passed(raw, band, n_jobs=1)
+        valid = valid_sample_mask(raw, band)
+        kept = mne.io.RawArray(band_raw.get_data()[:, valid], band_raw.info.copy(), verbose=False)
         data_cov = mne.compute_raw_covariance(
-            band_raw, method="shrunk", reject_by_annotation=True, rank={"mag": rank}, verbose=False,
+            kept, method="shrunk", rank={"mag": rank}, verbose=False,
         )
+        filters = beamformer(raw.info, fwd, band_cov, data_cov, operator, rank, reg=reg)
         path = destination.beamformer(**entities, stream=stream, band=band)
         path.parent.mkdir(parents=True, exist_ok=True)
-        beamformer(raw.info, fwd, cov, data_cov, operator, rank).save(path, overwrite=True, verbose=False)
-        # The covariance's conditioning within the stream's rank and its drop at that rank (Westner et al., 2022).
-        save_sidecar(path, {"band": band, "rank": rank, "covariance": "shrunk, clean time",
-                            **covariance_quality(data_cov.data, rank)})
+        filters.save(path, overwrite=True, verbose=False)
+        save_sidecar(path, {
+            "band": band, "rank": rank, "reg": reg,
+            "covariance": "shrunk, valid samples (outside BAD and FIR edge/jump spillover)",
+            "noise_covariance": "band-matched empty room" if isinstance(cov, dict) else "broadband empty room",
+            "valid_samples": int(valid.sum()),
+            **covariance_quality(data_cov.data, rank),
+            "whitened_spectrum": whitened_spectrum_metrics(data_cov, filters, rank, reg),
+        })
         written.append(path)
-        del band_raw
+        del band_raw, kept
     return written
 
 
@@ -186,15 +222,19 @@ def source_beamformers(
     bands: Sequence[str] = tuple(BANDS),
     output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
-    """One recording's band LCMV filters per stream, from its stored forward model and noise covariance."""
+    """One recording's band LCMV filters per stream, from its stored forward and band-matched noise covariances."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition)
-    models = destination.source_models(subject=run.subject)
     fwd_path = require_file(destination.forward(**entities), purpose=f"{run.subject} forward; run `meg source-operators` first")
     fwd = mne.read_forward_solution(fwd_path, verbose=False)
-    cov = mne.read_cov(require_file(models["cov"], purpose=f"{run.subject} noise covariance"), verbose=False)
-    inputs, outputs = [fwd_path, models["cov"]], []
+    band_cov_paths = {
+        band: require_file(destination.band_noise_cov(subject=run.subject, band=band),
+                           purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first")
+        for band in bands
+    }
+    band_covs = {band: mne.read_cov(path, verbose=False) for band, path in band_cov_paths.items()}
+    inputs, outputs = [fwd_path, *band_cov_paths.values()], []
     for stream in streams:
         paths = {kind: require_file(path, purpose=f"{run.subject} {run.condition} {run.run} {stream} {kind}")
                  for kind, path in stream_paths(layout, run.subject, run.condition, run.run, stream).items()}
@@ -203,7 +243,7 @@ def source_beamformers(
         rank = json.loads(paths["sidecar"].read_text(encoding="utf-8"))["rank"]
         cleaning, _ = cleaning_operator(raw, artifact, rank)
         del artifact
-        outputs.extend(band_beamformers(raw, fwd, cov, cleaning, rank, destination, entities, stream, bands=bands))
+        outputs.extend(band_beamformers(raw, fwd, band_covs, cleaning, rank, destination, entities, stream, bands=bands))
         inputs.extend(paths.values())
         del raw
     return WorkflowResult(
