@@ -422,7 +422,7 @@ def class_condition_bars(ax, tables: BehaviorTableSet, measure: str, ylabel: str
     else:
         ax.set_ylim(0, 1.2)
         ax.set_yticks([0, 0.5, 1], ["0.0", "0.5", "1.0"])
-    ax.set_xticks(range(3), ["Easy", "Ambig.", "Mislead."])
+    ax.set_xticks(range(3), [CLASS_NAME[n] for n in CLASS])
     ax.set_xlim(-0.55, 2.55)
     ax.set_ylabel(ylabel)
 
@@ -761,4 +761,4 @@ def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float], in
     if not individuals:
         ax.set_yticks([0, 1, 2, 3])
     ax.set_xlabel("Time (s)")
-    ax.set_ylabel("Urgency, (t + t0) / s")
+    ax.set_ylabel("Urgency")  # u(t) = (t + t0)/s, defined in the caption
