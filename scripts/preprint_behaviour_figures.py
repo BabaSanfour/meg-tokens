@@ -175,7 +175,7 @@ def main() -> None:
     features = read_trial_features(
         data_root / "derivatives" / "sub-group" / "beh" / "sub-group_task-tokens_desc-trialfeatures_beh.tsv"
     )
-    save(build_figure1(tables, features), out, "Fig1_task_behaviour")
+    save(build_figure1(tables, features, predictive), out, "Fig1_task_behaviour")
     save(build_figure2(tables, predictive), out, "Fig2_commitment_rule")
     _save(design.build_summary_cohort(tables)[0], out, "FigS1_cohort")
     _save(design.build_designchecks_summary(tables)[0], out, "FigS2_design_checks")

@@ -508,35 +508,45 @@ def example_profile_panel(ax) -> None:
     ax.set_title("One trial")
 
 
-def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame) -> Figure:
-    """Two rows, as in the 2022 preprint: the task (a, b, c), then the data
-    (d chance of winning at commitment; e decision time over accuracy, by
-    class and condition; f the same first 3 tokens). No panel titles: the
-    axes and the legend carry them. The decision-time percentiles
-    (quantile_panel) go to the supplement."""
+# Figure 1 rule colours: Easy is green in this figure, so the urgency model is
+# black; DDM grey, collapsing threshold brown (poster); other rules grey.
+FIG1_RULE = {"urgency": INK, "urgency_free_tau": GREY, "additive_urgency": GREY, "collapsing": "#7a5c3e",
+             "filtered_fixed": GREY, "ddm": "#8f8e89"}
+
+
+def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: Path) -> Figure:
+    """Three rows. Task: the preprint's a-c. Behaviour: chance of winning at
+    commitment (d), decision time over accuracy by class and condition (e),
+    the same first 3 tokens (f). Commitment rule: three rules on one trial
+    (g), held-out model comparison on the token lead (h), urgency over time in
+    Fast and Slow (i). No panel titles."""
     del features  # panel c draws the slide's example sequences
+    course = pd.read_csv(predictive / "urgency_time_course.tsv", sep="\t")
+    fits = tables.analysis("ssmcomparison")
     with paper_style():
-        fig = Figure(figsize=(NATURE_WIDTH_IN, 125 / 25.4))
-        outer = fig.add_gridspec(2, 1, height_ratios=(1.0, 1.1), hspace=0.3, left=0.07, right=0.99, top=0.96,
-                                 bottom=0.15)
-        top = outer[0].subgridspec(1, 3, width_ratios=(1.1, 0.95, 1.2), wspace=0.42)
-        ax_a = fig.add_subplot(top[0])
-        task_panel(ax_a)
-        ax_b = fig.add_subplot(top[1])
+        fig = Figure(figsize=(NATURE_WIDTH_IN, NATURE_MAX_HEIGHT_IN))
+        # One grid of three equal columns for every row, so b, e and h share a
+        # left edge, and c, f and i. Panel a is a drawing and is left out of
+        # the grid: it fills the space to the left of b.
+        grid = fig.add_gridspec(3, 3, hspace=0.42, wspace=0.42, left=0.075, right=0.99, top=0.955, bottom=0.1)
+        ax_b = fig.add_subplot(grid[0, 1])
         example_profile_panel(ax_b)
-        c_grid = top[2].subgridspec(2, 3, height_ratios=(0.5, 1.0), hspace=0.3, wspace=0.12)
+        c_grid = grid[0, 2].subgridspec(2, 3, height_ratios=(0.5, 1.0), hspace=0.3, wspace=0.12)
         axes_top = [fig.add_subplot(c_grid[0, i]) for i in range(3)]
         ax_c = fig.add_subplot(c_grid[1, :])
         class_overlay_panel(axes_top, ax_c)
-        bottom = outer[1].subgridspec(1, 3, wspace=0.45)
-        ax_d = fig.add_subplot(bottom[0])
+        slot = grid[0, 0].get_position(fig)
+        ax_a = fig.add_axes((0.005, slot.y0, ax_b.get_position().x0 - 0.075, slot.height))
+        task_panel(ax_a)
+
+        ax_d = fig.add_subplot(grid[1, 0])
         spd_panel(ax_d, tables)
-        e_grid = bottom[1].subgridspec(2, 1, hspace=0.12)
+        e_grid = grid[1, 1].subgridspec(2, 1, hspace=0.12)
         ax_e1, ax_e2 = fig.add_subplot(e_grid[0]), fig.add_subplot(e_grid[1])
         class_condition_bars(ax_e1, tables, "mean_dt_ms", "Decision time (s)")
         class_condition_bars(ax_e2, tables, "accuracy", "Accuracy")
         ax_e1.tick_params(labelbottom=False)
-        f_grid = bottom[2].subgridspec(2, 1, hspace=0.12)
+        f_grid = grid[1, 2].subgridspec(2, 1, hspace=0.12)
         ax_f1, ax_f2 = fig.add_subplot(f_grid[0]), fig.add_subplot(f_grid[1])
         early_state_panel(ax_f1, tables, "mean_dt_ms", "Decision\ntime (s)", "")
         early_state_panel(ax_f2, tables, "accuracy", "Accuracy", "")
@@ -545,16 +555,28 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame) -> Figure:
         ax_f1.set_ylim(0.6, 1.75)
         ax_f1.set_yticks([1, 1.5], ["1.0", "1.5"])
         ax_f2.set_yticks([0, 1], ["0.0", "1.0"])
-        for ax in (ax_b, ax_c, ax_d, ax_e1, ax_e2, ax_f1, ax_f2):
+
+        g_grid = grid[2, 0].subgridspec(4, 1, height_ratios=(0.8, 1, 1, 1), hspace=0.8)
+        axes_g = [fig.add_subplot(g_grid[i]) for i in range(4)]
+        for ax in axes_g[1:]:
+            ax.sharex(axes_g[0])
+        example_rules_panels(axes_g, fits, colours=FIG1_RULE)
+        ax_h = fig.add_subplot(grid[2, 1])
+        heldout_panel(ax_h, tables, colours=FIG1_RULE, logodds=False, inline_names=True)
+        ax_h.set_xlabel("Held-out log-likelihood per trial\nminus the DDM")
+        ax_i = fig.add_subplot(grid[2, 2])
+        urgency_course_panel(ax_i, course, _a2_tests(predictive))
+        for ax in (ax_b, ax_c, ax_d, ax_e1, ax_e2, ax_f1, ax_f2, *axes_g, ax_h, ax_i):
             ax.set_title("")
         legend_row(fig, [
             ("Trial class", [({"color": CLASS[n], "lw": 1.4}, CLASS_NAME[n]) for n in CLASS]),
             ("Condition", [({"color": COND[n], "lw": 4}, COND_NAME[n]) for n in COND]),
-        ], y=0.025)
-        letter(ax_a, "a", top_ax=ax_b)
+        ], y=0.02)
+        fig.text(0.008, ax_b.get_position().y1 + 0.022, "a", fontsize=7, fontweight="bold", va="bottom")
         letter(ax_c, "c", top_ax=ax_b)
         letter(ax_b, "b")
-        for ax, text in zip((ax_d, ax_e1, ax_f1), "def"):
+        letter(axes_g[1], "g", top_ax=axes_g[0])
+        for ax, text in zip((ax_d, ax_e1, ax_f1, ax_h, ax_i), "defhi"):
             letter(ax, text)
     return fig
 
@@ -572,12 +594,13 @@ def _log_odds(k: int) -> float:
     return float(np.clip(log(p / (1 - p)), -log(255), log(255)))
 
 
-def example_rules_panels(axes, fits: pd.DataFrame) -> None:
+def example_rules_panels(axes, fits: pd.DataFrame, colours: dict[str, str] | None = None) -> None:
     """Token lead of the example trial and three rules run on it with the
     median fitted parameters, noise left out. Each rule is drawn in its own
     form: DDM and collapsing threshold integrate the token lead to a fixed or
     falling threshold; multiplicative urgency multiplies the 200-ms filtered
     token lead by a growing urgency and compares it with a fixed threshold."""
+    colours = colours or MODEL
     ax_ev, *ax_rules = axes
     dt = 0.002
     time = np.arange(0, 3.0, dt)
@@ -616,12 +639,12 @@ def example_rules_panels(axes, fits: pd.DataFrame) -> None:
         cross = np.flatnonzero(dv >= threshold)
         stop = cross[0] if cross.size else time.size - 1
         ax.plot(time, threshold, color=GREY, lw=0.8, ls=(0, (3, 2)))
-        ax.plot(time[: stop + 1], dv[: stop + 1], color=MODEL[name], lw=1.3)
+        ax.plot(time[: stop + 1], dv[: stop + 1], color=colours[name], lw=1.3)
         if cross.size:
-            ax.plot(time[stop], dv[stop], "o", color=MODEL[name], ms=3.5)
+            ax.plot(time[stop], dv[stop], "o", color=colours[name], ms=3.5)
         ax.set_ylim(0, 1.25)
         ax.set_yticks([0, 1])
-        ax.text(0.0, 1.04, title, transform=ax.transAxes, fontsize=6, color=MODEL[name], va="bottom")
+        ax.text(0.0, 1.04, title, transform=ax.transAxes, fontsize=6, color=colours[name], va="bottom")
     for ax in axes[:-1]:
         ax.tick_params(labelbottom=False)
     ax_rules[1].set_ylabel("Decision variable")
@@ -630,25 +653,39 @@ def example_rules_panels(axes, fits: pd.DataFrame) -> None:
     ax_rules[-1].set_xticks([0, 1, 2, 3])
 
 
-def heldout_panel(ax, tables: BehaviorTableSet) -> None:
+def heldout_panel(ax, tables: BehaviorTableSet, colours: dict[str, str] | None = None,
+                  logodds: bool = True, inline_names: bool = False) -> None:
+    colours = colours or MODEL
     versus = _heldout_versus_ddm(tables)
+    inputs = ((-0.14, "", True), (0.14, "_logodds", False)) if logodds else ((0.0, "", True),)
     for row, rule in enumerate(RULES):
-        for dy, model, filled in ((-0.14, rule, True), (0.14, rule + "_logodds", False)):
+        for dy, suffix, filled in inputs:
+            model = rule + suffix
             if model == "ddm":
                 mean, low, high = 0.0, np.nan, np.nan
             elif model in versus.index:
                 mean, low, high = (float(versus.loc[model, c]) for c in ("mean", "ci95_low", "ci95_high"))
             else:
                 continue
-            colour = MODEL[rule]
+            colour = colours[rule]
             if np.isfinite(low):
                 ax.plot([low, high], [row + dy] * 2, color=colour, lw=1.0)
             ax.plot(mean, row + dy, "o" if filled else "s", color=colour, ms=4,
                     markerfacecolor=colour if filled else "white", markeredgewidth=1.0)
     ax.axvline(0, color=LIGHT, lw=0.6, zorder=0)
-    ax.set_yticks(range(len(RULES)), [RULE_NAME[r] for r in RULES])
+    if inline_names:
+        # Names above each row inside the plot, so the axes box keeps the
+        # column width shared with the panels above it.
+        ax.set_yticks([])
+        ax.spines["left"].set_visible(False)
+        for row, rule in enumerate(RULES):
+            ax.text(0.01, row - 0.36, RULE_NAME[rule].replace("\n", " "), transform=ax.get_yaxis_transform(),
+                    ha="left", va="center", fontsize=6, color=INK, zorder=4,
+                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.4})
+    else:
+        ax.set_yticks(range(len(RULES)), [RULE_NAME[r] for r in RULES])
     ax.set_xticks([-0.1, 0.0, 0.1, 0.2, 0.3])
-    ax.set_ylim(len(RULES) - 0.5, -0.5)
+    ax.set_ylim(len(RULES) - 0.5, -0.75)
     ax.tick_params(axis="y", length=0)
     ax.set_xlabel("Held-out log-likelihood per trial, minus the DDM")
     ax.set_title("Model comparison")
