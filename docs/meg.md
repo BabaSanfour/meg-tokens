@@ -188,9 +188,9 @@ sources found in the subject's own `aseg`.
 - First run: both streams, the `go`, `decision` and `enter` locks.
 - A second, induced copy (regions and fsaverage) takes the task's evoked
   responses out first: the task log gives every token's time, and the 5 Hz
-  token stream adds power at 5 and 10 Hz (`pca_replication.md`), while after
-  the press Fast and Slow show different streams (`analysis_hypotheses.md`
-  §2.4). MNE's `linear_regression_raw` estimates the go cue's, each token
+  token stream adds power at 5 and 10 Hz (`pca_replication.md`, PhD hub), while
+  after the press Fast and Slow show different streams
+  (`analysis_hypotheses.md` §2.4, PhD hub). MNE's `linear_regression_raw` estimates the go cue's, each token
   jump's, the press's and the feedback's responses over the whole run, so
   responses 200 ms apart are told apart, and they are subtracted from the
   magnetometers before the band-pass. The first copy stays; every result can

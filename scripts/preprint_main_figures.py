@@ -53,7 +53,7 @@ RULE_NAME = {
     "filtered_fixed": "Filtered, fixed threshold",
     "ddm": "DDM",
 }
-# Model predictions drawn over the data in Figure S4.
+# Model predictions drawn over the data in Figure S2.
 PREDICTED = (
     ("urgency", "Multiplicative urgency", "-"),
     ("collapsing", "Collapsing threshold", "-"),
@@ -471,13 +471,12 @@ def example_profile_panel(ax) -> None:
     ax.set_title("One trial")
 
 
-def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: Path) -> Figure:
+def build_figure1(tables: BehaviorTableSet, predictive: Path) -> Figure:
     """Three rows. Task: the preprint's a-c. Behaviour: chance of winning at
     commitment (d), decision time over accuracy by class and condition (e),
-    the same first 3 tokens (f). Commitment rule: three rules on one trial
-    (g), held-out model comparison on the token lead (h), urgency over time in
-    Fast and Slow (i). No panel titles."""
-    del features  # panel c draws the slide's example sequences
+    the same first 3 tokens (f). Commitment rule: the six rules on one trial's
+    token lead (g), held-out comparison against the DDM on the token lead and
+    the log odds of winning (h), urgency over time in Fast and Slow (i)."""
     course = pd.read_csv(predictive / "urgency_time_course.tsv", sep="\t")
     fits = tables.analysis("ssmcomparison")
     with paper_style():
@@ -542,7 +541,7 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
     return fig
 
 
-# --- Figure 1, row 3, and Figure S4 ---------------------------------------------
+# --- Figure 1, row 3, and Figure S2 ---------------------------------------------
 
 RULES = ("urgency", "urgency_free_tau", "additive_urgency", "collapsing", "filtered_fixed", "ddm")
 

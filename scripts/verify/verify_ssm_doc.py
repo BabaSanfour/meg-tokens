@@ -217,7 +217,7 @@ check("held-out pairs", len(pairs), 91, 0)
 # --- model recovery ---------------------------------------------------------
 m = table("ssmmodelrecoverystats")
 diag = m.loc[m["true_model"] == m["selected_model"]].set_index(
-    ["truth_subset", "criterion", "true_model"])
+    ["truth_subset", "criterion", "true_model"]).sort_index()
 assert len(diag.loc[("all", "bic")]) == len(MECHANISTIC_MODELS)
 expected_bic = {"collapsing": 12, "filtered_fixed": 12, "ddm_logodds": 12,
                 "ddm": 11, "urgency": 11, "collapsing_logodds": 11, "filtered_fixed_logodds": 11,

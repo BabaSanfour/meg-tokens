@@ -2,7 +2,7 @@
 
 The behavioral stages are cheap enough to re-run in full on the real data --
 about two minutes for ingest, analyze, characterization, the three ``ssm``
-aggregates and all eighteen figures -- so a refactor does not have to be
+aggregates and every registered figure -- so a refactor does not have to be
 argued from tests. It can be *measured*: run the pipeline before the change,
 run it after, and diff every derivative, figure and sidecar.
 
@@ -18,7 +18,7 @@ inputs here because fitting them takes cluster hours. Copies are real files,
 never links, so nothing can write back into the source data.
 
 What the comparison covers, and what it does not: every table Stage 1, 2 and 2b
-write, every ``ssm`` group table the aggregates write, all eighteen figures
+write, every ``ssm`` group table the aggregates write, every registered figure
 (rendering is deterministic, so PNGs are compared byte for byte) and every
 sidecar. It does *not* cover the per-subject model fitting itself
 (``ssm-fit``, ``ssm-evaluate``, ``ssm-recovery``, ``ssm-robustness``) or the

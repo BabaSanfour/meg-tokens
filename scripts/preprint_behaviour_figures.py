@@ -37,7 +37,6 @@ from matplotlib.figure import Figure
 from matplotlib.text import Text
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 
-from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.io import DerivativeLayout
 from meg_tokens.reports import style
 from meg_tokens.reports.annotations import significance_marker
@@ -516,9 +515,8 @@ def _nature_finish(fig: Figure) -> Figure:
         rescaled = False
         for axis in (ax.xaxis, ax.yaxis):
             label = axis.get_label_text()
-            # Times in seconds, as in Figure 1; the simple-RT baseline stays in
-            # ms because the panel quotes its mean in ms.
-            if "(ms)" in label and not label.lower().startswith("baseline"):
+            # Times in seconds, as in Figure 1.
+            if "(ms)" in label:
                 axis.set_major_formatter(FuncFormatter(_seconds))
                 label = label.replace("(ms)", "(s)")
                 rescaled = True
@@ -552,10 +550,7 @@ def main() -> None:
     data_root, predictive, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
     tables = BehaviorTableSet(layout=DerivativeLayout(data_root))
-    features = read_trial_features(
-        data_root / "derivatives" / "sub-group" / "beh" / "sub-group_task-tokens_desc-trialfeatures_beh.tsv"
-    )
-    save(build_figure1(tables, features, predictive), out, "Fig1_task_behaviour")
+    save(build_figure1(tables, predictive), out, "Fig1_task_behaviour")
     _save(build_supp_behaviour(tables), out, "FigS1_behaviour")
     _save(build_supp_models(tables, predictive), out, "FigS2_models")
     write_supp_table(tables, out)
