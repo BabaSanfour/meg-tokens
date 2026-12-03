@@ -710,8 +710,7 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame, colours: dict[str, str
     ax_in = ax_inputs
     ax_in.step(time, evidence, where="post", color=INK, lw=1.1)
     ax_in.step(time, log_odds, where="post", color=GREY, lw=1.0)
-    ax_in.axhline(0, color=LIGHT, lw=0.6, zorder=0)
-    ax_in.set_ylim(-0.5, 6.5)
+    ax_in.set_ylim(0, 6.5)
     ax_in.set_yticks([0, 6])
     ax_in.set_xlim(0, 3)
     ax_in.set_xticks([0, 1, 2])
