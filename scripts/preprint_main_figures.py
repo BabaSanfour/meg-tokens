@@ -558,17 +558,16 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         ax_f1.set_yticks([1, 1.5], ["1.0", "1.5"])
         ax_f2.set_yticks([0, 1], ["0.0", "1.0"])
 
-        g_grid = grid[2, 0].subgridspec(5, 1, height_ratios=(0.9, 1, 1, 1, 1), hspace=1.0)
-        axes_g = [fig.add_subplot(g_grid[i]) for i in range(5)]
-        for ax in axes_g[1:]:
-            ax.sharex(axes_g[0])
-        example_rules_panels(axes_g, fits, colours=FIG1_RULE, logodds_strip=True, fixed=True)
+        g_grid = grid[2, 0].subgridspec(4, 2, height_ratios=(0.75, 1, 1, 1), hspace=0.75, wspace=0.12)
+        ax_g_input = fig.add_subplot(g_grid[0, :])
+        axes_g = [[fig.add_subplot(g_grid[r + 1, c]) for c in range(2)] for r in range(3)]
+        rules_grid_panel(ax_g_input, axes_g, fits, FIG1_RULE)
         ax_h = fig.add_subplot(grid[2, 1])
         heldout_panel(ax_h, tables, colours=FIG1_RULE, logodds=True, inline_names=True)
         ax_h.set_xlabel("Held-out log-likelihood per trial\nminus the DDM")
         ax_i = fig.add_subplot(grid[2, 2])
         urgency_course_panel(ax_i, course, _a2_tests(predictive), individuals=False)
-        for ax in (ax_b, ax_c, ax_d, ax_e1, ax_e2, ax_f1, ax_f2, *axes_g, ax_h, ax_i):
+        for ax in (ax_b, ax_c, ax_d, ax_e1, ax_e2, ax_f1, ax_f2, ax_h, ax_i):
             ax.set_title("")
         legend_row(fig, [
             ("Trial class", [({"color": CLASS[n], "lw": 1.4}, CLASS_NAME[n]) for n in CLASS]),
@@ -582,7 +581,7 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         fig.text(0.008, ax_b.get_position().y1 + 0.022, "a", fontsize=7, fontweight="bold", va="bottom")
         letter(ax_c, "c", top_ax=ax_b)
         letter(ax_b, "b")
-        letter(axes_g[1], "g", top_ax=axes_g[0])
+        letter(axes_g[0][0], "g", top_ax=ax_g_input)
         for ax, text in zip((ax_d, ax_e1, ax_f1, ax_h, ax_i), "defhi"):
             letter(ax, text)
     return fig
@@ -682,6 +681,96 @@ def example_rules_panels(axes, fits: pd.DataFrame, colours: dict[str, str] | Non
     ax_rules[-1].set_xlabel("Time since go cue (s)")
     ax_rules[-1].set_xlim(0, 3)
     ax_rules[-1].set_xticks([0, 1, 2, 3])
+
+
+# Rules drawn in panel g of Figure 1, by column: integrate-or-filter rules
+# without urgency on the left, the three urgency rules on the right.
+GRID_RULES = (("ddm", "urgency"), ("collapsing", "urgency_free_tau"), ("filtered_fixed", "additive_urgency"))
+
+
+def rules_grid_panel(ax_input, axes, fits: pd.DataFrame, colours: dict[str, str]) -> None:
+    """The example trial's two inputs (token lead, log odds of winning) and
+    the six rules run on its token lead with each rule's median fitted
+    parameters (condition "all"), noise left out, in the forms of
+    ``models.py``. Integrators sum the token lead; the others low-pass filter
+    it (200 ms; the free-filter rule with its fitted time constant). Each
+    decision variable is drawn against its threshold, both divided by the
+    starting threshold; the two multiplicative-urgency rules are drawn as the
+    filtered evidence times the urgency (t + t0)/s against 1."""
+    dt = 0.002
+    time = np.arange(0, 3.0, dt)
+    jump = np.minimum(np.floor(time / 0.2 + 1e-9).astype(int), 15)
+    lead_after = np.concatenate([[0], np.cumsum([1 if s else -1 for s in EXAMPLE])])
+    evidence = lead_after[jump].astype(float)
+    log_odds = np.array([_log_odds(int(k)) for k in jump])
+    ax_input.step(time, evidence, where="post", color=INK, lw=1.1)
+    ax_input.step(time, log_odds, where="post", color=GREY, lw=1.0)
+    ax_input.axhline(0, color=LIGHT, lw=0.6, zorder=0)
+    ax_input.set_ylim(-0.5, 6.5)
+    ax_input.set_yticks([0, 6])
+    ax_input.set_xlim(0, 3)
+    ax_input.tick_params(labelbottom=False)
+    ax_input.text(0.0, 1.06, "Token lead", transform=ax_input.transAxes, fontsize=6, color=INK, va="bottom")
+    ax_input.text(0.33, 1.06, "Log odds of winning", transform=ax_input.transAxes, fontsize=6, color=GREY,
+                  va="bottom")
+
+    medians = fits.loc[fits["condition"].eq("all") & fits["converged"].astype(bool)].groupby("model").median(
+        numeric_only=True)
+
+    def integrate(rate):
+        x = np.zeros_like(time)
+        for i in range(1, time.size):
+            x[i] = x[i - 1] + dt * rate(i - 1, x[i - 1])
+        return x
+
+    def filtered(p, tau=0.2):
+        return integrate(lambda i, x: (p.drift_scale * evidence[i] - x) / tau)
+
+    flat = np.ones_like(time)
+    p = medians.loc["ddm"]
+    curves = {"ddm": (integrate(lambda i, x: p.drift_scale * evidence[i]) / p.bound, flat)}
+    p = medians.loc["collapsing"]
+    curves["collapsing"] = (integrate(lambda i, x: p.drift_scale * evidence[i]) / p.bound,
+                            1.0 / (1.0 + p.collapse_rate * time))
+    p = medians.loc["filtered_fixed"]
+    curves["filtered_fixed"] = (filtered(p) / p.bound, flat)
+    p = medians.loc["urgency"]
+    curves["urgency"] = (filtered(p) * np.maximum(time + p.urgency_onset_s, 0.2) / p.urgency_scale, flat)
+    p = medians.loc["urgency_free_tau"]
+    leak = integrate(lambda i, x: p.leak_gain * evidence[i] - x / p.filter_tau_s)
+    curves["urgency_free_tau"] = (leak * np.maximum(time + p.urgency_onset_s, 0.2) / p.urgency_scale, flat)
+    p = medians.loc["additive_urgency"]
+    curves["additive_urgency"] = (filtered(p) / p.bound,
+                                  np.maximum(p.bound - p.additive_scale * time, 0.01) / p.bound)
+    short = {"ddm": "DDM", "collapsing": "Collapsing threshold", "filtered_fixed": "Fixed threshold",
+             "urgency": "Multiplicative urgency", "urgency_free_tau": "Urgency, free filter",
+             "additive_urgency": "Additive urgency"}
+    for r, row in enumerate(GRID_RULES):
+        for c, name in enumerate(row):
+            ax = axes[r][c]
+            dv, threshold = curves[name]
+            cross = np.flatnonzero(dv >= threshold)
+            stop = cross[0] if cross.size else time.size - 1
+            ax.plot(time, threshold, color=GREY, lw=0.7, ls=(0, (3, 2)))
+            ax.plot(time[: stop + 1], dv[: stop + 1], color=colours[name], lw=1.2)
+            if cross.size:
+                ax.plot(time[stop], dv[stop], "o", color=colours[name], ms=3)
+            ax.set_xlim(0, 3)
+            ax.set_ylim(0, 1.3)
+            ax.set_yticks([0, 1])
+            ax.set_xticks([0, 1, 2])
+            ax.text(0.0, 1.05, short[name], transform=ax.transAxes, fontsize=6, color=colours[name], va="bottom")
+            if c:
+                ax.tick_params(labelleft=False)
+            if r < len(GRID_RULES) - 1:
+                ax.tick_params(labelbottom=False)
+    fig = ax_input.figure
+    top_box, bottom_box = axes[0][0].get_position(), axes[-1][0].get_position()
+    fig.text(top_box.x0 - 0.04, (top_box.y1 + bottom_box.y0) / 2, "Decision variable", rotation=90,
+             ha="center", va="center", fontsize=7)
+    right_box = axes[-1][1].get_position()
+    fig.text((bottom_box.x0 + right_box.x1) / 2, bottom_box.y0 - 0.032, "Time (s)", ha="center",
+             va="top", fontsize=7)
 
 
 def heldout_panel(ax, tables: BehaviorTableSet, colours: dict[str, str] | None = None,
@@ -797,7 +886,7 @@ def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float], in
     ax.set_ylim(0, 5 if individuals else 3.5)
     if not individuals:
         ax.set_yticks([0, 1, 2, 3])
-    ax.set_xlabel("Time since go cue (s)")
+    ax.set_xlabel("Time (s)")
     ax.set_ylabel("Urgency, (t + t0) / s")
 
 
