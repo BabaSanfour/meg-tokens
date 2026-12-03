@@ -219,8 +219,7 @@ def build_supp_behaviour(tables: BehaviorTableSet) -> Figure:
     proportion, decision time and accuracy; e, f: decision time over the
     blocks of each condition and across each block; g: decision-time
     percentiles, Fast and Slow; h, i: accuracy over decision time, by class
-    and pooled. Panels are lettered in the order the Results cite them
-    (``RESULTS_STORY_2026-12-03.md`` in the hub)."""
+    and pooled. Panels are lettered in the order the Results cite them."""
     side = tables.analysis("choiceside")
     side_stats = tables.analysis("choicesidestats")
     with nature_report_style(), paper_style():
@@ -346,7 +345,7 @@ _REFIT_LABELS = {
 
 def build_supp_models(tables: BehaviorTableSet, predictive: Path) -> Figure:
     """S2, the tests the commitment rule must pass, in the order the Results
-    cite them (``RESULTS_STORY_2026-12-03.md`` in the hub). a: multiplicative
+    cite them. a: multiplicative
     urgency against the fixed threshold on filtered evidence, held out; b:
     residual decision-time percentiles; c, d: evidence held at commitment
     over decision time, token lead and log odds, data and models (A1); e:

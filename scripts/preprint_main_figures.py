@@ -8,8 +8,8 @@ rule, clear of those (``RULE_COLOR``). Statistics drawn on the panels come
 only from the stored derivative tables or the committed predictive-check
 outputs; nothing is tested here.
 
-Figure 1 rows: the task (a-c, after the 2022 preprint Figure 1A-C and the
-talk's class slide), behaviour (d-f), the commitment rule (g-i).
+Figure 1 rows: the task (a-c, after Thiery et al. 2022, Figure 1A-C),
+behaviour (d-f), the commitment rule (g-i).
 """
 
 from __future__ import annotations
@@ -40,9 +40,8 @@ COND = {"fast": "#e34948", "slow": "#4a3aa7"}
 COND_NAME = {"fast": "Fast", "slow": "Slow"}
 # One colour per rule, clear of the class and condition colours: the urgency
 # family in teal (dark: multiplicative, mid: free filter, light: additive),
-# collapsing threshold brown (falling threshold, poster), filtered fixed
-# threshold ochre, DDM grey (fixed bound, poster). A log-odds model takes its
-# rule's colour.
+# collapsing threshold brown, filtered fixed threshold ochre, DDM grey.
+# A log-odds model takes its rule's colour.
 RULE_COLOR = {"urgency": "#00666e", "urgency_free_tau": "#2f9ca4", "additive_urgency": "#7cc4c9",
               "collapsing": "#8c5a2b", "filtered_fixed": "#c99a06", "ddm": "#6b6a66"}
 RULE_NAME = {
@@ -299,14 +298,14 @@ def legend_row(fig: Figure, blocks, y: float = 0.012, x: float = 0.09) -> float:
     return first_sample
 
 
-# Example sequences of the talk's trial-class slide (oral deck,
-# task_gifs3.py): +1 is a jump to the correct (right) target. The first 3 jumps
+# Example token sequences of the three trial classes: +1 is a jump to the
+# correct (right) target. The first 3 jumps
 # give 2, 1 and 0 tokens to the correct target, as in Easy, Ambiguous and
 # Misleading trials. Each sequence is one that
 # meg_tokens.behavior.math.probability.classify_design_profile puts in its
 # class (Ambiguous by the rule that the correct target holds 8 tokens by jump
 # 11), and the Ambiguous and Misleading curves never coincide.
-SLIDE_EXAMPLES = {
+CLASS_EXAMPLES = {
     "easy": [+1, +1, -1, +1, +1, +1, -1, +1, +1, +1, +1, +1],
     "ambiguous": [+1, -1, -1, +1, -1, +1, +1, +1, +1, +1, +1, +1],
     "misleading": [-1, -1, -1, -1, +1, +1, +1, +1, +1, +1, +1, +1],
@@ -318,7 +317,7 @@ FEEDBACK = {"correct": "#3a9a3a", "incorrect": "#c62828"}
 
 def _draw_display(ax, cx: float, cy: float, n_left: int, n_right: int, seed: int,
                   rings: dict[str, tuple[float, str]] | None = None, dot: float = 3.5) -> None:
-    """Talk-slide display centred at (cx, cy): left target, central circle,
+    """Task display centred at (cx, cy): left target, central circle,
     right target, with the tokens as scattered dots (those still to jump sit
     in the centre). ``rings`` gives a (line width, colour) per side."""
     rings = rings or {}
@@ -339,7 +338,7 @@ def _draw_display(ax, cx: float, cy: float, n_left: int, n_right: int, seed: int
 
 
 def task_panel(ax) -> None:
-    """The task as in the 2022 preprint (Figure 1A): one trial top to bottom
+    """The task as in Thiery et al. 2022 (Figure 1A): one trial top to bottom
     (go cue, after 3 tokens, the press with the right target chosen), then the
     two endings: the remaining tokens give the right target the majority
     (correct, green feedback ring) or the left one (incorrect, red ring)."""
@@ -364,12 +363,12 @@ def task_panel(ax) -> None:
 
 
 def class_overlay_panel(axes_top, ax) -> None:
-    """The three trial classes as in the 2022 preprint (Figure 1C): the chance
-    that the correct target wins over the first 12 jumps of the talk slide's
-    example sequences, overlaid; above, each display after 5 jumps (thick
+    """The three trial classes as in Thiery et al. 2022 (Figure 1C): the chance
+    that the correct target wins over the first 12 jumps of the example
+    sequences, overlaid; above, each display after 5 jumps (thick
     ring on the correct target, the right one)."""
     for i, (ax_top, name) in enumerate(zip(axes_top, CLASS)):
-        seq = SLIDE_EXAMPLES[name]
+        seq = CLASS_EXAMPLES[name]
         right = sum(1 for s in seq[:5] if s > 0)
         ax_top.set_xlim(-3.7, 3.7)
         ax_top.set_ylim(-1.15, 1.15)
@@ -428,7 +427,7 @@ def class_condition_bars(ax, tables: BehaviorTableSet, measure: str, ylabel: str
 
 
 def example_profile_panel(ax) -> None:
-    """One trial as on the talk slide (after the 2022 preprint, Figure 1B):
+    """One example trial (after Thiery et al. 2022, Figure 1B):
     chance that the chosen (left) target wins; tokens every 200 ms until the
     press (diamond), then the Fast and Slow tails. The grey band is the mean
     simple reaction time; its left edge is the estimated commitment (dot), and
@@ -472,7 +471,7 @@ def example_profile_panel(ax) -> None:
 
 
 def build_figure1(tables: BehaviorTableSet, predictive: Path) -> Figure:
-    """Three rows. Task: the preprint's a-c. Behaviour: chance of winning at
+    """Three rows. Task (a-c). Behaviour: chance of winning at
     commitment (d), decision time over accuracy by class and condition (e),
     the same first 3 tokens (f). Commitment rule: the six rules on one trial's
     token lead (g), held-out comparison against the DDM on the token lead and
