@@ -855,7 +855,11 @@ deep-source check (`meg_tokens.workflows.deep_check`) applies the filters to
 the covariance of each epoch window and press hand and sets each result
 beside a cortex-only null: the window's covariance re-projected through the
 minimum-norm estimate of the cortex alone and the forward model the data
-carry. A deep effect the null reproduces is cortical activity seen through
+carry. When the DICS frequency-domain cross-check (`--dics`) is enabled,
+`mne.beamformer.make_dics` receives the cleaned forward (`cleaned_forward`), a
+multitaper empty-room `noise_csd` passed through `M` (`cleaned_emptyroom_csd`)
+instead of MNE's identity default, and `depth=None` to match `make_lcmv`. A deep
+effect the null reproduces is cortical activity seen through
 the beamformer. The
 cerebellum from `aseg` is a volume, not its folded surface, which
 overestimates its net signal (Samuelsson et al., 2020); its magnitudes are

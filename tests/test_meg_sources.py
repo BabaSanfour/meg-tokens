@@ -404,3 +404,34 @@ def test_valid_sample_mask_and_band_noise_covariances_and_whitened_spectrum():
     _, mne_loading, _ = _reg_pinv(white @ cm @ white.T, reg=0.05, rank=2)
     assert np.isclose(metrics["loading_factor"], mne_loading, rtol=1e-13)
     assert metrics["rank"] == 2 and metrics["n_channels"] == 3
+
+
+def test_dics_with_cleaned_emptyroom_csd_zeros_no_channels():
+    from meg_tokens.meg.sources import cleaned_emptyroom_csd, cleaned_forward
+
+    info, fwd, _, _ = _testing_sample()
+    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
+    info["bads"] = []
+    with info._unlock():
+        info["projs"] = []
+    fwd = mne.pick_channels_forward(fwd, info.ch_names, ordered=True, verbose=False)
+    n_ch = len(info.ch_names)
+    rank = n_ch - 6
+    M = _oblique_cleaning_map(n_ch, 6, seed=19)
+
+    rng = np.random.default_rng(23)
+    n_times = int(round(12.0 * info["sfreq"]))
+    er_raw = mne.io.RawArray(1e-13 * rng.standard_normal((n_ch, n_times)), info.copy(), verbose=False)
+    task_raw = mne.io.RawArray(M @ (1e-12 * rng.standard_normal((n_ch, n_times))), info.copy(), verbose=False)
+
+    noise_csd = cleaned_emptyroom_csd(er_raw, info, M, "beta", duration=1.0)
+    segments = mne.make_fixed_length_epochs(task_raw, duration=1.0, preload=True, verbose=False)
+    data_csd = mne.time_frequency.csd_multitaper(segments, fmin=16.0, fmax=24.0, verbose=False).mean()
+
+    filters = mne.beamformer.make_dics(
+        info, cleaned_forward(info, fwd, M), data_csd, reg=0.05, noise_csd=noise_csd,
+        pick_ori="max-power", reduce_rank=True, weight_norm="unit-noise-gain-invariant",
+        depth=None, real_filter=True, rank={"mag": rank}, verbose=False,
+    )
+    whitener_col_energy = np.sum(np.abs(filters["whitener"]) ** 2, axis=0)
+    assert np.count_nonzero(whitener_col_energy == 0) == 0

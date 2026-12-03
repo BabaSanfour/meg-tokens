@@ -42,6 +42,7 @@ from meg_tokens.meg.meg_bids import raw_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
     BEAMFORMER_REG,
+    cleaned_emptyroom_csd,
     cleaning_operator,
     cleaned_noise,
     deep_structures,
@@ -65,22 +66,28 @@ def _window_data(data: np.ndarray, first_samp: int, sfreq: float, epochs: mne.Ba
 
 def dics_windows(
     raw: mne.io.BaseRaw, epochs: dict, band: str, fwd: mne.Forward, operator: np.ndarray, rank: int,
-    names: list[str], reprojector: np.ndarray, selected: dict[str, np.ndarray],
-) -> dict:
+    names: list[str], reprojector: np.ndarray, selected: dict[str, np.ndarray], *,
+    noise_csd: mne.time_frequency.CrossSpectralDensity | None = None,
+    reg: float = BEAMFORMER_REG,
+) -> tuple[dict, int]:
     """The same windows through DICS: filters from the band's cross-spectrum over the recording's clean
-    time (1 s segments, multitaper), power per window from the window's cross-spectrum (real part)."""
+    time (1 s segments, multitaper), whitened with empty-room ``noise_csd`` through ``operator`` and
+    ``depth=None`` (matching LCMV). Returns window powers and count of zeroed whitener channels."""
     from meg_tokens.meg.band_power import BANDS as _BANDS
     from meg_tokens.meg.deep import _identity, real_part
-    from meg_tokens.meg.sources import BEAMFORMER_REG, cleaned_forward
+    from meg_tokens.meg.sources import cleaned_forward
 
     low, high = _BANDS[band]
     mags = raw.copy().pick(names)
     segments = mne.make_fixed_length_epochs(mags, duration=1.0, reject_by_annotation=True, preload=True, verbose=False)
     csd = mne.time_frequency.csd_multitaper(segments, fmin=low, fmax=high, verbose=False).mean()
     filters = mne.beamformer.make_dics(
-        mags.info, cleaned_forward(raw.info, fwd, operator), csd, reg=BEAMFORMER_REG, pick_ori="max-power",
-        reduce_rank=True, weight_norm="unit-noise-gain-invariant", real_filter=True, rank={"mag": rank}, verbose=False,
+        mags.info, cleaned_forward(raw.info, fwd, operator), csd, reg=reg, noise_csd=noise_csd,
+        pick_ori="max-power", reduce_rank=True, weight_norm="unit-noise-gain-invariant",
+        depth=None, real_filter=True, rank={"mag": rank}, verbose=False,
     )
+    whitener_col_energy = np.sum(np.abs(filters["whitener"]) ** 2, axis=0)
+    n_zeroed = int(np.count_nonzero(whitener_col_energy == 0))
     identity = _identity(mags.info, names)
     stc = mne.beamformer.apply_dics(identity, filters, verbose=False)
     weights, _ = real_part(np.asarray(stc.data))
@@ -104,7 +111,7 @@ def dics_windows(
                 name: {"power": float(power[where].mean()), "null": float(null[where].mean())}
                 for name, where in selected.items() if where.size
             }
-    return out
+    return out, n_zeroed
 
 
 def band_covariance(project: ProjectConfig, run: RunSpec, stream: str, band: str) -> tuple[np.ndarray, list[str], int, int]:
@@ -210,6 +217,14 @@ def recording(
                             | {s: n_cortex + w for s, w in structures.items() if w.size}).items()
     }
 
+    er_raw = None
+    if dics:
+        er_path = require_file(
+            sources_layout.emptyroom_raw(subject=run.subject),
+            purpose=f"{run.subject} preprocessed empty room for DICS noise_csd; run `meg source-models` first",
+        )
+        er_raw = mne.io.read_raw_fif(er_path, preload=True, verbose=False)
+
     # The broadband filters the pipeline stored before the band filters, for comparison.
     old_path = sources_layout.source(subject=run.subject, run=run.run, condition=run.condition, processing=stream,
                                      suffix="lcmv", extension=".h5")
@@ -273,7 +288,11 @@ def recording(
                     record.setdefault("broadband_crosstalk", {})[name] = region_shares(
                         crosstalk_energy(old_weights[rows], gain), region, index)
         if dics:
-            entry["dics_windows"] = dics_windows(raw, epochs, band, fwd, operator, rank, names, reprojector, selected)
+            noise_csd = cleaned_emptyroom_csd(er_raw, raw.info, operator, band)
+            entry["dics_windows"], entry["dics_zeroed_channels"] = dics_windows(
+                raw, epochs, band, fwd, operator, rank, names, reprojector, selected,
+                noise_csd=noise_csd, reg=reg,
+            )
         if pooled is not None:
             # Filters from the participant's covariance pooled over all their Fast and Slow runs,
             # using this run's own rank and the band-matched empty-room noise covariance.

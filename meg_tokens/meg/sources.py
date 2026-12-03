@@ -314,6 +314,34 @@ def cleaned_noise(info: mne.Info, cov: mne.Covariance, operator: np.ndarray) -> 
     return mne.Covariance(noise, names, [], [], cov["nfree"], method=cov.get("method"))
 
 
+def cleaned_emptyroom_csd(
+    raw_er: mne.io.BaseRaw,
+    info: mne.Info,
+    operator: np.ndarray,
+    band: str,
+    *,
+    duration: float = 1.0,
+) -> mne.time_frequency.CrossSpectralDensity:
+    """Empty-room multitaper cross-spectral density in ``band``, passed through ``operator`` (``M``).
+
+    Used as ``noise_csd`` in :func:`mne.beamformer.make_dics` so DICS whitens
+    against the rank-matched cleaned empty-room noise rather than MNE's
+    identity default.
+    """
+    from meg_tokens.meg.band_power import BANDS
+
+    low, high = BANDS[band]
+    names = _magnetometers(info)
+    er = raw_er.copy().pick(names)
+    data = operator @ er.get_data()
+    cleaned_er = mne.io.RawArray(data, er.info.copy(), first_samp=er.first_samp, verbose=False)
+    cleaned_er.set_annotations(er.annotations.copy())
+    segments = mne.make_fixed_length_epochs(
+        cleaned_er, duration=duration, reject_by_annotation=True, preload=True, verbose=False,
+    )
+    return mne.time_frequency.csd_multitaper(segments, fmin=low, fmax=high, verbose=False).mean()
+
+
 def inverse(
     info: mne.Info,
     fwd: mne.Forward,
@@ -531,6 +559,6 @@ __all__ = [
     "METHOD", "LAMBDA2", "BEAMFORMER_REG",
     "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "band_noise_covariances",
     "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
-    "cleaned_forward", "cleaned_noise", "inverse", "beamformer", "whitened_spectrum_metrics",
+    "cleaned_forward", "cleaned_noise", "cleaned_emptyroom_csd", "inverse", "beamformer", "whitened_spectrum_metrics",
     "kernel", "beamformer_kernel", "carried_gain", "deep_leakage",
 ]
