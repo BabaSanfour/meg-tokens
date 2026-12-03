@@ -509,8 +509,11 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
     -------
     pandas.DataFrame
         Rows for the per-class multiplicative stretch factor and its additive
-        counterpart, the easy-versus-misleading difference of differences, and
-        each class's accuracy against chance. ``estimate`` carries the value in
+        counterpart, the easy-versus-misleading difference of differences,
+        each class's accuracy against chance, and the accuracy contrasts that
+        match the decision-time ones: Slow minus Fast within each class
+        (``accuracy_slow_minus_fast``) and each pair of classes, Fast and Slow
+        pooled (``accuracy_class_difference``, first class minus second). ``estimate`` carries the value in
         the row's own units, with ``ci_low``/``ci_high`` at ``coverage``.
 
     Notes
@@ -528,7 +531,10 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
 
     Accuracy is tested against chance pooled over Fast and Slow, since the
     class definition it checks is a property of the stimulus rather than of the
-    urgency condition.
+    urgency condition. The accuracy class differences use the same pooling (a
+    participant's class accuracy is the mean of their Fast and Slow cells), and
+    all accuracy contrasts are one-sample t tests on each participant's
+    difference, i.e. paired tests, as for decision time.
     """
     require_columns(
         cells, ["subject", "condition", "trial_class_name", "mean_dt_ms", "accuracy"]
@@ -585,9 +591,37 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
             )
         )
 
+    condition_accuracy = cells.pivot_table(
+        index="subject", columns=["condition", "trial_class_name"], values="accuracy"
+    )
+    for class_name in CLASS_NAMES.values():
+        if ("slow", class_name) not in condition_accuracy or ("fast", class_name) not in condition_accuracy:
+            continue
+        rows.append(
+            _contrast_row(
+                (condition_accuracy[("slow", class_name)] - condition_accuracy[("fast", class_name)]).dropna(),
+                term="accuracy_slow_minus_fast",
+                measure="accuracy",
+                trial_class_name=class_name,
+                test="one_sample_vs_zero",
+            )
+        )
+
     accuracy_wide = cells.pivot_table(
         index="subject", columns="trial_class_name", values="accuracy"
     )
+    for first, second in (("easy", "ambiguous"), ("easy", "misleading"), ("ambiguous", "misleading")):
+        if first not in accuracy_wide or second not in accuracy_wide:
+            continue
+        rows.append(
+            _contrast_row(
+                (accuracy_wide[first] - accuracy_wide[second]).dropna(),
+                term="accuracy_class_difference",
+                measure="accuracy",
+                trial_class_name=f"{first}_vs_{second}",
+                test="one_sample_vs_zero",
+            )
+        )
     for class_name in CLASS_NAMES.values():
         if class_name not in accuracy_wide:
             continue
