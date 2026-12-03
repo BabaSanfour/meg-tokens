@@ -435,3 +435,107 @@ def test_dics_with_cleaned_emptyroom_csd_zeros_no_channels():
     )
     whitener_col_energy = np.sum(np.abs(filters["whitener"]) ** 2, axis=0)
     assert np.count_nonzero(whitener_col_energy == 0) == 0
+
+
+def test_inverse_resolution_matrix_projects_cortical_rows_to_normal_and_matches_kernel():
+    from meg_tokens.meg.sources import cleaned_forward, cleaned_noise, inverse_resolution_matrix
+
+    info, fwd, cov, _ = _testing_sample()
+    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
+    info["bads"] = []
+    with info._unlock():
+        info["projs"] = []
+    fwd = mne.pick_channels_forward(fwd, info.ch_names, ordered=True, verbose=False)
+    cov_mag = mne.pick_channels_cov(cov, include=info.ch_names, exclude=[], ordered=True)
+    cov_mag = mne.Covariance(cov_mag.data.copy(), list(info.ch_names), [], [], cov_mag["nfree"])
+
+    n_ch = len(info.ch_names)
+    rank = n_ch - 6
+    M = _oblique_cleaning_map(n_ch, 6, seed=31)
+    fwd_clean = cleaned_forward(info, fwd, M)
+    noise = cleaned_noise(info, cov_mag, M)
+    inv = mne.minimum_norm.make_inverse_operator(
+        info, fwd_clean, noise, loose=0.2, depth=0.8, rank={"mag": rank}, verbose=False,
+    )
+
+    resmat = inverse_resolution_matrix(info, inv, fwd, M, method="sLORETA", lambda2=1.0)
+    n_cortex = inv["src"][0]["nuse"] + inv["src"][1]["nuse"]
+
+    # Tangential columns and tangential cortical rows must be exactly zero.
+    assert np.all(resmat[:, 0 : 3 * n_cortex : 3] == 0.0)
+    assert np.all(resmat[:, 1 : 3 * n_cortex : 3] == 0.0)
+    assert np.all(resmat[0 : 3 * n_cortex : 3, :] == 0.0)
+    assert np.all(resmat[1 : 3 * n_cortex : 3, :] == 0.0)
+
+    # Normal-projected cortical rows must equal Decision 8's normal kernel K_cortex @ (M G_surf_normal).
+    ev_id = mne.EvokedArray(np.eye(n_ch), info, verbose=False)
+    stc_id = mne.minimum_norm.apply_inverse(ev_id, inv, 1.0, "sLORETA", pick_ori="vector", verbose=False)
+    K_normal = stc_id.project("normal", inv["src"])[0].data
+    G_surf = mne.convert_forward_solution(fwd_clean, surf_ori=True, copy=True, verbose=False)["sol"]["data"]
+    expected_normal_block = K_normal @ G_surf[:, 2 : 3 * n_cortex : 3]
+    actual_normal_block = resmat[2 : 3 * n_cortex : 3, 2 : 3 * n_cortex : 3]
+    np.testing.assert_allclose(
+        actual_normal_block, expected_normal_block,
+        rtol=1e-10, atol=1e-11 * np.abs(expected_normal_block).max(),
+    )
+
+
+def test_leakage_from_resolution_handles_mixed_space_signed_lcmv_unassigned_and_empty():
+    import pytest
+
+    from meg_tokens.meg.sources import lcmv_resolution_matrix, leakage_from_resolution
+
+    # Minimal synthetic mixed source space: 2 lh + 2 rh cortical vertices, 3 volume vertices
+    # (structure A = vol[0], structure B = vol[1], unassigned = vol[2], empty structure C = []).
+    def _surf(vertno):
+        return {
+            "type": "surf", "id": 101, "nuse": len(vertno), "vertno": np.array(vertno),
+            "inuse": np.ones(max(vertno) + 1, int), "rr": np.zeros((max(vertno) + 1, 3)),
+            "nn": np.tile([0.0, 0.0, 1.0], (max(vertno) + 1, 1)), "subject_his_id": "S",
+        }
+
+    vol = {
+        "type": "vol", "id": 103, "nuse": 3, "vertno": np.array([0, 1, 2]),
+        "inuse": np.ones(3, int), "rr": np.zeros((3, 3)),
+        "nn": np.tile([0.0, 0.0, 1.0], (3, 1)), "subject_his_id": "S",
+    }
+    src = mne.SourceSpaces([_surf([0, 1]), _surf([0, 1]), vol])
+    n_cortex, n_sources = 4, 7
+    structures = {
+        "StructA": np.array([0]),
+        "StructB": np.array([1]),
+        "EmptyStruct": np.array([], dtype=int),
+    }
+
+    # Scalar LCMV-like resolution matrix (7 x 21), cortical tangential columns zeroed, negative sign on StructA!
+    res_lcmv = np.zeros((n_sources, 3 * n_sources))
+    # Cortical normal columns (2, 5, 8, 11)
+    res_lcmv[0, 2] = 10.0     # cortex 0 self
+    res_lcmv[4, 2] = 1.0      # cortex 0 -> StructA (energy 1)
+    res_lcmv[4, 12] = -2.0    # StructA x-axis -> StructA with negative sign (energy 4, peak at StructA)
+    res_lcmv[4, 15] = 1.0     # StructB x-axis -> StructA (energy 1)
+    res_lcmv[4, 18] = 2.0     # unassigned vol[2] x-axis -> StructA (energy 4)
+    res_lcmv[5, 15] = -5.0    # StructB self (negative sign -> abs peak at StructB)
+    res_lcmv[4, 5] = 9.0      # cortex 1 peaks in StructA -> 1 cortical ghost in StructA
+
+    rec = leakage_from_resolution(res_lcmv, src, structures, ghost_chunk=2)
+    # Total energy into StructA = 1 (cortex) + 81 (cortex 1) + 4 (own) + 1 (other_deep) + 4 (unassigned) = 91
+    assert np.isclose(rec["StructA"]["own"], 4 / 91, atol=1e-4)
+    assert np.isclose(rec["StructA"]["cortex"], 82 / 91, atol=1e-4)
+    assert np.isclose(rec["StructA"]["other_deep"], 1 / 91, atol=1e-4)
+    assert np.isclose(rec["StructA"]["unassigned_volume"], 4 / 91, atol=1e-4)
+    assert np.isclose(
+        rec["StructA"]["own"] + rec["StructA"]["cortex"] + rec["StructA"]["other_deep"]
+        + rec["StructA"]["unassigned_volume"],
+        1.0, atol=5e-4,
+    )
+    assert rec["StructA"]["ghosts"] == 1
+    assert rec["StructA"]["found"] == round(1 / 3, 4)  # only x-axis non-zero peaks at StructA (y,z all zero -> argmax 0)
+    assert np.isnan(rec["EmptyStruct"]["own"])
+    assert np.isnan(rec["EmptyStruct"]["found"])
+    assert rec["EmptyStruct"]["n_sources"] == 0
+
+    # Channel-order guard in lcmv_resolution_matrix fires on mismatched noise_cov order.
+    bad_filters = {"ch_names": ["M1", "M2"], "noise_cov": {"names": ["M2", "M1"], "bads": []}}
+    with pytest.raises(ValueError, match="channel order"):
+        lcmv_resolution_matrix(mne.create_info(["M1", "M2"], 600.0, "mag"), bad_filters, None, np.eye(2))

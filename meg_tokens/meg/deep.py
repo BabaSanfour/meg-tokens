@@ -140,21 +140,6 @@ def source_power(weights: np.ndarray, cov: np.ndarray) -> np.ndarray:
     return np.einsum("si,ij,sj->s", weights, cov, weights)
 
 
-def crosstalk_energy(weights: np.ndarray, gain: np.ndarray) -> np.ndarray:
-    """Cross-talk energy the filters ``weights`` take from every true source (three gain columns each)."""
-    energy = (weights @ gain) ** 2
-    return energy.reshape(weights.shape[0], -1, 3).sum(axis=2).sum(axis=0)
-
-
-def region_shares(energy: np.ndarray, region: np.ndarray, own: int) -> dict[str, float]:
-    total = energy.sum()
-    return {
-        "own": round(float(energy[region == own].sum() / total), 4),
-        "cortex": round(float(energy[region == -1].sum() / total), 4),
-        "other_deep": round(float(energy[(region >= 0) & (region != own)].sum() / total), 4),
-    }
-
-
 def roi_sources(src: mne.SourceSpaces, subject: str, subjects_dir: str | Path) -> dict[str, np.ndarray]:
     """Positions of the precentral labels' vertices among the cortical sources."""
     labels = {
@@ -175,5 +160,5 @@ def roi_sources(src: mne.SourceSpaces, subject: str, subjects_dir: str | Path) -
 __all__ = [
     "BANDS", "WINDOWS", "HANDS", "CORTICAL_ROIS",
     "filter_matrix", "vector_filter_matrix", "real_part", "overcorrection", "covariance_quality", "free_gain", "cortical_reprojector",
-    "window_covariance", "source_power", "crosstalk_energy", "region_shares", "roi_sources",
+    "window_covariance", "source_power", "roi_sources",
 ]

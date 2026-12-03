@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from meg_tokens.meg.deep import crosstalk_energy, region_shares, source_power, window_covariance
+from meg_tokens.meg.deep import source_power, window_covariance
 
 
 def test_window_covariance_is_the_mean_epoch_covariance_after_removing_each_epochs_mean():
@@ -18,19 +18,6 @@ def test_source_power_is_the_filter_output_variance():
     weights = rng.normal(size=(5, 3))
     cov = data @ data.T / data.shape[1]
     assert np.allclose(source_power(weights, cov), np.mean((weights @ data) ** 2, axis=1))
-
-
-def test_region_shares_split_crosstalk_between_own_region_cortex_and_other_deep_regions():
-    # Two sources' filters, four true sources (cortex, cortex, region 0, region 1), three gain columns each.
-    gain = np.zeros((2, 12))
-    gain[0, 0:3] = [1, 0, 0]     # cortex source 0 seen by sensor 0
-    gain[1, 6:9] = [0, 2, 0]     # region-0 source seen by sensor 1
-    gain[1, 9:12] = [0, 0, 1]    # region-1 source seen by sensor 1
-    weights = np.array([[1.0, 1.0]])
-    energy = crosstalk_energy(weights, gain)
-    assert np.allclose(energy, [1, 0, 4, 1])
-    shares = region_shares(energy, np.array([-1, -1, 0, 1]), own=0)
-    assert shares == {"own": round(4 / 6, 4), "cortex": round(1 / 6, 4), "other_deep": round(1 / 6, 4)}
 
 
 def test_real_part_drops_rounding_error_and_refuses_a_real_imaginary_part():

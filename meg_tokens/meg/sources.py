@@ -487,6 +487,188 @@ def carried_gain(info: mne.Info, fwd: mne.Forward, operator: np.ndarray, names: 
     return carried["sol"]["data"][rows], carried
 
 
+def _zero_cortical_tangential_columns(resmat: np.ndarray, n_cortex: int) -> None:
+    """Zero cortical tangential test-dipole columns in place on a surf_ori=True resolution matrix.
+
+    With ``surf_ori=True``, cortical columns are ordered ``(tan1, tan2, normal)``
+    and deep volume columns are ``(x, y, z)``. Zeroing columns ``3*i`` and
+    ``3*i + 1`` for ``i < n_cortex`` leaves shape ``(..., 3 * n_sources)`` intact
+    for MNE's :func:`mne.minimum_norm.get_cross_talk` and
+    :func:`mne.minimum_norm.get_point_spread` while restricting cortical test
+    dipoles strictly to the surface normal.
+    """
+    for axis in (0, 1):
+        resmat[:, axis : 3 * n_cortex : 3] = 0.0
+
+
+def _project_cortical_rows_to_normal(
+    resmat: np.ndarray, inv: mne.minimum_norm.InverseOperator, n_cortex: int, *, block_cols: int = 2048,
+) -> None:
+    """Project cortical estimate rows onto their head-frame normals in place.
+
+    ``make_inverse_resolution_matrix`` returns vector rows in head Cartesian
+    ``(x, y, z)`` coordinates. Replacing each cortical triple ``R[3i:3i+3, :]``
+    with ``(0, 0, n_i . R[3i:3i+3, :])`` keeps shape ``(3 * n_sources, ...)``
+    valid for MNE while making ``get_point_spread(vector=False)`` return the
+    normal-projected cortical amplitude (matching band power). Deep rows retain
+    all three axes.
+    """
+    if inv._is_surf_ori:
+        normals = inv["source_nn"][2 : 3 * n_cortex : 3]
+    else:
+        normals = np.vstack([space["nn"][space["vertno"]] for space in inv["src"][:2]])
+    for start in range(0, resmat.shape[1], block_cols):
+        end = min(start + block_cols, resmat.shape[1])
+        block = resmat[: 3 * n_cortex, start:end].reshape(n_cortex, 3, -1)
+        projected = np.einsum("ij,ijk->ik", normals, block)
+        block[:, 0, :] = 0.0
+        block[:, 1, :] = 0.0
+        block[:, 2, :] = projected
+
+
+def inverse_resolution_matrix(
+    info: mne.Info,
+    inv: mne.minimum_norm.InverseOperator,
+    fwd: mne.Forward,
+    operator: np.ndarray,
+    *,
+    method: str = METHOD,
+    lambda2: float = LAMBDA2,
+    project_cortex_rows: bool = True,
+    cortex_normal_columns: bool = True,
+) -> np.ndarray:
+    """Resolution matrix via MNE's :func:`mne.minimum_norm.make_inverse_resolution_matrix`.
+
+    Evaluated against the cleaned surface-oriented forward (``M G``). By default,
+    cortical test-dipole columns are restricted to the surface normal (tangential
+    columns zeroed) and cortical estimate rows are projected onto the surface
+    normal, while deep sources keep all three axes on both sides.
+    """
+    fwd_clean = cleaned_forward(info, fwd, operator)
+    fwd_surf = mne.convert_forward_solution(fwd_clean, surf_ori=True, force_fixed=False, copy=True, verbose=False)
+    resmat = mne.minimum_norm.make_inverse_resolution_matrix(
+        fwd_surf, inv, method=method, lambda2=lambda2, verbose=False,
+    )
+    n_cortex = inv["src"][0]["nuse"] + inv["src"][1]["nuse"] if inv["src"].kind in ("surface", "mixed") else 0
+    if n_cortex and cortex_normal_columns:
+        _zero_cortical_tangential_columns(resmat, n_cortex)
+    if n_cortex and project_cortex_rows and resmat.shape[0] == 3 * inv["nsource"]:
+        _project_cortical_rows_to_normal(resmat, inv, n_cortex)
+    return resmat
+
+
+def lcmv_resolution_matrix(
+    info: mne.Info,
+    filters: mne.beamformer.Beamformer,
+    fwd: mne.Forward,
+    operator: np.ndarray,
+    *,
+    cortex_normal_columns: bool = True,
+) -> np.ndarray:
+    """Resolution matrix via MNE's :func:`mne.beamformer.make_lcmv_resolution_matrix`.
+
+    Asserts that ``filters['ch_names']`` matches the good channel order of
+    ``filters['noise_cov']['names']`` (guarding channel alignment between the
+    identity evoked and forward rows in MNE), drops negligible rounding
+    imaginary parts, and zeros cortical tangential test-dipole columns so the
+    test-dipole basis matches :func:`inverse_resolution_matrix`.
+    """
+    from meg_tokens.meg.deep import real_part
+
+    good_noise_ch = [
+        name for name in filters["noise_cov"]["names"] if name not in filters["noise_cov"]["bads"]
+    ]
+    if list(filters["ch_names"]) != good_noise_ch:
+        raise ValueError(
+            "LCMV filter channel order does not match noise covariance channel order "
+            "required by mne.beamformer.make_lcmv_resolution_matrix"
+        )
+    fwd_clean = cleaned_forward(info, fwd, operator)
+    fwd_surf = mne.convert_forward_solution(fwd_clean, surf_ori=True, force_fixed=False, copy=True, verbose=False)
+    resmat = mne.beamformer.make_lcmv_resolution_matrix(filters, fwd_surf, info)
+    resmat, _ = real_part(resmat)
+    n_cortex = fwd_surf["src"][0]["nuse"] + fwd_surf["src"][1]["nuse"] if fwd_surf["src"].kind in ("surface", "mixed") else 0
+    if n_cortex and cortex_normal_columns:
+        _zero_cortical_tangential_columns(resmat, n_cortex)
+    return resmat
+
+
+def leakage_from_resolution(
+    resmat: np.ndarray,
+    src: mne.SourceSpaces,
+    structures: dict[str, np.ndarray],
+    *,
+    ghost_chunk: int = 1024,
+) -> dict[str, dict[str, float | int]]:
+    """Deep-structure cross-talk shares and point-spread peaks via MNE's ``get_cross_talk`` / ``get_point_spread``.
+
+    Unassigned volume sources (if any) are tracked separately from cortex under
+    ``unassigned_volume``. Empty structures report ``NaN`` for shares and peak
+    fractions (never 0).
+    """
+    n_cortex = int(src[0]["nuse"] + src[1]["nuse"])
+    n_sources = int(sum(space["nuse"] for space in src))
+    # Region map: -1 = cortex, 0..len(structures)-1 = named deep structure, -2 = unassigned volume.
+    region = np.full(n_sources, -2, dtype=int)
+    region[:n_cortex] = -1
+    for index, where in enumerate(structures.values()):
+        region[n_cortex + where] = index
+    unassigned_mask = region == -2
+
+    # Chunked cortical point-spread peak count (ghosts) using only normal columns (2::3).
+    ghosts = np.zeros(len(structures), dtype=int)
+    for start in range(0, n_cortex, ghost_chunk):
+        chunk_idx = list(range(start, min(start + ghost_chunk, n_cortex)))
+        psf_c = mne.minimum_norm.get_point_spread(
+            resmat, src, chunk_idx, mode=None, vector=False, verbose=False,
+        )
+        peaks_c = np.abs(psf_c.data[:, 2::3]).argmax(axis=0)
+        hit = region[peaks_c]
+        for index in range(len(structures)):
+            ghosts[index] += int(np.sum(hit == index))
+
+    record: dict[str, dict[str, float | int]] = {}
+    for index, (name, where) in enumerate(structures.items()):
+        if where.size == 0:
+            record[name] = {
+                "own": float("nan"),
+                "cortex": float("nan"),
+                "other_deep": float("nan"),
+                "unassigned_volume": float("nan"),
+                "found": float("nan"),
+                "found_in_cortex": float("nan"),
+                "ghosts": int(ghosts[index]),
+                "n_sources": 0,
+            }
+            continue
+        idx = (n_cortex + where).tolist()
+        ctf = mne.minimum_norm.get_cross_talk(
+            resmat, src, idx, mode=None, vector=False, verbose=False,
+        )
+        energy = (ctf.data ** 2).sum(axis=1)
+        total = float(energy.sum())
+        own_e = float(energy[region == index].sum())
+        cortex_e = float(energy[:n_cortex].sum())
+        unassigned_e = float(energy[unassigned_mask].sum())
+        other_e = float(total - own_e - cortex_e - unassigned_e)
+
+        psf = mne.minimum_norm.get_point_spread(
+            resmat, src, idx, mode=None, vector=False, verbose=False,
+        )
+        peaks = np.abs(psf.data).argmax(axis=0)
+        record[name] = {
+            "own": round(own_e / total, 4),
+            "cortex": round(cortex_e / total, 4),
+            "other_deep": round(other_e / total, 4),
+            "unassigned_volume": round(unassigned_e / total, 4),
+            "found": round(float(np.mean(region[peaks] == index)), 4),
+            "found_in_cortex": round(float(np.mean(peaks < n_cortex)), 4),
+            "ghosts": int(ghosts[index]),
+            "n_sources": int(where.size),
+        }
+    return record
+
+
 def deep_leakage(
     info: mne.Info,
     inv: mne.minimum_norm.InverseOperator,
@@ -494,64 +676,41 @@ def deep_leakage(
     operator: np.ndarray,
     subjects_dir: str | Path,
     *,
-    estimate: tuple[list[str], np.ndarray] | None = None,
-    carried: tuple[np.ndarray, mne.Forward] | None = None,
+    method: str = METHOD,
+    lambda2: float = LAMBDA2,
     structures: dict[str, np.ndarray] | None = None,
-) -> dict[str, dict[str, float]]:
-    """How far each deep structure's estimate is its own, from the resolution matrix.
-
-    True sources are the cortex's normal components and the deep sources'
-    three, through the map the data carry (``M G``); estimates are the three
-    components of every source of ``estimate`` (sensor names and the matrix
-    ``kernel`` returns), by default the operator applied as analyses apply it.
-    Per structure: ``own``, ``cortex`` and ``other_deep``, the shares of its
-    estimate's cross-talk energy from each; ``found``, the share of its sources
-    whose point-spread peaks inside it; ``ghosts``, the cortical sources whose
-    point-spread peaks inside it. ``carried`` (:func:`carried_gain` on the
-    estimate's sensors) and ``structures`` (:func:`deep_structures` of its
-    source space) can be passed when several estimates share them.
-    """
-    names, estimate = kernel(info, inv) if estimate is None else estimate
-
-    gain, carried = carried_gain(info, fwd, operator, names) if carried is None else carried
-    n_cortex = carried["src"][0]["nuse"] + carried["src"][1]["nuse"]
-    n_sources = estimate.shape[0]
-    columns = np.r_[3 * np.arange(n_cortex) + 2, np.arange(3 * n_cortex, 3 * n_sources)]
-    true_source = np.r_[np.arange(n_cortex), n_cortex + np.arange(3 * (n_sources - n_cortex)) // 3]
-
+    project_cortex_rows: bool = True,
+) -> dict[str, dict[str, float | int]]:
+    """Deep-structure cross-talk and point-spread audit for a minimum-norm inverse via MNE."""
     if structures is None:
-        structures = deep_structures(carried["src"], subjects_dir)
-    region = np.full(n_sources, -1)
-    for index, where in enumerate(structures.values()):
-        region[n_cortex + where] = index
-    energy = np.zeros((len(structures), len(structures) + 1))  # estimate structure x (structures..., cortex)
-    peak = np.empty(columns.size, dtype=int)
-    flat = estimate.reshape(-1, estimate.shape[2])
-    for start in range(0, columns.size, 1000):
-        block = (flat @ gain[:, columns[start : start + 1000]]).reshape(n_sources, 3, -1)
-        size = (block ** 2).sum(axis=1)  # estimate source x true column
-        peak[start : start + size.shape[1]] = size.argmax(axis=0)
-        true_region = region[true_source[start : start + size.shape[1]]]
-        for index in range(len(structures)):
-            mine = size[region == index]
-            for target in range(len(structures)):
-                energy[index, target] += mine[:, true_region == target].sum()
-            energy[index, -1] += mine[:, true_region == -1].sum()
+        structures = deep_structures(inv["src"], subjects_dir)
+    resmat = inverse_resolution_matrix(
+        info, inv, fwd, operator, method=method, lambda2=lambda2,
+        project_cortex_rows=project_cortex_rows,
+    )
+    try:
+        return leakage_from_resolution(resmat, inv["src"], structures)
+    finally:
+        del resmat
 
-    record = {}
-    for index, name in enumerate(structures):
-        total = energy[index].sum()
-        deep_columns = true_source >= n_cortex
-        own_columns = deep_columns & (region[true_source] == index)
-        record[name] = {
-            "own": round(float(energy[index, index] / total), 4),
-            "cortex": round(float(energy[index, -1] / total), 4),
-            "other_deep": round(float((total - energy[index, index] - energy[index, -1]) / total), 4),
-            "found": round(float(np.mean(region[peak[own_columns]] == index)), 4),
-            "found_in_cortex": round(float(np.mean(region[peak[own_columns]] == -1)), 4),
-            "ghosts": int(np.sum(region[peak[~deep_columns]] == index)),
-        }
-    return record
+
+def beamformer_deep_leakage(
+    info: mne.Info,
+    filters: mne.beamformer.Beamformer,
+    fwd: mne.Forward,
+    operator: np.ndarray,
+    subjects_dir: str | Path,
+    *,
+    structures: dict[str, np.ndarray] | None = None,
+) -> dict[str, dict[str, float | int]]:
+    """Deep-structure cross-talk and point-spread audit for an LCMV beamformer via MNE."""
+    if structures is None:
+        structures = deep_structures(fwd["src"], subjects_dir)
+    resmat = lcmv_resolution_matrix(info, filters, fwd, operator)
+    try:
+        return leakage_from_resolution(resmat, fwd["src"], structures)
+    finally:
+        del resmat
 
 
 __all__ = [
@@ -560,5 +719,7 @@ __all__ = [
     "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "band_noise_covariances",
     "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
     "cleaned_forward", "cleaned_noise", "cleaned_emptyroom_csd", "inverse", "beamformer", "whitened_spectrum_metrics",
-    "kernel", "beamformer_kernel", "carried_gain", "deep_leakage",
+    "kernel", "beamformer_kernel", "carried_gain",
+    "inverse_resolution_matrix", "lcmv_resolution_matrix", "leakage_from_resolution",
+    "deep_leakage", "beamformer_deep_leakage",
 ]

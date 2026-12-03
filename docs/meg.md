@@ -839,10 +839,31 @@ the source-space sidecar records the count per structure.
 deep field with cortical currents almost as well as with the deep source (a
 thalamic pattern at 98.5%; Krishnaswamy et al., 2017), and noise-normalised
 methods add spurious deep peaks, more for sLORETA than for dSPM (Attal and
-Schwartz, 2013). The inverse sidecar therefore records, from the resolution
-matrix against the leadfield the data carry, how much of each structure's
-estimate is its own, the cortex's and the other structures'; where its
-sources' point-spreads peak; and how many cortical sources peak inside it. A
+Schwartz, 2013). The inverse sidecar and deep-source check therefore record leakage through
+MNE-Python's resolution functions (`make_inverse_resolution_matrix`,
+`make_lcmv_resolution_matrix`, `get_cross_talk`, and `get_point_spread`) under
+one shared definition for both sLORETA and band LCMV (per-run and pooled
+filters):
+
+- **Test dipoles (columns):** the cleaned, surface-oriented forward (`M G` with
+  `surf_ori=True`) with cortical test dipoles along the surface normal only
+  (tangential cortical columns zeroed in place) and deep test dipoles on all
+  three Cartesian axes `(x, y, z)`.
+- **Estimated rows:** for sLORETA, cortical estimate rows are projected in place
+  onto the head-frame cortical surface normal (matching band power's normal
+  projection), while deep estimate rows keep all three axes `(x, y, z)`
+  (matching band power's three-axis power sum); for band LCMV, every source has
+  its single scalar max-power row.
+- **Own share and peaks:** for each deep structure, `get_cross_talk` gives the
+  squared cross-talk energy from its own sources (`own`), cortical sources
+  (`cortex`), other named deep structures (`other_deep`), and any unassigned
+  volume sites (`unassigned_volume`, tracked separately from cortex).
+  `get_point_spread` (evaluated on `abs(data)` so signed scalar LCMV filters
+  are handled identically) gives the fraction of a structure's test dipoles
+  whose point-spread peaks inside itself (`found`) or in cortex
+  (`found_in_cortex`), and the count of cortical normal test dipoles peaking
+  inside that structure (`ghosts`). Empty structures are recorded as `NaN` for
+  shares and peak fractions, never `0`. A
 beamformer estimates each location from the data's own covariance and is the
 method recommended where artifacts may be reconstructed as cerebellar
 sources (Andersen et al., 2020): LCMV filters per run, stream and band are

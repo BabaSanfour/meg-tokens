@@ -33,7 +33,7 @@ from meg_tokens.meg.epoching import EPOCH_CONDITIONS, task_events
 from meg_tokens.meg.meg_bids import epoched_meg_runs, raw_meg_path, raw_meg_sessions, staged_subjects
 from meg_tokens.meg.preprocessing import STREAMS, artifact_events, read_staged_raw, repair_flux_jumps, stream_paths
 from meg_tokens.meg.sources import (
-    beamformer_kernel, carried_gain, cleaning_operator, deep_leakage, deep_structures, kernel,
+    beamformer_deep_leakage, beamformer_kernel, carried_gain, cleaning_operator, deep_leakage, deep_structures, kernel,
 )
 from meg_tokens.workflows.band_power import paired_trials
 
@@ -206,17 +206,18 @@ def inverse_checks(
         for variant in INVERSE_VARIANTS:
             if variant == "LCMV":
                 estimate = beamformer_kernel(info, filters, names)
+                leakage = beamformer_deep_leakage(info, filters, fwd, operator, subjects_dir, structures=structures)
             else:
                 method, lambda2 = variant.split("@")
                 estimate = kernel(info, inv, method=method, lambda2=VARIANT_LAMBDA2[lambda2])[1]
+                leakage = deep_leakage(info, inv, fwd, operator, subjects_dir,
+                                       method=method, lambda2=VARIANT_LAMBDA2[lambda2], structures=structures)
             if estimate.shape[0] != sum(space["nuse"] for space in src):
                 raise ValueError(f"{variant} estimates {estimate.shape[0]} sources, the source space holds "
                                  f"{sum(space['nuse'] for space in src)}")
             cortex = estimate[:n_cortex]
             beta, field = motor_lateralisation(cortex[motor_rows], enter,
                                                {hemi: mask[motor_rows] for hemi, mask in motor.items()})
-            leakage = deep_leakage(info, inv, fwd, operator, subjects_dir, estimate=(names, estimate),
-                                   carried=(gain, carried), structures=structures)
             rows.append({
                 "subject": subject, "condition": run.condition, "run": str(run.run), "stream": stream,
                 "variant": variant, **resolution(cortex, cortex_gain, src),

@@ -97,6 +97,7 @@ def summarize(directory: Path) -> dict:
     # participant -> stream -> band -> condition -> list of per-run quantities
     per = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(list))))
     crosstalk = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    pooled_crosstalk = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     distortion = defaultdict(lambda: defaultdict(list))
     for record in records:
         for band in record["bands"]:
@@ -117,6 +118,8 @@ def summarize(directory: Path) -> dict:
             per[record["subject"]][record["stream"]][band][record["condition"]].append(item)
             for name, shares in record["bands"][band]["crosstalk"].items():
                 crosstalk[record["stream"]][band][name].append(shares)
+            for name, shares in record["bands"][band].get("pooled_crosstalk", {}).items():
+                pooled_crosstalk[record["stream"]][band][name].append(shares)
         for name, shares in record.get("broadband_crosstalk", {}).items():
             crosstalk[record["stream"]]["broadband"][name].append(shares)
         for name, values in record.get("overcorrection", {}).items():
@@ -127,7 +130,8 @@ def summarize(directory: Path) -> dict:
         values = [value for value in values if value is not None]
         return float(np.mean(values)) if values else float("nan")
 
-    summary = {"n_records": len(records), "streams": streams, "bands": bands, "tests": {}, "crosstalk": {}}
+    summary = {"n_records": len(records), "streams": streams, "bands": bands, "tests": {},
+               "crosstalk": {}, "pooled_crosstalk": {}}
     names_mod = sorted({name for subj in per.values() for s in subj.values() for b in s.values()
                         for c in b.values() for item in c for name in item["power"]["modulation"]["enter_pre"]})
     for stream in streams:
@@ -167,10 +171,19 @@ def summarize(directory: Path) -> dict:
                         summary["tests"][f"{stream}|{band}|{window}|{quantity}|{name}"] = {
                             key: _test(values) for key, values in rows.items()
                         }
-            summary["crosstalk"][f"{stream}|{band}"] = {
-                name: {part: round(float(np.median([s[part] for s in shares])), 4) for part in ("own", "cortex", "other_deep")}
-                for name, shares in crosstalk[stream][band].items()
-            }
+            def _median_shares(bucket):
+                out = {}
+                for name, shares in bucket.items():
+                    row = {}
+                    for part in ("own", "cortex", "other_deep", "unassigned_volume", "found", "found_in_cortex"):
+                        vals = [s[part] for s in shares if part in s and s[part] is not None and np.isfinite(s[part])]
+                        row[part] = round(float(np.median(vals)), 4) if vals else float("nan")
+                    out[name] = row
+                return out
+
+            summary["crosstalk"][f"{stream}|{band}"] = _median_shares(crosstalk[stream][band])
+            if pooled_crosstalk[stream][band]:
+                summary["pooled_crosstalk"][f"{stream}|{band}"] = _median_shares(pooled_crosstalk[stream][band])
     for stream in streams:
         if crosstalk[stream].get("broadband"):
             summary["crosstalk"][f"{stream}|broadband"] = {

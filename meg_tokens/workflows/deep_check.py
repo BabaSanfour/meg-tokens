@@ -27,12 +27,10 @@ from meg_tokens.meg.deep import (
     HANDS,
     WINDOWS,
     cortical_reprojector,
-    crosstalk_energy,
     filter_matrix,
     free_gain,
     overcorrection,
     vector_filter_matrix,
-    region_shares,
     roi_sources,
     source_power,
     window_covariance,
@@ -42,6 +40,7 @@ from meg_tokens.meg.meg_bids import raw_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
     BEAMFORMER_REG,
+    beamformer_deep_leakage,
     cleaned_emptyroom_csd,
     cleaning_operator,
     cleaned_noise,
@@ -178,9 +177,10 @@ def recording(
     n_cortex = src[0]["nuse"] + src[1]["nuse"]
     n_sources = sum(space["nuse"] for space in src)
     structures = deep_structures(src, subjects_dir)
-    region = np.full(n_sources, -1)
-    for index, where in enumerate(structures.values()):
-        region[n_cortex + where] = index
+    n_vol = src[-1]["nuse"]
+    assigned = np.zeros(n_vol, dtype=bool)
+    for where in structures.values():
+        assigned[where] = True
     rois = roi_sources(src, run.subject, subjects_dir)
 
     names = list(inv["eigen_fields"]["col_names"])
@@ -203,8 +203,13 @@ def recording(
               if len(ep) and ep.metadata is not None and "choice_side" in ep.metadata}
     windows = {key: span for key, span in WINDOWS.items() if key[0] in epochs}
 
-    record = {"subject": run.subject, "condition": run.condition, "run": run.run, "stream": stream,
-              "rank": rank, "n_cortex": int(n_cortex), "bands": {}, "locks_without_epochs": sorted(locks - set(epochs))}
+    record = {
+        "subject": run.subject, "condition": run.condition, "run": run.run, "stream": stream,
+        "rank": rank, "n_cortex": int(n_cortex),
+        "unassigned_volume_sources": int((~assigned).sum()),
+        "empty_structures": [name for name, where in structures.items() if where.size == 0],
+        "bands": {}, "locks_without_epochs": sorted(locks - set(epochs)),
+    }
 
     # How the stream's cleaning map changes each source's field, before any inverse.
     raw_gain = mne.convert_forward_solution(fwd, surf_ori=False, force_fixed=False, verbose=False)
@@ -279,14 +284,9 @@ def recording(
                         name: {"power": float(old_power[where].mean()), "null": float(old_null[where].mean())}
                         for name, where in selected.items() if where.size
                     }
-        for index, (name, where) in enumerate(structures.items()):
-            if where.size:
-                energy = crosstalk_energy(weights[n_cortex + where], gain)
-                entry["crosstalk"][name] = region_shares(energy, region, index)
-                if old_weights is not None and band == bands[0]:
-                    rows = (3 * (n_cortex + where)[:, None] + np.arange(3)).ravel()
-                    record.setdefault("broadband_crosstalk", {})[name] = region_shares(
-                        crosstalk_energy(old_weights[rows], gain), region, index)
+        entry["crosstalk"] = beamformer_deep_leakage(
+            raw.info, filters, fwd, operator, subjects_dir, structures=structures,
+        )
         if dics:
             noise_csd = cleaned_emptyroom_csd(er_raw, raw.info, operator, band)
             entry["dics_windows"], entry["dics_zeroed_channels"] = dics_windows(
@@ -300,6 +300,9 @@ def recording(
             shared = pooled[band]
             filters_pooled = make_beamformer(raw.info, fwd, band_cov, shared, operator, rank, reg=reg)
             entry["pooled_whitened_spectrum"] = whitened_spectrum_metrics(shared, filters_pooled, rank, reg)
+            entry["pooled_crosstalk"] = beamformer_deep_leakage(
+                raw.info, filters_pooled, fwd, operator, subjects_dir, structures=structures,
+            )
             pooled_weights, _ = filter_matrix(raw.info, filters_pooled, names)
             entry["pooled_windows"] = {}
             for (lock, window_name), window in windows.items():
