@@ -206,13 +206,27 @@ def _magnetometers(info: mne.Info) -> list[str]:
 
 
 def cleaned_forward(info: mne.Info, fwd: mne.Forward, operator: np.ndarray) -> mne.Forward:
-    """The forward the stream's output carries, ``M G``."""
+    """The forward the stream's output carries, ``M G``, updated in both gain copies.
+
+    MNE's :func:`mne.convert_forward_solution` rebuilds ``fwd["sol"]["data"]``
+    from ``fwd["_orig_sol"]`` whenever orientations are converted (including
+    inside :func:`mne.minimum_norm.make_inverse_operator` for loose cortical
+    inverses and inside :func:`mne.minimum_norm.make_inverse_resolution_matrix`).
+    Both arrays must therefore hold ``M G`` in the free Cartesian basis.
+    """
+    if fwd.get("sol_grad") is not None:
+        raise ValueError("cleaned_forward does not support forwards with gradient matrices (sol_grad)")
+    if fwd["surf_ori"] or fwd["source_ori"] != FIFF.FIFFV_MNE_FREE_ORI:
+        raise ValueError("cleaned_forward requires a free-orientation Cartesian forward (surf_ori=False)")
+    if not np.array_equal(fwd["sol"]["data"], fwd["_orig_sol"]):
+        raise ValueError("fwd['sol']['data'] and fwd['_orig_sol'] must match before applying the cleaning map")
     names = _magnetometers(info)
     fwd = fwd.copy()
     rows = [fwd["sol"]["row_names"].index(name) for name in names]
-    gain = fwd["sol"]["data"].copy()
+    gain = fwd["sol"]["data"].astype(np.float64, copy=True)
     gain[rows] = operator @ gain[rows]
     fwd["sol"]["data"] = gain
+    fwd["_orig_sol"] = gain.copy()
     return fwd
 
 

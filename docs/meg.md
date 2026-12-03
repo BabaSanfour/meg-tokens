@@ -890,9 +890,30 @@ magnetometers on the trunk (cleaned plus artifact) and the head-coil channels.
 It explains all but 0.08% (DSS) and 0.3% (ICA) of the cleaned signal at the
 median recording, at worst 15% and 21%: ASR acts window by window and is not
 linear. Its singular values fall by at least 3·10³ beyond the recorded rank in
-all 512 recordings, so every sidecar rank is right. Projectors onto the
-recording's own null space, the orthogonal stand-in, differ from `M G` by 34%
-(DSS) and 14% (ICA) of the leadfield at the median source.
+all 512 recordings, so every sidecar rank is right. Because MNE's
+`convert_forward_solution` rebuilds `fwd["sol"]["data"]` from `fwd["_orig_sol"]`
+during surface-orientation conversion (including inside `make_inverse_operator`
+for `loose={"surface": 0.2, "volume": 1.0}` and inside
+`make_inverse_resolution_matrix`), `cleaned_forward` verifies that the input
+forward is free-orientation Cartesian with no gradient matrix and applies `M` to
+the magnetometer rows of both `sol["data"]` and `_orig_sol`.
+
+**Why the cleaning map stays ours rather than MNE SSP projectors.** MNE-Python
+has no built-in mechanism for an oblique, multi-stage, partly window-wise
+cleaning pipeline (DSS or ICA, ASR, tonic stage, and head-coil regression).
+Replacing `M` with orthogonal signal-space projection (SSP) projectors fitted
+from the artifact estimate (`compute_proj_raw`) was tested on H01 Fast run 1
+(2026-12-03) and rejected. Head-coil regression and ASR spread the artifact
+estimate across all 270 magnetometer dimensions, leaving a singular-value ratio
+at 270 − rank of 1.03 (DSS) and 1.39 (ICA), compared with 3.3·10⁶ (DSS) and
+3.5·10⁶ (ICA) for the cleaned recording. Consequently, an SSP projector `P` from
+the artifact estimate misses the cleaned recording by
+`||P · cleaned − P · trunk|| / ||P · cleaned|| = 17.2%` (DSS) and `19.8%` (ICA),
+with `||P M − P|| / ||P|| = 13.3%` (DSS) and `15.3%` (ICA). Even an orthogonal
+projector onto the exact null space of `M` still misses by `9.6%` (DSS) and
+`15.5%` (ICA) because `M` is oblique (`M² ≠ M`). Projectors onto the recording's
+own null space also differ from `M G` by 34% (DSS) and 14% (ICA) of the
+leadfield at the median source.
 
 **One-layer BEM replaces the three-layer watershed repair.** Study 1 records MEG only, so the skull and scalp shells do not change the magnetic field (earlier cohort comparison measured a 0.9997 leadfield correlation between one-layer and three-layer models). On five subjects (H05, H16, H24, H25 and H28) the FreeSurfer watershed inner skull crosses the outer skull by 0.9–2.5 mm, which previously required a local outer-skull repair and private MNE helpers. Using MNE's public one-layer model (`mne.make_bem_model(subject, ico=4, conductivity=(0.3,))`, `mne.make_bem_solution`) removes the custom surface repair and uses only each subject's inner skull surface.
 

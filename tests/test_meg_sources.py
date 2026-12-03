@@ -202,3 +202,131 @@ def test_source_root_layout_paths_and_cli_flags(tmp_path):
         "--means-root", "/tmp/m", "--output-root", "/tmp/out",
     ])
     assert args.means_root == "/tmp/m" and args.output_root == "/tmp/out"
+
+
+def _oblique_cleaning_map(n_channels: int, n_removed: int, seed: int = 7) -> np.ndarray:
+    """Rank-deficient oblique map M (M^2 != M) mimicking DSS/ICA cleaning."""
+    rng = np.random.default_rng(seed)
+    patterns = rng.standard_normal((n_channels, n_removed))
+    filters = np.linalg.pinv(patterns) + 0.4 * rng.standard_normal((n_removed, n_channels))
+    filters = np.linalg.solve(filters @ patterns, filters)
+    return np.eye(n_channels) - patterns @ filters
+
+
+def test_cleaned_forward_validates_inputs_and_preserves_MG_through_mne():
+    import pytest
+
+    from meg_tokens.meg.sources import cleaned_forward, cleaned_noise, kernel
+
+    info, fwd, cov, _ = _testing_sample()
+    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
+    info["bads"] = []
+    with info._unlock():
+        info["projs"] = []
+    fwd = mne.pick_channels_forward(fwd, info.ch_names, ordered=True, verbose=False)
+    # Build a clean empirical-scale covariance on the picked magnetometers.
+    cov_mag = mne.pick_channels_cov(cov, include=info.ch_names, exclude=[], ordered=True)
+    cov_mag = mne.Covariance(cov_mag.data.copy(), list(info.ch_names), [], [], cov_mag["nfree"])
+
+    n_ch = len(info.ch_names)
+    rank = n_ch - 6
+    M = _oblique_cleaning_map(n_ch, 6)
+
+    # Validation guards
+    fwd_surf_bad = mne.convert_forward_solution(fwd, surf_ori=True, copy=True, verbose=False)
+    with pytest.raises(ValueError, match="free-orientation Cartesian"):
+        cleaned_forward(info, fwd_surf_bad, M)
+
+    fwd_grad_bad = fwd.copy()
+    fwd_grad_bad["sol_grad"] = {"data": np.zeros((n_ch, 1))}
+    with pytest.raises(ValueError, match="sol_grad"):
+        cleaned_forward(info, fwd_grad_bad, M)
+
+    fwd_mismatch = fwd.copy()
+    fwd_mismatch["sol"]["data"] = fwd["sol"]["data"] * 2.0
+    with pytest.raises(ValueError, match="_orig_sol"):
+        cleaned_forward(info, fwd_mismatch, M)
+
+    # 1. Surface conversion preserves M @ G_surf
+    fwd_clean = cleaned_forward(info, fwd, M)
+    np.testing.assert_array_equal(fwd_clean["sol"]["data"], fwd_clean["_orig_sol"])
+    fwd_clean_surf = mne.convert_forward_solution(fwd_clean, surf_ori=True, copy=True, verbose=False)
+    G_surf = mne.convert_forward_solution(fwd, surf_ori=True, copy=True, verbose=False)["sol"]["data"]
+    expected_MG_surf = M @ G_surf
+    np.testing.assert_allclose(fwd_clean_surf["sol"]["data"], expected_MG_surf, rtol=1e-12, atol=1e-14)
+
+    # 2. make_inverse_operator with loose=0.2 actually uses M @ G_surf (not uncleaned G)
+    noise = cleaned_noise(info, cov_mag, M)
+    inv_clean = mne.minimum_norm.make_inverse_operator(
+        info, fwd_clean, noise, loose=0.2, depth=0.8, rank={"mag": rank}, verbose=False,
+    )
+    inv_from_presurf = mne.minimum_norm.make_inverse_operator(
+        info, fwd_clean_surf, noise, loose=0.2, depth=0.8, rank={"mag": rank}, verbose=False,
+    )
+    inv_uncleaned = mne.minimum_norm.make_inverse_operator(
+        info, fwd, noise, loose=0.2, depth=0.8, rank={"mag": rank}, verbose=False,
+    )
+    _, K_clean = kernel(info, inv_clean)
+    _, K_presurf = kernel(info, inv_from_presurf)
+    _, K_uncleaned = kernel(info, inv_uncleaned)
+    np.testing.assert_allclose(K_clean, K_presurf, rtol=1e-11, atol=1e-12 * np.abs(K_clean).max())
+    assert np.linalg.norm(K_clean - K_uncleaned) / np.linalg.norm(K_clean) > 0.05
+
+    # 3. make_lcmv and make_dics use M @ G
+    rng = np.random.default_rng(11)
+    sim = M @ (G_surf @ rng.standard_normal((G_surf.shape[1], 400))) + 0.2 * rng.standard_normal((n_ch, 400))
+    sim = M @ sim
+    data_cov = mne.Covariance(sim @ sim.T / sim.shape[1], list(info.ch_names), [], [], sim.shape[1])
+    bf_clean = mne.beamformer.make_lcmv(
+        info, fwd_clean, data_cov, reg=0.05, noise_cov=noise,
+        pick_ori="max-power", reduce_rank=True, weight_norm="unit-noise-gain-invariant",
+        rank={"mag": rank}, verbose=False,
+    )
+    bf_uncleaned = mne.beamformer.make_lcmv(
+        info, fwd, data_cov, reg=0.05, noise_cov=noise,
+        pick_ori="max-power", reduce_rank=True, weight_norm="unit-noise-gain-invariant",
+        rank={"mag": rank}, verbose=False,
+    )
+    assert np.linalg.norm(bf_clean["weights"] - bf_uncleaned["weights"]) / np.linalg.norm(bf_clean["weights"]) > 0.05
+    # Converting fwd_clean to surf_ori=True before LCMV must also keep M @ G (equal weights up to orientation sign).
+    bf_clean_surf = mne.beamformer.make_lcmv(
+        info, fwd_clean_surf, data_cov, reg=0.05, noise_cov=noise,
+        pick_ori="max-power", reduce_rank=True, weight_norm="unit-noise-gain-invariant",
+        rank={"mag": rank}, verbose=False,
+    )
+    np.testing.assert_allclose(np.abs(bf_clean["weights"]), np.abs(bf_clean_surf["weights"]),
+                               rtol=1e-5, atol=1e-6 * np.abs(bf_clean["weights"]).max())
+
+    # DICS with cleaned noise_csd uses M @ G
+    triu = np.triu_indices(n_ch)
+    csd = mne.time_frequency.CrossSpectralDensity(
+        data_cov.data[triu][:, np.newaxis], list(info.ch_names), frequencies=[20.0], n_fft=100,
+    )
+    noise_csd = mne.time_frequency.CrossSpectralDensity(
+        noise.data[triu][:, np.newaxis], list(info.ch_names), frequencies=[20.0], n_fft=100,
+    )
+    dics_clean = mne.beamformer.make_dics(
+        info, fwd_clean, csd, reg=0.05, noise_csd=noise_csd, depth=None,
+        pick_ori="max-power", reduce_rank=True, weight_norm="unit-noise-gain-invariant",
+        real_filter=True, rank={"mag": rank}, verbose=False,
+    )
+    dics_uncleaned = mne.beamformer.make_dics(
+        info, fwd, csd, reg=0.05, noise_csd=noise_csd, depth=None,
+        pick_ori="max-power", reduce_rank=True, weight_norm="unit-noise-gain-invariant",
+        real_filter=True, rank={"mag": rank}, verbose=False,
+    )
+    assert np.linalg.norm(dics_clean["weights"] - dics_uncleaned["weights"]) / np.linalg.norm(dics_clean["weights"]) > 0.05
+
+    # 4. Resolution matrices use M @ G_surf
+    res_inv = mne.minimum_norm.make_inverse_resolution_matrix(
+        fwd_clean, inv_clean, method="sLORETA", lambda2=1.0, verbose=False,
+    )
+    np.testing.assert_allclose(
+        res_inv, K_clean.reshape(-1, n_ch) @ expected_MG_surf,
+        rtol=1e-10, atol=1e-11 * np.abs(res_inv).max(),
+    )
+    res_bf = mne.beamformer.make_lcmv_resolution_matrix(bf_clean, fwd_clean_surf, info)
+    W_bf = mne.beamformer.apply_lcmv(
+        mne.EvokedArray(np.eye(n_ch), info, verbose=False), bf_clean, verbose=False,
+    ).data
+    np.testing.assert_allclose(res_bf, W_bf @ expected_MG_surf, rtol=1e-10, atol=1e-11 * np.abs(res_bf).max())
