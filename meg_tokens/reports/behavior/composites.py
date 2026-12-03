@@ -1,7 +1,7 @@
 """Report composites F20, F21, F23 and F24: the Section 2-4 figures for written reports.
 
 Each panel is drawn by the same function as in the separate figure it comes
-from (F05-F14, F22), so the slide and report versions always match. Panels carry
+from (F05-F14), so the slide and report versions always match. Panels carry
 data, axes, legends, panel letters and significance markers only; the
 statistics they leave out are quoted in the text.
 """
@@ -151,9 +151,9 @@ def build_evidenceuse_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[st
 def build_ssmcomparison_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
     """F24: the model section of written reports in one figure.
 
-    A: held-out fit of the six rules on each evidence input (F22 A).
-    B: log odds minus token lead per rule (F22 B). C: multiplicative urgency
-    minus the fixed threshold on filtered evidence, on each input (F22 C).
+    A: held-out fit of the six rules on each evidence input.
+    B: log odds minus token lead per rule. C: multiplicative urgency
+    minus the fixed threshold on filtered evidence, on each input.
     D-F: urgency scale, urgency onset and drift scale of multiplicative
     urgency, Fast against Slow (F14 B, C, A). Model recovery is in F25.
     Model names are the report's (`REPORT_RULE_TICKS`), so the caption needs

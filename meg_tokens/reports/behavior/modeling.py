@@ -238,7 +238,7 @@ def build_ssmcomparison_model(tables: BehaviorTableSet) -> tuple[Figure, dict[st
     checks = tables.analysis("ssmdistributioncheckstats")
 
     converged = fits.loc[fits["converged"].astype(bool) & (fits["condition"] == "all")]
-    # F13 compares the rules on the token lead; the log-odds versions are F22.
+    # F13 compares the rules on the token lead; F24 adds the log-odds versions.
     candidates = [
         model for model in style.MODEL_ORDER
         if model != BASELINE_MODEL and model in set(converged["model"])
@@ -671,12 +671,9 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
 
         # --- E: the effect size, and the refits that defend it ---------------
         #
-        # These were two panels showing the same contrast: the production fit
-        # with its interval, and the same contrast under the refits whose
-        # baseline is a near-duplicate of it. As one forest the production fit
-        # is simply the top row, which also puts it next to the robustness
-        # baseline so the reader can see they are different runs agreeing
-        # rather than one number quoted twice.
+        # One forest: the production fit is the top row, directly above the
+        # robustness baseline, so the reader sees two runs agreeing rather
+        # than one number quoted twice.
         style.panel_label(ax_robust, "E")
         scale_row = contrast_rows.loc[URGENCY_SCALE]
         contrast_grid = robustness.loc[
@@ -1023,50 +1020,6 @@ def urgency_condition_panel(
                  fontsize=style.DENSE_PT, fontweight="normal", color=style.INK, linespacing=1.25)
 
 
-def build_ssmcomparison_evidence(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
-    """F22: the same six rules driven by the token lead or by the log odds of winning.
-
-    A: held-out log-likelihood per trial against the lead fixed-threshold
-    integrator, each rule on both inputs (circle: token lead; square: log
-    odds). B: each rule's log-odds version minus its lead version. C: urgency
-    gating against a fixed threshold on filtered evidence, on each input; on
-    the log odds this is the contrast between urgency and committing at a
-    fixed chance of winning. D: model recovery for the log-odds models.
-    Intervals are the registered 95% CIs; markers are the registered tests.
-    """
-    model_stats = tables.analysis("ssmmodelrecoverystats")
-    model_stats = model_stats.loc[
-        (model_stats["truth_subset"] == "all") & (model_stats["criterion"] == "bic")
-    ]
-
-    with style.apply_publication_style():
-        fig = Figure(figsize=(style.WIDTH_DOUBLE_IN, 9.2), layout="constrained")
-        top, middle, bottom = fig.subfigures(3, 1, hspace=0.04, height_ratios=(1.0, 0.8, 1.15))
-        ax_a = top.subplots(1, 1)
-        ax_b, ax_c = middle.subplots(1, 2, gridspec_kw={"width_ratios": (1.3, 1.0)})
-        ax_d = bottom.subplots(1, 1)
-        heldout_by_evidence_panel(ax_a, tables)
-        logodds_minus_lead_panel(ax_b, tables)
-        urgency_minus_filtered_panel(ax_c, tables)
-        _selection_matrix(ax_d, model_stats, "logodds")
-        for ax, letter in zip((ax_a, ax_b, ax_c, ax_d), "ABCD"):
-            style.panel_label(ax, letter)
-
-    metadata = {
-        "kind": "evidence_input_comparison",
-        "title": "Token lead against log odds of winning as the evidence input",
-        "columns_read": {
-            "ssmheldoutstats": ["model", "condition", "criterion", "mean", "ci95_low", "ci95_high"],
-            "ssmheldoutpairwise": ["model_a", "model_b", "condition", "criterion", "mean",
-                                   "ci95_low", "ci95_high", "p"],
-            "ssmmodelrecoverystats": ["truth_subset", "criterion", "true_model", "selected_model",
-                                      "selection_rate"],
-        },
-        "statistics_source": "ssmheldoutstats (A), ssmheldoutpairwise (B, C), ssmmodelrecoverystats (D)",
-    }
-    return fig, metadata
-
-
 def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:
     """F15: can this design recover its own parameters and tell its models apart?
 
@@ -1099,7 +1052,7 @@ def build_ssmrecovery_identifiability(tables: BehaviorTableSet) -> tuple[Figure,
     model_stats = model_stats.loc[
         (model_stats["truth_subset"] == "all") & (model_stats["criterion"] == "bic")
     ]
-    # F15 is the token-lead models; the log-odds versions' recovery is F22.
+    # F15 is the token-lead models; recovery of all fourteen is in F25.
     lead_truth = parameter_stats["true_model"].map(style.model_evidence) == "lead"
     parameter_stats = parameter_stats.loc[lead_truth]
     parameter = parameter.loc[parameter["true_model"].map(style.model_evidence) == "lead"]

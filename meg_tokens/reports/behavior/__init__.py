@@ -247,14 +247,6 @@ REGISTRY: tuple[FigureSpec, ...] = (
                   "reversecorrelation", "reversecorrelationstats"),
         builder=composites.build_evidenceuse_summary,
     ),
-    # --- Evidence input (F22) ---
-    FigureSpec(
-        key="ssmcomparison-evidence", analysis="ssmcomparison", view="evidence",
-        title="Token lead against log odds of winning as the evidence input",
-        kind="evidence_input_comparison", groups=("modeling",),
-        requires=("ssmheldoutstats", "ssmheldoutpairwise", "ssmmodelrecoverystats"),
-        builder=modeling.build_ssmcomparison_evidence,
-    ),
     # --- Report composite (F24): Section 4 of written reports ---
     FigureSpec(
         key="ssmcomparison-summary", analysis="ssmcomparison", view="summary",
