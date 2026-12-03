@@ -803,7 +803,7 @@ reference sensors recovers under one percentage point more.
 | Step | Per | What |
 |---|---|---|
 | noise covariance | subject | the empty room nearest the subject's first run (the same day for 31, the next day for H05); raised to grade 3, flux jumps repaired, ZapLine, 0.5–150 Hz, 600 Hz, all 68 s; `diagonal_fixed` |
-| BEM | subject | 3 layers (0.3, 0.006, 0.3), ico 4 |
+| BEM | subject | 1 layer (inner skull, conductivity 0.3), ico 4, via MNE `make_bem_model` and `make_bem_solution` |
 | source space | subject | `oct6`, 8,196 sources; and 17 deep structures of the subject's `aseg` on a 5 mm grid, one volume (1,700 sources in H02) |
 | forward | run | the run's own transform; grade-3 compensation through the 29 reference sensors; sources 5 mm inside the inner skull |
 | inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors; the deep structures' leakage in its sidecar |
@@ -894,23 +894,7 @@ all 512 recordings, so every sidecar rank is right. Projectors onto the
 recording's own null space, the orthogonal stand-in, differ from `M G` by 34%
 (DSS) and 14% (ICA) of the leadfield at the median source.
 
-**Five watershed surfaces were corrected.** On H05, H16, H24, H25 and H28 the
-inner skull crosses the outer skull, which no BEM accepts. The inner skull, the
-surface MEG depends on, is kept; the outer skull is moved out along its normals
-until the inner one lies 1 mm inside, and the scalp likewise where the moved
-skull comes too close. Every subject's BEM sidecar records what moved.
-
-| Subject | Overlap | Outer skull moved (of 10,242 points) | Scalp moved |
-|---|---|---|---|
-| H16 | 0.9 mm | 88, up to 2.0 mm | 0 |
-| H24 | 1.2 mm | 141, up to 2.3 mm | 30, up to 0.3 mm |
-| H25 | 1.5 mm | 56, up to 2.6 mm | 24, up to 0.4 mm |
-| H28 | 2.0 mm | 484, up to 3.1 mm | 147, up to 1.1 mm |
-| H05 | 2.5 mm | 2,132, up to 3.6 mm | 1,190, up to 1.9 mm |
-| H09, H14, H20, H26 | none, within 1 mm | 21–37, up to 0.5 mm | 0 |
-
-H05's watershed skull is 2.5 mm thick at the median against 5–9 mm in the
-others.
+**One-layer BEM replaces the three-layer watershed repair.** Study 1 records MEG only, so the skull and scalp shells do not change the magnetic field (earlier cohort comparison measured a 0.9997 leadfield correlation between one-layer and three-layer models). On five subjects (H05, H16, H24, H25 and H28) the FreeSurfer watershed inner skull crosses the outer skull by 0.9–2.5 mm, which previously required a local outer-skull repair and private MNE helpers. Using MNE's public one-layer model (`mne.make_bem_model(subject, ico=4, conductivity=(0.3,))`, `mne.make_bem_solution`) removes the custom surface repair and uses only each subject's inner skull surface.
 
 **How each choice was made.** Every alternative was built on all 256 Fast and
 Slow runs, both streams, one factor at a time around a base, in two rounds
@@ -936,7 +920,7 @@ over runs), paired over the 32:
 |---|---|---|---|
 | cleaning in the inverse | `M` | against projectors: whitening 4.0 → 1.9 (DSS, 32 of 32), 4.07 → 4.24 at the median but better in 25 of 32 (ICA); peak error 17.6 → 12.5 mm (DSS), spread smaller in 32 of 32 in both streams; motor within 0.01 | projectors; rank alone |
 | covariance estimator | `diagonal_fixed` | best held-out likelihood in 32 of 32; whitening better than shrunk in 32 of 32 per stream | shrunk, empirical, factor analysis, Ledoit-Wolf, OAS, PCA |
-| BEM | 3 layers | 1-layer leadfields correlate 0.9997 with them; no measure moves | 1 layer |
+| BEM | 1 layer | MEG only; leadfields correlate 0.9997 with 3 layers and no measure moves; avoids 5 watershed outer-skull overlaps and private MNE calls | 3 layers |
 | orientation | loose 0.2 | loose 1: motor +0.003 to +0.008 (29–30 of 32) but the visual measure worse in 30 and the CTF peak error worse in 24–29; fixed: spread worse in 29–32 | 0, 1 |
 | depth weighting | 0.8 | none: spread worse in 32 of 32, visual and motor worse | none |
 | λ² | 1 | 1/9 (the paper's code) narrows the PSF and CTF spread (32 of 32) but loses beta lateralisation (0.054 against 0.072, DSS; better in 1 of 32, ICA 3) | 1/9 |

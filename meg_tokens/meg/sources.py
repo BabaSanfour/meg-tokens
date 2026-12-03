@@ -16,10 +16,7 @@ from pathlib import Path
 
 import mne
 import numpy as np
-from mne.bem import _surfaces_to_bem
-from mne.surface import _CheckInside
 from mne.io.constants import FIFF
-from scipy.spatial import cKDTree
 
 from meg_tokens.meg.preprocessing import (
     HIGH_PASS,
@@ -33,9 +30,8 @@ from meg_tokens.meg.preprocessing import (
 )
 
 COVARIANCE_METHOD = "diagonal_fixed"
-BEM_CONDUCTIVITY = (0.3, 0.006, 0.3)
+BEM_CONDUCTIVITY = (0.3,)
 BEM_ICO = 4
-BEM_GAP_MM = 1.0
 SPACING = "oct6"
 # The deep structures of the paper's mixed source space, from FreeSurfer 6's
 # aseg, on a 5 mm grid: its speed-accuracy effects were found there.
@@ -85,36 +81,6 @@ def noise_covariance(path: str | Path, *, method: str = COVARIANCE_METHOD) -> tu
     }
 
 
-def _inside(surface: dict, points: np.ndarray) -> np.ndarray:
-    """Which points lie inside a closed surface, by MNE's own containment test."""
-    closed = mne.surface.complete_surface_info({"rr": surface["rr"] / 1000, "tris": surface["tris"]}, copy=False, verbose=False)
-    return _CheckInside(closed)(points / 1000)
-
-
-def _clear_of(outer: dict, inner: dict, gap_mm: float) -> tuple[int, float]:
-    """Push ``outer`` out along its normals until ``inner`` lies ``gap_mm`` inside it.
-
-    Only the outer vertices within 4 mm of an inner vertex that is outside or
-    too close move; the rest of ``outer`` is left as it is. In place.
-    """
-    original = outer["rr"].copy()
-    for _ in range(50):
-        tree = cKDTree(outer["rr"])
-        distance, _ = tree.query(inner["rr"])
-        signed = np.where(_inside(outer, inner["rr"]), distance, -distance)
-        close = signed < gap_mm
-        if not close.any():
-            moved = np.linalg.norm(outer["rr"] - original, axis=1)
-            return int((moved > 0).sum()), float(moved.max())
-        normals = mne.surface.complete_surface_info({"rr": outer["rr"], "tris": outer["tris"]}, copy=False, verbose=False)["nn"]
-        shift = np.zeros(len(outer["rr"]))
-        for point, needed in zip(inner["rr"][close], gap_mm - signed[close]):
-            near = tree.query_ball_point(point, r=4.0)
-            shift[near] = np.maximum(shift[near], needed + 0.1)
-        outer["rr"] = outer["rr"] + normals * shift[:, np.newaxis]
-    raise ValueError("the outer surface could not be cleared of the inner one")
-
-
 def head_model(
     subject: str,
     subjects_dir: str | Path,
@@ -122,34 +88,19 @@ def head_model(
     conductivity: tuple[float, ...] = BEM_CONDUCTIVITY,
     spacing: str = SPACING,
 ) -> tuple[mne.bem.ConductorModel, mne.SourceSpaces, dict]:
-    """The subject's BEM solution and mixed source space: the cortex and the
-    deep structures of :data:`VOLUME_LABELS`, within the inner skull.
+    """The subject's one-layer BEM solution and mixed source space: cortex and deep structures.
 
-    The structures form one volume source space: MNE writes a block the size
-    of the MRI grid for each volume space, 67 MB, so seventeen of them would
-    make every forward and inverse 1.2 GB. Which structure a source lies in is
-    read back from the aseg (:func:`deep_structures`), so the volume needs no
-    interpolator onto the MRI grid.
-
-    The watershed surfaces of five subjects (H05, H16, H24, H25, H28) let the
-    inner skull cross the outer skull by up to 2.5 mm, which no BEM accepts.
-    The inner skull is the surface MEG depends on, so it is kept as it is and
-    the outer skull is moved out locally to clear it by :data:`BEM_GAP_MM`,
-    and the scalp in turn to clear the outer skull (H05, H28).
+    Study 1 is MEG-only, so MNE's homogeneous inner-skull BEM (``conductivity=(0.3,)``,
+    ``ico=4``) is used directly without outer-skull or scalp shells or surface repair.
+    The 17 deep structures of :data:`VOLUME_LABELS` form one volume source space
+    (``single_volume=True``, ``add_interpolator=False``); structure memberships are read
+    from ``aseg.mgz`` through MNE's volume-label extraction.
     """
-    bem_dir = Path(subjects_dir) / subject / "bem"
-    surfaces = [
-        mne.read_surface(bem_dir / f"{name}.surf", return_dict=True)[2]
-        for name in ("inner_skull", "outer_skull", "outer_skin")[: len(conductivity)]
-    ]
-    record = {"conductivity": list(conductivity)}
-    if len(surfaces) == 3:
-        inner, outer, skin = surfaces
-        for name, surface, within in (("outer_skull", outer, inner), ("outer_skin", skin, outer)):
-            moved, shift = _clear_of(surface, within, BEM_GAP_MM)
-            record.update({f"{name}_moved": moved, f"{name}_moved_max_mm": round(shift, 2)})
-    ids = [FIFF.FIFFV_BEM_SURF_ID_BRAIN, FIFF.FIFFV_BEM_SURF_ID_SKULL, FIFF.FIFFV_BEM_SURF_ID_HEAD][: len(surfaces)]
-    bem = mne.make_bem_solution(_surfaces_to_bem(surfaces, ids, list(conductivity), ico=BEM_ICO), verbose=False)
+    model = mne.make_bem_model(
+        subject, ico=BEM_ICO, conductivity=conductivity, subjects_dir=subjects_dir, verbose=False,
+    )
+    bem = mne.make_bem_solution(model, verbose=False)
+    record = {"conductivity": list(conductivity), "ico": BEM_ICO, "n_layers": len(conductivity)}
     src = mne.setup_source_space(subject, spacing=spacing, add_dist=False, subjects_dir=subjects_dir, verbose=False)
     src += mne.setup_volume_source_space(
         subject, pos=VOLUME_SPACING_MM, mri="aseg.mgz", bem=bem, volume_label=list(VOLUME_LABELS),

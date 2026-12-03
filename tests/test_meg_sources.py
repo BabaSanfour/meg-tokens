@@ -55,26 +55,26 @@ def test_a_flat_magnetometer_gets_a_zero_column_and_leaves_the_others_in_place()
     np.testing.assert_allclose(operator[:, others], cleaning[:, others], atol=1e-6)
 
 
-def test_an_outer_surface_is_cleared_of_the_inner_one_only_where_they_meet():
+def test_one_layer_bem_uses_public_mne_api_without_surface_repair(tmp_path):
     from mne.surface import _get_ico_surface
 
-    from meg_tokens.meg.sources import BEM_GAP_MM, _clear_of, _inside
+    from meg_tokens.meg import sources
+
+    assert sources.BEM_CONDUCTIVITY == (0.3,)
+    assert not hasattr(sources, "_clear_of")
+    assert not hasattr(sources, "_inside")
+    assert not hasattr(sources, "_surfaces_to_bem")
 
     sphere = _get_ico_surface(4)
-    inner = {"rr": 80.0 * sphere["rr"], "tris": sphere["tris"]}
-    # A bump on the inner surface reaches 2 mm through the outer one.
-    bump = sphere["rr"][:, 2] > 0.97
-    inner["rr"][bump] *= 92.0 / 80.0
-    outer = {"rr": 90.0 * sphere["rr"], "tris": sphere["tris"]}
-    before = outer["rr"].copy()
+    bem_dir = tmp_path / "S" / "bem"
+    bem_dir.mkdir(parents=True)
+    mne.write_surface(bem_dir / "inner_skull.surf", 80.0 * sphere["rr"], sphere["tris"], overwrite=True)
 
-    moved, shift = _clear_of(outer, inner, BEM_GAP_MM)
-
-    assert _inside(outer, inner["rr"]).all()
-    distance = np.linalg.norm(outer["rr"] - before, axis=1)
-    far = sphere["rr"][:, 2] < 0.8
-    assert moved > 0 and (distance[far] == 0).all()
-    assert 2.0 < shift < 6.0
+    model = mne.make_bem_model("S", ico=sources.BEM_ICO, conductivity=sources.BEM_CONDUCTIVITY,
+                               subjects_dir=tmp_path, verbose=False)
+    bem = mne.make_bem_solution(model, verbose=False)
+    assert len(bem["surfs"]) == 1
+    assert bem["surfs"][0]["sigma"] == 0.3
 
 
 def test_every_deep_structure_is_named_as_freesurfer_6_names_it():
