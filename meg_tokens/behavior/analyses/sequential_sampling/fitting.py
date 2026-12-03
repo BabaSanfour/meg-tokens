@@ -803,21 +803,31 @@ def urgency_condition_contrast(fits: pd.DataFrame) -> pd.DataFrame:
     scale or non-decision time instead is the alternative account of the same
     speed-accuracy change, and it is only visible if reported. Subjects missing
     either condition's fit are dropped pairwise by the shared inference helper.
+    Only converged fits enter. Both multiplicative-urgency models are
+    contrasted, with the token lead (``urgency``) and with the log odds of
+    winning (``urgency_logodds``); ``model`` names the one each row belongs to.
     """
-    urgency = fits.loc[fits["model"] == "urgency"].set_index("subject")
-    fast = urgency.loc[urgency["condition"] == "fast"]
-    slow = urgency.loc[urgency["condition"] == "slow"]
-    paired = fast.index.intersection(slow.index)
     rows = []
-    for parameter in MODEL_PARAMETERS["urgency"]:
-        rows.append(
-            {
-                "analysis": "ssm_urgency_condition_contrast",
-                "parameter": parameter,
-                "test": "paired_fast_minus_slow",
-                **paired_subject_statistics(
-                    fast.loc[paired, parameter], slow.loc[paired, parameter]
-                ),
-            }
-        )
+    for model in ("urgency", "urgency_logodds"):
+        selected = fits.loc[fits["model"] == model]
+        if "converged" in selected:
+            selected = selected.loc[selected["converged"].astype(bool)]
+        selected = selected.set_index("subject")
+        fast = selected.loc[selected["condition"] == "fast"]
+        slow = selected.loc[selected["condition"] == "slow"]
+        paired = fast.index.intersection(slow.index)
+        if paired.empty:
+            continue
+        for parameter in MODEL_PARAMETERS[model]:
+            rows.append(
+                {
+                    "analysis": "ssm_urgency_condition_contrast",
+                    "model": model,
+                    "parameter": parameter,
+                    "test": "paired_fast_minus_slow",
+                    **paired_subject_statistics(
+                        fast.loc[paired, parameter], slow.loc[paired, parameter]
+                    ),
+                }
+            )
     return pd.DataFrame(rows)

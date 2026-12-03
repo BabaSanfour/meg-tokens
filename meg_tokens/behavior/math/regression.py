@@ -111,7 +111,9 @@ def firth_logistic(
         current = candidate_value
         size = float(np.max(np.abs(step)))
         stalled = size < stall_tol and size >= 0.9 * previous_size and change < 1e-10
-        if size < tol or stalled:
+        # A step shrunk by the line search can fall below ``tol`` far from the
+        # optimum, so only a full Newton step counts as convergence.
+        if (size < tol and halvings == 0) or stalled:
             converged = True
             break
         previous_size = size

@@ -947,6 +947,11 @@ def fitted_distribution_check_statistics(checks: pd.DataFrame) -> pd.DataFrame:
     # together with the class rows that already compose it.
     grouping = ["condition", "model", "trial_class", "outcome", "quantile"]
     for keys, group in frame.groupby(grouping, sort=True):
+        # The observed and predicted means use the same participants as the
+        # residual: a participant with no trials of this outcome in this class
+        # has no observed quantile, and keeping their predicted one would make
+        # the two means disagree with the mean residual.
+        group = group.loc[np.isfinite(group["residual_s"])]
         residuals = group.groupby("subject")["residual_s"].mean().dropna()
         if residuals.empty:
             continue

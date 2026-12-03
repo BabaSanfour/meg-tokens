@@ -19,6 +19,7 @@ import pandas as pd
 
 from meg_tokens.behavior.features import _design_evidence, design_spd_at_decision
 from meg_tokens.behavior.math.evidence import log_posterior_odds
+from meg_tokens.behavior.math.inference import paired_subject_statistics
 from meg_tokens.behavior.trials import task_trials
 
 from .models import (
@@ -129,13 +130,18 @@ def simulated_trial_features(
             sample = solver.solve(conditions={"lead_path": path}).sample(
                 n_draws, seed=int(rng.integers(2**31))
             )
-            draws = [(float(t), True) for t in sample.choice_upper] + [
+            draws: list[tuple[float, bool] | None] = [(float(t), True) for t in sample.choice_upper] + [
                 (float(t), False) for t in sample.choice_lower
             ]
+            # Draws that never reached a threshold leave a gap; keeping them as
+            # placeholders before the shuffle spreads the gaps over all trials
+            # and replicates sharing this path, not over the last ones.
+            draws += [None] * (n_draws - len(draws))
             order = rng.permutation(len(draws))
             slots = [(index, r) for index in members.index for r in range(replicates)]
             for (index, replicate), draw in zip(slots, (draws[k] for k in order)):
-                rows.append((index, replicate, *draw))
+                if draw is not None:
+                    rows.append((index, replicate, *draw))
         if not rows:
             continue
         simulated = cell.loc[[index for index, *_ in rows]].copy()
@@ -221,6 +227,42 @@ def urgency_time_course(
                 "condition": str(fit["condition"]).lower(),
                 "model": model,
                 "time_s": float(time),
-                "urgency": (float(time) + onset) / scale,
+                # The solver floors t + t0 at one token step
+                # (models.urgency_bound), so the urgency it used is this.
+                "urgency": max(float(time) + onset, TOKEN_INTERVAL_S) / scale,
+            })
+    return pd.DataFrame(rows)
+
+
+def urgency_time_course_statistics(
+    course: pd.DataFrame, times_s: tuple[float, ...] = (0.0, 1.0, 2.0)
+) -> pd.DataFrame:
+    """Paired Fast - Slow test of the urgency signal at a few times.
+
+    Parameters
+    ----------
+    course
+        Output of :func:`urgency_time_course` (one or both urgency models).
+    times_s
+        Times since the go cue at which to test; each must be on the course's
+        time grid.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per model and time with the paired Fast-minus-Slow statistics
+        across subjects (means, difference, 95% CI, t, p, Cohen's dz).
+    """
+    rows = []
+    for model, model_rows in course.groupby("model", sort=True):
+        wide = model_rows.pivot_table(index=["subject", "time_s"], columns="condition", values="urgency")
+        for time in times_s:
+            at = wide.xs(round(float(time), 3), level="time_s")[["fast", "slow"]].dropna()
+            rows.append({
+                "analysis": "urgency_condition_time_contrast",
+                "model": model,
+                "time_s": float(time),
+                "test": "paired_fast_minus_slow",
+                **paired_subject_statistics(at["fast"], at["slow"]),
             })
     return pd.DataFrame(rows)

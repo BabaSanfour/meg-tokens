@@ -86,3 +86,33 @@ def test_urgency_is_onset_plus_time_over_scale():
     assert fast[1.0] == pytest.approx(2.5)
     with pytest.raises(ValueError):
         urgency_time_course(fits, model="ddm")
+
+
+def test_urgency_uses_the_solver_floor_of_one_token_step():
+    """The solver divides by max(t + t0, 0.2 s); with t0 = 0 the urgency at
+    the go cue is 0.2 / s, not 0."""
+    fits = _fits("urgency", {"drift_scale": 1.0, "nondecision_s": 0.0,
+                             "urgency_scale": 0.5, "urgency_onset_s": 0.0})
+    course = urgency_time_course(fits, times_s=np.array([0.0, 0.1, 1.0]))
+    fast = course.loc[course["condition"] == "fast"].set_index("time_s")["urgency"]
+    assert fast[0.0] == pytest.approx(0.4)
+    assert fast[0.1] == pytest.approx(0.4)
+    assert fast[1.0] == pytest.approx(2.0)
+
+
+def test_fast_minus_slow_urgency_is_tested_at_each_requested_time():
+    from meg_tokens.behavior.analyses.sequential_sampling.predictive import urgency_time_course_statistics
+
+    rows = []
+    for index in range(5):
+        for condition, scale in (("fast", 1.0 + 0.02 * index), ("slow", 1.3 + 0.03 * index)):
+            rows.append({"subject": f"H{index:02d}", "condition": condition, "model": "urgency",
+                         "converged": True, "drift_scale": 1.0, "nondecision_s": 0.0,
+                         "urgency_scale": scale, "urgency_onset_s": 0.5})
+    course = urgency_time_course(pd.DataFrame(rows))
+    stats = urgency_time_course_statistics(course).set_index("time_s")
+    assert list(stats.index) == [0.0, 1.0, 2.0]
+    # Smaller scale in Fast: higher urgency, and the gap grows with time.
+    assert (stats["mean_difference"] > 0).all()
+    assert stats.loc[2.0, "mean_difference"] > stats.loc[0.0, "mean_difference"]
+    assert (stats["n_subjects"] == 5).all()

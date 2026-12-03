@@ -693,22 +693,22 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
         )
         contrast_grid = contrast_grid.sort_values("order", ascending=False)
 
-        labels = [
+        # forest() inverts the y axis, so index 0 is the top row: the
+        # production fit goes first.
+        labels = ["production fit"] + [
             _ROBUSTNESS_LABELS.get(name, name)
             for name in contrast_grid["configuration"]
-        ] + ["production fit"]
-        centres = list(contrast_grid["mean_difference"]) + [
-            float(scale_row["mean_difference"])
         ]
-        lows = list(contrast_grid["ci95_low"]) + [float(scale_row["ci95_low"])]
-        highs = list(contrast_grid["ci95_high"]) + [float(scale_row["ci95_high"])]
+        centres = [float(scale_row["mean_difference"])] + list(contrast_grid["mean_difference"])
+        lows = [float(scale_row["ci95_low"])] + list(contrast_grid["ci95_low"])
+        highs = [float(scale_row["ci95_high"])] + list(contrast_grid["ci95_high"])
         # Colour marks the refit with no censored cell -- the one that answers
         # the censoring objection. The production fit is ink: it is the result,
         # not a sensitivity check.
-        colors = [
+        colors = [style.INK] + [
             style.CONDITION_COLORS["fast"] if count == 0 else style.INK
             for count in contrast_grid["n_cells_near_upper_bound"]
-        ] + [style.INK]
+        ]
         forest(
             ax_robust,
             labels=labels,
@@ -720,7 +720,7 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
         )
         # A rule between the result and the checks on it.
         ax_robust.axhline(
-            len(labels) - 1.5, color=style.INK_MUTED, linewidth=0.6,
+            0.5, color=style.INK_MUTED, linewidth=0.6,
             linestyle=":", zorder=0,
         )
         ax_robust.set_xlabel("Δ criterion scale (s)")
@@ -1341,10 +1341,12 @@ def parameter_recovery_grid_panel(ax: Axes, tables: BehaviorTableSet) -> None:
     stats_table = stats_table.loc[stats_table["truth_subset"] == "all"]
     grid = stats_table.pivot(index="true_model", columns="parameter", values="correlation")
     low = stats_table.pivot(index="true_model", columns="parameter", values="correlation_ci95_low")
+    high = stats_table.pivot(index="true_model", columns="parameter", values="correlation_ci95_high")
     rows = [model for model in _REPORT_MODEL_ORDER if model in grid.index]
     columns = [name for name in _REPORT_PARAMETER_NAMES if name in grid.columns]
     grid = grid.reindex(index=rows, columns=columns)
     low = low.reindex(index=rows, columns=columns)
+    high = high.reindex(index=rows, columns=columns)
     values = grid.to_numpy(dtype=float)
     image = ax.imshow(np.clip(np.nan_to_num(values, nan=0.0), 0.0, 1.0), cmap="Greys",
                       vmin=0.0, vmax=1.0, aspect="auto")
@@ -1356,7 +1358,8 @@ def parameter_recovery_grid_panel(ax: Axes, tables: BehaviorTableSet) -> None:
                 continue
             ax.text(column, row, f"{r:.2f}".replace("-", "−"), ha="center", va="center",
                     fontsize=style.DENSE_PT,
-                    fontstyle="italic" if low.iat[row, column] <= 0 else "normal",
+                    fontstyle="italic" if _ci_includes_zero(low.iat[row, column], high.iat[row, column])
+                    else "normal",
                     color=style.SURFACE if r > 0.5 else style.INK)
     ax.set_yticks(range(len(rows)), [report_model_name(m) for m in rows], fontsize=style.DENSE_PT)
     ax.set_xticks(range(len(columns)), [_REPORT_PARAMETER_NAMES[c] for c in columns],
@@ -1365,6 +1368,11 @@ def parameter_recovery_grid_panel(ax: Axes, tables: BehaviorTableSet) -> None:
     for boundary in np.arange(1.5, 12, 2.0):
         ax.axhline(boundary, color=style.SURFACE, linewidth=1.5)
     ax.set_xlabel("Correlation between true and recovered values")
+
+
+def _ci_includes_zero(low: float, high: float) -> bool:
+    """True when a 95% CI contains 0 or a bound is missing (shown in italics)."""
+    return bool(pd.isna(low) or pd.isna(high) or (low <= 0.0 <= high))
 
 
 def build_ssmrecovery_summary(tables: BehaviorTableSet) -> tuple[Figure, dict[str, Any]]:

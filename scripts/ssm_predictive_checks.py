@@ -12,6 +12,7 @@ Reads the trial-feature table and the production fit table, and writes:
 - ``predictive_summary.tsv``: accuracy and mean decision time per subject,
   condition and source;
 - ``urgency_time_course.tsv``: each Fast and Slow urgency signal over time;
+  ``urgency_time_course_stats.tsv``: paired Fast - Slow tests at 0, 1 and 2 s;
 - ``high_spd_errors.tsv``: per subject and condition, errors and errors
   committed at a success probability above 0.75.
 
@@ -39,6 +40,7 @@ from meg_tokens.behavior.analyses.evidence import (
 from meg_tokens.behavior.analyses.sequential_sampling.predictive import (
     simulated_trial_features,
     urgency_time_course,
+    urgency_time_course_statistics,
 )
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.behavior.trials import subject_condition_groups, task_trials
@@ -92,12 +94,30 @@ def main() -> None:
     parser.add_argument("out_dir")
     parser.add_argument("--replicates", type=int, default=10)
     parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS))
+    parser.add_argument("--urgency-only", action="store_true",
+                        help="write only the urgency time courses and their Fast - Slow tests")
     args = parser.parse_args()
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
     features = read_trial_features(args.features)
     fits = pd.read_csv(args.fits, sep="\t")
+
+    course = pd.concat(
+        [urgency_time_course(fits, model=m) for m in ("urgency", "urgency_logodds")],
+        ignore_index=True,
+    )
+    course.to_csv(out / "urgency_time_course.tsv", sep="\t", index=False)
+    urgency_time_course_statistics(course).to_csv(out / "urgency_time_course_stats.tsv", sep="\t", index=False)
+    if args.urgency_only:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        (out / "urgency_provenance.json").write_text(json.dumps({
+            "fits": str(args.fits), "commit": commit,
+            "outputs": ["urgency_time_course.tsv", "urgency_time_course_stats.tsv"],
+        }, indent=2) + "\n")
+        return
 
     criterion = [criterion_scale_comparison(features).assign(source="observed")]
     profile = [criterion_time_profile(features).assign(source="observed")]
@@ -117,10 +137,6 @@ def main() -> None:
     pd.concat(profile, ignore_index=True).to_csv(out / "predictive_criterion_profile.tsv", sep="\t", index=False)
     pd.concat(kernel, ignore_index=True).to_csv(out / "predictive_kernel.tsv", sep="\t", index=False)
     pd.concat(summary, ignore_index=True).to_csv(out / "predictive_summary.tsv", sep="\t", index=False)
-    pd.concat(
-        [urgency_time_course(fits, model=m) for m in ("urgency", "urgency_logodds")],
-        ignore_index=True,
-    ).to_csv(out / "urgency_time_course.tsv", sep="\t", index=False)
     _high_spd_errors(features).to_csv(out / "high_spd_errors.tsv", sep="\t", index=False)
 
     commit = subprocess.run(

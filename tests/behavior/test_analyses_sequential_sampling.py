@@ -910,3 +910,39 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
     assert ss.DEFAULT_SETTINGS == FitSettings()
     assert ss.DEFAULT_SETTINGS.parameter_ranges["nondecision_s"] == (0.0, 1.0)
     assert pickle.loads(pickle.dumps(received[-1])) == received[-1]
+
+
+def test_distribution_check_means_use_only_participants_with_that_outcome():
+    """A participant with no error trials in a class has no observed error
+    quantile; their predicted quantile must not enter the predicted mean."""
+    from meg_tokens.behavior.analyses.sequential_sampling import fitted_distribution_check_statistics
+
+    rows = []
+    for subject, observed, predicted in (("H01", 1.0, 0.8), ("H02", 2.0, 1.5), ("H03", np.nan, 0.5)):
+        rows.append({"subject": subject, "condition": "all", "model": "urgency", "trial_class": "easy",
+                     "outcome": "error", "quantile": "q50", "observed_rt_s": observed,
+                     "predicted_rt_s": predicted})
+    summary = fitted_distribution_check_statistics(pd.DataFrame(rows)).iloc[0]
+    assert summary["n_subjects"] == 2
+    assert summary["mean_observed_rt_s"] == pytest.approx(1.5)
+    assert summary["mean_predicted_rt_s"] == pytest.approx(1.15)
+    assert summary["mean_observed_rt_s"] - summary["mean_predicted_rt_s"] == pytest.approx(
+        summary["mean_residual_s"])
+
+
+def test_urgency_contrast_covers_both_urgency_models_and_only_converged_fits():
+    from meg_tokens.behavior.analyses.sequential_sampling import urgency_condition_contrast
+
+    rows = []
+    for model in ("urgency", "urgency_logodds"):
+        for index in range(6):
+            for condition, scale in (("fast", 1.0 + 0.05 * index), ("slow", 1.2 + 0.07 * index)):
+                rows.append({"subject": f"H{index:02d}", "model": model, "condition": condition,
+                             "converged": not (model == "urgency" and index == 5 and condition == "slow"),
+                             **{name: scale for name in MODEL_PARAMETERS[model]}})
+    contrast = urgency_condition_contrast(pd.DataFrame(rows))
+    assert set(contrast["model"]) == {"urgency", "urgency_logodds"}
+    scale = contrast.loc[contrast["parameter"] == "urgency_scale"].set_index("model")
+    # The participant whose Slow fit did not converge leaves the urgency pair only.
+    assert scale.loc["urgency", "n_subjects"] == 5
+    assert scale.loc["urgency_logodds", "n_subjects"] == 6

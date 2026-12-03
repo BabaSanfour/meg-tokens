@@ -134,10 +134,11 @@ def class_means_panel(ax, tables: BehaviorTableSet) -> None:
     contrasts = groupstats.loc[
         (groupstats["analysis"] == "decision_time") & (groupstats["view"] == "primary")
     ].set_index("contrast")
-    means = {
-        style.CLASS_LABELS[name]: rows.loc[rows["stratum"] == name].set_index("subject")["mean"].to_numpy(dtype=float)
-        for name in style.CLASS_ORDER
-    }
+    # One row per participant, the same participants in every class, so the
+    # lines raincloud draws join each participant's own means.
+    wide = rows.pivot_table(index="subject", columns="stratum", values="mean")
+    wide = wide[list(style.CLASS_ORDER)].dropna().sort_index()
+    means = {style.CLASS_LABELS[name]: wide[name].to_numpy(dtype=float) for name in style.CLASS_ORDER}
     raincloud(
         ax, groups=means,
         colors={style.CLASS_LABELS[name]: style.CLASS_COLORS[name] for name in style.CLASS_ORDER},
