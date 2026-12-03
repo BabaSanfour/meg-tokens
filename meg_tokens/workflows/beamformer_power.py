@@ -101,11 +101,13 @@ def run_part(
     band: str,
     shared: tuple[mne.Covariance, int],
     locks: Sequence[str] = LOCKS,
+    source_root: Optional[str | Path] = None,
     output_root: Optional[str | Path] = None,
     n_jobs: int = 1,
 ) -> Path | None:
     """One run's LCMV band power in one band, every lock with kept epochs; returns the part's path."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition)
@@ -125,9 +127,9 @@ def run_part(
     rank = json.loads(paths["sidecar"].read_text(encoding="utf-8"))["rank"]
     operator, _ = cleaning_operator(raw, artifact, rank)
     del artifact
-    cov = mne.read_cov(require_file(layout.source_models(subject=run.subject)["cov"], purpose="noise covariance"),
+    cov = mne.read_cov(require_file(sources_layout.source_models(subject=run.subject)["cov"], purpose="noise covariance"),
                        verbose=False)
-    fwd = mne.read_forward_solution(require_file(layout.forward(**entities), purpose="forward"), verbose=False)
+    fwd = mne.read_forward_solution(require_file(sources_layout.forward(**entities), purpose="forward"), verbose=False)
     data_cov, shared_rank = shared
     filters = beamformer(raw.info, fwd, cov, data_cov, operator, min(rank, shared_rank))
     names = list(filters["ch_names"])
@@ -171,7 +173,8 @@ def run_part(
 
 
 def subject_band(
-    project: ProjectConfig, subject: str, *, stream: str, band: str, output_root: Optional[str | Path] = None,
+    project: ProjectConfig, subject: str, *, stream: str, band: str,
+    source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
     n_jobs: int = 1, overwrite: bool = False, locks: Sequence[str] = LOCKS,
 ) -> WorkflowResult:
     """Every Fast and Slow run of one subject in one stream and band, through filters from the pooled covariance."""
@@ -186,7 +189,7 @@ def subject_band(
         shared = pooled_covariances(project, runs, stream, [band])[band]
         for run in todo:
             written = run_part(project, run, stream=stream, band=band, shared=shared, locks=locks,
-                               output_root=output_root, n_jobs=n_jobs)
+                               source_root=source_root, output_root=output_root, n_jobs=n_jobs)
             if written is not None:
                 outputs.append(written)
                 print("wrote", written, flush=True)
@@ -200,13 +203,15 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--subject", required=True)
     parser.add_argument("--stream", required=True)
     parser.add_argument("--band", required=True, choices=list(BANDS))
+    parser.add_argument("--source-root", help="where source models and forwards are; defaults to --output-root or bids_root")
     parser.add_argument("--output-root")
     parser.add_argument("--n-jobs", type=int, default=1)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
     args = parser.parse_args(argv)
     project = ProjectConfig.from_toml(args.config)
-    subject_band(project, args.subject, stream=args.stream, band=args.band, output_root=args.output_root,
+    subject_band(project, args.subject, stream=args.stream, band=args.band,
+                 source_root=args.source_root, output_root=args.output_root,
                  n_jobs=args.n_jobs, overwrite=args.overwrite, locks=args.locks or LOCKS)
 
 

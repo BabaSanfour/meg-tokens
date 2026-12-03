@@ -26,6 +26,7 @@ def evoked_subject(
     *,
     stream: str,
     locks: Sequence[str] = LOCKS,
+    source_root: Optional[str | Path] = None,
     output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """The twelve conditions' averages of one subject and stream, per lock.
@@ -40,13 +41,14 @@ def evoked_subject(
     space and absent from the sensors.
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     inputs, outputs, labels, deep, morph = [], [], None, None, None
     for lock in locks:
         totals, counts, times = {}, dict.fromkeys(CONDITIONS, 0), None
         for run, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream):
             inv_path = require_file(
-                layout.inverse(subject=run.subject, run=run.run, condition=run.condition, stream=stream),
+                sources_layout.inverse(subject=run.subject, run=run.run, condition=run.condition, stream=stream),
                 purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
             )
             inputs.extend([path, inv_path])

@@ -326,6 +326,14 @@ class DerivativeLayout:
             "src": self.path(subject=subject, space="subject", suffix="src", extension=".fif"),
         }
 
+    def band_noise_cov(self, *, subject: str, band: str) -> Path:
+        """One subject's empty-room noise covariance band-passed to ``band``."""
+        return self.path(subject=subject, description=f"noise-{band}", suffix="cov", extension=".fif")
+
+    def emptyroom_raw(self, *, subject: str) -> Path:
+        """One subject's preprocessed empty-room recording (grade 3, ZapLine, 0.5-150 Hz, 600 Hz)."""
+        return self.path(subject=subject, description="emptyroom", suffix="raw", extension=".fif")
+
     def deep_morph(self, *, subject: str) -> Path:
         """The morph of one subject's deep sources onto fsaverage's grid of the same structures."""
         return self.path(subject=subject, space="fsaverage", description="deep", suffix="morph", extension=".h5")

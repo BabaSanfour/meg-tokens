@@ -156,13 +156,15 @@ def flicker_checks(
 
 
 def inverse_checks(
-    project: ProjectConfig, subject: str, *, stream: str, output_root: Optional[str | Path] = None,
+    project: ProjectConfig, subject: str, *, stream: str,
+    source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """One subject's inverse operators in one stream, every Fast and Slow run with kept epochs, applied seven
     ways (``INVERSE_VARIANTS``) and scored: resolution on the cortex, the go cue's occipital share, motor
     lateralisation before and at the press, and each deep structure's own and cortical share of its estimate.
     One table, a row per run and variant; ``occipital_chance`` is the occipital share of the cortex's sources."""
     layout, destination = _layouts(project, output_root)
+    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)
     labels = {label.name: label for label in mne.read_labels_from_annot(subject, "aparc", subjects_dir=subjects_dir,
                                                                         verbose=False)}
@@ -181,10 +183,10 @@ def inverse_checks(
         operator, _ = cleaning_operator(raw, artifact, json.loads(paths["sidecar"].read_text())["rank"])
         info = raw.info
         del raw, artifact
-        fwd = mne.read_forward_solution(layout.forward(**entities), verbose=False)
-        inv = mne.minimum_norm.read_inverse_operator(layout.inverse(**entities, stream=stream), verbose=False)
+        fwd = mne.read_forward_solution(sources_layout.forward(**entities), verbose=False)
+        inv = mne.minimum_norm.read_inverse_operator(sources_layout.inverse(**entities, stream=stream), verbose=False)
         # The beta-band filters: the motor lateralisation they are scored on is beta.
-        filters = mne.beamformer.read_beamformer(layout.beamformer(**entities, stream=stream, band=CHECK_BAND))
+        filters = mne.beamformer.read_beamformer(sources_layout.beamformer(**entities, stream=stream, band=CHECK_BAND))
         names = list(inv["eigen_fields"]["col_names"])
         gain, carried = carried_gain(info, fwd, operator, names)
         structures = deep_structures(carried["src"], subjects_dir, mri_head_t=carried["mri_head_t"])
@@ -223,8 +225,8 @@ def inverse_checks(
                 **{f"{share}:{structure}": values[share] for structure, values in leakage.items()
                    for share in ("own", "cortex")},
             })
-        inputs.extend([enter_path, paths["cleaned"], paths["artifact"], paths["sidecar"], layout.forward(**entities),
-                       layout.inverse(**entities, stream=stream), layout.beamformer(**entities, stream=stream, band=CHECK_BAND)])
+        inputs.extend([enter_path, paths["cleaned"], paths["artifact"], paths["sidecar"], sources_layout.forward(**entities),
+                       sources_layout.inverse(**entities, stream=stream), sources_layout.beamformer(**entities, stream=stream, band=CHECK_BAND)])
     if not rows:
         raise FileNotFoundError(f"{subject} {stream}: no Fast or Slow run with kept epochs")
     path = destination.checks(subject=subject, check="inverses", stream=stream, extension=".tsv")

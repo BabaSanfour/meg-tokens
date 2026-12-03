@@ -140,8 +140,10 @@ def pooled_covariances(project: ProjectConfig, runs: Sequence[RunSpec], stream: 
 def recording(
     project: ProjectConfig, run: RunSpec, stream: str, *, bands: Sequence[str] = tuple(BANDS), dics: bool = False,
     pooled: dict[str, tuple[mne.Covariance, int]] | None = None,
+    source_root: str | Path | None = None,
 ) -> dict:
     layout = DerivativeLayout(project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition)
     paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
@@ -150,11 +152,11 @@ def recording(
     rank = json.loads(paths["sidecar"].read_text(encoding="utf-8"))["rank"]
     operator, _ = cleaning_operator(raw, artifact, rank)
     del artifact
-    models = layout.source_models(subject=run.subject)
+    models = sources_layout.source_models(subject=run.subject)
     cov = mne.read_cov(require_file(models["cov"], purpose="noise covariance"), verbose=False)
-    fwd = mne.read_forward_solution(require_file(layout.forward(**entities), purpose="forward"), verbose=False)
+    fwd = mne.read_forward_solution(require_file(sources_layout.forward(**entities), purpose="forward"), verbose=False)
     inv = mne.minimum_norm.read_inverse_operator(
-        require_file(layout.inverse(**entities, stream=stream), purpose="inverse"), verbose=False,
+        require_file(sources_layout.inverse(**entities, stream=stream), purpose="inverse"), verbose=False,
     )
 
     src = fwd["src"]
@@ -201,8 +203,8 @@ def recording(
     }
 
     # The broadband filters the pipeline stored before the band filters, for comparison.
-    old_path = layout.source(subject=run.subject, run=run.run, condition=run.condition, processing=stream,
-                             suffix="lcmv", extension=".h5")
+    old_path = sources_layout.source(subject=run.subject, run=run.run, condition=run.condition, processing=stream,
+                                     suffix="lcmv", extension=".h5")
     old_weights = None
     if old_path.is_file():
         old_weights, _ = vector_filter_matrix(raw.info, mne.beamformer.read_beamformer(old_path), names)
@@ -210,7 +212,7 @@ def recording(
         band_raw = band_passed(raw, band)
         band_raw.pick(names)
         filters = mne.beamformer.read_beamformer(require_file(
-            layout.beamformer(**entities, stream=stream, band=band),
+            sources_layout.beamformer(**entities, stream=stream, band=band),
             purpose=f"{band} LCMV filters; run `meg source-beamformers` first",
         ))
         weights, imaginary = filter_matrix(raw.info, filters, names)
@@ -285,7 +287,8 @@ def recording(
 
 
 def subject(project: ProjectConfig, subject_id: str, out: Path, *, streams: Sequence[str] = STREAMS,
-            bands: Sequence[str] = tuple(BANDS), dics: bool = False, pooled: bool = False) -> list[Path]:
+            bands: Sequence[str] = tuple(BANDS), dics: bool = False, pooled: bool = False,
+            source_root: str | Path | None = None) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     written = []
     runs = [run for run, _ in raw_meg_sessions(project.bids_root, subject_id, task=project.task)
@@ -298,7 +301,8 @@ def subject(project: ProjectConfig, subject_id: str, out: Path, *, streams: Sequ
                 written.append(target)
                 continue
             target.write_text(json.dumps(recording(project, run, stream, bands=bands, dics=dics,
-                                                   pooled=shared.get(stream)), indent=1), encoding="utf-8")
+                                                   pooled=shared.get(stream), source_root=source_root), indent=1),
+                              encoding="utf-8")
             written.append(target)
             print("wrote", target, flush=True)
     return written
@@ -309,6 +313,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--config", required=True)
     parser.add_argument("--subject", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--source-root", help="where source models, forwards, inverses and beamformers are")
     parser.add_argument("--streams", nargs="+", default=list(STREAMS))
     parser.add_argument("--bands", nargs="+", default=list(BANDS))
     parser.add_argument("--first-only", action="store_true", help="only the subject's first Fast recording")
@@ -324,12 +329,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         out.mkdir(parents=True, exist_ok=True)
         for stream in args.streams:
             target = out / f"deep_{run.subject}_{run.condition}{run.run}_{stream}.json"
-            target.write_text(json.dumps(recording(project, run, stream, bands=args.bands, dics=args.dics), indent=1),
+            target.write_text(json.dumps(recording(project, run, stream, bands=args.bands, dics=args.dics,
+                                                   source_root=args.source_root), indent=1),
                               encoding="utf-8")
             print("wrote", target, flush=True)
         return
     subject(project, args.subject, Path(args.out), streams=args.streams, bands=args.bands, dics=args.dics,
-            pooled=args.pooled)
+            pooled=args.pooled, source_root=args.source_root)
 
 
 if __name__ == "__main__":

@@ -65,6 +65,7 @@ def band_power_part(
     band: str,
     locks: Sequence[str] = LOCKS,
     fsaverage_root: Optional[str | Path] = None,
+    source_root: Optional[str | Path] = None,
     output_root: Optional[str | Path] = None,
     n_jobs: int = 1,
     induced: bool = False,
@@ -81,6 +82,7 @@ def band_power_part(
     second copy, named ``induced``.
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     subjects_dir = _subjects_dir(project)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition, stream=stream)
@@ -90,7 +92,7 @@ def band_power_part(
         purpose=f"{run.subject} {run.condition} {run.run} {stream} cleaned run",
     )
     inv_path = require_file(
-        layout.inverse(**entities),
+        sources_layout.inverse(**entities),
         purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
     )
     kept = {}
@@ -254,8 +256,8 @@ def band_power_merge(
             "empty_sources": [name.decode() for name, count in zip(sources, counts) if count == 0],
         })
         outputs.append(path)
-        if variant is None:
-            table = destination.band_power_trials(subject=subject, stream=stream, lock=lock)
+        table = destination.band_power_trials(subject=subject, stream=stream, lock=lock)
+        if variant is None or not table.is_file():
             trials.to_csv(table, sep="\t", index=False, na_rep="n/a")
             outputs.append(table)
     return WorkflowResult(
@@ -424,7 +426,7 @@ PART_BLOCK = 8
 
 def _part_means(
     project: ProjectConfig, subject: str, *, stream: str, band: str, root: str | Path, space: str,
-    locks: Sequence[str], variant: Optional[str] = None,
+    locks: Sequence[str], variant: Optional[str] = None, trials_root: Optional[str | Path] = None,
 ) -> Iterator[dict]:
     """A subject's condition and quintile means of one band, per lock, from its run files of ``space``.
 
@@ -439,7 +441,7 @@ def _part_means(
     """
     from meg_tokens.meg.evoked import CONDITIONS
 
-    layout = DerivativeLayout(project.bids_root, task=project.task)
+    layout = DerivativeLayout(trials_root or project.bids_root, task=project.task)
     source = DerivativeLayout(root, task=project.task)
     tables = {
         lock: pd.read_csv(layout.band_power_trials(subject=subject, stream=stream, lock=lock), sep="\t")
@@ -558,6 +560,7 @@ def band_power_means_fsaverage(
     fsaverage_root: str | Path,
     locks: Sequence[str] = LOCKS,
     output_root: Optional[str | Path] = None,
+    trials_root: Optional[str | Path] = None,
     induced: bool = False,
 ) -> WorkflowResult:
     """A subject's mean fsaverage band power per condition and decision-time quintile, one band, every lock.
@@ -575,7 +578,7 @@ def band_power_means_fsaverage(
     outputs, inputs = [], ()
     variant = "induced" if induced else None
     for lock_means in _part_means(project, subject, stream=stream, band=band, root=fsaverage_root,
-                                  space="fsaverage", locks=locks, variant=variant):
+                                  space="fsaverage", locks=locks, variant=variant, trials_root=trials_root):
         path = destination.band_power_means_space(subject=subject, stream=stream, lock=lock_means["lock"],
                                                   band=band, space="fsaverage", variant=variant)
         _write_means(path, lock_means, {
@@ -598,6 +601,7 @@ def deep_power_part(
     stream: str,
     band: str,
     output_root: str | Path,
+    source_root: Optional[str | Path] = None,
     locks: Sequence[str] = LOCKS,
     n_jobs: int = 1,
 ) -> WorkflowResult:
@@ -615,6 +619,7 @@ def deep_power_part(
     from meg_tokens.meg.band_power import deep_trial_power
 
     layout = DerivativeLayout(project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or output_root, task=project.task)
     destination = DerivativeLayout(output_root, task=project.task)
     subjects_dir = _subjects_dir(project)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition, stream=stream)
@@ -623,7 +628,7 @@ def deep_power_part(
         purpose=f"{run.subject} {run.condition} {run.run} {stream} cleaned run",
     )
     inv_path = require_file(
-        layout.inverse(**entities),
+        sources_layout.inverse(**entities),
         purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
     )
     kept = {}
@@ -681,7 +686,13 @@ def deep_power_part(
     )
 
 
-def deep_morph_subject(project: ProjectConfig, subject: str, output_root: Optional[str | Path] = None) -> WorkflowResult:
+def deep_morph_subject(
+    project: ProjectConfig,
+    subject: str,
+    output_root: Optional[str | Path] = None,
+    *,
+    source_root: Optional[str | Path] = None,
+) -> WorkflowResult:
     """The morph of one subject's deep sources onto fsaverage's grid of the same structures, saved once.
 
     The deep volume is rebuilt as the subject models built it, now with the
@@ -690,9 +701,9 @@ def deep_morph_subject(project: ProjectConfig, subject: str, output_root: Option
     """
     from meg_tokens.meg.sources import deep_morph, deep_volume
 
-    layout = DerivativeLayout(project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
-    models = layout.source_models(subject=subject)
+    models = sources_layout.source_models(subject=subject)
     stored = mne.read_source_spaces(require_file(models["src"], purpose=f"{subject} source space"), verbose=False)
     bem = mne.read_bem_solution(require_file(models["bem"], purpose=f"{subject} BEM"), verbose=False)
     subjects_dir = _subjects_dir(project)
@@ -716,6 +727,8 @@ def deep_power_means(
     deep_root: str | Path,
     locks: Sequence[str] = LOCKS,
     output_root: Optional[str | Path] = None,
+    source_root: Optional[str | Path] = None,
+    trials_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """A subject's mean deep-source band power per condition and quintile, on fsaverage's grid, one band.
 
@@ -732,11 +745,11 @@ def deep_power_means(
     """
     from meg_tokens.meg.sources import deep_volume
 
-    layout = DerivativeLayout(project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or deep_root, task=project.task)
     subjects_dir = _subjects_dir(project)
     morph = mne.read_source_morph(
-        require_file(layout.deep_morph(subject=subject), purpose=f"{subject} deep morph; run `meg deep-morph` first"),
+        require_file(sources_layout.deep_morph(subject=subject), purpose=f"{subject} deep morph; run `meg deep-morph` first"),
     )
     target = deep_volume("fsaverage", subjects_dir)
     structure = np.full(target[0]["nuse"], "", dtype=object)
@@ -748,7 +761,7 @@ def deep_power_means(
 
     outputs, inputs = [], ()
     for lock_means in _part_means(project, subject, stream=stream, band=band, root=deep_root, space="aseg",
-                                  locks=locks):
+                                  locks=locks, trials_root=trials_root):
         with h5py.File(lock_means["inputs"][0], "r") as part:
             vertno = part["vertno"][:]
         coverage = morphed(np.ones((vertno.size, 1)), vertno)[:, 0]

@@ -173,3 +173,32 @@ def test_a_max_power_beamformer_kernel_carries_each_filter_along_its_orientation
     expected = mne.beamformer.apply_lcmv(evoked, filters).data
     along = np.einsum("sak,kt,sa->st", matrix, evoked.copy().pick(names).data, filters["max_power_ori"])
     np.testing.assert_allclose(along, expected, rtol=1e-8, atol=1e-10 * np.abs(expected).max())
+
+
+def test_source_root_layout_paths_and_cli_flags(tmp_path):
+    from meg_tokens.cli.main import build_parser
+    from meg_tokens.io import DerivativeLayout
+
+    layout = DerivativeLayout(tmp_path)
+    assert layout.band_noise_cov(subject="H01", band="beta").name == "sub-H01_task-tokens_desc-noise-beta_cov.fif"
+    assert layout.emptyroom_raw(subject="H01").name == "sub-H01_task-tokens_desc-emptyroom_raw.fif"
+
+    parser = build_parser()
+    args = parser.parse_args([
+        "--config", "c.toml", "meg", "source-models", "--subjects", "H01", "--output-root", "/tmp/out",
+    ])
+    assert args.output_root == "/tmp/out"
+    args = parser.parse_args([
+        "--config", "c.toml", "meg", "band-power", "--subjects", "H01", "--run", "1", "--condition", "Fast",
+        "--stream", "dss", "--band", "beta", "--source-root", "/tmp/src", "--output-root", "/tmp/out",
+    ])
+    assert args.source_root == "/tmp/src" and args.output_root == "/tmp/out"
+    args = parser.parse_args([
+        "--config", "c.toml", "meg", "erp", "--subjects", "H01", "--source-root", "/tmp/src", "--output-root", "/tmp/out",
+    ])
+    assert args.source_root == "/tmp/src" and args.output_root == "/tmp/out"
+    args = parser.parse_args([
+        "--config", "c.toml", "analyze", "trajectories", "--fit", "pooled", "--measure", "log10",
+        "--means-root", "/tmp/m", "--output-root", "/tmp/out",
+    ])
+    assert args.means_root == "/tmp/m" and args.output_root == "/tmp/out"

@@ -280,6 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Noise covariance, BEM and source space for selected subjects.",
     )
     source_models.add_argument("--subjects", nargs="+", required=True)
+    source_models.add_argument("--output-root")
 
     source = meg_commands.add_parser(
         "source",
@@ -289,6 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--run", help="one recording; default every Fast and Slow run")
     source.add_argument("--condition")
     source.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
+    source.add_argument("--output-root")
 
     source_beamformers = meg_commands.add_parser(
         "source-beamformers",
@@ -299,6 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
     source_beamformers.add_argument("--condition")
     source_beamformers.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
     source_beamformers.add_argument("--bands", nargs="+", help="default: every band")
+    source_beamformers.add_argument("--output-root")
 
     band_power = meg_commands.add_parser(
         "band-power",
@@ -313,6 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
     band_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering")
     band_power.add_argument("--induced", action="store_true",
                             help="take every task event's response out first and write the second copy")
+    band_power.add_argument("--source-root", help="read inverse operators from this root (default: --output-root or bids_root)")
     band_power.add_argument("--output-root", help="write the region part under this root instead of the BIDS root")
     band_power.add_argument(
         "--fsaverage-root",
@@ -331,6 +335,7 @@ def build_parser() -> argparse.ArgumentParser:
     deep_power.add_argument("--band", required=True, help="theta, alpha, beta, gamma or highgamma")
     deep_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
     deep_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering")
+    deep_power.add_argument("--source-root", help="read inverse operators from this root (default: --output-root)")
     deep_power.add_argument("--output-root", required=True, help="the BIDS-like root of the deep power (in /project)")
 
     sensor_spectra = meg_commands.add_parser(
@@ -351,6 +356,7 @@ def build_parser() -> argparse.ArgumentParser:
     checks.add_argument("--subjects", nargs="+", required=True)
     checks.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS),
                         help="for flicker and inverses; cleaning measures both streams at once")
+    checks.add_argument("--source-root")
     checks.add_argument("--output-root")
 
     band_power_means_fsaverage = meg_commands.add_parser(
@@ -370,6 +376,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Each subject's morph of its deep sources onto fsaverage's grid of the same structures, once.",
     )
     deep_morph.add_argument("--subjects", nargs="+", required=True)
+    deep_morph.add_argument("--source-root")
+    deep_morph.add_argument("--output-root")
 
     deep_power_means = meg_commands.add_parser(
         "deep-power-means",
@@ -402,6 +410,8 @@ def build_parser() -> argparse.ArgumentParser:
     erp.add_argument("--subjects", nargs="+", required=True)
     erp.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
     erp.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
+    erp.add_argument("--source-root")
+    erp.add_argument("--output-root")
 
     band_power_means = meg_commands.add_parser(
         "band-power-means",
@@ -555,6 +565,7 @@ def build_parser() -> argparse.ArgumentParser:
                               help="the second copy of band power, task events' responses taken out")
     trajectories.add_argument("--variant", help="another named copy of region band power (lcmv: band beamformers)")
     trajectories.add_argument("--means-root", help="where the region band power means are, if not under the BIDS root")
+    trajectories.add_argument("--output-root", help="write trajectories under this root instead of the BIDS root")
     trajectories.add_argument("--with-deep", action="store_true",
                               help="fit the 17 deep structures beside the 360 regions (HCP-MMP1 band power)")
 
@@ -940,18 +951,21 @@ def _meg_coreg(project: ProjectConfig, args: argparse.Namespace) -> object:
 def _meg_source_models(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.sources import source_models
 
-    return source_models(project, subjects=args.subjects)
+    return source_models(project, subjects=args.subjects, output_root=args.output_root)
 
 
 def _meg_source(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.sources import source_operator_subjects, source_operators
 
     if args.run is None:
-        return source_operator_subjects(project, subjects=args.subjects, streams=args.streams)
+        return source_operator_subjects(
+            project, subjects=args.subjects, streams=args.streams, output_root=args.output_root,
+        )
     if len(args.subjects) != 1:
         raise SystemExit("--run narrows to a single recording, so it needs exactly one --subjects.")
     return source_operators(
-        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition), streams=args.streams,
+        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
+        streams=args.streams, output_root=args.output_root,
     )
 
 
@@ -964,12 +978,14 @@ def _meg_source_beamformers(project: ProjectConfig, args: argparse.Namespace) ->
     if unknown:
         raise SystemExit(f"--bands must be among {', '.join(BANDS)}; got {', '.join(unknown)}")
     if args.run is None:
-        return source_beamformer_subjects(project, subjects=args.subjects, streams=args.streams, bands=bands)
+        return source_beamformer_subjects(
+            project, subjects=args.subjects, streams=args.streams, bands=bands, output_root=args.output_root,
+        )
     if len(args.subjects) != 1:
         raise SystemExit("--run narrows to a single recording, so it needs exactly one --subjects.")
     return source_beamformers(
         project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
-        streams=args.streams, bands=bands,
+        streams=args.streams, bands=bands, output_root=args.output_root,
     )
 
 
@@ -982,8 +998,8 @@ def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
     return band_power_part(
         project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
         stream=args.stream, band=args.band, locks=args.locks or LOCKS,
-        fsaverage_root=args.fsaverage_root or None, output_root=args.output_root, n_jobs=args.n_jobs,
-        induced=args.induced,
+        fsaverage_root=args.fsaverage_root or None, source_root=args.source_root,
+        output_root=args.output_root, n_jobs=args.n_jobs, induced=args.induced,
     )
 
 
@@ -995,8 +1011,8 @@ def _meg_deep_power(project: ProjectConfig, args: argparse.Namespace) -> object:
         raise SystemExit(f"--band must be one of {', '.join(BANDS)}")
     return deep_power_part(
         project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
-        stream=args.stream, band=args.band, locks=args.locks or LOCKS, output_root=args.output_root,
-        n_jobs=args.n_jobs,
+        stream=args.stream, band=args.band, locks=args.locks or LOCKS,
+        source_root=args.source_root, output_root=args.output_root, n_jobs=args.n_jobs,
     )
 
 
@@ -1031,7 +1047,10 @@ def _meg_band_power_means_fsaverage(project: ProjectConfig, args: argparse.Names
 def _meg_deep_morph(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.band_power import deep_morph_subject
 
-    return [deep_morph_subject(project, subject) for subject in args.subjects]
+    return [
+        deep_morph_subject(project, subject, output_root=args.output_root, source_root=args.source_root)
+        for subject in args.subjects
+    ]
 
 
 def _meg_deep_power_means(project: ProjectConfig, args: argparse.Namespace) -> object:
@@ -1079,7 +1098,8 @@ def _meg_erp(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.evoked import evoked_subject
 
     return [
-        evoked_subject(project, subject, stream=stream, locks=args.locks or LOCKS)
+        evoked_subject(project, subject, stream=stream, locks=args.locks or LOCKS,
+                       source_root=args.source_root, output_root=args.output_root)
         for subject in args.subjects
         for stream in args.streams
     ]
@@ -1291,7 +1311,7 @@ def _analyze_trajectories(project: ProjectConfig, args: argparse.Namespace) -> o
     return [
         trajectories(project, stream=stream, lock=lock, settings=settings, subjects=args.subjects,
                      fsaverage_root=args.fsaverage_root, means_root=args.means_root,
-                     output_root=args.means_root if args.variant else None)
+                     output_root=args.output_root or (args.means_root if args.variant else None))
         for stream in args.streams
         for lock in args.locks or LOCKS
     ]
@@ -1302,8 +1322,11 @@ def _meg_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
 
     if args.check == "cleaning":
         return [cleaning_checks(project, subject, output_root=args.output_root) for subject in args.subjects]
-    check = flicker_checks if args.check == "flicker" else inverse_checks
-    return [check(project, subject, stream=stream, output_root=args.output_root)
+    if args.check == "flicker":
+        return [flicker_checks(project, subject, stream=stream, output_root=args.output_root)
+                for subject in args.subjects for stream in args.streams]
+    return [inverse_checks(project, subject, stream=stream,
+                           source_root=args.source_root, output_root=args.output_root)
             for subject in args.subjects for stream in args.streams]
 
 
