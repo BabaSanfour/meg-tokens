@@ -508,10 +508,12 @@ def example_profile_panel(ax) -> None:
     ax.set_title("One trial")
 
 
-# Figure 1 rule colours: Easy is green in this figure, so the urgency model is
-# black; DDM grey, collapsing threshold brown (poster); other rules grey.
-FIG1_RULE = {"urgency": INK, "urgency_free_tau": GREY, "additive_urgency": GREY, "collapsing": "#7a5c3e",
-             "filtered_fixed": GREY, "ddm": "#8f8e89"}
+# Figure 1 rule colours, clear of the class and condition colours: the
+# urgency family in teal (dark: multiplicative, mid: free filter, light:
+# additive), collapsing threshold brown (falling threshold, poster), fixed
+# threshold ochre, DDM grey (fixed bound, poster).
+FIG1_RULE = {"urgency": "#00666e", "urgency_free_tau": "#2f9ca4", "additive_urgency": "#7cc4c9",
+             "collapsing": "#8c5a2b", "filtered_fixed": "#c99a06", "ddm": "#6b6a66"}
 
 
 def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: Path) -> Figure:
@@ -528,7 +530,7 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         # One grid of three equal columns for every row, so b, e and h share a
         # left edge, and c, f and i. Panel a is a drawing and is left out of
         # the grid: it fills the space to the left of b.
-        grid = fig.add_gridspec(3, 3, hspace=0.42, wspace=0.42, left=0.075, right=0.99, top=0.955, bottom=0.1)
+        grid = fig.add_gridspec(3, 3, hspace=0.42, wspace=0.42, left=0.075, right=0.99, top=0.955, bottom=0.125)
         ax_b = fig.add_subplot(grid[0, 1])
         example_profile_panel(ax_b)
         c_grid = grid[0, 2].subgridspec(2, 3, height_ratios=(0.5, 1.0), hspace=0.3, wspace=0.12)
@@ -548,7 +550,7 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         ax_e1.tick_params(labelbottom=False)
         f_grid = grid[1, 2].subgridspec(2, 1, hspace=0.12)
         ax_f1, ax_f2 = fig.add_subplot(f_grid[0]), fig.add_subplot(f_grid[1])
-        early_state_panel(ax_f1, tables, "mean_dt_ms", "Decision\ntime (s)", "")
+        early_state_panel(ax_f1, tables, "mean_dt_ms", "Decision time (s)", "")
         early_state_panel(ax_f2, tables, "accuracy", "Accuracy", "")
         ax_f1.set_xlabel("")
         ax_f1.tick_params(labelbottom=False)
@@ -562,16 +564,21 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
             ax.sharex(axes_g[0])
         example_rules_panels(axes_g, fits, colours=FIG1_RULE)
         ax_h = fig.add_subplot(grid[2, 1])
-        heldout_panel(ax_h, tables, colours=FIG1_RULE, logodds=False, inline_names=True)
+        heldout_panel(ax_h, tables, colours=FIG1_RULE, logodds=True, inline_names=True)
         ax_h.set_xlabel("Held-out log-likelihood per trial\nminus the DDM")
         ax_i = fig.add_subplot(grid[2, 2])
-        urgency_course_panel(ax_i, course, _a2_tests(predictive))
+        urgency_course_panel(ax_i, course, _a2_tests(predictive), individuals=False)
         for ax in (ax_b, ax_c, ax_d, ax_e1, ax_e2, ax_f1, ax_f2, *axes_g, ax_h, ax_i):
             ax.set_title("")
         legend_row(fig, [
             ("Trial class", [({"color": CLASS[n], "lw": 1.4}, CLASS_NAME[n]) for n in CLASS]),
             ("Condition", [({"color": COND[n], "lw": 4}, COND_NAME[n]) for n in COND]),
-        ], y=0.02)
+        ], y=0.035)
+        legend_row(fig, [
+            ("Model input", [({"color": INK, "marker": "o", "markersize": 4, "lw": 0}, "Token lead"),
+                                 ({"color": INK, "marker": "s", "markersize": 4, "lw": 0,
+                                   "markerfacecolor": "white"}, "Log odds of winning")]),
+        ], y=0.012)
         fig.text(0.008, ax_b.get_position().y1 + 0.022, "a", fontsize=7, fontweight="bold", va="bottom")
         letter(ax_c, "c", top_ax=ax_b)
         letter(ax_b, "b")
@@ -738,7 +745,7 @@ def _a2_tests(predictive: Path) -> dict[float, float]:
     return tests
 
 
-def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float]) -> None:
+def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float], individuals: bool = True) -> None:
     """Urgency (t + t0)/s of multiplicative urgency from each participant's
     Fast and Slow fits (thin lines) and their means (thick); stars give the
     paired Fast - Slow test at 0, 1 and 2 s (A2)."""
@@ -746,9 +753,14 @@ def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float]) ->
     tops: dict[float, float] = {}
     for condition in COND:
         subset = rows.loc[rows["condition"] == condition]
-        for _, subject in subset.groupby("subject"):
-            ax.plot(subject["time_s"], subject["urgency"], color=COND[condition], lw=0.35, alpha=0.18)
-        mean = subset.groupby("time_s")["urgency"].mean()
+        if individuals:
+            for _, subject in subset.groupby("subject"):
+                ax.plot(subject["time_s"], subject["urgency"], color=COND[condition], lw=0.35, alpha=0.18)
+        stats = subset.groupby("time_s")["urgency"].apply(lambda v: _ci(v.to_numpy()))
+        mean = pd.Series([m for m, _ in stats], index=stats.index)
+        half = np.array([h for _, h in stats])
+        if not individuals:
+            ax.fill_between(mean.index, mean - half, mean + half, color=COND[condition], alpha=0.2, lw=0)
         ax.plot(mean.index, mean.to_numpy(), color=COND[condition], lw=1.6)
         for t in tests:
             near = mean.index[np.argmin(np.abs(mean.index - t))]
@@ -758,7 +770,9 @@ def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float]) ->
                 bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.6})
     ax.set_xlim(-0.12, 3)
     ax.set_xticks([0, 1, 2, 3])
-    ax.set_ylim(0, 5)
+    ax.set_ylim(0, 5 if individuals else 3.5)
+    if not individuals:
+        ax.set_yticks([0, 1, 2, 3])
     ax.set_xlabel("Time since go cue (s)")
     ax.set_ylabel("Urgency, (t + t0) / s")
 
