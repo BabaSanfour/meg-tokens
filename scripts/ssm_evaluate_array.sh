@@ -8,12 +8,11 @@
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=ssm-eval-array
-#SBATCH --cpus-per-task=1
-#SBATCH --mem=8G
-# Held-out fitting is serial within a subject (36 model/condition/fold cells).
-# Observed production throughput was 11--18 cells in two hours, so four hours
-# cannot accommodate the slower subjects.  Twelve hours gives a defensible
-# margin without changing the statistical analysis.
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=16G
+# Each subject's training-fold fits (models x conditions x folds) run in
+# parallel on the allocated CPUs (--n-jobs); twelve hours leaves margin for the
+# slowest subjects.
 #SBATCH --time=12:00:00
 #SBATCH --output=logs/thura12-eval-%A_%a.out
 
@@ -24,5 +23,6 @@ if [ "${SLURM_ARRAY_TASK_ID}" -ge "${#SUBJECTS[@]}" ]; then exit 0; fi
 SUBJECT="${SUBJECTS[$SLURM_ARRAY_TASK_ID]}"
 echo "started=$(date --iso-8601=seconds) job=${SLURM_JOB_ID} subject=${SUBJECT} commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';')"
 ./.venv/bin/meg-tokens --config "$CONFIG" behavior ssm-evaluate \
-    --subjects "$SUBJECT" --folds 3 --n-starts 1 --recovery-repetitions 0
+    --subjects "$SUBJECT" --folds 3 --n-starts 1 \
+    --n-jobs "${SLURM_CPUS_PER_TASK}"
 echo "finished=$(date --iso-8601=seconds)"

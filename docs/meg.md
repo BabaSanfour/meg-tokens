@@ -62,15 +62,16 @@ and fsaverage per subject and lock; sensor averages per run (§2, Event-related
 fields). All 32 subjects in both streams; H10's four empty runs have no sensor
 file.
 
-The audit behind the analysis stage: `docs/analysis_audit.md`; the hypotheses
-it leads to: `docs/analysis_hypotheses.md`.
+The audit behind the analysis stage (`analysis_audit.md`) and the hypotheses
+it leads to (`analysis_hypotheses.md`) are planning notes kept outside the
+repository, in the PhD hub `handoff/meg_tokens_notes/`.
 
 **PCA trajectories — run on the cohort; replication in progress.** All fits
 of `meg.md` §2 (grand-average and pooled; power, log10, dB and the signed
 fields; regions and fsaverage; both streams, three locks), the preprint's
 matched fit, fsaverage band power means and per-source deep power. The
 replication of the preprint claim by claim, its audit and the same analyses
-our way: `docs/pca_replication.md`.
+our way: `pca_replication.md` (PhD hub `handoff/meg_tokens_notes/`).
 
 **Downstream helpers with no callers.**
 `get_peak_latency` / `get_significance_onset` / `compute_motor_lateralization`
@@ -109,7 +110,7 @@ Thiery, Rainville, Cisek, Jerbi (2022),
 | Decoding | LDA, LOSO, 1000 permutations (code: one PC per time bin, condition means as samples, 95 permutations) | same |
 
 "code:" marks where the archived scripts behind the paper did otherwise than
-it states (`docs/analysis_audit.md`, section 4).
+it states (`analysis_audit.md`, section 4, in the PhD hub `handoff/meg_tokens_notes/`).
 
 ---
 
@@ -187,9 +188,9 @@ sources found in the subject's own `aseg`.
 - First run: both streams, the `go`, `decision` and `enter` locks.
 - A second, induced copy (regions and fsaverage) takes the task's evoked
   responses out first: the task log gives every token's time, and the 5 Hz
-  token stream adds power at 5 and 10 Hz (`pca_replication.md`), while after
-  the press Fast and Slow show different streams (`analysis_hypotheses.md`
-  §2.4). MNE's `linear_regression_raw` estimates the go cue's, each token
+  token stream adds power at 5 and 10 Hz (`pca_replication.md`, PhD hub), while
+  after the press Fast and Slow show different streams
+  (`analysis_hypotheses.md` §2.4, PhD hub). MNE's `linear_regression_raw` estimates the go cue's, each token
   jump's, the press's and the feedback's responses over the whole run, so
   responses 200 ms apart are told apart, and they are subtracted from the
   magnetometers before the band-pass. The first copy stays; every result can
@@ -1104,7 +1105,25 @@ recordings in the `DDM-tthiery` dataset.
 | Scratch files | 3 | `behavior_ignore_files` |
 
 `184 + 114 + 21 + 1 + 3 = 323`: every source file has either a verified
-resolution or an explicit exclusion. Reproduce with `meg-tokens behavior qc`.
+resolution or an explicit exclusion. No single command reproduces the table;
+each row has its own source:
+
+- **Trailing-boundary mismatch, missing go cue, unrecoverable trial:** the
+  lists `KNOWN_TRAILING_TRIAL_MISMATCHES` (114 runs, 61 of them RT),
+  `KNOWN_GO_RECONSTRUCTION_RUNS` (20 Fast/Slow runs) and
+  `KNOWN_UNRECOVERABLE_TRIALS` in `meg_tokens/meg/epoching.py`. The 21st
+  missing-go run, `H02RT1`, is an RT run and is in none of them.
+- **Scratch files:** `behavior_ignore_files` in the project TOML; Stage 0
+  raises on any other `.tdms` name that does not match the filename contract.
+- **Exact alignment:** the remaining 184 runs.
+- **Checks:** `meg-tokens meg stage-raw` writes each run's Start-pulse count
+  and logged trial count to the staging manifest (`count_agreement`); a run
+  whose counts differ beyond `count_tolerance` goes to `review` unless it is in
+  `KNOWN_TRAILING_TRIAL_MISMATCHES`, which is staged with a note.
+  `python scripts/qc/meg_trial_pulse_qc.py <bids-root>` replays the epoching
+  stage's go alignment (`align_go`) on every staged Fast and Slow run, checks
+  each go cue against its logged `tGO`, and reports any run that fails without
+  being on those lists. RT runs are not epoched, so it does not check them.
 
 ### Trailing-boundary mismatches
 

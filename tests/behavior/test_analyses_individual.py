@@ -23,9 +23,9 @@ def _subject_summary(**overrides) -> pd.DataFrame:
         "mean_easy_dt_ms": [800.0, 900.0, 1000.0, 1100.0],
         "mean_ambiguous_dt_ms": [1100.0, 1250.0, 1350.0, 1600.0],
         "mean_misleading_dt_ms": [1050.0, 1200.0, 1300.0, 1500.0],
-        "mean_easy_spd_all_logged": [0.90, 0.88, 0.86, 0.84],
-        "mean_ambiguous_spd_all_logged": [0.72, 0.70, 0.69, 0.66],
-        "mean_misleading_spd_all_logged": [0.65, 0.63, 0.60, 0.58],
+        "mean_easy_spd": [0.90, 0.88, 0.86, 0.84],
+        "mean_ambiguous_spd": [0.72, 0.70, 0.69, 0.66],
+        "mean_misleading_spd": [0.65, 0.63, 0.60, 0.58],
     }
     columns.update(overrides)
     return pd.DataFrame(columns)
@@ -72,7 +72,7 @@ def test_the_criterion_slope_uses_first_order_sum_log_lr():
     criterion = pd.concat(
         [
             _condition_table(
-                "slope", [-0.05, -0.04, -0.03, -0.01], response="logged_spd"
+                "slope", [-0.05, -0.04, -0.03, -0.01], response="spd"
             ),
             _condition_table(
                 "slope",
@@ -90,3 +90,21 @@ def test_the_criterion_slope_uses_first_order_sum_log_lr():
 
     assert row["n_subjects"] == 4
     assert row["mean"] == pytest.approx(np.mean([-0.5, -0.4, -0.3, -0.1]))
+
+
+def test_the_log_odds_slope_comes_from_the_exact_posterior_scale():
+    """The profile reads the log-odds criterion slope, never the raw SPD slope."""
+    scale = pd.concat(
+        [
+            _condition_table("slope", [0.1, 0.2, 0.3, 0.4], response="spd_log_odds"),
+            _condition_table(
+                "slope",
+                [9.0, 9.0, 9.0, 9.0],
+                response="chosen_sum_log_lr_first_order_at_decision",
+            ),
+            _condition_table("slope", [5.0, 5.0, 5.0, 5.0], response="spd"),
+        ],
+        ignore_index=True,
+    )
+    profile = individual_profile(_subject_summary(), criterion_scale=scale)
+    assert profile["criterion_slope_log_odds_per_second"].tolist() == [0.1, 0.2, 0.3, 0.4]

@@ -86,11 +86,11 @@ def analyze_behavior(
             "stage": "behavior_analysis",
             "subjects": sorted(by_subject),
             "excluded_subjects": sorted(excluded_subjects),
-            "spd": {
-                "source": "logged chosen-target nProb paired with tTime",
-                "views": ["all_logged", "validated_15row"],
-                "short_log_design_alignment": "forbidden",
-            },
+            "spd": (
+                "chosen-target success probability (Cisek et al. 2009, Eq. 5) "
+                "from the designed sTokenDirs after the tokens seen by the "
+                "decision time (tTime vs press minus simple RT)"
+            ),
             "input_files": [
                 str(path)
                 for subject in sorted(source_paths)
@@ -109,7 +109,6 @@ def analyze_behavior(
             "excluded_subjects": sorted(excluded_subjects),
             "test": "paired_t_test",
             "effect_size": "cohens_dz",
-            "spd_views": ["all_logged", "validated_15row"],
             "subject_summary": str(output_path),
         },
     )
@@ -124,8 +123,11 @@ def analyze_behavior(
             "excluded_subjects": sorted(excluded_subjects),
             "join_key": ["subject", "condition", "run", "run_trial_index"],
             "dt": "rawRT - subject motor_baseline_ms; task trials only",
-            "spd": "logged chosen-target nProb at the motor-corrected decision time",
-            "evidence_at_decision": "logged_spd - 0.5",
+            "spd": (
+                "chosen-target success probability from the designed sTokenDirs "
+                "after the tokens seen by the motor-corrected decision time"
+            ),
+            "evidence_at_decision": "spd - 0.5",
             "design_evidence": (
                 "correct-target success probability and log posterior odds from "
                 "the designed sTokenDirs sequence; 'early' is after three jumps"

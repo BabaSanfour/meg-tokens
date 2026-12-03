@@ -1,4 +1,4 @@
-"""Check every number the F13 entry in docs/behavior.md quotes."""
+"""Check the F13 pairwise held-out contrasts and per-subject ranges the doc quotes."""
 
 from scripts.verify._root import group_beh
 import pandas as pd
@@ -11,9 +11,10 @@ a = pw[pw.condition == "all"]
 
 # doc table: contrast -> (mean, ci_low, ci_high, t, p, dz, favouring)
 expected = {
-    ("urgency", "collapsing"): (0.070, 0.041, 0.100, 4.87, 3.1e-5, 0.86, 28),
-    ("urgency", "additive_urgency"): (0.235, 0.179, 0.291, 8.54, 1.2e-9, 1.51, 30),
-    ("collapsing", "additive_urgency"): (0.165, 0.128, 0.201, 9.24, 2.0e-10, 1.63, 31),
+    ("urgency", "collapsing"): (0.070, 0.040, 0.099, 4.76, 4.3e-5, 0.84, 28),
+    ("additive_urgency", "collapsing"): (0.062, 0.036, 0.088, 4.87, 3.1e-5, 0.86, 26),
+    ("urgency", "additive_urgency"): (0.008, -0.009, 0.025, 0.94, 0.35, 0.17, 24),
+    ("urgency_free_tau", "urgency"): (0.015, 0.009, 0.022, 4.73, 4.6e-5, 0.84, 24),
 }
 for (first, second), quoted in expected.items():
     fwd = a[(a.model_a == first) & (a.model_b == second)]
@@ -30,10 +31,11 @@ w = ho[ho.condition == "all"].groupby(["subject", "model"])[
     "heldout_log_likelihood_per_trial"
 ].mean().unstack()
 d = w["urgency"] - w["collapsing"]
-assert round(float(d.min()), 3) == -0.166, d.min()
+assert round(float(d.min()), 3) == -0.170, d.min()
 assert round(float(d.max()), 3) == 0.201, d.max()
-assert round(float(w["urgency"].min()), 3) == -1.270, w["urgency"].min()
-assert round(float(w["urgency"].max()), 3) == -0.186, w["urgency"].max()
+assert round(float(w["urgency"].min()), 3) == -1.288, w["urgency"].min()
+assert round(float(w["urgency"].max()), 3) == -0.193, w["urgency"].max()
+
 
 def mean(x, y):
     fwd = a[(a.model_a == x) & (a.model_b == y)]
@@ -41,7 +43,9 @@ def mean(x, y):
         return float(fwd.iloc[0]["mean"])
     return -float(a[(a.model_a == y) & (a.model_b == x)].iloc[0]["mean"])
 
+
 residual = abs(mean("urgency", "collapsing") + mean("collapsing", "ddm") - mean("urgency", "ddm"))
 assert residual < 1e-12, residual
+assert a[["model_a", "model_b"]].drop_duplicates().shape[0] == 91, "expected 91 model pairs (14 models)"
 
 print("every quoted F13 value matches its derivative")

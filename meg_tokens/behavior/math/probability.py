@@ -144,87 +144,6 @@ def success_probability_profile(
     return profile
 
 
-def validate_probability_path(
-    probabilities: Sequence[float],
-    *,
-    first_jump: int = 1,
-    atol: float = 1e-6,
-) -> None:
-    """Validate that recorded probabilities follow at least one legal path.
-
-    Parameters
-    ----------
-    probabilities
-        Recorded target-referenced success probabilities in jump order.
-    first_jump
-        One-based jump corresponding to the first probability. Use ``2`` for a
-        14-row log that begins after the second token.
-    atol
-        Absolute tolerance used to match recorded values to exact legal states.
-
-    Raises
-    ------
-    TypeError
-        If ``first_jump`` is not an integer.
-    ValueError
-        If the requested jumps fall outside the 15-token trial, ``atol`` is
-        invalid, a probability is not a legal state, or adjacent states cannot
-        be connected by one token jump.
-
-    Notes
-    -----
-    Saturated probabilities can correspond to more than one target-token
-    count. This function deliberately returns no inferred counts: it verifies
-    that a legal path exists without choosing among indistinguishable paths or
-    guessing a nearest state.
-    """
-    if isinstance(first_jump, bool) or not isinstance(first_jump, Integral):
-        raise TypeError("first_jump must be an integer")
-    if first_jump < 1:
-        raise ValueError("first_jump must be at least 1")
-    if first_jump + len(probabilities) - 1 > TOTAL_TOKENS:
-        raise ValueError(
-            f"probability path cannot extend beyond jump {TOTAL_TOKENS}"
-        )
-    if not isfinite(float(atol)) or atol < 0:
-        raise ValueError("atol must be a finite non-negative value")
-
-    previous_counts: set[int] | None = None
-    for offset, probability in enumerate(probabilities):
-        jump = first_jump + offset
-        candidates = [
-            target_count
-            for target_count in range(jump + 1)
-            if abs(
-                success_probability(
-                    target_count,
-                    jump - target_count,
-                    TOTAL_TOKENS - jump,
-                )
-                - float(probability)
-            )
-            <= atol
-        ]
-        if not candidates:
-            raise ValueError(
-                f"Probability {probability} is not an Equation-1 state at jump {jump}"
-            )
-        if previous_counts is None:
-            previous_counts = set(candidates)
-            continue
-        current_counts = {
-            candidate
-            for candidate in candidates
-            if any(
-                candidate - previous in (0, 1)
-                for previous in previous_counts
-            )
-        }
-        if not current_counts:
-            raise ValueError("Probability states do not form a legal token-by-token path")
-        previous_counts = current_counts
-
-
 def classify_design_profile(
     profile: Sequence[float],
     *,
@@ -293,51 +212,33 @@ def classify_design_profile(
     return 0, "unclassified"
 
 
-def probability_at_decision(
-    probabilities: Sequence[float],
+def tokens_seen_at_decision(
     token_times: Sequence[float],
     *,
     decision_time: float,
-    initial_probability: float = 0.5,
-) -> tuple[float, int | None]:
-    """Select the last probability available when a decision was made.
+) -> int:
+    """Count the token jumps that had happened when the decision was made.
 
     Parameters
     ----------
-    probabilities
-        Probability after each logged token jump.
     token_times
-        Strictly increasing time of each corresponding jump, in the same units
+        Strictly increasing time of each logged token jump, in the same units
         and reference frame as ``decision_time``.
     decision_time
         Time at which the subject committed to a target.
-    initial_probability
-        Pre-jump probability returned when commitment precedes the first token.
 
     Returns
     -------
-    probability
-        Last probability whose token time is less than or equal to the decision
-        time, or ``initial_probability`` before the first jump.
-    index
-        Zero-based index of the selected logged state, or ``None`` for the
-        pre-jump state.
+    int
+        Number of jumps at or before ``decision_time``; zero when commitment
+        precedes the first jump. A jump exactly at the decision time counts as
+        seen.
 
     Raises
     ------
     ValueError
-        If probabilities and times have different lengths, contain non-finite
-        values, times are not strictly increasing, or a probability lies
-        outside ``[0, 1]``.
-
-    Notes
-    -----
-    Equality belongs to the observed state: a token occurring exactly at the
-    decision time is considered available.
+        If a time is not finite or the token times are not strictly increasing.
     """
-    if len(probabilities) != len(token_times):
-        raise ValueError("probabilities and token_times must have equal lengths")
-    probabilities = [float(value) for value in probabilities]
     token_times = [float(value) for value in token_times]
     if not isfinite(float(decision_time)):
         raise ValueError("decision_time must be finite")
@@ -345,12 +246,4 @@ def probability_at_decision(
         raise ValueError("token_times must be finite")
     if any(right <= left for left, right in zip(token_times, token_times[1:])):
         raise ValueError("token_times must be strictly increasing")
-    if not isfinite(float(initial_probability)) or not 0.0 <= initial_probability <= 1.0:
-        raise ValueError("initial_probability must be in [0, 1]")
-    if any(not isfinite(value) or not 0.0 <= value <= 1.0 for value in probabilities):
-        raise ValueError("probabilities must be finite and in [0, 1]")
-
-    position = bisect_right(token_times, decision_time) - 1
-    if position < 0:
-        return float(initial_probability), None
-    return float(probabilities[position]), position
+    return bisect_right(token_times, decision_time)

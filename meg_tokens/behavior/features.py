@@ -17,7 +17,7 @@ from meg_tokens.behavior.math.evidence import (
     token_lead_profile,
 )
 from meg_tokens.behavior.math.probability import (
-    probability_at_decision,
+    tokens_seen_at_decision,
     success_probability_profile,
 )
 from meg_tokens.behavior.schema import (
@@ -98,8 +98,9 @@ def calculate_motor_baseline_by_side(rt_dfs: list[pd.DataFrame]) -> dict[int, fl
     Notes
     -----
     The two hands are not equally fast. Across this cohort the RT runs give
-    right 442.1 ms and left 456.0 ms, a 13.9 ms difference (t(31) = 3.29,
-    p = .003) in a task with no deliberation in it -- so it is motor, and a
+    right 442.3 ms and left 455.3 ms as the mean of each run's mean (the
+    estimator used here), a 13.0 ms difference (t(31) = 2.97, p = .0057) in a
+    task with no deliberation in it -- so it is motor, and a
     single pooled baseline leaves it inside ``dt``. Subtracting the matching
     hand's baseline removes it: the left-minus-right asymmetry in decision
     time falls from +22.8 ms (p = .023) to +9.8 ms (p = .354) while the
@@ -153,42 +154,65 @@ def calculate_decision_times(
     return raw_rt.loc[raw_rt.notna()] - motor_baseline
 
 
-def logged_spd_at_decision(
-    trial: pd.Series,
-    motor_baseline: float,
-) -> tuple[float, int | None]:
-    """Select logged success probability at a trial's decision time.
+def decision_token_count(trial: pd.Series, motor_baseline: float) -> int:
+    """Count the token jumps seen by a trial's decision time.
 
     Parameters
     ----------
     trial
-        Canonical Stage 1 trial containing parallel ``nProb`` and ``tTime``
-        sequences plus ``tEnterTarget``. Logged probabilities are already
-        referenced to the chosen target by the acquisition file.
+        Canonical Stage 1 trial with the logged jump times ``tTime`` and
+        ``tEnterTarget`` on the acquisition clock.
     motor_baseline
-        Subject-level motor latency subtracted from ``tEnterTarget`` so the
-        commitment time uses the token-log time frame.
+        Subject-level motor latency subtracted from ``tEnterTarget``, so the
+        decision time is press minus simple RT.
 
     Returns
     -------
-    probability
-        Last logged probability available at or before commitment, or 0.5 if
-        commitment precedes the first token.
-    index
-        Zero-based index of that token-log row, or ``None`` for the pre-token
-        state.
-
-    Raises
-    ------
-    ValueError
-        If the probability and time sequences violate the strict alignment,
-        ordering, finiteness, or probability-range contract.
+    int
+        Jumps at or before the decision time; zero before the first jump.
     """
-    return probability_at_decision(
-        trial["nProb"],
+    return tokens_seen_at_decision(
         trial["tTime"],
         decision_time=float(trial["tEnterTarget"]) - float(motor_baseline),
     )
+
+
+def design_spd_at_decision(
+    token_directions: object,
+    *,
+    target: int,
+    n_tokens_at_decision: int,
+) -> float:
+    """Success probability of one target after the tokens seen at commitment.
+
+    Parameters
+    ----------
+    token_directions
+        Canonical compact direction string with one ``1`` or ``2`` per token.
+    target
+        Target the probability refers to, normally the chosen one.
+    n_tokens_at_decision
+        Tokens observed by commitment; zero returns the 0.5 prior.
+
+    Returns
+    -------
+    float
+        Probability that ``target`` holds the 15-token majority, computed
+        from the design, or ``NaN`` for a target other than 1 or 2.
+
+    Notes
+    -----
+    This is the success probability of Cisek et al. (2009, Eq. 5): the
+    probability that ``target`` ends with at least 8 of the 15 tokens given
+    the tokens seen so far.
+    """
+    if target not in (1, 2):
+        return float("nan")
+    profile = success_probability_profile(
+        parse_token_directions(token_directions),
+        target=target,
+    )
+    return evidence_after_tokens(profile, n_tokens_at_decision, prior=0.5)
 
 
 def _design_evidence(
@@ -275,7 +299,7 @@ def build_trial_features(
         :func:`calculate_motor_baseline_by_side`. When supplied, each trial is
         corrected with the baseline for the hand that answered it, which
         removes the motor speed difference between hands from ``dt_ms`` and
-        from the commitment time that ``logged_spd`` is read at. Omitted, the
+        from the decision time that ``spd`` is read at. Omitted, the
         pooled baseline is used for every trial, reproducing the previous
         behaviour.
 
@@ -297,7 +321,7 @@ def build_trial_features(
     -----
     Every input row is preserved, including never-started and no-response
     trials. ``decision_token_index`` is one-based in the output; zero denotes
-    commitment before the first token. Decision time and logged SPD are only
+    commitment before the first token. Decision time and SPD are only
     calculated for chosen Fast/Slow trials. Eligibility flags express later
     selection policy without deleting observations.
     """
@@ -338,15 +362,11 @@ def build_trial_features(
                     else float("nan")
                 )
 
-                spd = float("nan")
                 decision_token_index = pd.NA
                 if is_task and has_choice:
-                    spd, zero_based_index = logged_spd_at_decision(
+                    decision_token_index = decision_token_count(
                         trial,
                         motor_baseline,
-                    )
-                    decision_token_index = (
-                        0 if zero_based_index is None else zero_based_index + 1
                     )
                 log_rows = int(trial["token_log_rows"])
                 trial_class = int(trial["sTrialClass"])
@@ -358,6 +378,15 @@ def build_trial_features(
                     else 0
                 )
                 outcome = int(trial["nOutcome"])
+                spd = (
+                    design_spd_at_decision(
+                        trial["sTokenDirs"],
+                        target=choice_side,
+                        n_tokens_at_decision=tokens_seen,
+                    )
+                    if is_task and has_choice
+                    else float("nan")
+                )
                 rows.append({
                     "trial_id": (
                         f"sub-{subject}_task-tokens_run-{run}_desc-"
@@ -394,14 +423,11 @@ def build_trial_features(
                     "motor_baseline_ms": motor_baseline,
                     "rawRT": raw_rt,
                     "dt_ms": dt,
-                    "logged_spd": spd,
-                    "logged_spd_log_odds": (
+                    "spd": spd,
+                    "spd_log_odds": (
                         log_posterior_odds(spd)[0]
                         if pd.notna(spd)
                         else float("nan")
-                    ),
-                    "logged_spd_validated_15row": (
-                        spd if log_rows == 15 else float("nan")
                     ),
                     "evidence_at_decision": (
                         spd - 0.5 if pd.notna(spd) else float("nan")
@@ -420,8 +446,9 @@ def build_trial_features(
                     "is_no_response": is_started and not has_choice,
                     "dt_anticipation": bool(pd.notna(dt) and dt < 0),
                     "spd_available": bool(pd.notna(spd)),
+                    # Every token before the press is logged, in design order.
                     "design_time_alignment_valid": bool(
-                        is_task and has_choice and log_rows == 15
+                        is_task and has_choice and log_rows in (14, 15)
                     ),
                     "primary_analysis_eligible": bool(
                         is_task and is_started and has_choice

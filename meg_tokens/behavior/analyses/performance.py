@@ -184,7 +184,8 @@ def analyze_post_error_slowing(features: pd.DataFrame) -> dict:
     by ``run_trial_index``. Only started Fast/Slow rows participate. A pair is
     excluded when the preceding correctness value is missing or the following
     decision time is non-finite. Intervening rows are not skipped to create a
-    new adjacency. This is the classical descriptive summary; the extended
+    new adjacency: two started trials pair only when their ``run_trial_index``
+    values differ by exactly one, so a never-started row breaks the pair. This is the classical descriptive summary; the extended
     robust sequential analysis lives in ``analyses.sequential``.
     """
     require_columns(
@@ -210,7 +211,12 @@ def analyze_post_error_slowing(features: pd.DataFrame) -> dict:
     group_columns = ["subject", "condition", "run"]
     for _, run in trials.groupby(group_columns, sort=False):
         run = run.sort_values("run_trial_index")
+        position = pd.to_numeric(run["run_trial_index"], errors="raise").to_numpy()
         for index in range(len(run) - 1):
+            # A never-started row between two started trials leaves a gap in
+            # ``run_trial_index``; the two are not adjacent and form no pair.
+            if position[index + 1] - position[index] != 1:
+                continue
             is_correct = run.iloc[index]["isCorrect"]
             next_dt = pd.to_numeric(run.iloc[index + 1]["dt_ms"], errors="coerce")
             if pd.isna(is_correct) or not np.isfinite(next_dt):
@@ -235,8 +241,7 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
     summary
         Canonical subject-level behavioral summary. Each row represents one
         subject and must contain Fast/Slow decision-time and error measures,
-        class decision times, and class logged-SPD means for both declared SPD
-        views.
+        class decision times, and class SPD means.
 
     Returns
     -------
@@ -249,11 +254,11 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
     -----
     The contrasts are Fast versus Slow decision time, Fast versus Slow raw
     error count, all three pairwise trial-class decision-time comparisons, and
-    all three class comparisons for each logged-SPD view. Pairing is by row in
+    all three class SPD comparisons. Pairing is by row in
     the canonical subject summary, and a subject is excluded from a contrast
     when either value is non-finite. Error counts are not converted to rates.
-    ``view="primary"`` labels analyses without an SPD sensitivity view; it does
-    not trigger alternate selection logic. Contrasts are declared in advance,
+    ``view="primary"`` is kept for the table schema; it does not trigger
+    alternate selection logic. Contrasts are declared in advance,
     are not chosen from observed results, and receive no multiplicity
     correction.
 
@@ -301,17 +306,16 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
             "column_a": f"mean_{first}_dt_ms",
             "column_b": f"mean_{second}_dt_ms",
         })
-        for view in ("all_logged", "validated_15row"):
-            contrasts.append({
-                "analysis": "spd",
-                "contrast": f"{first}_vs_{second}",
-                "view": view,
-                "unit": "probability",
-                "label_a": first.capitalize(),
-                "label_b": second.capitalize(),
-                "column_a": f"mean_{first}_spd_{view}",
-                "column_b": f"mean_{second}_spd_{view}",
-            })
+        contrasts.append({
+            "analysis": "spd",
+            "contrast": f"{first}_vs_{second}",
+            "view": "primary",
+            "unit": "probability",
+            "label_a": first.capitalize(),
+            "label_b": second.capitalize(),
+            "column_a": f"mean_{first}_spd",
+            "column_b": f"mean_{second}_spd",
+        })
 
     require_columns(
         summary,

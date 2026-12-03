@@ -211,7 +211,7 @@ def build_posterror_slowing(tables: BehaviorTableSet) -> tuple[Figure, dict[str,
             # of the double width and ran off the figure's right edge, taking
             # the panel letter with it.
             ax_d.set_title(
-                "Δ = {:+.0f} ms\n|Δ| < {:.0f}".format(
+                "Δ = {:+.0f} ms\n|Δ| < {:.0f} ms".format(
                     float(contrast["mean_difference"]), bound
                 ) if np.isfinite(bound) else "Fast vs Slow",
                 fontsize=style.ANNOTATION_PT, fontweight="normal",

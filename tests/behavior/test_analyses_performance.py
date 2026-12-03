@@ -60,3 +60,18 @@ def test_post_error_slowing_compares_the_trials_that_follow_each_outcome():
     assert analyze_post_error_slowing(ordered.iloc[::-1]) == (
         analyze_post_error_slowing(ordered)
     )
+
+
+def test_post_error_slowing_does_not_pair_across_a_never_started_trial():
+    features = trial_features(
+        run_trial_index=[1, 2, 3, 4],
+        dt_ms=[640.0, float("nan"), 740.0, 690.0],
+        isCorrect=pd.array([False, None, True, True], dtype="boolean"),
+        is_started=[True, False, True, True],
+    )
+
+    slowing = analyze_post_error_slowing(features)
+
+    # Trial 3 follows a never-started row, not the error on trial 1.
+    assert (slowing["n_post_correct"], slowing["n_post_error"]) == (1, 0)
+    assert slowing["mean_post_correct"] == pytest.approx(690.0)

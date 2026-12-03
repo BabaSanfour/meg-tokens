@@ -34,8 +34,8 @@ spread = {
     "mean_dt_ms": (582.0, 1199.0, 2024.0, 0.5),
     "percent_correct": (78.5, 83.5, 90.1, 0.05),
     "accuracy_log_odds_per_unit": (4.74, 9.21, 17.97, 0.005),
-    "urgency_slope_per_second": (-0.050, 0.011, 0.133, 0.0005),
-    "criterion_slope_sum_log_lr_per_second": (-0.550, -0.142, 0.183, 0.0005),
+    "criterion_slope_log_odds_per_second": (-0.137, 0.380, 0.890, 0.0005),
+    "criterion_slope_sum_log_lr_per_second": (-0.423, -0.094, 0.211, 0.0005),
     "sat_adjustment_ms": (-137.0, 115.0, 454.0, 0.5),
     "lapse_rate": (0.0, 0.0, 0.0056, 5e-5),
 }
@@ -48,12 +48,12 @@ check("n subjects", len(profile), 32, 0)
 
 # The sign counts behind "the two slope measures disagree on sign".
 check(
-    "urgency slope positive",
-    (profile["urgency_slope_per_second"] > 0).sum(), 21, 0,
+    "log-odds slope positive",
+    (profile["criterion_slope_log_odds_per_second"] > 0).sum(), 31, 0,
 )
 check(
     "criterion slope positive",
-    (profile["criterion_slope_sum_log_lr_per_second"] > 0).sum(), 7, 0,
+    (profile["criterion_slope_sum_log_lr_per_second"] > 0).sum(), 10, 0,
 )
 check(
     "SAT adjustment positive", (profile["sat_adjustment_ms"] > 0).sum(), 28, 0
@@ -82,14 +82,19 @@ check("correlation n subjects", correlations["n_subjects"].min(), 32, 0)
 
 # measure_a, measure_b -> (r, p, rho)
 quoted = {
-    ("urgency_slope_per_second", "criterion_slope_sum_log_lr_per_second"): (
-        0.887, 1.4e-11, 0.860
-    ),
     ("mean_dt_ms", "accuracy_log_odds_per_unit"): (-0.814, 1.5e-8, -0.842),
-    ("mean_dt_ms", "urgency_slope_per_second"): (-0.527, 0.0019, -0.503),
-    ("mean_dt_ms", "percent_correct"): (0.460, 0.0080, 0.435),
     ("mean_dt_ms", "criterion_slope_sum_log_lr_per_second"): (
-        -0.372, 0.036, -0.357
+        -0.601, 2.7e-4, -0.633
+    ),
+    ("criterion_slope_log_odds_per_second", "criterion_slope_sum_log_lr_per_second"): (
+        0.558, 9.1e-4, 0.469
+    ),
+    ("mean_dt_ms", "percent_correct"): (0.460, 0.0080, 0.435),
+    ("percent_correct", "criterion_slope_sum_log_lr_per_second"): (
+        -0.405, 0.021, -0.329
+    ),
+    ("criterion_slope_sum_log_lr_per_second", "accuracy_log_odds_per_unit"): (
+        0.398, 0.024, 0.452
     ),
 }
 for (measure_a, measure_b), (r, p, rho) in quoted.items():
@@ -98,16 +103,22 @@ for (measure_a, measure_b), (r, p, rho) in quoted.items():
     check(f"{measure_a} x {measure_b} p", row["pearson_p"], p, p_tolerance(p))
     check(f"{measure_a} x {measure_b} rho", row["spearman_rho"], rho, 5e-4)
 
-# "Five of the 21 reach p < .05" is the count the whole entry rests on, and the
-# figure selects its panels by it.
-check("significant pairs", (correlations["pearson_p"] < 0.05).sum(), 5, 0)
-# And the five quoted *are* those five, not five chosen to look good.
+# "Six of the 21 reach p < .05" is the count the whole entry rests on.
+check("significant pairs", (correlations["pearson_p"] < 0.05).sum(), 6, 0)
+# And the six quoted *are* those six, not six chosen to look good.
 significant = {
     frozenset((row.measure_a, row.measure_b))
     for row in correlations[correlations["pearson_p"] < 0.05].itertuples()
 }
 if significant != {frozenset(key) for key in quoted}:
-    failures.append("the five quoted pairs are not the five significant ones")
+    failures.append("the six quoted pairs are not the six significant ones")
+# Every significant pair involves mean DT or the first-order criterion slope.
+axis = {"mean_dt_ms", "criterion_slope_sum_log_lr_per_second"}
+if not all(pair & axis for pair in significant):
+    failures.append("a significant pair involves neither mean DT nor the criterion slope")
+row = pair("mean_dt_ms", "criterion_slope_log_odds_per_second")
+check("mean DT x log-odds r", row["pearson_r"], 0.145, 5e-4)
+check("mean DT x log-odds p", row["pearson_p"], 0.43, 5e-3)
 
 # --- the SAT-adjustment null -------------------------------------------------
 sat = correlations[
@@ -136,34 +147,22 @@ check(
 
 # --- the strongest non-significant pairs -------------------------------------
 check(
-    "accuracy x criterion r",
-    pair("percent_correct", "criterion_slope_sum_log_lr_per_second")["pearson_r"],
-    -0.291, 5e-4,
+    "accuracy x lapse r",
+    pair("percent_correct", "lapse_rate")["pearson_r"], -0.258, 5e-4,
 )
 check(
-    "accuracy x criterion p",
-    pair("percent_correct", "criterion_slope_sum_log_lr_per_second")["pearson_p"],
-    0.106, 5e-4,
+    "accuracy x lapse p",
+    pair("percent_correct", "lapse_rate")["pearson_p"], 0.15, 5e-3,
 )
-check(
-    "accuracy x urgency r",
-    pair("percent_correct", "urgency_slope_per_second")["pearson_r"], -0.282, 5e-4,
-)
-check(
-    "accuracy x urgency p",
-    pair("percent_correct", "urgency_slope_per_second")["pearson_p"], 0.117, 5e-4,
-)
-# The doc names these two as the strongest that miss; nothing non-significant
-# may outrank them.
 not_significant = correlations[correlations["pearson_p"] >= 0.05]
 check(
     "largest non-significant |r|",
-    not_significant["pearson_r"].abs().max(), 0.291, 5e-4,
+    not_significant["pearson_r"].abs().max(), 0.282, 5e-4,
 )
 
-# --- Pearson and Spearman agree ----------------------------------------------
-# The doc claims rank agreement reproduces every significant Pearson and adds
-# none. That is a statement about the derivative, so it is tested, not asserted.
+# --- Pearson and Spearman mostly agree ---------------------------------------
+# The doc claims Spearman reproduces five of the six significant Pearson
+# correlations, misses accuracy x criterion slope, and adds none.
 pearson_significant = {
     frozenset((row.measure_a, row.measure_b))
     for row in correlations[correlations["pearson_p"] < 0.05].itertuples()
@@ -172,16 +171,13 @@ spearman_significant = {
     frozenset((row.measure_a, row.measure_b))
     for row in correlations[correlations["spearman_p"] < 0.05].itertuples()
 }
-if pearson_significant != spearman_significant:
-    failures.append(
-        "Pearson and Spearman disagree on which pairs are significant: "
-        f"{pearson_significant ^ spearman_significant}"
-    )
-row = pair("urgency_slope_per_second", "accuracy_log_odds_per_unit")
-check("urgency x evidence r", row["pearson_r"], 0.262, 5e-4)
-check("urgency x evidence p", row["pearson_p"], 0.148, 5e-4)
-check("urgency x evidence rho", row["spearman_rho"], 0.324, 5e-4)
-check("urgency x evidence rho p", row["spearman_p"], 0.070, 5e-4)
+missed = pearson_significant - spearman_significant
+if missed != {frozenset(("percent_correct", "criterion_slope_sum_log_lr_per_second"))}:
+    failures.append(f"Spearman misses {missed}")
+if spearman_significant - pearson_significant:
+    failures.append("Spearman adds a pair Pearson does not call significant")
+row = pair("percent_correct", "criterion_slope_sum_log_lr_per_second")
+check("accuracy x criterion rho p", row["spearman_p"], 0.066, 5e-4)
 
 if failures:
     print("MISMATCHES:")
@@ -236,19 +232,19 @@ translation = {
     "decision_time_easy_ms": (1033, 913, 1153, 17.55, 1.2e-17),
     "decision_time_ambiguous_ms": (1434, 1290, 1577, 20.43, 1.5e-19),
     "decision_time_misleading_ms": (1358, 1199, 1517, 17.39, 1.5e-17),
-    "success_probability_at_decision_easy": (0.791, 0.769, 0.813, 74.44, 1.6e-36),
+    "success_probability_at_decision_easy": (0.792, 0.771, 0.814, 74.84, 1.4e-36),
     "success_probability_at_decision_ambiguous": (
-        0.664, 0.637, 0.690, 51.50, 1.3e-31
+        0.664, 0.637, 0.690, 51.24, 1.6e-31
     ),
     "success_probability_at_decision_misleading": (
-        0.649, 0.636, 0.663, 99.70, 1.9e-40
+        0.647, 0.635, 0.659, 108.05, 1.6e-41
     ),
     "criterion_slope_sum_log_lr_per_second": (
-        -0.133, -0.191, -0.075, -4.66, 5.8e-5
+        -0.081, -0.136, -0.026, -3.02, 5.0e-3
     ),
-    "urgency_minus_integrator_bic": (-239.6, -300, -180, -8.14, 3.4e-9),
-    "urgency_scale_criterion_seconds": (1.528, 1.381, 1.675, 21.22, 5.1e-20),
-    "urgency_scale_fast_minus_slow": (-0.114, -0.203, -0.025, -2.60, 0.014),
+    "urgency_minus_integrator_bic": (-239.6, -301, -179, -7.99, 5.0e-9),
+    "urgency_scale_criterion_seconds": (1.547, 1.403, 1.691, 21.94, 1.9e-20),
+    "urgency_scale_fast_minus_slow": (-0.096, -0.183, -0.010, -2.27, 0.030),
 }
 for measure, (value, low, high, t_stat, p_value) in translation.items():
     row = species.loc[measure]

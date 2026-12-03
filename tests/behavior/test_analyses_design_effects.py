@@ -125,6 +125,26 @@ def test_accuracy_is_tested_against_chance_not_zero():
     assert 0.0 < accuracy.loc["misleading", "ci_low"] < 0.5
 
 
+def test_accuracy_is_contrasted_like_decision_time():
+    """Slow minus Fast within each class, and each pair of classes with Fast
+    and Slow pooled, as paired tests on each participant's difference."""
+    cells = _scaled_cells(n_subjects=8)
+    rng = np.random.default_rng(1)
+    cells["accuracy"] += rng.normal(0.0, 0.01, len(cells))
+    cells.loc[cells["condition"] == "slow", "accuracy"] += 0.03
+    rows = condition_class_contrasts(cells)
+
+    slow_fast = rows.loc[rows["term"] == "accuracy_slow_minus_fast"].set_index("trial_class_name")
+    assert set(slow_fast.index) == set(CLASS_NAMES.values())
+    assert slow_fast["estimate"].to_numpy() == pytest.approx(0.03, abs=0.015)
+    assert (slow_fast["t"] > 0).all()
+
+    pairs = rows.loc[rows["term"] == "accuracy_class_difference"].set_index("trial_class_name")
+    assert list(pairs.index) == ["easy_vs_ambiguous", "easy_vs_misleading", "ambiguous_vs_misleading"]
+    assert pairs.loc["easy_vs_misleading", "estimate"] == pytest.approx(0.62, abs=0.015)
+    assert pairs["p"].between(0, 1).all()
+
+
 # --- time on task -------------------------------------------------------------
 
 

@@ -6,7 +6,7 @@ import pytest
 from meg_tokens.behavior.features import (
     build_trial_features,
     calculate_decision_times,
-    logged_spd_at_decision,
+    decision_token_count,
 )
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 
@@ -38,32 +38,20 @@ def test_decision_time_removes_the_baseline_keeps_the_index_and_keeps_anticipati
     assert calculate_decision_times(stage1_run(raw_rts=[200.0]), 360.0).tolist() == [-160.0]
 
 
-# --- logged success probability at commitment ---------------------------------
+# --- tokens seen at commitment ------------------------------------------------
 
 
-def _trial(raw_rt, probabilities, times):
-    return pd.Series({
-        "nProb": list(probabilities),
-        "tTime": list(times),
-        "tEnterTarget": GO_CUE_MS + raw_rt,
-    })
+def _trial(raw_rt, times):
+    return pd.Series({"tTime": list(times), "tEnterTarget": GO_CUE_MS + raw_rt})
 
 
-def test_the_logged_spd_is_read_in_the_token_log_clock_after_the_motor_latency():
+def test_the_tokens_seen_are_counted_on_the_token_log_clock_after_the_motor_latency():
     # Commitment lands at 1500 ms once the 400 ms baseline is removed.
-    trial = _trial(900.0, [0.6, 0.7, 0.8], [1200, 1400, 1600])
-    assert logged_spd_at_decision(trial, motor_baseline=400.0) == (0.7, 1)
-    # The same response reads a different token without the correction, so the
+    trial = _trial(900.0, [1200, 1400, 1600])
+    assert decision_token_count(trial, motor_baseline=400.0) == 2
+    # The same response sees another token without the correction, so the
     # baseline is not cosmetic.
-    assert logged_spd_at_decision(trial, motor_baseline=0.0)[1] == 2
-
-    # Commitment before the first token is the prior, with no index.
-    assert logged_spd_at_decision(_trial(500.0, [0.6], [1200]), motor_baseline=400.0) == (
-        0.5, None
-    )
-
-    with pytest.raises(ValueError, match="strictly increasing"):
-        logged_spd_at_decision(_trial(900.0, [0.6, 0.7], [1200, 1200]), motor_baseline=0.0)
+    assert decision_token_count(trial, motor_baseline=0.0) == 3
 
 
 # --- the canonical feature table ----------------------------------------------
@@ -124,3 +112,26 @@ def test_design_evidence_is_measured_against_the_correct_target_or_withheld():
     assert pd.isna(withheld["sum_log_lr_design_early"])
     assert pd.isna(withheld["token_lead_at_decision"])
     assert pd.isna(withheld["correct_side"])
+
+
+def test_spd_is_the_15_token_success_probability_of_the_chosen_target():
+    # SPD follows from the token directions and the tokens seen, not from the
+    # logged probabilities, which here stop before the 15th token. Three jumps
+    # for target 1 are seen by the press.
+    short = _built(
+        raw_rts=[1000.0],
+        token_directions="111" + "2" * 12,
+        probabilities=[0.60, 0.55, 0.62, 0.70, 0.65, 0.72, 0.78,
+                       0.72, 0.68, 0.75, 0.82, 0.78, 0.72, 0.80],
+    ).iloc[0]
+    assert short["decision_token_index"] == 3
+    # 3-0 after three jumps, 12 left, target 1 needs 5 of them:
+    # 1 - (C(12,0) + ... + C(12,4)) / 2**12 = 3302 / 4096.
+    assert short["spd"] == pytest.approx(3302 / 4096)
+    # The tokens before the press are logged, so the trial stays aligned.
+    assert short["design_time_alignment_valid"]
+
+    # The chosen target is the reference: choosing target 2 on the same
+    # sequence gives the complement.
+    other = _built(raw_rts=[1000.0], choices=[2], token_directions="111" + "2" * 12).iloc[0]
+    assert other["spd"] == pytest.approx(794 / 4096)

@@ -412,6 +412,8 @@ Columns: `subject`, `condition`, `run`, `source_file`, `nTrialIndex`,
 | `sp_design_correct` | absent when LabVIEW records no correct target |
 | `sTokenDirs` vs `nTokenDir` | designed sequence vs runtime-recorded |
 | `sp_design_correct`, `nTokenNum`, `nTokenDir`, `tTime`, `nProb` | deserialized to numeric sequences on load; empty token logs -> empty sequences |
+| `nProb` | logged chosen-target success probability, copied as written; not used downstream (the success probability at decision, `spd`, is computed from `sTokenDirs`, Stage 2) |
+| `token_log_rows`, `token_log_short` | number of rows in the runtime token log; `token_log_short` marks a log that ends before the 15th token |
 | `tEnterCenter`/`tExitCenter` | center-hold timestamps; `tEnterTarget - tExitCenter` is the only recorded movement duration, ~0 on most trials (`docs/meg.md`, Alignment QC) |
 | `nOutcome == 7003` | never-started; requires `tGO==0`, `nChoiceMade==0` |
 
@@ -440,14 +442,16 @@ including never-started and no-response trials. MEG join key is `subject`,
 
 | Column | Rule |
 | :--- | :--- |
-| `motor_baseline_ms` | subject's arithmetic mean `rawRT` over RT-condition trials with a response; computed once, stamped on every row of that subject |
+| `motor_baseline_ms` | the simple RT subtracted on that trial: the subject's mean `rawRT` on RT-run trials answered with the same hand (each run's mean, then the mean over runs), or the pooled both-hands value when that hand has no usable RT response |
 | `dt_ms` | `rawRT - motor_baseline_ms`, only for started, chosen Fast/Slow trials; `NaN` on RT-condition, never-started and no-response rows |
 | `dt_anticipation` | flags negative `dt_ms`, which is retained rather than clipped |
-| `logged_spd` | logged chosen-target success probability nearest the motor-corrected commitment time (`tEnterTarget - motor_baseline_ms`), from the parallel `nProb`/`tTime` sequences |
-| `logged_spd_validated_15row` | the same value only when `token_log_rows == 15`; otherwise `NaN`, with no fallback |
-| `evidence_at_decision` | `logged_spd - 0.5` |
+| `decision_token_index` | token jumps whose logged time `tTime` is at or before the decision time `tEnterTarget - motor_baseline_ms`; 0 when the decision precedes the first jump; chosen Fast/Slow trials only, otherwise `NA` |
+| `spd` | probability that the chosen target ends with at least 8 of the 15 tokens, given the first `decision_token_index` tokens of the designed sequence `sTokenDirs` (Cisek et al. 2009, Eq. 5); 0.5 before the first jump; chosen Fast/Slow trials only, otherwise `NaN` |
+| `spd_log_odds` | natural log odds of `spd`, clipped to ±log 255 |
+| `evidence_at_decision` | `spd - 0.5` |
+| `spd_available` | `spd` is finite |
 | `sp_design_early`, `sum_log_lr_design_early` | *designed* evidence from `sTokenDirs` and `nCorrectChoice`, always evaluated after the third jump regardless of when the subject responded |
-| `sp_design_*_at_decision`, `sum_log_lr_*_at_decision`, `token_lead_at_decision` | same, but using the designed tokens observed by commitment |
+| `sum_log_lr_at_decision`, `sum_log_lr_saturated`, `token_lead_at_decision` | correct-target evidence from the designed tokens seen by the decision (`decision_token_index` of them): exact log posterior odds, whether they were clipped, and the token lead |
 
 A correct-target value outside `{1, 2}`, or a design shorter than three
 tokens, yields `NaN`/`pd.NA` rather than a guess.
@@ -458,7 +462,7 @@ tokens, yields `NaN`/`pd.NA` rather than a guess.
 | `has_choice` | finite `rawRT` |
 | `is_no_response` | started but no choice |
 | `primary_analysis_eligible` | started, chosen, Fast/Slow condition -- excludes RT runs and never-started/no-response rows |
-| `design_time_alignment_valid` | additionally requires the 15-row token log |
+| `design_time_alignment_valid` | chosen Fast/Slow trial whose token log covers every token before the press, so the designed sequence and the token seen at the decision align |
 
 Lapses (started, chosen, not primary-eligible for another reason) are selected
 explicitly, never by a flag's absence.
@@ -467,9 +471,10 @@ explicitly, never by a flag's absence.
 
 `summarize_behavior`: one row per subject -- motor baseline; Fast/Slow/RT and
 trial-class trial and decision-time counts; percent-correct (0--100) overall
-and by condition; paired all-logged/validated-15-row SPD means, overall and by
-trial class (`easy`, `ambiguous`, `misleading`, with unclassified trials
-excluded from class breakdowns but counted in the overall figures).
+and by condition; the count and mean of finite `spd` over primary trials,
+overall (`n_spd`, `mean_spd`) and by trial class (`n_<class>_spd`,
+`mean_<class>_spd` for `easy`, `ambiguous`, `misleading`; unclassified trials
+are excluded from class breakdowns but counted in the overall figures).
 
 Counts follow the eligibility rule named by the column, and two similarly named
 counts are deliberately different denominators: `n_fast_trials` counts every
@@ -480,8 +485,10 @@ finite decision times among primary-eligible trials.
 
 `behavior_group_statistics`: one row per fixed, declared-in-advance contrast --
 Fast-vs-Slow decision time, Fast-vs-Slow raw error count, the three pairwise
-trial-class decision-time contrasts, and the three class contrasts for each SPD
-view. Each row carries a paired t-test and Cohen's dz from
+trial-class decision-time contrasts, and the three trial-class contrasts on
+mean SPD (`analysis = spd`, columns `mean_<class>_spd`). The `view` column is
+`primary` on every row and is kept only for the table schema. Each row
+carries a paired t-test and Cohen's dz from
 `behavior/math/inference.paired_subject_statistics`, excluding a subject from a
 contrast when either value is non-finite. No multiplicity correction; error
 counts are raw trial counts, not rates.
@@ -502,6 +509,9 @@ derivatives/sub-group/beh/sub-group_task-tokens_desc-conditionclass_beh.tsv
 derivatives/sub-group/beh/sub-group_task-tokens_desc-conditionclassstats_beh.tsv
 ```
 
+`spdcumulative` has one row per trial class and SPD threshold, over every
+primary trial with a finite `spd`; it has no `view` column.
+
 Every sidecar records the analysis name, the subjects included and excluded,
 and both source table paths.
 
@@ -509,42 +519,79 @@ Two analyses join optional inputs:
 
 | Analysis | Optional input | When absent |
 | :--- | :--- | :--- |
-| `speciescomparison` | `ssmcomparison` | omits `urgency_minus_integrator_bic`, `urgency_growth_rate_per_s`, `urgency_growth_rate_fast_minus_slow` -- each one one-sample test against zero, sharing that table's row shape |
+| `speciescomparison` | `ssmcomparison` | omits `urgency_minus_integrator_bic`, `urgency_scale_criterion_seconds`, `urgency_scale_fast_minus_slow` -- each one one-sample test against zero, sharing that table's row shape |
 | `individual_profile` (source of `individualprofile`, `individualcorrelations`) | `--neural-metrics`, a TSV/CSV with a `subject` column | those columns are absent, not backfilled |
 
 ### Sequential-sampling derivatives
 
 Fitting is a separate step -- `behavior ssm-fit --subjects <ids> --n-jobs <n>`
--- writing per-subject tables at the subject-level path. `behavior
-characterization` fits nothing: it concatenates whichever per-subject tables
-exist, names any subject missing one in `sequential_sampling_subjects_missing`,
-and omits the `ssm*` derivatives when none exists. `behavior subjects` prints
-the subject list the two steps agree on. Both models need the optional `pyddm`
-dependency (`pip install meg-tokens[modeling]`).
+-- writing per-subject tables at the subject-level path. With
+`--conditions all fast slow` (any subset), each condition is written to its
+own table, named with the condition appended (`ssmcomparisonall`,
+`ssmcomparisonfast`, `ssmcomparisonslow`, and the same for `ssmtimecourse`
+and `ssmtrialpredictions`), so one array task per subject and condition never
+shares a path. `behavior ssm-aggregate` pools a subject's whole-subject table,
+or its three condition tables when there is none, checks that every
+condition × model row is present and that the parts come from one source
+tree, and is the only writer of the `ssm*` group tables. `behavior
+characterization` fits nothing and writes no `ssm*` table: for
+`speciescomparison` it pools each subject's whole-subject `ssmcomparison`
+table, or all three condition tables when there is none, and names any subject
+without a complete set in `sequential_sampling_subjects_missing`. `behavior subjects` prints the subject list the
+steps agree on. Every model needs the optional `pyddm` dependency
+(`pip install meg-tokens[modeling]`). The code is the package
+`meg_tokens/behavior/analyses/sequential_sampling/` (`models`, `fitting`,
+`evaluation`, `recovery`).
 
 ```text
 derivatives/sub-H01/beh/sub-H01_task-tokens_desc-ssmcomparison_beh.tsv
+derivatives/sub-H01/beh/sub-H01_task-tokens_desc-ssmcomparisonfast_beh.tsv
 ```
 
 | Derivative | One row per | Holds |
 | :--- | :--- | :--- |
-| `ssmcomparison` | subject, condition, model family | log-likelihood, AIC, BIC, criterion difference against the integrator fit, trial count, `n_token_sequences`, and `t_dur_s` -- the integration horizon, so a fit is reconstructible from its row via `_build_model(model, t_dur_s, {parameter: value, ...})` |
-| `ssmcomparisonstats` | analysis | `ssm_model_comparison` and `ssm_urgency_condition_contrast`, distinguished by the `analysis` column |
+| `ssmcomparison` | subject, condition, model | log-likelihood, AIC, BIC, criterion difference against the integrator fit, trial count, `n_token_sequences`, and `t_dur_s` -- the integration horizon (8 s for every fit), so a fit is reconstructible from its row via `_build_model(model, {parameter: value, ...}, settings=FitSettings(t_dur_s=t_dur_s))` |
+| `ssmcomparisonstats` | analysis | `ssm_mechanistic_model_comparison` (each candidate against `ddm`, by AIC and BIC) and `ssm_urgency_condition_contrast`, distinguished by the `analysis` column |
 | `ssmtimecourse` | subject, condition, model, trial class, time point (20 ms grid) | `criterion`, `mean_decision_variable`, `predicted_density_correct`/`_error`, `observed_density_correct`/`_error` |
 | `ssmtrialpredictions` | trial, model, keyed by `trial_id` | `criterion_at_decision`, `decision_variable_at_decision`, `predicted_accuracy` |
+| `ssmdistributionchecks`, `ssmdistributioncheckstats` | subject, condition, model, trial class, outcome, quantile / condition, model, trial class, outcome, quantile | observed and fitted decision-time quantiles (10th, 50th, 90th) from the full-resolution first-passage densities, and their subject-level residual statistics |
+| `ssmrobustness<configuration>` | subject, configuration, condition, model | one subject's refit under one robustness configuration (`ssmrobustnessbaseline`, `ssmrobustnesssolver20ms`, `ssmrobustnessexpandedbounds`, `ssmrobustnessnondecisionbelowzero`), written by `behavior ssm-robustness --subjects <id> --configuration <name>` |
+| `ssmrobustness`, `ssmrobustnessstats` | configuration, condition, model (per subject) / analysis | the merged refits and their group statistics, written by `behavior ssm-robustness-aggregate` |
 
-`ssmtimecourse` and `ssmtrialpredictions` are written by `ssm-fit` from the
-same fitted models, because refitting to draw a curve costs half an hour.
+`ssmtimecourse`, `ssmtrialpredictions` and `ssmdistributionchecks` are
+written by `ssm-fit` from the same fitted models, because refitting to draw a
+curve costs half an hour; `ssm-aggregate` pools them and writes
+`ssmdistributioncheckstats`. `ssm-evaluate` (held-out folds, matched
+sequences) and `ssm-recovery` take `--n-jobs`; the number of workers changes the wall time
+only, and the results are the same.
 
 | Model | Parameters |
 | :--- | :--- |
-| `ddm`, the bounded integrator | `drift_scale`, `bound`, `nondecision_s` |
-| `urgency`, the urgency-gating model | `drift_scale`, `urgency_scale`, `urgency_onset_s`, `nondecision_s` |
+| `ddm`, summed evidence, fixed threshold | `drift_scale`, `bound`, `nondecision_s` |
+| `collapsing`, summed evidence, threshold `bound / (1 + collapse_rate · t)` | `drift_scale`, `bound`, `collapse_rate`, `nondecision_s` |
+| `filtered_fixed`, 200 ms low-pass filtered evidence, fixed threshold | `drift_scale`, `bound`, `nondecision_s` |
+| `urgency`, 200 ms filtered evidence, threshold `urgency_scale / (t + urgency_onset_s)` | `drift_scale`, `urgency_scale`, `urgency_onset_s`, `nondecision_s` |
+| `urgency_free_tau`, `urgency` with the filter time constant fitted (0.02-10 s), leak form | `leak_gain`, `filter_tau_s`, `urgency_scale`, `urgency_onset_s`, `nondecision_s` |
+| `additive_urgency`, 200 ms filtered evidence, threshold `max(bound − additive_scale · t, 0.01)` | `drift_scale`, `additive_scale`, `bound`, `nondecision_s` |
+| `ddm_variability`, starting point uniform within ± `start_fraction` of the initial threshold, delay uniform on [`nondecision_s`, `nondecision_s + nondecision_spread_s`] | `ddm`'s, plus `start_fraction` (0-0.9), `nondecision_spread_s` (0-0.3 s) |
+| `urgency_variability` | `urgency`'s, plus `start_fraction`, `nondecision_spread_s` |
 
 Every parameter column is present in the table and missing where a model does
-not use it.
+not use it. Robustness configurations: `baseline`, `solver_20ms` (20 ms solver
+step), `expanded_bounds` (upper limits of `urgency_scale`, `urgency_onset_s` and
+`collapse_rate` doubled) and `nondecision_below_zero`
+(`nondecision_s` may go down to -0.3 s).
+
 
 A subject-condition cell with fewer than 50 scorable trials is written with
-`converged=false` and missing estimates. Anticipations (non-positive `dt_ms`)
+`converged=false` and missing estimates. A fitted cell is `converged` when its
+best start has a finite objective and differential evolution (at most 2,000
+generations) did not stop at its iteration limit; `start_objectives`,
+`start_converged` and `start_messages` record every start. A parameter within
+1% of its range from a limit is listed in `nested_limit_parameters` when the
+model reduces there to a simpler one in the set (`collapse_rate`,
+`additive_scale`, `start_fraction` or `nondecision_spread_s` at 0,
+`filter_tau_s` at its upper limit) and in `boundary_parameters` otherwise;
+`boundary_hit` flags the latter. Neither kind gets a standard error. Anticipations (non-positive `dt_ms`)
 are dropped rather than flagged -- the one place in the pipeline a trial is
 deleted.

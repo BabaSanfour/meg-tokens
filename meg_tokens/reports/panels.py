@@ -338,7 +338,7 @@ def group_line(
     subject_matrix: np.ndarray,  # (n_subjects, n_x), NaN-tolerant
     color: str,
     label: str,
-    error: Literal["within_sem", "within_ci95", "none"] = "within_sem",
+    error: Literal["within_sem", "within_ci95", "none"] = "within_ci95",
     draw_subjects: bool = False,
     marker: str | None = "o",
 ) -> None:
@@ -374,25 +374,36 @@ def quantile_function(
     ax: Axes,
     *,
     probabilities: Sequence[float],
-    subject_quantiles: Mapping[str, np.ndarray],  # label -> (n_subjects, n_q)
+    subject_quantiles: Mapping[str, np.ndarray],  # label -> (n_subjects, n_q), rows aligned by subject
     colors: Mapping[str, str],
-) -> None:
-    """Vincentized quantile functions: mean quantile on x, probability on y,
-    horizontal SEM bars."""
+) -> dict[str, np.ndarray]:
+    """Vincentized quantile functions: mean quantile on x, percentile on y,
+    horizontal within-participant 95% CI bars.
+
+    The interval at each percentile is computed across the groups drawn
+    (Cousineau-Morey, `within_subject_error`), so every row of every matrix
+    must be the same participant. Returns, per label, the right end of each
+    bar, so callers can place markers beside it.
+    """
     probabilities = np.asarray(list(probabilities), dtype=float)
-    for label, matrix in subject_quantiles.items():
-        matrix = np.asarray(matrix, dtype=float)
-        mean = np.nanmean(matrix, axis=0)
-        n = np.sum(~np.isnan(matrix), axis=0)
-        sd = np.nanstd(matrix, axis=0, ddof=1)
-        sem = np.divide(sd, np.sqrt(n), out=np.full_like(sd, np.nan), where=n > 0)
-        color = colors.get(label, style.INK)
+    labels = list(subject_quantiles)
+    stacked = np.stack([np.asarray(subject_quantiles[label], dtype=float) for label in labels], axis=-1)
+    half_widths = np.stack(
+        [within_subject_error(stacked[:, column, :], kind="ci95") for column in range(stacked.shape[1])]
+    )  # (n_q, n_groups)
+    right_ends = {}
+    for index, label in enumerate(labels):
+        mean = np.nanmean(stacked[:, :, index], axis=0)
         ax.errorbar(
-            mean, probabilities, xerr=sem,
-            color=color, marker="o", markersize=4, linewidth=1.6,
+            mean, probabilities, xerr=half_widths[:, index],
+            color=colors.get(label, style.INK), marker="o", markersize=4, linewidth=1.6,
             capsize=2, label=label,
         )
-    ax.set_ylabel("Quantile probability")
+        right_ends[label] = mean + half_widths[:, index]
+    ax.set_yticks(probabilities[[0, len(probabilities) // 2, -1]])
+    ax.set_yticklabels([f"{round(100 * value)}th" for value in probabilities[[0, len(probabilities) // 2, -1]]])
+    ax.set_ylabel("Percentile of decision time")
+    return right_ends
 
 
 def raincloud(

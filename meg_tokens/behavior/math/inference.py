@@ -623,3 +623,73 @@ def repeated_measures_anova(
                 }
             )
     return rows
+
+
+def departure_from_linearity(
+    profiles: np.ndarray,
+    positions: Sequence[float],
+) -> dict[str, dict[str, float]]:
+    """Test whether subject profiles bend away from a straight line.
+
+    Parameters
+    ----------
+    profiles
+        Matrix shaped ``(n_subjects, n_points)`` with one complete profile per
+        subject (for example decision time per within-block decile).
+    positions
+        The ``n_points`` x positions of the profile, in their own units.
+
+    Returns
+    -------
+    dict
+        ``"omnibus"``: Hotelling's T² on each subject's profile projected onto
+        the ``n_points - 2`` directions orthogonal to a constant and a line,
+        with ``T2``, ``F``, ``df_effect`` (= ``n_points - 2``), ``df_error``
+        (= ``n_subjects - df_effect``) and ``p``; NaN when there are not more
+        subjects than directions. ``"curvature"``: each subject's quadratic
+        coefficient on centred positions (units of the profile per squared
+        position unit; positive is U-shaped), tested against zero with
+        :func:`one_sample_statistics`.
+
+    Notes
+    -----
+    This replaces a repeated-measures ANOVA on linearly detrended residuals,
+    which took ``n_points - 1`` degrees of freedom for residuals that span only
+    ``n_points - 2`` directions and assumed sphericity for ordered, correlated
+    bins. The multivariate test needs no sphericity assumption.
+    """
+    data = np.asarray(profiles, dtype=float)
+    x = np.asarray(positions, dtype=float)
+    if data.ndim != 2 or data.shape[1] != x.size:
+        raise ValueError("profiles must be (n_subjects, n_points) matching positions")
+    if x.size < 3:
+        raise ValueError("at least three positions are needed to test curvature")
+    if not np.all(np.isfinite(data)):
+        raise ValueError("profiles must be complete")
+    n_subjects, n_points = data.shape
+
+    centred = x - x.mean()
+    quadratic = np.column_stack([np.ones_like(centred), centred, centred**2])
+    curvature = np.linalg.lstsq(quadratic, data.T, rcond=None)[0][2]
+
+    basis, _ = np.linalg.qr(np.column_stack([np.ones_like(x), x]), mode="complete")
+    projected = data @ basis[:, 2:]
+    df_effect = n_points - 2
+    df_error = n_subjects - df_effect
+    omnibus = {
+        "n_subjects": float(n_subjects), "df_effect": float(df_effect),
+        "df_error": float(df_error), "T2": float("nan"), "F": float("nan"),
+        "p": float("nan"),
+    }
+    if df_error >= 1:
+        mean = projected.mean(axis=0)
+        # atleast_2d: with three positions there is one direction off the line
+        # and np.cov returns a scalar.
+        covariance = np.atleast_2d(np.cov(projected, rowvar=False, ddof=1))
+        t2 = float(n_subjects * mean @ np.linalg.solve(covariance, mean))
+        f_value = t2 * df_error / (df_effect * (n_subjects - 1))
+        omnibus.update(
+            T2=t2, F=float(f_value),
+            p=float(stats.f.sf(f_value, df_effect, df_error)),
+        )
+    return {"omnibus": omnibus, "curvature": one_sample_statistics(curvature)}

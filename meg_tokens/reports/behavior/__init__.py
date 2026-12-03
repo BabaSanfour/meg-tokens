@@ -3,7 +3,9 @@
 Each :class:`FigureSpec` names the derivative(s) it reads (`requires`), the
 group(s) it belongs to for `--figures` selection, and the builder function
 that draws it. Figure-module names mirror `meg_tokens/behavior/analyses/`
-one-for-one, so the figure for an analysis is found by module name.
+one-for-one, so the figure for an analysis is found by module name; the
+exception is `composites`, which assembles report figures from other modules'
+panels.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from typing import Callable
 from matplotlib.figure import Figure
 
 from meg_tokens.reports.behavior._tables import BehaviorTableSet
-from meg_tokens.reports.behavior import design, distributions, evidence, individual, modeling, sequential
+from meg_tokens.reports.behavior import composites, design, distributions, evidence, individual, modeling, sequential
 
 Builder = Callable[[BehaviorTableSet], tuple[Figure, dict[str, object]]]
 
@@ -82,7 +84,7 @@ REGISTRY: tuple[FigureSpec, ...] = (
         key="dtdistribution-class", analysis="dtdistribution", view="class",
         title="Decision time by trial class",
         kind="class_distribution", groups=("core", "distributions"),
-        requires=("dtdistribution", "dtdistributionstats"),
+        requires=("dtdistribution", "dtdistributionstats", "groupstats"),
         builder=distributions.build_dtdistribution_class,
         caveat="Unclassified trials excluded (~43% of the sample; see "
         "docs/behavior.md, \"Trial-classification reference frame\").",
@@ -93,12 +95,8 @@ REGISTRY: tuple[FigureSpec, ...] = (
         kind="cumulative_distribution", groups=("distributions",),
         requires=("spdcumulative", "groupstats"),
         builder=distributions.build_spdcumulative_class,
-        caveat="validated_15row only (the higher-integrity subset; excludes "
-        "unvalidated \"14-row\" logs). all_logged was checked against it and "
-        "agrees within a few points despite excluding up to 40% fewer trials "
-        "per class, so showing both was redundant. all_logged is still used "
-        "elsewhere in the pipeline (summary, individual.py, performance.py) "
-        "-- whether those should also move to validated_15row is TBD.",
+        caveat="Success probability of the chosen target at the decision, "
+        "every timed trial.",
     ),
     # --- Act 2: dynamic commitment policy (F09-F12) ---
     # How changing evidence becomes a choice: criterion across time,
@@ -117,7 +115,7 @@ REGISTRY: tuple[FigureSpec, ...] = (
         key="conditionalaccuracy-caf", analysis="conditionalaccuracy", view="caf",
         title="Conditional accuracy function, by trial class",
         kind="conditional_accuracy_function", groups=("evidence",),
-        requires=("conditionalaccuracy", "conditionalaccuracystats"),
+        requires=("conditionalaccuracy",),
         builder=evidence.build_conditionalaccuracy_caf,
     ),
     FigureSpec(
@@ -140,7 +138,7 @@ REGISTRY: tuple[FigureSpec, ...] = (
     # --- Act 3: mechanistic adjudication (F13-F15) ---
     # Formal comparison of urgency gating, bounded integration,
     # collapsing/adaptive bounds, and plausible urgency variants.
-    # (behavior/analyses/sequential_sampling.py)
+    # (behavior/analyses/sequential_sampling/)
     FigureSpec(
         key="ssmcomparison-model", analysis="ssmcomparison", view="model",
         title="Model comparison: mechanism and adjudication",
@@ -216,11 +214,67 @@ REGISTRY: tuple[FigureSpec, ...] = (
     # mapping it carried now lives in docs/behavior.md, which is where a
     # textual comparison belongs.
 
+    # --- Report composites (F19) ---
+    # F02-F04 in one figure for written reports; the separate figures stay for
+    # slides.
+    FigureSpec(
+        key="designchecks-summary", analysis="designchecks", view="summary",
+        title="Condition order, response side and time on task",
+        kind="design_checks_summary", groups=("design", "report"),
+        requires=("conditionorder", "conditionorderstats", "choiceside", "choicesidestats", "withinblockdecile"),
+        builder=design.build_designchecks_summary,
+    ),
+    # F20-F21: Section 2 of written reports, from the F05-F09 panels.
+    FigureSpec(
+        key="timing-summary", analysis="timing", view="summary",
+        title="Decision time and accuracy by condition and trial class",
+        kind="timing_summary", groups=("distributions", "report"),
+        requires=("conditionclass", "dtdistribution", "dtdistributionstats"),
+        builder=composites.build_timing_summary,
+    ),
+    FigureSpec(
+        key="commitment-summary", analysis="commitment", view="summary",
+        title="Success probability and evidence at commitment",
+        kind="commitment_summary", groups=("evidence", "report"),
+        requires=("spdcumulative", "criterionscale", "criterionscaleprofile", "criterionscalestats"),
+        builder=composites.build_commitment_summary,
+    ),
+    FigureSpec(
+        key="evidenceuse-summary", analysis="evidenceuse", view="summary",
+        title="Conditional accuracy, early evidence and the psychophysical kernel",
+        kind="evidence_use_summary", groups=("evidence", "report"),
+        requires=("conditionalaccuracy", "continuousevidenceprofile", "continuousevidencestats",
+                  "reversecorrelation", "reversecorrelationstats"),
+        builder=composites.build_evidenceuse_summary,
+    ),
+    # --- Report composite (F24): Section 4 of written reports ---
+    FigureSpec(
+        key="ssmcomparison-summary", analysis="ssmcomparison", view="summary",
+        title="Sequential-sampling models: comparison and the Fast/Slow contrast",
+        kind="model_summary", groups=("modeling", "report"),
+        requires=("ssmheldoutstats", "ssmheldoutpairwise", "ssmcomparison", "ssmcomparisonstats"),
+        builder=composites.build_ssmcomparison_summary,
+    ),
+    # --- Report supplement (F25, F26) ---
+    FigureSpec(
+        key="ssmparameterrecovery-summary", analysis="ssmparameterrecovery", view="summary",
+        title="Model and parameter recovery",
+        kind="recovery_summary", groups=("modeling", "report"),
+        requires=("ssmmodelrecoverystats", "ssmparameterrecoverystats"),
+        builder=modeling.build_ssmrecovery_summary,
+    ),
+    FigureSpec(
+        key="ssmcomparison-fitchecks", analysis="ssmcomparison", view="fitchecks",
+        title="Fit to decision times and robustness of the Fast/Slow contrast",
+        kind="model_fit_checks", groups=("modeling", "report"),
+        requires=("ssmdistributioncheckstats", "ssmcomparisonstats", "ssmrobustnessstats"),
+        builder=modeling.build_ssmfitchecks_summary,
+    ),
 )
 
 GROUP_NAMES: tuple[str, ...] = (
     "headline", "core", "distributions", "design", "evidence",
-    "sequential", "modeling", "individual", "qc",
+    "sequential", "modeling", "individual", "qc", "report",
 )
 
 

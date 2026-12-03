@@ -1,8 +1,8 @@
 """Prove a refactor left the behavioral pipeline's outputs unchanged.
 
 The behavioral stages are cheap enough to re-run in full on the real data --
-about two minutes for ingest, analyze, characterization, the five ``ssm``
-aggregates and all eighteen figures -- so a refactor does not have to be
+about two minutes for ingest, analyze, characterization, the three ``ssm``
+aggregates and every registered figure -- so a refactor does not have to be
 argued from tests. It can be *measured*: run the pipeline before the change,
 run it after, and diff every derivative, figure and sidecar.
 
@@ -18,12 +18,11 @@ inputs here because fitting them takes cluster hours. Copies are real files,
 never links, so nothing can write back into the source data.
 
 What the comparison covers, and what it does not: every table Stage 1, 2 and 2b
-write, every ``ssm`` group table the aggregates write, all eighteen figures
+write, every ``ssm`` group table the aggregates write, every registered figure
 (rendering is deterministic, so PNGs are compared byte for byte) and every
 sidecar. It does *not* cover the per-subject model fitting itself
-(``ssm-fit``, ``ssm-evaluate``, ``ssm-recovery``, ``ssm-robustness``,
-``ssm-exclusion-robustness``) or the recovery merge, whose outputs it
-consumes; a change to the
+(``ssm-fit``, ``ssm-evaluate``, ``ssm-recovery``, ``ssm-robustness``) or the
+recovery merge, whose outputs it consumes; a change to the
 likelihood, the solver or the model set has to be verified on the cluster.
 
 Numeric columns are compared with ``rtol=1e-9``, which is far tighter than any
@@ -69,7 +68,6 @@ STAGES: tuple[tuple[str, ...], ...] = (
     ("behavior", "ssm-aggregate"),
     ("behavior", "ssm-evaluate-aggregate"),
     ("behavior", "ssm-robustness-aggregate"),
-    ("behavior", "ssm-exclusion-robustness-aggregate"),
     ("report", "behavior", "--figures", "all"),
 )
 

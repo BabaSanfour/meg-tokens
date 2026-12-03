@@ -7,9 +7,9 @@ light mode with ``--pairs all``: every group of hues that can co-occur in one
 panel passes the lightness band, chroma floor, CVD separation, and
 normal-vision floor checks.
 
-**Scoping rule.** The three palettes below are *scoped*: class hues,
-condition hues, and model hues are pairwise disjoint, and no panel mixes two
-scopes as colour. Where class and condition both appear (e.g. condition x
+**Scoping rule.** The palettes below are *scoped*: class hues and condition
+hues are disjoint, the eight model hues reuse some of both, and no panel
+mixes two scopes as colour. Where class and condition both appear (e.g. condition x
 class effects), class is on the x-axis and only condition is coloured. Where
 model and condition both appear (e.g. model time courses), condition is a
 facet and only model is coloured. This is why each palette can be validated
@@ -43,26 +43,73 @@ CONDITION_COLORS: Final[Mapping[str, str]] = {
     "slow": "#4a3aa7",  # violet
     "all": "#0b0b0b",  # ink, for the pooled reference line
 }
+# Display names for ticks and legends, so every figure capitalises the same way.
+CLASS_LABELS: Final[Mapping[str, str]] = {"easy": "Easy", "ambiguous": "Ambiguous", "misleading": "Misleading"}
+CONDITION_LABELS: Final[Mapping[str, str]] = {"fast": "Fast", "slow": "Slow", "all": "All"}
 # CVD dE 22.7 PASS - normal-vision dE 33.6 PASS - both >= 3:1 contrast
 
 MODEL_ORDER: Final[tuple[str, ...]] = (
-    "urgency", "collapsing", "additive_urgency", "ddm",
+    "urgency", "urgency_free_tau", "urgency_variability", "filtered_fixed",
+    "collapsing", "additive_urgency", "ddm", "ddm_variability",
+    "urgency_logodds", "urgency_free_tau_logodds", "filtered_fixed_logodds",
+    "collapsing_logodds", "additive_urgency_logodds", "ddm_logodds",
 )
-MODEL_COLORS: Final[Mapping[str, str]] = {
-    "urgency": "#008300",  # green
-    "collapsing": "#7a5c3e",  # brown
-    "additive_urgency": "#008c95",  # teal
-    "ddm": "#e87ba4",  # magenta
+# The evidence a model receives: the token lead, or the log odds of winning
+# (the *_logodds models). A log-odds model wears its lead version's colour and
+# is told apart by line style and marker, so the two factors (rule, evidence)
+# read separately and identity never rests on colour alone.
+LOGODDS_SUFFIX: Final[str] = "_logodds"
+EVIDENCE_LINESTYLES: Final[Mapping[str, str]] = {"lead": "-", "logodds": "--"}
+EVIDENCE_MARKERS: Final[Mapping[str, str]] = {"lead": "o", "logodds": "s"}
+
+
+def model_evidence(model: str) -> str:
+    """'logodds' for a *_logodds model, 'lead' otherwise."""
+    return "logodds" if model.endswith(LOGODDS_SUFFIX) else "lead"
+
+
+_BASE_MODEL_COLORS: Final[Mapping[str, str]] = {
+    "urgency": "#008a17",  # green
+    "urgency_free_tau": "#00b894",  # aqua
+    "urgency_variability": "#f47230",  # orange
+    "filtered_fixed": "#257de0",  # blue
+    "collapsing": "#ec4647",  # red
+    "additive_urgency": "#6a4ce2",  # violet
+    "ddm": "#ee7fac",  # magenta
+    "ddm_variability": "#f2a600",  # yellow
 }
+MODEL_COLORS: Final[Mapping[str, str]] = {
+    **_BASE_MODEL_COLORS,
+    **{model + LOGODDS_SUFFIX: _BASE_MODEL_COLORS[model]
+       for model in ("urgency", "urgency_free_tau", "filtered_fixed", "collapsing", "additive_urgency", "ddm")},
+}
+# The eight categorical slots of the dataviz reference palette, ordered along
+# MODEL_ORDER so that neighbouring models pass the adjacent checks:
+# "#008a17,#00b894,#f47230,#257de0,#ec4647,#6a4ce2,#ee7fac,#f2a600" on a light
+#   background: colour-vision-deficiency dE 12.6 (deutan), normal-vision dE
+#   17.2, lightness and chroma checks all pass. Aqua, orange, magenta and yellow are below 3:1 on white ->
+#   relief rule: every model mark carries a legend entry or a direct label.
+# Eight hues cannot pass the all-pairs checks (the reference palette caps
+# all-pairs forms at three), so a panel that overlays many models relies on
+# its legend, and eight models necessarily reuse the class and condition
+# hues: the scoping rule (no panel mixes two scopes as colour) is what keeps
+# those meanings apart.
 MODEL_LABELS: Final[Mapping[str, str]] = {
     "urgency": "Urgency gating",
-    "collapsing": "Collapsing bound",
+    "urgency_free_tau": "Urgency gating, free filter",
+    "filtered_fixed": "Filtered evidence, fixed threshold",
+    "collapsing": "Collapsing threshold",
     "additive_urgency": "Additive urgency",
-    "ddm": "Fixed-bound integrator",
+    "ddm": "Fixed-threshold integrator",
+    "urgency_variability": "Urgency gating, trial variability",
+    "ddm_variability": "Fixed-threshold integrator, trial variability",
+    "urgency_logodds": "Urgency gating, log odds",
+    "urgency_free_tau_logodds": "Urgency gating, free filter, log odds",
+    "filtered_fixed_logodds": "Filtered evidence, fixed threshold, log odds",
+    "collapsing_logodds": "Collapsing threshold, log odds",
+    "additive_urgency_logodds": "Additive urgency, log odds",
+    "ddm_logodds": "Fixed-threshold integrator, log odds",
 }
-# CVD dE 17.6 PASS - normal-vision dE 35.9 PASS
-# ddm (#e87ba4) is 2.62:1 on white -> relief rule applies here too: always a
-# direct label or legend text, never colour alone (same as CLASS_COLORS.easy).
 
 QC_ORDER: Final[tuple[str, ...]] = ("extreme_dt", "lapse", "anticipation")
 QC_COLORS: Final[Mapping[str, str]] = {
@@ -128,10 +175,8 @@ _PUBLICATION_RC: Final[dict[str, object]] = {
     #
     # Axis names and tick labels are the text a reader must resolve to use the
     # figure at all, so they sit deliberately above the 8/7 pt journal floor.
-    # The ceiling is set by layout, not taste: this module previously ran at
-    # 16/18 pt, where constrained_layout gives up and the damage is real --
-    # clipped suptitles, axis labels cut mid-word, panel letters landing on a
-    # neighbour's y-label. These values clear that by a wide margin.
+    # The ceiling is set by layout: much larger sizes clip titles and axis
+    # labels under constrained_layout.
     #
     # Registered in docs/behavior.md (Figure conventions); change both
     # together.

@@ -19,6 +19,7 @@ from meg_tokens.behavior.math.inference import (
     confidence_interval,
     one_sample_statistics,
     paired_subject_statistics,
+    departure_from_linearity,
     repeated_measures_anova,
 )
 from meg_tokens.behavior.schema import validate_boolean_values
@@ -508,8 +509,11 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
     -------
     pandas.DataFrame
         Rows for the per-class multiplicative stretch factor and its additive
-        counterpart, the easy-versus-misleading difference of differences, and
-        each class's accuracy against chance. ``estimate`` carries the value in
+        counterpart, the easy-versus-misleading difference of differences,
+        each class's accuracy against chance, and the accuracy contrasts that
+        match the decision-time ones: Slow minus Fast within each class
+        (``accuracy_slow_minus_fast``) and each pair of classes, Fast and Slow
+        pooled (``accuracy_class_difference``, first class minus second). ``estimate`` carries the value in
         the row's own units, with ``ci_low``/``ci_high`` at ``coverage``.
 
     Notes
@@ -527,7 +531,10 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
 
     Accuracy is tested against chance pooled over Fast and Slow, since the
     class definition it checks is a property of the stimulus rather than of the
-    urgency condition.
+    urgency condition. The accuracy class differences use the same pooling (a
+    participant's class accuracy is the mean of their Fast and Slow cells), and
+    all accuracy contrasts are one-sample t tests on each participant's
+    difference, i.e. paired tests, as for decision time.
     """
     require_columns(
         cells, ["subject", "condition", "trial_class_name", "mean_dt_ms", "accuracy"]
@@ -584,9 +591,37 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
             )
         )
 
+    condition_accuracy = cells.pivot_table(
+        index="subject", columns=["condition", "trial_class_name"], values="accuracy"
+    )
+    for class_name in CLASS_NAMES.values():
+        if ("slow", class_name) not in condition_accuracy or ("fast", class_name) not in condition_accuracy:
+            continue
+        rows.append(
+            _contrast_row(
+                (condition_accuracy[("slow", class_name)] - condition_accuracy[("fast", class_name)]).dropna(),
+                term="accuracy_slow_minus_fast",
+                measure="accuracy",
+                trial_class_name=class_name,
+                test="one_sample_vs_zero",
+            )
+        )
+
     accuracy_wide = cells.pivot_table(
         index="subject", columns="trial_class_name", values="accuracy"
     )
+    for first, second in (("easy", "ambiguous"), ("easy", "misleading"), ("ambiguous", "misleading")):
+        if first not in accuracy_wide or second not in accuracy_wide:
+            continue
+        rows.append(
+            _contrast_row(
+                (accuracy_wide[first] - accuracy_wide[second]).dropna(),
+                term="accuracy_class_difference",
+                measure="accuracy",
+                trial_class_name=f"{first}_vs_{second}",
+                test="one_sample_vs_zero",
+            )
+        )
     for class_name in CLASS_NAMES.values():
         if class_name not in accuracy_wide:
             continue
@@ -717,10 +752,13 @@ def within_block_decile_statistics(profile: pd.DataFrame) -> pd.DataFrame:
 
     Notes
     -----
-    Linearity is tested on *deviations*: each subject's decile means have their
-    own least-squares line in decile number removed, and the residual profile
-    is submitted to a one-factor repeated-measures ANOVA. A plain ANOVA on the
-    means would reject on the linear trend itself, which is not in question.
+    Linearity is tested on the part of each subject's decile profile that a
+    straight line in decile number cannot explain: the profiles are projected
+    on the orthogonal polynomials above the line and tested with Hotelling's
+    T² (:func:`~meg_tokens.behavior.math.inference.departure_from_linearity`),
+    with a per-subject quadratic as the curvature summary. A plain ANOVA on
+    the means would reject on the linear trend itself, which is not in
+    question.
 
     Per-decile deviation tests carry a Bonferroni threshold for
     ``DECILE_COUNT`` comparisons in ``p_threshold``; the ``p`` column is
@@ -791,20 +829,28 @@ def within_block_decile_statistics(profile: pd.DataFrame) -> pd.DataFrame:
         # from linearity rather than the linear trend the slope already reports.
         coefficients = np.linalg.lstsq(design, complete.T, rcond=None)[0]
         deviations = complete - (design @ coefficients).T
-        effect = repeated_measures_anova(deviations, (DECILE_COUNT,))[0]
+        # The residuals span DECILE_COUNT - 2 directions and the ordered bins
+        # are correlated, so the omnibus is Hotelling's T² on those directions
+        # rather than an RM-ANOVA on DECILE_COUNT - 1 df without sphericity.
+        bend = departure_from_linearity(complete, deciles)
         rows.append(
             {
                 "analysis": "within_block_decile",
                 "term": "nonlinearity_omnibus",
                 "measure": "dt_ms",
                 "condition": "all",
-                "test": "repeated_measures_anova",
-                "n_subjects": effect["n_subjects"],
-                "df_effect": effect["df_effect"],
-                "df_error": effect["df_error"],
-                "F": effect["F"],
-                "p": effect["p"],
-                "partial_eta_squared": effect["partial_eta_squared"],
+                "test": "hotelling_t2",
+                **bend["omnibus"],
+            }
+        )
+        rows.append(
+            {
+                "analysis": "within_block_decile",
+                "term": "curvature_ms_per_decile_squared",
+                "measure": "dt_ms",
+                "condition": "all",
+                "test": "one_sample_vs_zero",
+                **bend["curvature"],
             }
         )
         threshold = 0.05 / DECILE_COUNT

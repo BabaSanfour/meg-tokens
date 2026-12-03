@@ -23,7 +23,6 @@ SCRIPTS = Path(__file__).parents[1] / "scripts"
 # Values that satisfy the arguments whose shell variable would otherwise be
 # substituted with something the parser rejects.
 CHOICE_VALUES = {
-    "--rule": "complete_token_log_alignment",
     "--configuration": "tau_slow",
     "--stream": "dss",
     "--streams": "dss",
@@ -33,6 +32,7 @@ CHOICE_VALUES = {
     "--space": "HCPMMP1",
     "--bands": "alpha",
     "--band": "alpha",
+    "--conditions": "fast",
 }
 
 

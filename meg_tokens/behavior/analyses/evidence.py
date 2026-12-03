@@ -31,10 +31,12 @@ from meg_tokens.behavior.math.inference import (
     equivalence_bound,
     one_sample_statistics,
     paired_subject_statistics,
+    departure_from_linearity,
     repeated_measures_anova,
     subject_bootstrap,
 )
 from meg_tokens.behavior.math.evidence import FIRST_ORDER_TOKEN_LOG_LR
+from meg_tokens.behavior.math.regression import firth_logistic
 from meg_tokens.behavior.schema import (
     parse_token_directions,
     validate_boolean_values,
@@ -158,7 +160,7 @@ def criterion_decline(
     features: pd.DataFrame,
     *,
     predictor: str = "decision_token_index",
-    response: str = "logged_spd",
+    response: str = "spd",
     require_design_time_alignment: bool = False,
 ) -> pd.DataFrame:
     """Fit each subject's evidence criterion as a function of trial duration.
@@ -180,9 +182,10 @@ def criterion_decline(
     response
         Numeric evidence-at-decision feature to model.
     require_design_time_alignment
-        If ``True``, retain only trials whose complete 15-row token log makes
-        the designed token sequence and commitment index directly alignable.
-        This is required for first-order SumLogLR at a particular token time.
+        If ``True``, retain only trials whose token log aligns the designed
+        token sequence with the commitment index
+        (``design_time_alignment_valid``). This is required for
+        first-order SumLogLR at a particular token time.
 
     Returns
     -------
@@ -247,7 +250,7 @@ def evidence_at_decision_responses(
     features: pd.DataFrame,
     *,
     predictor: str,
-    responses: Sequence[str] = ("logged_spd", "logged_spd_log_odds"),
+    responses: Sequence[str] = ("spd", "spd_log_odds"),
     require_design_time_alignment: bool = False,
 ) -> pd.DataFrame:
     """Fit the criterion against one predictor on every evidence scale.
@@ -263,8 +266,8 @@ def evidence_at_decision_responses(
     predictor
         Feature against which every requested evidence response is fitted.
     responses
-        Evidence columns to fit independently. By default these are logged
-        success probability and its natural-log-odds transform.
+        Evidence columns to fit independently. By default these are the
+        success probability at decision and its natural-log-odds transform.
     require_design_time_alignment
         Forwarded to :func:`criterion_decline`; use it for responses derived
         from the designed token present at the commitment index.
@@ -383,10 +386,13 @@ def reverse_correlation(
     -----
     The logistic response is target 1 versus target 2. Tokens occurring after
     commitment enter the regression design as zero and are excluded from the
-    model-free mean. A logistic model is reported only when both choices are
-    present, the design is full rank, and statsmodels converges without a
-    separation, Hessian, or convergence warning. Failed models produce
-    ``NaN`` weights; they are not replaced with another estimator. Invalid or
+    model-free mean. The weights are estimated by logistic regression with
+    Firth's penalty (:func:`~meg_tokens.behavior.math.regression.firth_logistic`)
+    for every subject and condition, so a subject whose choices are fully
+    determined by the jump directions on part of the trials (quasi-separation)
+    still gets finite weights, and every subject is estimated the same way.
+    A model is reported only when both choices are present, the design is full
+    rank and the solver converges; otherwise the weights are ``NaN``. Invalid or
     missing choices and decision-token indices raise rather than being guessed.
     """
     if n_jumps < 1:
@@ -429,23 +435,11 @@ def reverse_correlation(
             and len(np.unique(choices)) == 2
             and np.linalg.matrix_rank(design) == design.shape[1]
         ):
-            try:
-                with warnings.catch_warnings(record=True) as caught:
-                    warnings.simplefilter("always")
-                    candidate = sm.Logit(choices, design).fit(disp=False)
-                invalid = any(
-                    isinstance(item.message, INVALID_LOGIT_WARNINGS)
-                    for item in caught
-                )
-                if (
-                    not invalid
-                    and candidate.mle_retvals.get("converged", False)
-                ):
-                    fit = candidate
-            except (np.linalg.LinAlgError, PerfectSeparationError):
-                pass
+            candidate = firth_logistic(design, choices)
+            if candidate["converged"]:
+                fit = candidate
         weights = (
-            dict(zip(["intercept", *jumps], fit.params))
+            dict(zip(["intercept", *jumps], fit["params"]))
             if fit is not None
             else {}
         )
@@ -1778,7 +1772,7 @@ def continuous_evidence_statistics(
 
 CRITERION_SCALES: Final[dict[str, str]] = {
     "first_order": FIRST_ORDER_CRITERION_RESPONSE,
-    "exact_log_odds": "logged_spd_log_odds",
+    "exact_log_odds": "spd_log_odds",
 }
 CRITERION_TIME_BIN_S: Final[float] = 0.2
 # Two bin rules, because drawing and testing have different needs.
@@ -1787,11 +1781,12 @@ CRITERION_TIME_BIN_S: Final[float] = 0.2
 # bins thin to single-digit trial counts -- the 3.3 s bin is 16 trials across
 # 7 subjects -- so a per-subject mean there is noise, not a criterion.
 DISPLAY_BIN_SUBJECT_FRACTION: Final[float] = 0.5
-# The omnibus is a repeated-measures ANOVA and so is listwise: a subject
+# The omnibus (Hotelling's T² on the profile above a straight line) is
+# listwise: a subject
 # missing any tested bin drops out entirely. At the display rule that costs
 # 22 of 32 subjects and keeps only those with unusually wide decision-time
 # distributions, which is a worse bias than the narrower window. Requiring
-# near-complete bins instead tests 0.5-2.1 s, holding 88% of the trials, on
+# near-complete bins instead tests 0.5-2.3 s, holding 92% of the trials, on
 # essentially the whole cohort.
 TEST_BIN_SUBJECT_FRACTION: Final[float] = 0.9
 
@@ -1799,19 +1794,16 @@ TEST_BIN_SUBJECT_FRACTION: Final[float] = 0.9
 def _matched_criterion_trials(features: pd.DataFrame) -> pd.DataFrame:
     """The trials on which both evidence scales are defined.
 
-    A 14-row token log cannot be aligned to the token present at commitment,
-    so the criterion is undefined there rather than merely noisy; and a
-    commitment before the first token has no sensory evidence to score. Both
-    scales are therefore fitted on this single set, which is what makes the
-    comparison between them attributable to the scale rather than to the
-    sample.
+    A commitment before the first token has no sensory evidence to score, so
+    it is left out; the token present at commitment comes from the logged
+    token times (``design_time_alignment_valid``). Both scales are
+    fitted on this single set, which is what makes the comparison between
+    them attributable to the scale rather than to the sample.
     """
-    require_columns(features, ["decision_token_index", "token_log_rows"])
+    require_columns(features, ["decision_token_index", "design_time_alignment_valid"])
     enriched = features.copy()
     enriched[FIRST_ORDER_CRITERION_RESPONSE] = first_order_chosen_sum_log_lr(enriched)
-    complete_log = pd.to_numeric(
-        enriched["token_log_rows"], errors="coerce"
-    ).eq(15).fillna(False)
+    complete_log = enriched["design_time_alignment_valid"].fillna(False).astype(bool)
     post_first_token = pd.to_numeric(
         enriched["decision_token_index"], errors="coerce"
     ).gt(0).fillna(False)
@@ -1930,8 +1922,8 @@ def criterion_scale_comparison_statistics(
     scale that bound is most of the pooled effect itself.
 
     Linearity is tested on deviations: each subject's binned profile has its
-    own least-squares line in time removed, and the residuals are submitted to
-    a one-factor repeated-measures ANOVA. Testing the means directly would
+    own least-squares line in time removed, and the residuals are tested with
+    Hotelling's T². Testing the means directly would
     reject on the slope, which is not in question. Only bins holding at least
     :data:`TEST_BIN_SUBJECT_FRACTION` of the cohort are tested; the figure draws
     a wider window under :data:`DISPLAY_BIN_SUBJECT_FRACTION`, so the tested
@@ -1970,18 +1962,21 @@ def criterion_scale_comparison_statistics(
         if complete.shape[0] >= 2 and complete.shape[1] >= 3:
             centres = complete.columns.to_numpy(dtype=float)
             matrix = complete.to_numpy(dtype=float)
-            design = np.column_stack([np.ones_like(centres), centres])
-            coefficients = np.linalg.lstsq(design, matrix.T, rcond=None)[0]
-            deviations = matrix - (design @ coefficients).T
-            effect = repeated_measures_anova(deviations, (complete.shape[1],))[0]
+            # Hotelling's T² on the n_bins - 2 directions left after removing
+            # each subject's line (an RM-ANOVA there overstated df and assumed
+            # sphericity), plus the quadratic curvature as a readable effect.
+            bend = departure_from_linearity(matrix, centres)
             rows.append({
                 "analysis": "criterion_scale", "scale": scale,
                 "term": "nonlinearity_omnibus", "condition": "all",
-                "test": "repeated_measures_anova",
-                "n_subjects": effect["n_subjects"], "n_bins": complete.shape[1],
-                "df_effect": effect["df_effect"], "df_error": effect["df_error"],
-                "F": effect["F"], "p": effect["p"],
-                "partial_eta_squared": effect["partial_eta_squared"],
+                "test": "hotelling_t2", "n_bins": complete.shape[1],
+                **bend["omnibus"],
+            })
+            rows.append({
+                "analysis": "criterion_scale", "scale": scale,
+                "term": "curvature_per_s_squared", "condition": "all",
+                "test": "one_sample_vs_zero", "n_bins": complete.shape[1],
+                **bend["curvature"],
             })
 
     # The comparison the merged figure exists to make.

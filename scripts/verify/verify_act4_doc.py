@@ -105,7 +105,7 @@ history = history[history.condition == "all"]
 check(
     "autocorrelation negative subjects",
     (history["side_autocorrelation_lag1"] < 0).sum(),
-    24,
+    23,
     0,
 )
 

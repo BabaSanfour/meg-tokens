@@ -14,7 +14,7 @@ Analysis library for decision-making dynamics on the **Tokens Task** with MEG. `
     *   `reports/`: figures, report tables.
     *   `cli/`: the `meg-tokens` command.
     *   `io/`: derivative layout, `.npy`/JSON/xarray/table contracts.
-    *   `validation/`: golden-reference and SPD comparisons (`meg-tokens validate`).
+    *   `validation/`: golden-reference comparisons (`meg-tokens validate golden`).
 *   **`workflow/`**: Snakemake DAG, local/Slurm profiles.
 *   **`tests/`**: unit tests.
 *   **`docs/`**: [`behavior.md`](docs/behavior.md) (behavioral results, figures and their conventions), [`meg.md`](docs/meg.md) (MEG pipeline specification, deviations from the paper, open decisions, alignment QC and subject exclusion), [`data_contract.md`](docs/data_contract.md) (persisted data and metadata).
@@ -38,7 +38,7 @@ Module map, in pipeline order. Stage numbers live only under [Running the Pipeli
 | **Behavioral Log Parsing** | [`classification.py`](meg_tokens/behavior/classification.py), [`schema.py`](meg_tokens/behavior/schema.py), [`behavior_ingest.py`](meg_tokens/workflows/behavior_ingest.py) | Reads the staged raw behavior, infers trial classes, validates the Stage 1 contract, and writes behavior derivatives. |
 | **Behavioral Metrics Extraction** | [`features.py`](meg_tokens/behavior/features.py) and [`performance.py`](meg_tokens/behavior/analyses/performance.py) | Computes choice RTs, accuracy, difficulty levels, and behavioral summaries. |
 | **Behavioral Characterization Analyses** | [`behavior_characterization.py`](meg_tokens/workflows/behavior_characterization.py) and [`behavior/analyses/`](meg_tokens/behavior/analyses) | Runs the full analysis battery described in `docs/behavior.md` over the trial-feature table: distributions, design/session effects, evidence, criterion decline, individual differences, and more. |
-| **Behavioral Reporting** | [`behavior.py`](meg_tokens/reports/behavior.py) | Renders performance diagnostics and RT distributions. |
+| **Behavioral Reporting** | [`reports/behavior/`](meg_tokens/reports/behavior) and [`behavior_battery.py`](meg_tokens/reports/behavior_battery.py) | Renders the behavioural figure registry (`meg-tokens report behavior --figures all`). |
 | **MEG Preprocessing** | [`preprocessing.py`](meg_tokens/meg/preprocessing.py) | One shared trunk per recording (compensation, ZapLine, band-pass, bad channels and segments), then two cleaners -- DSS and ICA -- each persisted with its artifact estimate. |
 | **Epoch Extraction & Event Alignment** | [`epoching.py`](meg_tokens/meg/epoching.py) | Pairs go cues with behavioral trials and cuts padded epochs around four locks. |
 | **Neural Source Localization** | [`sources.py`](meg_tokens/meg/sources.py) | Computes noise covariance, BEM models, sets up source spaces, and applies minimum-norm inverses. |
@@ -153,13 +153,18 @@ those still have to be verified on the cluster.
 
 ### Verifying the write-up against the derivatives
 
-`scripts/verify/` holds seven scripts that assert every number
+`scripts/verify/` holds eight scripts that assert every number
 `docs/behavior.md` quotes against the derivative it came from. They read
 `data_root` from this checkout's `tokens.toml`, so they run unchanged on any
 machine where the data is configured:
 
 ```bash
-python -m scripts.verify.verify_doc          # Acts 1-2
+python -m scripts.verify.verify_doc          # F10
+python -m scripts.verify.verify_act2_doc     # F04 shape test, F08, F09
+python -m scripts.verify.verify_f11_doc      # F11
+python -m scripts.verify.verify_f12_doc      # F12
+python -m scripts.verify.verify_f13_doc      # F13 pairwise contrasts
+python -m scripts.verify.verify_ssm_doc      # F13-F15 model comparison
 python -m scripts.verify.verify_act4_doc     # sequential effects
 python -m scripts.verify.verify_act5_doc     # individual differences
 ```
@@ -219,13 +224,6 @@ Stage 2 to have run first:
 meg-tokens --config tokens.toml behavior characterization
 ```
 
-**Behavior QC** (not a pipeline stage — a standalone validation utility):
-re-run the source-log success-probability/SPD validation and print its summary:
-
-```bash
-meg-tokens --config tokens.toml behavior qc
-```
-
 
 ### Stage 3: MEG Preprocessing
 Builds one shared trunk per staged CTF recording (compensation, ZapLine,
@@ -270,7 +268,7 @@ options from `meg-tokens <domain> <command> --help`.
 `meg sensor-spectra`, `analyze band-choice` and `report band-choice` are
 rebuilt: each subject's magnetometer spectra, and the preprint's band choice
 from their spectral peaks (its Fig S1) with the checks of it
-(`docs/pca_replication.md`, claim 0).
+(`pca_replication.md`, claim 0, in the PhD hub `handoff/meg_tokens_notes/`).
 
 `analyze trajectories` is rebuilt: PCA trajectories of the cohort's condition
 means through coco-pipe, fitted on their grand average or on every subject's

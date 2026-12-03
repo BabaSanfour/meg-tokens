@@ -45,7 +45,7 @@ def test_criterion_decline_recovers_a_planted_slope_in_the_declared_units():
         criterion_decline(
             trial_features(
                 decision_token_index=tokens,
-                logged_spd=[0.5 + 0.02 * value for value in tokens],
+                spd=[0.5 + 0.02 * value for value in tokens],
             )
         )
     ).iloc[0]
@@ -59,7 +59,7 @@ def test_criterion_decline_recovers_a_planted_slope_in_the_declared_units():
         criterion_decline(
             trial_features(
                 dt_ms=[1000.0, 2000.0, 3000.0, 4000.0],
-                logged_spd=[0.9, 0.8, 0.7, 0.6],
+                spd=[0.9, 0.8, 0.7, 0.6],
             ),
             predictor="dt_ms",
         )
@@ -71,15 +71,15 @@ def test_criterion_decline_recovers_a_planted_slope_in_the_declared_units():
 def test_the_two_evidence_scales_stay_distinct_and_errors_reverse_into_the_chosen_frame():
     fits = evidence_at_decision_responses(
         trial_features(
-            decision_token_index=[2, 4, 6, 8], logged_spd=[0.9, 0.8, 0.7, 0.6]
+            decision_token_index=[2, 4, 6, 8], spd=[0.9, 0.8, 0.7, 0.6]
         ),
         predictor="decision_token_index",
     )
-    assert set(fits["response"]) == {"logged_spd", "logged_spd_log_odds"}
+    assert set(fits["response"]) == {"spd", "spd_log_odds"}
     assert set(fits["predictor"]) == {"decision_token_index"}
     slopes = fits.loc[fits["condition"] == "all"].set_index("response")["slope"]
-    assert slopes["logged_spd"] < 0 and slopes["logged_spd_log_odds"] < 0
-    assert slopes["logged_spd"] != pytest.approx(slopes["logged_spd_log_odds"])
+    assert slopes["spd"] < 0 and slopes["spd_log_odds"] < 0
+    assert slopes["spd"] != pytest.approx(slopes["spd_log_odds"])
 
     # First-order SumLogLR is the *chosen*-target lead, so an error flips sign.
     values = first_order_chosen_sum_log_lr(
