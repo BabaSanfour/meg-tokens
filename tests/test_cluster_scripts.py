@@ -32,6 +32,7 @@ CHOICE_VALUES = {
     "--space": "HCPMMP1",
     "--bands": "alpha",
     "--band": "alpha",
+    "--conditions": "fast",
 }
 
 
