@@ -559,8 +559,11 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         ax_f2.set_yticks([0, 1], ["0.0", "1.0"])
 
         g_grid = grid[2, 0].subgridspec(4, 2, hspace=0.75, wspace=0.12)
-        ax_g_input = [fig.add_subplot(g_grid[0, c]) for c in range(2)]
         axes_g = [[fig.add_subplot(g_grid[r + 1, c]) for c in range(2)] for r in range(3)]
+        left_box, right_box, top_box = (g_grid[0, 0].get_position(fig), g_grid[0, 1].get_position(fig),
+                                        g_grid[0, 0].get_position(fig))
+        centre = (left_box.x0 + right_box.x1) / 2
+        ax_g_input = fig.add_axes((centre - left_box.width / 2, top_box.y0, left_box.width, top_box.height))
         rules_grid_panel(ax_g_input, axes_g, fits, FIG1_RULE)
         ax_h = fig.add_subplot(grid[2, 1])
         heldout_panel(ax_h, tables, colours=FIG1_RULE, logodds=True, inline_names=True)
@@ -581,7 +584,7 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         fig.text(0.008, ax_b.get_position().y1 + 0.022, "a", fontsize=7, fontweight="bold", va="bottom")
         letter(ax_c, "c", top_ax=ax_b)
         letter(ax_b, "b")
-        letter(axes_g[0][0], "g", top_ax=ax_g_input[0])
+        letter(axes_g[0][0], "g", top_ax=ax_g_input)
         for ax, text in zip((ax_d, ax_e1, ax_f1, ax_h, ax_i), "defhi"):
             letter(ax, text)
     return fig
@@ -703,21 +706,23 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame, colours: dict[str, str
     lead_after = np.concatenate([[0], np.cumsum([1 if s else -1 for s in EXAMPLE])])
     evidence = lead_after[jump].astype(float)
     log_odds = np.array([_log_odds(int(k)) for k in jump])
-    # Top row, on the same two columns as the rules: the token lead (the
-    # input all six rules use here) and the log odds of winning (the input of
-    # their log-odds versions).
-    for c, (ax_in, values, label) in enumerate(zip(ax_inputs, (evidence, log_odds),
-                                                   ("Token lead", "Log odds of winning"))):
-        ax_in.step(time, values, where="post", color=INK, lw=1.1)
-        ax_in.axhline(0, color=LIGHT, lw=0.6, zorder=0)
-        ax_in.set_ylim(-0.5, 6.5)
-        ax_in.set_yticks([0, 6])
-        ax_in.set_xlim(0, 3)
-        ax_in.set_xticks([0, 1, 2])
-        ax_in.tick_params(labelbottom=False)
-        if c:
-            ax_in.tick_params(labelleft=False)
-        ax_in.text(0.0, 1.05, label, transform=ax_in.transAxes, fontsize=6, color=INK, va="bottom")
+    # Top: one input plot, as wide as a rule plot and centred over the two
+    # columns: the token lead (the input all six rules use here) and the log
+    # odds of winning (the input of their log-odds versions), labelled at
+    # their right ends.
+    ax_in = ax_inputs
+    ax_in.step(time, evidence, where="post", color=INK, lw=1.1)
+    ax_in.step(time, log_odds, where="post", color=GREY, lw=1.0)
+    ax_in.axhline(0, color=LIGHT, lw=0.6, zorder=0)
+    ax_in.set_ylim(-0.5, 6.5)
+    ax_in.set_yticks([0, 6])
+    ax_in.set_xlim(0, 3)
+    ax_in.set_xticks([0, 1, 2])
+    ax_in.tick_params(labelbottom=False)
+    ax_in.text(1.03, evidence[-1], "Token lead", transform=ax_in.get_yaxis_transform(), fontsize=6, color=INK,
+               va="center", ha="left")
+    ax_in.text(1.03, log_odds[-1] + 1.2, "Log odds of winning", transform=ax_in.get_yaxis_transform(),
+               fontsize=6, color=GREY, va="center", ha="left")
 
     medians = fits.loc[fits["condition"].eq("all") & fits["converged"].astype(bool)].groupby("model").median(
         numeric_only=True)
@@ -769,7 +774,7 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame, colours: dict[str, str
                 ax.tick_params(labelleft=False)
             if r < len(GRID_RULES) - 1:
                 ax.tick_params(labelbottom=False)
-    fig = ax_inputs[0].figure
+    fig = ax_inputs.figure
     top_box, bottom_box = axes[0][0].get_position(), axes[-1][0].get_position()
     fig.text(top_box.x0 - 0.04, (top_box.y1 + bottom_box.y0) / 2, "Decision variable", rotation=90,
              ha="center", va="center", fontsize=7)
