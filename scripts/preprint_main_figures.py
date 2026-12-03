@@ -560,10 +560,7 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
 
         g_grid = grid[2, 0].subgridspec(4, 2, hspace=0.75, wspace=0.12)
         axes_g = [[fig.add_subplot(g_grid[r + 1, c]) for c in range(2)] for r in range(3)]
-        left_box, right_box, top_box = (g_grid[0, 0].get_position(fig), g_grid[0, 1].get_position(fig),
-                                        g_grid[0, 0].get_position(fig))
-        centre = (left_box.x0 + right_box.x1) / 2
-        ax_g_input = fig.add_axes((centre - left_box.width / 2, top_box.y0, left_box.width, top_box.height))
+        ax_g_input = fig.add_subplot(g_grid[0, 0])
         rules_grid_panel(ax_g_input, axes_g, fits, FIG1_RULE)
         ax_h = fig.add_subplot(grid[2, 1])
         heldout_panel(ax_h, tables, colours=FIG1_RULE, logodds=True, inline_names=True)
@@ -706,8 +703,8 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame, colours: dict[str, str
     lead_after = np.concatenate([[0], np.cumsum([1 if s else -1 for s in EXAMPLE])])
     evidence = lead_after[jump].astype(float)
     log_odds = np.array([_log_odds(int(k)) for k in jump])
-    # Top: one input plot, as wide as a rule plot and centred over the two
-    # columns: the token lead (the input all six rules use here) and the log
+    # Top: one input plot in the left column, as wide as a rule plot, with its
+    # labels in the right column: the token lead (the input all six rules use here) and the log
     # odds of winning (the input of their log-odds versions), labelled at
     # their right ends.
     ax_in = ax_inputs
@@ -719,10 +716,9 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame, colours: dict[str, str
     ax_in.set_xlim(0, 3)
     ax_in.set_xticks([0, 1, 2])
     ax_in.tick_params(labelbottom=False)
-    ax_in.text(1.03, evidence[-1], "Token lead", transform=ax_in.get_yaxis_transform(), fontsize=6, color=INK,
-               va="center", ha="left")
-    ax_in.text(1.03, log_odds[-1] + 1.2, "Log odds of winning", transform=ax_in.get_yaxis_transform(),
-               fontsize=6, color=GREY, va="center", ha="left")
+    for y, label, colour in ((0.68, "Token lead", INK), (0.28, "Log odds of winning", GREY)):
+        ax_in.plot([1.12, 1.28], [y, y], color=colour, lw=1.1, transform=ax_in.transAxes, clip_on=False)
+        ax_in.text(1.33, y, label, transform=ax_in.transAxes, fontsize=6, color=colour, va="center", ha="left")
 
     medians = fits.loc[fits["condition"].eq("all") & fits["converged"].astype(bool)].groupby("model").median(
         numeric_only=True)
