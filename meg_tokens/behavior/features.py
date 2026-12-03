@@ -98,8 +98,9 @@ def calculate_motor_baseline_by_side(rt_dfs: list[pd.DataFrame]) -> dict[int, fl
     Notes
     -----
     The two hands are not equally fast. Across this cohort the RT runs give
-    right 442.1 ms and left 456.0 ms, a 13.9 ms difference (t(31) = 3.29,
-    p = .003) in a task with no deliberation in it -- so it is motor, and a
+    right 442.3 ms and left 455.3 ms as the mean of each run's mean (the
+    estimator used here), a 13.0 ms difference (t(31) = 2.97, p = .0057) in a
+    task with no deliberation in it -- so it is motor, and a
     single pooled baseline leaves it inside ``dt``. Subtracting the matching
     hand's baseline removes it: the left-minus-right asymmetry in decision
     time falls from +22.8 ms (p = .023) to +9.8 ms (p = .354) while the

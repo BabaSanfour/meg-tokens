@@ -46,6 +46,6 @@ def mean(x, y):
 
 residual = abs(mean("urgency", "collapsing") + mean("collapsing", "ddm") - mean("urgency", "ddm"))
 assert residual < 1e-12, residual
-assert a[["model_a", "model_b"]].drop_duplicates().shape[0] == 28, "expected 28 model pairs"
+assert a[["model_a", "model_b"]].drop_duplicates().shape[0] == 91, "expected 91 model pairs (14 models)"
 
 print("every quoted F13 value matches its derivative")

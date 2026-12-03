@@ -177,7 +177,7 @@ reference has to survive.
 | F01 | `summary-cohort` | `summary`, `lapses`, `extremedt` | Cohort composition and data quality |
 | F02 | `conditionorder-balance` | `conditionorder`, `conditionorderstats` | First-block counterbalancing (between-subject) |
 | F03 | `choiceside-asymmetry` | `choiceside`, `choicesidestats` | Left − right asymmetry in choice, decision time, accuracy |
-| F04 | `timeontask-drift` | `timeontaskstats`, `withinblockdecile` | Session and within-block drift |
+| F04 | `timeontask-drift` | `timeontaskstats`, `withinblockdecile`, `trialfeatures` | Session and within-block drift |
 | F05 | `conditionclass-anova` | `conditionclass`, `conditionclassstats`, `conditionclasscontrasts` | Decision time and accuracy by condition x difficulty |
 | F06 | `dtdistribution-condition` | `dtdistribution`, `dtdistributionstats`, `dtgeometry`, `groupstats` | Decision time, Fast vs. Slow (`dt_ms`, not `rawRT`) |
 | F07 | `dtdistribution-class` | `dtdistribution`, `dtdistributionstats`, `groupstats` | Decision time by trial class |
@@ -192,7 +192,7 @@ reference has to survive.
 | F16 | `posterror-slowing` | `posterror`, `posterrorstats` | Post-error slowing and pre-error speeding, and the two conventional measures that combine them |
 | F17 | `choicehistory-effects` | `choicehistory`, `choicehistorystats` | Win-stay/lose-shift and side autocorrelation |
 | F18 | `individualcorrelations-structure` | `individualprofile`, `individualcorrelations` | Correlation matrix (A) and the five strongest significant cells (B–F) |
-| F19 | `designchecks-summary` | `conditionorder`, `conditionorderstats`, `choiceside`, `choicesidestats`, `withinblockdecile` | F02-F04 in one figure: condition order (A), left − right choice, decision time and accuracy (B-D), decision time over blocks (E) and within blocks (F) |
+| F19 | `designchecks-summary` | `conditionorder`, `conditionorderstats`, `choiceside`, `choicesidestats`, `withinblockdecile`, `trialfeatures` | F02-F04 in one figure: condition order (A), left − right choice, decision time and accuracy (B-D), decision time over blocks (E) and within blocks (F) |
 | F20 | `timing-summary` | `conditionclass`, `dtdistribution`, `dtdistributionstats` | F05-F07 in one figure: decision time (A) and accuracy (B) by condition and trial class, Fast and Slow quantiles (C), quantiles by trial class (D) |
 | F21 | `commitment-summary` | `spdcumulative`, `criterionscale`, `criterionscaleprofile`, `criterionscalestats` | F08-F09 in one figure: success probability at decision by class (A), evidence at commitment against decision time on the first-order (B) and exact-posterior (C) scales, criterion slopes on both (D) |
 | F22 | `ssmcomparison-evidence` | `ssmheldoutstats`, `ssmheldoutpairwise`, `ssmmodelrecoverystats` | The six rules on the token lead and on the log odds of winning: held-out fit against the lead integrator (A), log odds minus lead per rule (B), urgency against a fixed threshold on filtered evidence on each input (C), model recovery for the log-odds models (D) |
@@ -268,9 +268,9 @@ obey. They are cheap to state and expensive to retrofit.
   drawable. Two short lines usually beat one long one.
 - Put exclusions and methodological caveats in the sidecar or the caption
   rather than overcrowding a title.
-- SEM is used for descriptive subject-balanced bin means. Repeated-measures
-  trajectories and subject-coefficient summaries use appropriate
-  within-subject or group 95% CIs.
+- Subject-balanced bin means, repeated-measures trajectories and
+  subject-coefficient summaries also use 95% CIs (within-subject or across
+  subjects, as above).
 - The type scale lives in `reports/style.py`'s rc block. Axis labels, titles,
   ticks and legends are never resized at a call site; only the three in-panel
   constants (`SIGNIFICANCE_PT`, `ANNOTATION_PT`, `DENSE_PT`) apply there.
@@ -365,7 +365,7 @@ dataset gaps".
 
 | Issue | Handling | Impact |
 | :--- | :--- | :--- |
-| 226 trials never started (`nOutcome==7003`, no go cue) | Retained in Stage 1; excluded from behavioral counts and MEG event matching | Post-error adjacency corrected: post-correct means changed for 16 subjects, post-error for 5 (largest: H11 post-correct −9.30 ms, H08 post-error +9.85 ms) |
+| 226 trials never started (`nOutcome==7003`, no go cue) | Retained in Stage 1; excluded from behavioral counts and MEG event matching | Post-error adjacency corrected: post-correct means changed for 16 subjects, post-error for 5 (largest shifts in classical post-error slowing on current `trialfeatures`: H08 −11.20 ms, H25 +9.44 ms, H11 −8.59 ms) |
 | Movement time not recorded — `tEnterCenter`/`tExitCenter` written from the same LabVIEW event | Both fields retained; no movement measure computed | Response-vigor analysis omitted, not implemented against a null field |
 | `nTrialIndex` doesn't order blocks within a session (session-scoped counter, resets inconsistently) | Block/session-drift analyses use `nInitialTime` (session clock) instead | Correct block order; confirms Fast/Slow blocks interleave |
 | LabVIEW scientific-notation probabilities near 0/1 misparsed by the original parser | Parser hardened: signed/exponent notation, float-zero tolerance, `[0,1]` range check, equal-length array check | 881 out-of-range values found, 870 corrected, 11 dropped/misaligned; no historical label, DT result, or trial count changed |
@@ -465,7 +465,7 @@ subject rows.
 
 - The two groups do not differ reliably (Welch t(21.4) = −1.02, p = .32), and
   neither does baseline decision time in either condition (Fast p = .63,
-  Slow p = .84; `conditionorderstats`).
+  Slow p = .85; `conditionorderstats`).
 - **That null is not evidence of balance, and is reported as a bound.** The
   90% CI on the between-group difference is [−116, +30] ms
   (`conditionorderstats`, `test = welch_bound`), so the test
@@ -999,8 +999,8 @@ above is quoted, not drawn; the panels carry the quantile markers and the Δ bra
   ambiguous *faster* than misleading, and only marginally (t = −1.84,
   p = .077).
 - Under the corrected design-frame classification the sign reverses and the
-  effect is solid: **misleading is reliably faster than ambiguous** (t = 5.43,
-  p = 6.3e-6 on the full-sample mean). Mechanism and the 28-subject
+  effect is solid: **misleading is reliably faster than ambiguous** (t = 5.36,
+  p = 7.7e-6 on the full-sample mean; `groupstats`). Mechanism and the 28-subject
   frame-by-frame comparison: "Trial-classification reference frame," above.
 
 Figure: `dtdistribution-class` (F07).
@@ -1491,7 +1491,7 @@ derivative names follow the key rather than the claim.
 | Weight | 2.55 | 2.26 | 2.27 | 1.96 | 1.66 | 1.65 | 1.49 | 1.13 |
 
 - **Fast weights the first six jumps above Slow.** The Fast-minus-Slow
-  difference is positive at jumps 1–6 (+0.28 to +0.64). At Bonferroni
+  difference is positive at jumps 1–6 (+0.28 to +0.63). At Bonferroni
   α = .00625 for the eight jumps it survives at **jump 5 only** (p = .0012);
   jumps 1, 3, 4 and 6 have p between .011 and .029 uncorrected, jump 2
   p = .066.
@@ -1507,10 +1507,14 @@ derivative names follow the key rather than the claim.
 
 **Interpretation.**
 
-- Primacy is the solid result: early tokens dominate the choice, and the
-  weight on the eighth jump is less than half that on the first. That is the
-  expected signature of a decision that commits before the sequence ends, and
-  it is consistent with the urgency account without being specific to it.
+- The falling kernel is the solid result: the weight on the eighth jump is
+  less than half that on the first. It cannot be read as early tokens
+  counting more. Behaviour simulated from every fitted model, the DDM
+  included, gives a falling kernel when scored with this same analysis
+  (`scripts/ssm_predictive_checks.py`, `predictive_kernel.tsv`), although each
+  model weights every token equally: a self-timed stop makes late jumps less
+  often seen and less often decisive. The kernel is therefore not specific to
+  any of the models.
 - The condition effect should be stated as "Fast puts more weight than Slow
   on the first six jumps", with jump 5 the only jump that survives correction.
   Where the difference vanishes is not identified by this analysis.
@@ -1527,17 +1531,20 @@ the y-range and flatten the three series they exist to contextualise.
 
 **Result.**
 
-- Eight sequential-sampling models are fitted to the same
+- Fourteen sequential-sampling models are fitted to the same
   `primary_analysis_eligible` trials, with the same observation model and
-  validation folds: a fixed-threshold integrator (`ddm`), a hyperbolically
-  collapsing threshold (`collapsing`), filtered evidence against a fixed
-  threshold (`filtered_fixed`), the 2012 urgency-gating reproduction
-  (`urgency`), urgency gating with a fitted filter time constant
-  (`urgency_free_tau`), filtered evidence with additive urgency
-  (`additive_urgency`), and `ddm` and `urgency` with trial-to-trial
-  variability in starting point and extra delay (`ddm_variability`,
-  `urgency_variability`). Specification, shared conventions, and why each is
-  included: "Model specification," below.
+  validation folds. Eight take the token lead as their evidence: a
+  fixed-threshold integrator (`ddm`), a hyperbolically collapsing threshold
+  (`collapsing`), filtered evidence against a fixed threshold
+  (`filtered_fixed`), the 2012 urgency-gating reproduction (`urgency`),
+  urgency gating with a fitted filter time constant (`urgency_free_tau`),
+  filtered evidence with additive urgency (`additive_urgency`), and `ddm` and
+  `urgency` with trial-to-trial variability in starting point and extra delay
+  (`ddm_variability`, `urgency_variability`). Six repeat the first six with
+  the log odds that the chosen target wins as the evidence (`*_logodds`).
+  Specification, shared conventions, and why each is included: "Model
+  specification," below. The token-lead fits are seeded and reproduce the
+  eight-model run exactly.
 - **In sample**, ΔBIC against the integrator (negative favours the candidate;
   `ssmcomparisonstats`, `condition = all`, n = 32):
 
@@ -1550,6 +1557,12 @@ the y-range and flatten the three series they exist to contextualise.
 | `collapsing` | **−170.2** | −10.27 | 1.7e-11 | 31/32 |
 | `ddm_variability` | +11.1 | 9.18 | 2.4e-10 | 2/32 |
 | `filtered_fixed` | +85.5 | 11.64 | 7.6e-13 | 1/32 |
+| `urgency_free_tau_logodds` | −210.7 | −6.83 | 1.2e-7 | 29/32 |
+| `urgency_logodds` | −207.1 | −6.76 | 1.4e-7 | 29/32 |
+| `additive_urgency_logodds` | −197.9 | −7.26 | 3.6e-8 | 29/32 |
+| `collapsing_logodds` | −162.9 | −8.13 | 3.5e-9 | 29/32 |
+| `ddm_logodds` | −14.8 | −2.14 | .040 | 18/32 |
+| `filtered_fixed_logodds` | +64.3 | 7.57 | 1.6e-8 | 6/32 |
 
 - **Out of sample**, three-fold held-out log-likelihood per trial (positive
   favours the candidate; `ssmheldout`, `ssmheldoutstats`):
@@ -1563,6 +1576,21 @@ the y-range and flatten the three series they exist to contextualise.
 | `collapsing` | **+0.176** | [+0.140, +0.211] | 3.1e-11 | 31/32 |
 | `ddm_variability` | −0.003 | [−0.011, +0.004] | .36 | 9/32 |
 | `filtered_fixed` | −0.096 | [−0.116, −0.076] | 4.4e-11 | 1/32 |
+| `urgency_free_tau_logodds` | +0.215 | [+0.152, +0.278] | 8.8e-8 | 29/32 |
+| `urgency_logodds` | +0.211 | [+0.148, +0.275] | 1.3e-7 | 29/32 |
+| `additive_urgency_logodds` | +0.199 | [+0.141, +0.256] | 6.1e-8 | 29/32 |
+| `collapsing_logodds` | +0.167 | [+0.124, +0.209] | 4.5e-9 | 29/32 |
+| `ddm_logodds` | +0.014 | [−0.001, +0.028] | .061 | 19/32 |
+| `filtered_fixed_logodds` | −0.070 | [−0.089, −0.052] | 1.1e-8 | 4/32 |
+
+- **The evidence is the token lead, under urgency.** Each model's token-lead
+  version against its log-odds version, held out (`ssmheldoutpairwise`,
+  positive favours the token lead): `urgency` +0.034 [+0.024, +0.044],
+  p = 4.5e-8, `urgency_free_tau` +0.045 [+0.033, +0.058], p = 1.3e-8, and
+  `additive_urgency` +0.039 [+0.028, +0.050], p = 5.5e-8, each in 32 of 32
+  subjects. Without urgency the evidence scale is not settled: `collapsing`
+  +0.009 (p = .053, 20 of 32), `ddm` −0.014 (p = .061, 13 of 32) and
+  `filtered_fixed` −0.026 (p = .020, 12 of 32).
 
 - The time-dependent accounts are therefore all real, and **the direct
   contrast separates urgency from the collapsing threshold**: urgency beats it
@@ -1588,8 +1616,8 @@ the y-range and flatten the three series they exist to contextualise.
   collapsing − `ddm` equals urgency − `ddm`, to the last digit), so they are
   arithmetic on the candidate-versus-`ddm` means above. Their intervals and
   p-values are separately estimated and so are not redundant as tests, but
-  they are not independent evidence: eight models yield seven independent
-  held-out differences, not 28.
+  they are not independent evidence: fourteen models yield thirteen
+  independent held-out differences, not the 91 pairs in the table.
 - **These margins are group effects, not per-subject constants.** The
   urgency-minus-collapsing difference ranges from −0.170 to +0.201 across
   subjects, and absolute held-out fit varies about seven-fold (−1.288 to
@@ -1620,20 +1648,25 @@ the y-range and flatten the three series they exist to contextualise.
   by BIC and by AIC (`criterion`); the main comparison itself uses held-out
   scores.
 
-  By BIC the correct model wins in **63 of 96** cases. `ddm`, `collapsing`,
-  `filtered_fixed` and `urgency` are recovered in 12 of 12, `additive_urgency`
-  in 10 of 12 (the other two select `urgency`), and `urgency_free_tau` in only
-  5 of 12 (4 select `urgency`, 2 `additive_urgency`, 1 `collapsing`). **The two
+  By BIC the correct model wins in **108 of 168** cases (12 simulated
+  datasets per model, all fourteen fitted to each). `collapsing`,
+  `filtered_fixed` and `ddm_logodds` are recovered in 12 of 12; `ddm`,
+  `urgency`, `collapsing_logodds` and `filtered_fixed_logodds` in 11 of 12;
+  `urgency_logodds` and `additive_urgency_logodds` in 8 of 12;
+  `additive_urgency` in 5 of 12 (5 select `additive_urgency_logodds`, 2
+  `urgency`); `urgency_free_tau` in 4 of 12 (3 select `urgency`, 2
+  `additive_urgency`) and `urgency_free_tau_logodds` in 3 of 12. Most misses
+  stay within the urgency family or swap the evidence scale. **The two
   variability models are never recovered**: all 12 `ddm_variability` datasets
   select `ddm`, and the 12 `urgency_variability` datasets select `urgency`
-  (10) or `additive_urgency` (2). Leaving out the truths at a nested limit
-  (10 of the 12 `ddm_variability` truths, 5 of the 12 `urgency_variability`
-  truths) does not change this: 0 of 2 and 0 of 7. AIC recovers
-  `urgency_free_tau` more often (9 of 12) but `ddm` (8 of 12) and `urgency`
-  (10 of 12) less often, and the variability models still almost never
-  (1 of 12, 0 of 12). Margins are small: the median BIC difference between
-  the best and second-best model is 5.3 points, and 82 of 96 cases are
-  decided by under 10 points.
+  (8), `additive_urgency` (2) or `urgency_logodds` (2). Leaving out the truths
+  at a nested limit (10 of the 12 `ddm_variability` truths, 5 of the 12
+  `urgency_variability` truths) does not change this: 0 of 2 and 0 of 7. AIC
+  recovers the correct model in 104 of 168, and the variability models still
+  almost never (1 of 12, 0 of 12). Margins are small: the median BIC
+  difference between the best and second-best fitted model of a simulated
+  dataset is 4.1 points, and 157 of 168 are decided by under 10 points
+  (`ssmmodelrecovery`).
 
   The urgency parameters recover well:
 
@@ -1657,9 +1690,11 @@ the y-range and flatten the three series they exist to contextualise.
   an extra delay allowed down to −0.3 s (`nondecision_below_zero`). In every
   configuration `urgency_free_tau` has the most negative mean ΔBIC (−251.4 to
   −273.8), the urgency models stay ahead of `collapsing`, and `collapsing`
-  stays ahead of `ddm`. Subject by subject, the baseline refit's lowest BIC
-  is `urgency_free_tau` in 17 subjects, `urgency` in 9, `collapsing` in 3,
-  `additive_urgency` in 2 and `filtered_fixed` in 1. `expanded_bounds` did not
+  stays ahead of `ddm`; each log-odds model stays behind its token-lead
+  version under urgency. Subject by subject, the baseline refit's lowest BIC
+  among all fourteen is `urgency_free_tau` in 17 subjects, `urgency` in 9,
+  `collapsing` in 3, `additive_urgency` in 2 and `filtered_fixed` in 1; no
+  log-odds model is lowest for any subject. `expanded_bounds` did not
   change the ranking, although many urgency-scale and onset estimates sat near
   the original upper limit.
 - **Non-decision time sits at its lower limit.** In the production fits
@@ -1669,16 +1704,18 @@ the y-range and flatten the three series they exist to contextualise.
   subject's simple RT for the responding hand, so `nondecision_s` is the
   residual delay beyond that correction. When it may go below zero
   (`nondecision_below_zero`), the fitted value moves to a median of −0.07 to
-  −0.17 s across models, and the time-dependent models' advantage over `ddm`
-  grows by a further 21 to 33 BIC points on average (`urgency` and
-  `urgency_variability` in 32 of 32 subjects); the urgency models stay ahead
-  of `collapsing`, and `collapsing` ahead of `ddm`.
+  −0.13 s across the twelve main models (−0.17 s for `urgency_variability`),
+  and the token-lead time-dependent models' advantage over `ddm` grows by a
+  further 21 to 33 BIC points on average (`urgency` and `urgency_variability`
+  in 32 of 32 subjects; 9 to 20 points for their log-odds versions); the
+  urgency models stay ahead of `collapsing`, and `collapsing` ahead of
+  `ddm`.
 - **Censoring at the limit attenuates the Fast/Slow urgency contrast rather
   than creating it.** The obvious objection to the `urgency_scale` condition
   contrast is that estimates pinned at the upper limit manufacture it.
   Relaxing the limit makes it **larger**, not smaller: Fast-minus-Slow goes
-  from −0.093 (t(31) = −2.18, p = .037) in the baseline refit to −0.174
-  (t(31) = −2.48, p = .019) under `expanded_bounds`, where no cell is censored
+  from −0.093 (t(31) = −2.18, p = .037) in the baseline refit to −0.195
+  (t(31) = −2.77, p = .0095) under `expanded_bounds`, where no cell is censored
   (`ssmrobustnessstats`, `analysis = ssm_robustness_parameter_contrast`). This
   bounds the censoring objection, and the recovery result corroborates it:
   with `urgency_scale` recovering at r = 0.93 in the fitted region, a
@@ -1733,22 +1770,34 @@ the y-range and flatten the three series they exist to contextualise.
 | `ddm` | +0.118 | +0.025 | **−0.492** | **+0.383** | **+0.324** | −0.326 |
 | `ddm_variability` | +0.109 | +0.025 | −0.468 | +0.372 | +0.325 | −0.298 |
 | `filtered_fixed` | +0.232 | +0.087 | −0.500 | **+0.564** | **+0.507** | −0.179 |
+| `urgency_logodds` | −0.033 | −0.017 | +0.068 | +0.118 | +0.081 | +0.054 |
+| `urgency_free_tau_logodds` | −0.036 | −0.023 | +0.073 | +0.113 | +0.081 | +0.062 |
+| `additive_urgency_logodds` | +0.013 | −0.035 | +0.036 | +0.213 | +0.063 | +0.014 |
+| `collapsing_logodds` | −0.001 | +0.016 | −0.031 | +0.179 | +0.203 | +0.005 |
+| `ddm_logodds` | +0.113 | −0.003 | −0.320 | +0.405 | +0.343 | −0.126 |
+| `filtered_fixed_logodds` | +0.226 | +0.036 | −0.323 | +0.580 | +0.508 | −0.048 |
 
   The fixed threshold fails **qualitatively**, not marginally: it overshoots
   the 90th correct percentile by 492 ms and misses the fast errors by 383 ms.
   The three multiplicative urgency models are within 90 ms everywhere and
   within 17 ms at the correct median; `additive_urgency` matches the correct
-  distribution as closely but misses the fast errors by 164 ms. This is an
+  distribution as closely but misses the fast errors by 164 ms. With the log
+  odds as evidence, multiplicative urgency still tracks the correct
+  distribution (within 73 ms) but misses the fast errors by up to 118 ms. This is an
   absolute-fit argument and is stronger than the BIC table, because it does
   not depend on the model set being complete.
 - **Every model under-predicts accuracy, and the urgency models are among the
-  worst at it.** Held out, observed accuracy is 0.8368; predicted: `ddm`
-  0.8299, `ddm_variability` 0.8233, `collapsing` 0.8058, `additive_urgency`
-  0.8055, `urgency` 0.8017, `urgency_variability` 0.8017, `urgency_free_tau`
-  0.8002, `filtered_fixed` 0.7993 (`ssmheldoutpredictions`,
-  `condition = all`). Apart from `filtered_fixed`, last on both, the ordering
-  on accuracy is the **reverse** of the ordering on likelihood. The gap is
-  small (3.5 pp for urgency) and systematic across all eight models, which
+  worst at it.** Held out, observed accuracy is 0.8368; predicted, token
+  lead: `ddm` 0.8299, `ddm_variability` 0.8233, `collapsing` 0.8058,
+  `additive_urgency` 0.8055, `urgency` 0.8017, `urgency_variability` 0.8017,
+  `urgency_free_tau` 0.8002, `filtered_fixed` 0.7993; log odds: `ddm_logodds`
+  0.8303, `filtered_fixed_logodds` 0.8058, `collapsing_logodds` 0.8031,
+  `additive_urgency_logodds` 0.7994, `urgency_logodds` 0.7955,
+  `urgency_free_tau_logodds` 0.7928 (`ssmheldoutpredictions`,
+  `condition = all`, mean over trials). Among the token-lead models, apart
+  from `filtered_fixed`, last on both, the ordering on accuracy is the
+  **reverse** of the ordering on likelihood. The gap is small (3.5 pp for
+  urgency) and systematic across all fourteen models, which
   points at a shared feature of the observation model — the 2% lapse
   mixture, or the non-decision floor — rather than at a defect specific to
   urgency. It is stated here rather than absorbed into a fit-quality panel,
@@ -1761,8 +1810,10 @@ the y-range and flatten the three series they exist to contextualise.
   than a fixed threshold, and that the multiplicative urgency models predict
   them better than a collapsing threshold**, in and out of sample. `ddm`,
   `collapsing`, `filtered_fixed`, `urgency` and `additive_urgency` are
-  recovered in 58 of 60 simulations in the region these fits occupy, at this
-  design's trial count and estimator.
+  recovered in 51 of 60 simulations in the region these fits occupy, at this
+  design's trial count and estimator, when all fourteen models compete; 7 of
+  the 9 misses are `additive_urgency` datasets selecting its log-odds version
+  or `urgency`.
 - **Identified: the individual fitted urgency parameters** —
   `urgency_scale` r = 0.928, `urgency_onset_s` r = 0.911, `drift_scale`
   r = 0.990, `additive_scale` r = 0.967, `collapse_rate` r = 0.912
@@ -1771,7 +1822,7 @@ the y-range and flatten the three series they exist to contextualise.
   Two cautions stand. Each correlation is
   estimated from **12 recovery cases**, so the intervals are wide enough that
   the parameters should not be ranked against one another by r. And
-  `boundary_rate` is 0.25–0.83, because truths drawn from real fits inherit
+  `boundary_rate` is 0.08–0.83, because truths drawn from real fits inherit
   fits that sit at a range limit — a subject whose `urgency_scale` is pinned
   at 2.0 is still censored, and F14 draws those points as rings for that
   reason.
@@ -1784,8 +1835,9 @@ the y-range and flatten the three series they exist to contextualise.
   never recovered (above), and their variability parameters do not recover
   (`start_fraction` r = 0.05 and 0.28, `nondecision_spread_s` r = −0.08 and
   0.32 for `ddm_variability` and `urgency_variability`).
-- **Not identified: `nondecision_s`, in seven of the eight models**
-  (r from −0.49 to +0.38); only `filtered_fixed` recovers it (r = 0.999).
+- **Not identified: `nondecision_s`, in twelve of the fourteen models**
+  (r from −0.49 to +0.50); only `filtered_fixed` and `ddm_logodds` recover it
+  (r = 0.999).
   This is mostly a resolution limit: in the four urgency models and
   `additive_urgency` every fitted value lies within one 10 ms solver step
   (0.0001–0.0099 s across the Fast and Slow cells), and in `ddm` and
@@ -1843,9 +1895,10 @@ the y-range and flatten the three series they exist to contextualise.
   (`ssmmatchedsequenceppc`), every observed-minus-predicted accuracy residual
   is consistent with zero (p ≥ .10). On **decision time** the check does
   reject: in Fast every model predicts a negative against-minus-for contrast
-  (−24 to −55 ms) while the observed one is +56 ms, and the residual is
-  significant for all eight (p = .004 to .034); in Slow only `ddm`,
-  `ddm_variability` and `filtered_fixed` are rejected (p = .019 to .022). The
+  (−22 to −55 ms) while the observed one is +56 ms, and the residual is
+  significant for all fourteen (p = .004 to .040); in Slow only `ddm`,
+  `ddm_variability`, `filtered_fixed` and `ddm_logodds` are rejected
+  (p = .019 to .046). The
   honest summary is that this diagnostic cannot separate the leading models
   at this n — not that it is silent, and not that it supports the winner.
 - Some fitted-model contrasts on the same pairs are significant. That does not
@@ -1877,7 +1930,7 @@ adjudication.
 | **C** | Observed − predicted decision time at the 10th/50th/90th percentile; solid correct, dashed error | Absolute fit. `ddm` misses the 90th correct percentile by −492 ms and fast errors by +383 ms; urgency is within 45 ms and 86 ms |
 | **D** | Per-subject in-sample ΔBIC vs. the fixed threshold | The in-sample ranking |
 | **E** | The same comparison, held out | The out-of-sample ranking |
-| **F** | Held-out contrasts between neighbouring candidates (seven pairs; all 21 are in `ssmheldoutpairwise`) | Which candidate beats which |
+| **F** | Held-out contrasts between neighbouring candidates (seven pairs; all 91 are in `ssmheldoutpairwise`) | Which candidate beats which |
 
 Reading rules, each of which is a decision rather than a default:
 
@@ -1934,7 +1987,7 @@ The panels carry no explanatory text, so what they encode is recorded here:
   coloured row is the refit with no censored cell (`expanded_bounds`), whose
   contrast is the **largest** of the rows (see the censoring bullet under
   Result, above).
-- **E's top row is the production fit, below the rule; the rest are checks on
+- **E's top row is the production fit; below the rule are the checks on
   it.** Its baseline refit (−0.093) and the production fit (−0.096) are
   different runs agreeing, which is why both are drawn rather than one being
   quoted for the other.
@@ -2166,8 +2219,10 @@ silently applied.
   without changing accuracy.**
 - **The motor baseline is estimated per response side.** The preprint
   subtracts one pooled RT latency per subject. The RT runs contain no
-  deliberation, yet they show a reliable hand difference — right 442.1 ms vs.
-  left 456.0 ms, Δ = 13.9 ms, t(31) = 3.29, p = .003 — so a pooled baseline
+  deliberation, yet they show a reliable hand difference — right 442.3 ms vs.
+  left 455.3 ms, Δ = 13.0 ms, t(31) = 2.97, p = .0057, as the mean of each
+  run's mean (the estimator `calculate_motor_baseline_by_side` stores in
+  `motor_baseline_ms`) — so a pooled baseline
   leaves a purely motor asymmetry inside `dt_ms`. Each trial is corrected
   with the baseline for the hand that answered it (a hand with no usable RT
   response falls back to the pooled value). Effect: the left-minus-right
@@ -2200,7 +2255,7 @@ filtered models hold the filter time constant at 200 ms, the value Cisek et
 al. (2009) fitted on this task (the paper used 100 ms for random dots), and
 `urgency_free_tau` fits it.
 
-Eight models are implemented in the package
+Fourteen models are implemented in the package
 `meg_tokens/behavior/analyses/sequential_sampling/` (`models.py` defines
 them), selected with `behavior ssm-fit`, and fit to identical trials,
 response definition, motor-time correction, likelihood, and validation folds.
@@ -2287,13 +2342,13 @@ trial-feature contract, so no reward-rate claim is made by default.
 
 ### Scope and outputs
 
-**Scope.** Production fit (32 subjects x 3 conditions x 8 models, three
+**Scope.** Production fit (32 subjects x 3 conditions x 14 models, three
 starts), held-out three-fold evaluation, parameter and model recovery
 (12 repetitions), robustness refits in four configurations (`baseline`,
 `solver_20ms`, `expanded_bounds`, `nondecision_below_zero`), the frozen
-matched-sequence diagnostic, and the fitted-distribution checks. All 768
-production fits and all 2,304 held-out cells converged, and the four
-robustness configurations give 3,072 rows. Workflow
+matched-sequence diagnostic, and the fitted-distribution checks. All 1,344
+production fits and all 4,032 held-out cells converged, and the four
+robustness configurations give 5,376 rows. Workflow
 code lives in `meg_tokens/workflows/sequential_sampling.py`. Each stage's
 sidecar records its `git_commit` and `source_tree_sha256`.
 
@@ -2301,7 +2356,8 @@ sidecar records its `git_commit` and `source_tree_sha256`.
 `BIDS/derivatives/sub-group/beh/` (`desc-ssm*`, TSV with JSON sidecars).
 Figures F13-F15:
 `sub-group_task-tokens_desc-ssmcomparison-{model,urgency}_behavior.*` and
-`desc-ssmparameterrecovery-identifiability_behavior.*` in `.../sub-group/fig/`.
+`desc-ssmparameterrecovery-identifiability_behavior.*` in `.../sub-group/fig/`;
+the report summaries F22 and F24-F26 draw from the same derivatives.
 
 ## References
 
