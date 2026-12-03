@@ -12,6 +12,7 @@ by whichever analysis needs it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import mne
@@ -109,26 +110,50 @@ def head_model(
     return bem, src, record
 
 
-def deep_structures(
-    src: mne.SourceSpaces, subjects_dir: str | Path, *, mri_head_t: mne.transforms.Transform | None = None,
-) -> dict[str, np.ndarray]:
-    """For each deep structure, the positions of its sources among the volume's, by the subject's aseg.
+def deep_label_averaging(
+    src: mne.SourceSpaces,
+    subjects_dir: str | Path | None = None,
+    *,
+    names: Sequence[str] = VOLUME_LABELS,
+    aseg: str | Path | None = None,
+) -> np.ndarray:
+    """Structure-by-volume-source averaging matrix from MNE's aseg volume-label extraction.
 
-    A forward's or inverse's source space is in head coordinates; its
-    ``mri_head_t`` takes the positions back to the MRI.
+    Applies :func:`mne.extract_label_time_course` (``mode="mean"``,
+    ``mri_resolution=False``, ``allow_empty="ignore"``) to an identity
+    :class:`mne.VolSourceEstimate`. Works identically whether ``src`` is in MRI
+    or head coordinates because MNE maps volume grid indices via ``src_mri_t``.
+    An empty structure has an all-zero row.
     """
-    import nibabel
+    vol_src = src[2:] if src.kind == "mixed" else src
+    if vol_src.kind != "volume" or len(vol_src) != 1:
+        raise ValueError(f"expected a single volume source space (or mixed space with one volume), got kind={src.kind!r}")
+    volume = vol_src[0]
+    subject = volume["subject_his_id"]
+    if aseg is None:
+        if subjects_dir is None:
+            raise ValueError("deep_label_averaging requires either subjects_dir or aseg")
+        aseg = Path(subjects_dir) / subject / "mri" / "aseg.mgz"
+    n_vol = int(volume["nuse"])
+    marker = mne.VolSourceEstimate(
+        np.eye(n_vol, dtype=np.float64), [volume["vertno"]], 0.0, 1.0, subject,
+    )
+    return mne.extract_label_time_course(
+        marker, (str(aseg), list(names)), vol_src, mode="mean",
+        mri_resolution=False, allow_empty="ignore", verbose=False,
+    )
 
-    volume = src[-1]
-    positions = volume["rr"][volume["vertno"]]
-    if volume["coord_frame"] == FIFF.FIFFV_COORD_HEAD:
-        positions = mne.transforms.apply_trans(mne.transforms.invert_transform(mri_head_t), positions)
-    aseg = nibabel.load(Path(subjects_dir) / volume["subject_his_id"] / "mri" / "aseg.mgz")
-    to_voxel = np.linalg.inv(aseg.header.get_vox2ras_tkr())
-    voxels = np.round(mne.transforms.apply_trans(to_voxel, 1000 * positions)).astype(int)
-    codes = np.asarray(aseg.dataobj)[tuple(voxels.T)]
-    lut, _ = mne.read_freesurfer_lut()
-    return {name: np.flatnonzero(codes == lut[name]) for name in VOLUME_LABELS}
+
+def deep_structures(
+    src: mne.SourceSpaces,
+    subjects_dir: str | Path | None = None,
+    *,
+    names: Sequence[str] = VOLUME_LABELS,
+    aseg: str | Path | None = None,
+) -> dict[str, np.ndarray]:
+    """For each deep structure, the indices of its sources among the volume's, from MNE's aseg lookup."""
+    weights = deep_label_averaging(src, subjects_dir, names=names, aseg=aseg)
+    return {name: np.flatnonzero(weights[index] > 0) for index, name in enumerate(names)}
 
 
 def deep_volume(subject: str, subjects_dir: str | Path, bem: mne.bem.ConductorModel | None = None,
@@ -379,7 +404,7 @@ def deep_leakage(
     true_source = np.r_[np.arange(n_cortex), n_cortex + np.arange(3 * (n_sources - n_cortex)) // 3]
 
     if structures is None:
-        structures = deep_structures(carried["src"], subjects_dir, mri_head_t=carried["mri_head_t"])
+        structures = deep_structures(carried["src"], subjects_dir)
     region = np.full(n_sources, -1)
     for index, where in enumerate(structures.values()):
         region[n_cortex + where] = index
@@ -416,7 +441,7 @@ def deep_leakage(
 __all__ = [
     "COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
     "METHOD", "LAMBDA2", "BEAMFORMER_REG",
-    "noise_covariance", "head_model", "deep_structures", "forward", "cleaning_operator",
+    "noise_covariance", "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
     "cleaned_forward", "cleaned_noise", "inverse", "beamformer", "kernel", "beamformer_kernel", "carried_gain",
     "deep_leakage",
 ]

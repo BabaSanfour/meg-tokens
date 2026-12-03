@@ -87,29 +87,59 @@ def test_every_deep_structure_is_named_as_freesurfer_6_names_it():
 def test_a_deep_source_belongs_to_the_structure_the_aseg_puts_it_in(tmp_path):
     import nibabel
 
-    from meg_tokens.meg.sources import deep_structures
+    from meg_tokens.meg.sources import deep_label_averaging, deep_structures
 
     lut, _ = mne.read_freesurfer_lut()
-    codes = np.zeros((32, 32, 32), dtype=np.int32)
-    codes[:16] = lut["Brain-Stem"]
-    codes[16:, :16] = lut["Left-Cerebellum-Cortex"]
-    aseg = nibabel.MGHImage(codes, np.eye(4))
-    (tmp_path / "S" / "mri").mkdir(parents=True)
-    nibabel.save(aseg, tmp_path / "S" / "mri" / "aseg.mgz")
-    to_surface_ras = aseg.header.get_vox2ras_tkr()
-    voxels = np.array([[4, 4, 4], [20, 4, 4], [20, 20, 4], [8, 30, 30]])
-    volume = {
-        "subject_his_id": "S",
-        "coord_frame": mne.io.constants.FIFF.FIFFV_COORD_MRI,
-        "rr": mne.transforms.apply_trans(to_surface_ras, voxels) / 1000,
-        "vertno": np.array([0, 1, 3]),
-    }
+    codes = np.zeros((64, 64, 64), dtype=np.int32)
+    codes[10:32, 10:32, 10:32] = lut["Brain-Stem"]
+    codes[32:54, 10:32, 10:32] = lut["Left-Cerebellum-Cortex"]
+    # 1 mm isotropic voxels, matching FreeSurfer's aseg.mgz grid.
+    affine = np.diag([1.0, 1.0, 1.0, 1.0])
+    affine[:3, 3] = -32.0
+    aseg = nibabel.MGHImage(codes, affine)
+    aseg_path = tmp_path / "S" / "mri" / "aseg.mgz"
+    aseg_path.parent.mkdir(parents=True)
+    nibabel.save(aseg, aseg_path)
 
-    found = deep_structures([volume], tmp_path)
+    vol_src = mne.setup_volume_source_space(
+        "S", pos=5.0, mri=str(aseg_path),
+        volume_label=["Brain-Stem", "Left-Cerebellum-Cortex"],
+        subjects_dir=tmp_path, single_volume=True, add_interpolator=False, verbose=False,
+    )
+    assert vol_src[0]["nuse"] > 0
 
-    assert found["Brain-Stem"].tolist() == [0, 2]
-    assert found["Left-Cerebellum-Cortex"].tolist() == [1]
-    assert found["Right-Cerebellum-Cortex"].size == 0
+    found_mri = deep_structures(vol_src, tmp_path)
+    assert found_mri["Brain-Stem"].size > 0
+    assert found_mri["Left-Cerebellum-Cortex"].size > 0
+    assert found_mri["Right-Cerebellum-Cortex"].size == 0
+    # Every grid vertex built from these two labels belongs to exactly one of them.
+    assigned = np.concatenate([found_mri["Brain-Stem"], found_mri["Left-Cerebellum-Cortex"]])
+    assert np.array_equal(np.sort(assigned), np.arange(vol_src[0]["nuse"]))
+
+    # Transforming the source space to head coordinates gives identical memberships (no mri_head_t needed).
+    rot = np.eye(4)
+    rot[:3, :3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    rot[:3, 3] = [0.01, -0.02, 0.03]
+    mri_head_t = mne.transforms.Transform("mri", "head", rot)
+    vol_head = vol_src.copy()
+    vol_head._transform_to("head", mri_head_t)
+    found_head = deep_structures(vol_head, tmp_path)
+    for name in found_mri:
+        np.testing.assert_array_equal(found_head[name], found_mri[name])
+
+    # Averaging matrix matches mne.extract_label_time_course directly on random data.
+    rng = np.random.default_rng(3)
+    data = rng.standard_normal((vol_src[0]["nuse"], 7))
+    stc = mne.VolSourceEstimate(data, [vol_src[0]["vertno"]], 0.0, 1.0, "S")
+    expected = mne.extract_label_time_course(
+        stc, (str(aseg_path), ["Brain-Stem", "Left-Cerebellum-Cortex", "Right-Cerebellum-Cortex"]),
+        vol_src, mode="mean", mri_resolution=False, allow_empty="ignore", verbose=False,
+    )
+    W = deep_label_averaging(
+        vol_head, tmp_path, names=["Brain-Stem", "Left-Cerebellum-Cortex", "Right-Cerebellum-Cortex"],
+    )
+    np.testing.assert_allclose(W @ data, expected, rtol=1e-13, atol=1e-14)
+    assert W[2].sum() == 0.0
 
 
 def _testing_sample():

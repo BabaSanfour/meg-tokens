@@ -189,7 +189,7 @@ def inverse_checks(
         filters = mne.beamformer.read_beamformer(sources_layout.beamformer(**entities, stream=stream, band=CHECK_BAND))
         names = list(inv["eigen_fields"]["col_names"])
         gain, carried = carried_gain(info, fwd, operator, names)
-        structures = deep_structures(carried["src"], subjects_dir, mri_head_t=carried["mri_head_t"])
+        structures = deep_structures(carried["src"], subjects_dir)
         src = inv["src"]
         n_cortex = src[0]["nuse"] + src[1]["nuse"]
         cortex_gain = gain[:, 3 * np.arange(n_cortex) + 2]

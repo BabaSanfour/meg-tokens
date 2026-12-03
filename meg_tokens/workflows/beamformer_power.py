@@ -139,7 +139,7 @@ def run_part(
     anatomy = src[0]["subject_his_id"]
     morph_map(anatomy, subjects_dir)
     labels = hcp_labels(anatomy, subjects_dir)
-    structures = deep_structures(src, subjects_dir, mri_head_t=fwd["mri_head_t"])
+    structures = deep_structures(src, subjects_dir)
     matrix, counts = averaging_matrix(src, labels, structures)
 
     sfreq = raw.info["sfreq"]

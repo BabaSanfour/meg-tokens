@@ -27,7 +27,7 @@ import mne
 import numpy as np
 
 from meg_tokens.meg.epoching import WINDOWS
-from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS
+from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, deep_label_averaging
 
 BANDS = {
     "theta": (5.0, 8.0),
@@ -212,10 +212,11 @@ def trial_power(
         cortex(), labels, src[:2], mode="mean", allow_empty=True, return_generator=True, verbose=False,
     )
     structures = mne.extract_label_time_course(
-        deep_power, deep, src[2:], mode="mean", mri_resolution=False, allow_empty=True,
+        deep_power, deep, src[2:], mode="mean", mri_resolution=False, allow_empty="ignore",
         return_generator=True, verbose=False,
     )
-    empty = np.r_[[len(label.restrict(src[:2]).vertices) == 0 for label in labels], np.zeros(len(deep[1]), bool)]
+    deep_empty = deep_label_averaging(src[2:], names=deep[1], aseg=deep[0]).sum(axis=1) == 0
+    empty = np.r_[[len(label.restrict(src[:2]).vertices) == 0 for label in labels], deep_empty]
     for region, structure, average in zip(regions, structures, fsaverage):
         power = np.concatenate([region, structure])
         power[empty] = np.nan

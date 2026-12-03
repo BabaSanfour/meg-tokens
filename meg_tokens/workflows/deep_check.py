@@ -162,7 +162,7 @@ def recording(
     src = fwd["src"]
     n_cortex = src[0]["nuse"] + src[1]["nuse"]
     n_sources = sum(space["nuse"] for space in src)
-    structures = deep_structures(src, subjects_dir, mri_head_t=fwd["mri_head_t"])
+    structures = deep_structures(src, subjects_dir)
     region = np.full(n_sources, -1)
     for index, where in enumerate(structures.values()):
         region[n_cortex + where] = index

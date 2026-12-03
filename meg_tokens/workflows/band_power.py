@@ -118,7 +118,7 @@ def band_power_part(
     morph = None if fsaverage_root is None else fsaverage_morph(src, subjects_dir)
     counts = np.r_[
         [len(label.restrict(src[:2]).vertices) for label in labels],
-        [where.size for where in deep_structures(src, subjects_dir, mri_head_t=inv["mri_head_t"]).values()],
+        [where.size for where in deep_structures(src, subjects_dir).values()],
     ]
     sfreq = raw.info["sfreq"]
     signal = analytic(raw, band, n_jobs=n_jobs)
@@ -643,7 +643,7 @@ def deep_power_part(
     inv = mne.minimum_norm.read_inverse_operator(inv_path, verbose=False)
     volume = inv["src"][-1]
     structure = np.full(volume["nuse"], "", dtype=object)
-    for name, where in deep_structures(inv["src"], subjects_dir, mri_head_t=inv["mri_head_t"]).items():
+    for name, where in deep_structures(inv["src"], subjects_dir).items():
         structure[where] = name
     positions = mne.transforms.apply_trans(
         mne.transforms.invert_transform(inv["mri_head_t"]), volume["rr"][volume["vertno"]],

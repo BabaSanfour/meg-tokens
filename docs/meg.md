@@ -824,11 +824,16 @@ cerebellum and brainstem are the sources nearest the neck muscles, so the
 tonic muscle the paper's cleaning left (§4, Preprocessing) would reach them
 first. FreeSurfer 6 names the thalamus `Thalamus-Proper`; H07's and H10's
 template `aseg` is scaled with their surfaces. The structures form one volume
-source space: MNE writes a block the size of the MRI grid for every volume
-space (67 MB), so one space per structure would make each forward and
-inverse 1.2 GB. Which structure a source belongs to is read back from the
-`aseg` at its position, and the source-space sidecar records the count per
-structure.
+source space (`single_volume=True`, `add_interpolator=False`): MNE writes a
+block the size of the MRI grid for every volume space (67 MB), so one space per
+structure would make each forward and inverse 1.2 GB while sharing the same
+grid, source points, and atlas lookup (`_source_space.py:2170–2220`). Which
+structure a source belongs to is read from `aseg.mgz` through MNE's public
+`extract_label_time_course(..., (aseg.mgz, names), vol_src, mode="mean",
+mri_resolution=False, allow_empty="ignore")` applied to an identity volume
+source estimate (`deep_label_averaging`, `deep_structures`). Empty regions and
+empty deep structures are set to `NaN` in both the sLORETA and LCMV paths, and
+the source-space sidecar records the count per structure.
 
 **A deep result is held to two checks.** A minimum-norm estimate explains a
 deep field with cortical currents almost as well as with the deep source (a
