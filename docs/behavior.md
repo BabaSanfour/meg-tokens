@@ -1116,9 +1116,18 @@ Figure: `spdcumulative-class` (F08). The class contrasts above are quoted, not d
 | after token 11 (4 remain) | 0.94 | 1.276 |
 | after token 13 (2 remain) | **1.00** | 1.276 |
 
-  A subject holding one *unchanging* posterior threshold must therefore accept
-  a smaller and smaller token lead as the chance to overturn it disappears.
-  Measured in SumLogLR their criterion declines; their policy never moved.
+  An observer without noise who commits exactly at one *unchanging*
+  posterior threshold must therefore accept a smaller and smaller token lead
+  as the chance to overturn it disappears: measured in SumLogLR, that
+  observer's criterion declines while the policy never moves. The fitted
+  models do not behave like that observer. Simulated from each subject's own
+  fits (10 decisions per real trial; `scripts/ssm_predictive_checks.py`,
+  `predictive_criterion`), the model that commits at a fixed chance of
+  winning, with its noise and 200-ms filter, holds a token lead at commitment
+  that *rises* with decision time (+0.075 per s, 95% CI +0.047 to +0.102).
+  Only the models whose threshold falls with time produce a falling token
+  lead (multiplicative urgency −0.138 per s, collapsing threshold −0.046 per
+  s), and none reproduces both observed slopes.
 - **Neither scale identifies the true sign.** The first-order scale is
   confounded by the horizon. The exact posterior is read off the design's
   success-probability grid, which coarsens sharply late in a trial, so part of
@@ -1541,7 +1550,7 @@ the y-range and flatten the three series they exist to contextualise.
   filtered evidence with additive urgency (`additive_urgency`), and `ddm` and
   `urgency` with trial-to-trial variability in starting point and extra delay
   (`ddm_variability`, `urgency_variability`). Six repeat the first six with
-  the log odds that the chosen target wins as the evidence (`*_logodds`).
+  the log odds that the correct target wins as the evidence (`*_logodds`).
   Specification, shared conventions, and why each is included: "Model
   specification," below. The token-lead fits are seeded and reproduce the
   eight-model run exactly.
@@ -1827,7 +1836,7 @@ the y-range and flatten the three series they exist to contextualise.
   at 2.0 is still censored, and F14 draws those points as rings for that
   reason.
 - **Not identified: `urgency_free_tau` against `urgency`.** Its own
-  simulations select it in 5 of 12 cases and `urgency` in 4, so its lead over
+  simulations select it in 4 of 12 cases and `urgency` in 3, so its lead over
   `urgency` in the real data (+0.015 per trial held out) is a better fit, not
   a demonstration that the filter time constant differs from 200 ms. Its
   `urgency_onset_s` recovers at only r = 0.746 [+0.30, +0.92].
@@ -1851,9 +1860,11 @@ the y-range and flatten the three series they exist to contextualise.
   that falls with time. The held-out contrasts prefer the multiplicative form
   to the collapsing threshold, but not to additive urgency (+0.008 per trial,
   p = .35), so "urgency-like time dependence" is what the data establish, not
-  "a growing urgency signal multiplying a leaky evidence trace." F09 makes the
-  complementary point from the other side: a declining first-order criterion
-  is produced by the finite horizon whether or not the policy changes.
+  "a growing urgency signal multiplying a leaky evidence trace." The
+  first-order criterion of F09 points the same way: in simulation, only the
+  models whose threshold falls with time produce its decline, and the model
+  that commits at a fixed chance of winning produces a rise (+0.075 per s;
+  "The reversal follows from the finite horizon," above).
 - **Not addressed: reward-rate optimality.** Verified payoff, error and
   timeout penalties, and the complete inter-trial timing were never
   established from the acquisition material, so no optimality claim is made.

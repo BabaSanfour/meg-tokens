@@ -1,5 +1,5 @@
 """Behaviour figures of the Study 1 preprint drawn in Nature style: main
-Figure 1 and supplementary Figure S4 (model predictions).
+Figure 1 and the panels the supplementary figures reuse.
 
 Nature final-artwork rules: 183 mm wide, at most 170 mm tall, Arial, text
 5-7 pt, bold lowercase panel letters. Report colours for trial classes (green,
@@ -24,12 +24,12 @@ import pandas as pd
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Circle
+from scipy import stats as scipy_stats
 
-from meg_tokens.behavior.analyses.sequential_sampling.models import PARAMETER_RANGES
 from meg_tokens.reports import style
 from meg_tokens.reports.behavior._tables import BehaviorTableSet
 from meg_tokens.reports.annotations import significance_marker
-from meg_tokens.reports.behavior.modeling import _heldout_versus_ddm, urgency_contrast_rows
+from meg_tokens.reports.behavior.modeling import _heldout_versus_ddm
 
 # --- style ----------------------------------------------------------------------
 
@@ -79,8 +79,8 @@ _RC = {
     "axes.titlecolor": GREY,
     "axes.titleweight": "normal",
     "axes.titlepad": 5,
-    "xtick.labelsize": 6,
-    "ytick.labelsize": 6,
+    "xtick.labelsize": 7,
+    "ytick.labelsize": 7,
     "legend.fontsize": 6.5,
     "axes.linewidth": 0.6,
     "lines.linewidth": 1.1,
@@ -94,9 +94,36 @@ def paper_style():
         yield
 
 
+# One text scale for Figure 1 and the supplementary figures (Nature: 5-7 pt).
+AXIS_PT = 7.0      # axis labels, tick labels, panel letters, legend text
+MARK_PT = 7.0      # significance stars, "n.s.", Δ values
+LABEL_PT = 6.0     # short labels and titles inside panels; heatmap labels and cell values
+
+
+def _is_mark(label: str) -> bool:
+    return label in ("n.s.", "n.s") or set(label) <= {"*"} or label.startswith("Δ")
+
+
+def harmonize_text(fig: Figure) -> None:
+    """Apply the one text scale to every axes of ``fig``: tick labels at
+    AXIS_PT (LABEL_PT on heatmaps), significance marks at MARK_PT, other text
+    inside panels and panel titles at LABEL_PT. Axis labels, panel letters
+    and the legend rows are already at AXIS_PT."""
+    for ax in fig.axes:
+        heatmap = bool(ax.images)
+        ax.tick_params(labelsize=LABEL_PT if heatmap else AXIS_PT)
+        ax.xaxis.label.set_fontsize(AXIS_PT)
+        ax.yaxis.label.set_fontsize(AXIS_PT)
+        for title in (ax.title, ax._left_title, ax._right_title):
+            title.set_fontsize(LABEL_PT)
+        for text in ax.texts:
+            text.set_fontsize(MARK_PT if _is_mark(text.get_text().strip()) else LABEL_PT)
+
+
 def save(fig: Figure, out: Path, name: str) -> None:
     """Save inside the paper style: tick labels are drawn at save time and
     would otherwise fall back to the default font."""
+    harmonize_text(fig)
     with paper_style():
         fig.savefig(out / f"{name}.pdf")
         fig.savefig(out / f"{name}.png", dpi=220)
@@ -111,12 +138,18 @@ def letter(ax, text: str, top_ax=None) -> None:
     ax.figure.text(x0 - 0.06, y1 + 0.022, text.lower(), fontsize=7, fontweight="bold", va="bottom", ha="left")
 
 
+def _t95(n) -> np.ndarray | float:
+    """Two-sided 95% Student-t multiplier for a mean over ``n`` values."""
+    return scipy_stats.t.ppf(0.975, np.asarray(n, dtype=float) - 1)
+
+
 def _ci(values) -> tuple[float, float]:
+    """Mean and half-width of the exact Student-t 95% CI (n - 1 df)."""
     values = np.asarray(values, dtype=float)
     values = values[np.isfinite(values)]
     if values.size < 2:
         return float(np.mean(values)), np.nan
-    return float(values.mean()), 1.96 * float(values.std(ddof=1)) / np.sqrt(values.size)
+    return float(values.mean()), float(_t95(values.size)) * float(values.std(ddof=1)) / np.sqrt(values.size)
 
 
 def p_win(target: int, other: int) -> float:
@@ -148,7 +181,7 @@ def spd_panel(ax, tables: BehaviorTableSet) -> None:
         rows = spd.loc[spd["trial_class_name"] == name].sort_values("threshold")
         x = rows["threshold"].to_numpy(dtype=float)
         mean = rows["mean_subject_proportion"].to_numpy(dtype=float)
-        half = 1.96 * rows["sem_subject_proportion"].to_numpy(dtype=float)
+        half = _t95(rows["n_subjects"].to_numpy(dtype=float)) * rows["sem_subject_proportion"].to_numpy(dtype=float)
         ax.fill_between(x, mean - half, mean + half, color=CLASS[name], alpha=0.18, lw=0, step="post")
         ax.step(x, mean, where="post", color=CLASS[name], lw=1.3)
     ax.set_xlim(0.2, 1.0)
@@ -242,32 +275,40 @@ def early_state_panel(ax, tables: BehaviorTableSet, measure: str, ylabel: str, t
         ax.set_yticks([1, 1.5, 2], ["1.0", "1.5", "2.0"])
 
 
-def legend_row(fig: Figure, blocks, y: float = 0.012) -> None:
+def legend_row(fig: Figure, blocks, y: float = 0.012, x: float = 0.09) -> float:
     """The colour key on one line at the foot of the figure: spaced capital
-    headings in grey, each followed by its samples."""
+    headings in grey, each followed by its samples. A block with an empty
+    heading continues the row above when ``x`` is the value this function
+    returned for that row (where its first block's samples start)."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
 
     renderer = FigureCanvasAgg(fig).get_renderer()
     width_px = fig.get_figwidth() * fig.dpi
-    x = 0.09
+    first_sample = None
     for heading, entries in blocks:
-        text = fig.text(x, y, " ".join(heading.upper()), fontsize=6, color=GREY, va="center")
-        x += text.get_window_extent(renderer).width / width_px + 0.02
+        if heading:
+            text = fig.text(x, y, " ".join(heading.upper()), fontsize=6, color=GREY, va="center")
+            x += text.get_window_extent(renderer).width / width_px + 0.02
+        first_sample = x if first_sample is None else first_sample
         for sample, label in entries:
             xs = [x + 0.011] if sample.get("lw", 1) == 0 else [x, x + 0.025]
             fig.add_artist(Line2D(xs, [y, y], transform=fig.transFigure, **sample))
             text = fig.text(x + 0.031, y, label, fontsize=7, va="center")
             x += 0.031 + text.get_window_extent(renderer).width / width_px + 0.016
         x += 0.02
+    return first_sample
 
 
 # Example sequences of the talk's trial-class slide (oral deck,
 # task_gifs3.py): +1 is a jump to the correct (right) target. The first 3 jumps
 # give 2, 1 and 0 tokens to the correct target, as in Easy, Ambiguous and
-# Misleading trials.
+# Misleading trials. Each sequence is one that
+# meg_tokens.behavior.math.probability.classify_design_profile puts in its
+# class (Ambiguous by the rule that the correct target holds 8 tokens by jump
+# 11), and the Ambiguous and Misleading curves never coincide.
 SLIDE_EXAMPLES = {
     "easy": [+1, +1, -1, +1, +1, +1, -1, +1, +1, +1, +1, +1],
-    "ambiguous": [+1, -1, -1, +1, -1, +1, +1, -1, +1, +1, +1, +1],
+    "ambiguous": [+1, -1, -1, +1, -1, +1, +1, +1, +1, +1, +1, +1],
     "misleading": [-1, -1, -1, -1, +1, +1, +1, +1, +1, +1, +1, +1],
 }
 
@@ -468,8 +509,8 @@ def build_figure1(tables: BehaviorTableSet, features: pd.DataFrame, predictive: 
         early_state_panel(ax_f2, tables, "accuracy", "Accuracy", "")
         ax_f1.set_xlabel("")
         ax_f1.tick_params(labelbottom=False)
-        ax_f1.set_ylim(0.6, 1.75)
-        ax_f1.set_yticks([1, 1.5], ["1.0", "1.5"])
+        ax_f1.set_ylim(0.4, 1.75)
+        ax_f1.set_yticks([0.5, 1, 1.5], ["0.5", "1.0", "1.5"])
         ax_f2.set_yticks([0, 1], ["0.0", "1.0"])
 
         g_grid = grid[2, 0].subgridspec(4, 2, hspace=0.75, wspace=0.12)
@@ -721,66 +762,3 @@ def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float], in
         ax.set_yticks([0, 1, 2, 3])
     ax.set_xlabel("Time (s)")
     ax.set_ylabel("Urgency, (t + t0) / s")
-
-
-def urgency_scale_panel(ax, tables: BehaviorTableSet, fits: pd.DataFrame) -> None:
-    """Fitted urgency scale s per participant, Fast and Slow (grey lines join
-    each participant's pair; open circles sit at the upper limit of the
-    fit), with the mean and 95% CI and the paired Fast - Slow test
-    (ssmcomparisonstats)."""
-    upper = PARAMETER_RANGES["urgency_scale"][1]
-    rows = fits.loc[(fits["model"] == "urgency") & fits["converged"].astype(bool)]
-    wide = rows.pivot_table(index="subject", columns="condition", values="urgency_scale")[["fast", "slow"]].dropna()
-    for _, pair in wide.iterrows():
-        ax.plot([0, 1], pair.to_numpy(), color=LIGHT, lw=0.5, zorder=1)
-    for x, condition in enumerate(("fast", "slow")):
-        values = wide[condition].to_numpy()
-        at_limit = values >= 0.99 * upper
-        ax.scatter(np.full(values.size, x)[~at_limit], values[~at_limit], s=7, color=COND[condition], zorder=2,
-                   linewidths=0)
-        ax.scatter(np.full(values.size, x)[at_limit], values[at_limit], s=9, facecolor="white",
-                   edgecolor=COND[condition], linewidths=0.7, zorder=2)
-        mean, half = _ci(wide[condition])
-        ax.errorbar(x + (-0.18 if x == 0 else 0.18), mean, yerr=half, fmt="o", color=INK, ms=3.5, capsize=0,
-                    elinewidth=1.0, zorder=3)
-    stats = tables.analysis("ssmcomparisonstats")
-    stats = urgency_contrast_rows(stats)
-    stats = stats.loc[stats["parameter"] == "urgency_scale"]
-    bracket(ax, 0, 1, upper + 0.12, float(stats["p"].iloc[0]), 0.05)
-    ax.set_xticks([0, 1], ["Fast", "Slow"])
-    ax.set_xlim(-0.4, 1.4)
-    ax.set_ylim(0.4, upper + 0.3)
-    ax.set_yticks([0.5, 1.0, 1.5, 2.0], ["0.5", "1.0", "1.5", "2.0"])
-    ax.set_ylabel("Urgency scale s (s)")
-
-
-def build_supp_predictions(tables: BehaviorTableSet, predictive: Path) -> Figure:
-    """Figure S4, model predictions against the data. a, b: evidence held at
-    commitment over decision time, token lead and log odds of winning; c: the
-    psychophysical kernel; d: decision-time percentiles, Fast and Slow; e: the
-    fitted urgency scale per participant. Predictions come from 10 simulated
-    decisions per real trial (``scripts/ssm_predictive_checks.py``)."""
-    profile = pd.read_csv(predictive / "predictive_criterion_profile.tsv", sep="\t")
-    kernel = pd.read_csv(predictive / "predictive_kernel.tsv", sep="\t")
-    fits = tables.analysis("ssmcomparison")
-    with paper_style():
-        fig = Figure(figsize=(NATURE_WIDTH_IN, 120 / 25.4))
-        grid = fig.add_gridspec(2, 3, hspace=0.55, wspace=0.42, left=0.075, right=0.99, top=0.95, bottom=0.17)
-        ax_a, ax_b, ax_c = (fig.add_subplot(grid[0, i]) for i in range(3))
-        predictive_profile_panel(ax_a, profile, "first_order", "Token lead at commitment", "")
-        predictive_profile_panel(ax_b, profile, "exact_log_odds", "Log odds of winning at commitment", "")
-        predictive_kernel_panel(ax_c, kernel)
-        ax_d, ax_e = fig.add_subplot(grid[1, 0]), fig.add_subplot(grid[1, 1])
-        quantile_panel(ax_d, tables)
-        urgency_scale_panel(ax_e, tables, fits)
-        for ax in (ax_a, ax_b, ax_c, ax_d, ax_e):
-            ax.set_title("")
-        legend_row(fig, [
-            ("Data", [({"color": INK, "marker": "o", "markersize": 3, "lw": 0}, "Observed")]),
-            ("Model predictions", [({"color": RULE_COLOR[s.removesuffix("_logodds")], "lw": 1.2, "ls": d}, n)
-                                   for s, n, d in PREDICTED]),
-        ], y=0.045)
-        legend_row(fig, [("Condition", [({"color": COND[n], "lw": 1.4}, COND_NAME[n]) for n in COND])], y=0.015)
-        for ax, text in zip((ax_a, ax_b, ax_c, ax_d, ax_e), "abcde"):
-            letter(ax, text)
-    return fig

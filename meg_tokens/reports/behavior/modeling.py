@@ -689,7 +689,7 @@ def build_ssmcomparison_urgency(tables: BehaviorTableSet) -> tuple[Figure, dict[
         contrast_grid["order"] = contrast_grid["configuration"].map(
             {name: index for index, name in enumerate(order)}
         )
-        contrast_grid = contrast_grid.sort_values("order", ascending=False)
+        contrast_grid = contrast_grid.sort_values("order", ascending=True)
 
         # forest() inverts the y axis, so index 0 is the top row: the
         # production fit goes first.
