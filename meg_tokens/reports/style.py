@@ -175,10 +175,8 @@ _PUBLICATION_RC: Final[dict[str, object]] = {
     #
     # Axis names and tick labels are the text a reader must resolve to use the
     # figure at all, so they sit deliberately above the 8/7 pt journal floor.
-    # The ceiling is set by layout, not taste: this module previously ran at
-    # 16/18 pt, where constrained_layout gives up and the damage is real --
-    # clipped suptitles, axis labels cut mid-word, panel letters landing on a
-    # neighbour's y-label. These values clear that by a wide margin.
+    # The ceiling is set by layout: much larger sizes clip titles and axis
+    # labels under constrained_layout.
     #
     # Registered in docs/behavior.md (Figure conventions); change both
     # together.

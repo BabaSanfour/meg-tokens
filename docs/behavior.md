@@ -168,7 +168,7 @@ figures. F01-F18 are numbered in scientific-narrative order (foundation,
 commitment policy, mechanistic adjudication, sequential adaptation, individual
 differences) rather than implementation order; F19-F21 and F23 are report
 composites (group `report`) built from the panels of F02-F04, F05-F07, F08-F09
-and F10-F12. F22 is a report figure with no single-figure counterpart; F24-F26
+and F10-F12; F24-F26
 are the report's model figures (Section 4 and its supplement). F-numbers are not durable identifiers; cite the figure key when a
 reference has to survive.
 
@@ -186,18 +186,17 @@ reference has to survive.
 | F10 | `conditionalaccuracy-caf` | `conditionalaccuracy` | Conditional accuracy by trial class, observed vs. class-adjusted |
 | F11 | `continuousevidence-effects` | `continuousevidenceprofile`, `continuousevidencestats` | Early evidence by trial class (incl. unclassified trials) |
 | F12 | `reversecorrelation-kernel` | `reversecorrelation`, `reversecorrelationstats` | Psychophysical kernel by token jump |
-| F13 | `ssmcomparison-model` | `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`, `ssmdistributioncheckstats`, `ssmheldout`, `ssmheldoutstats`, `ssmheldoutpairwise` | H1: the models' criterion, decision variable and absolute fit (A-C), then the adjudication in sample and out (D-F) (token-lead models; the log-odds versions are F22) |
+| F13 | `ssmcomparison-model` | `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`, `ssmdistributioncheckstats`, `ssmheldout`, `ssmheldoutstats`, `ssmheldoutpairwise` | H1: the models' criterion, decision variable and absolute fit (A-C), then the adjudication in sample and out (D-F) (token-lead models; the log-odds versions are in F24) |
 | F14 | `ssmcomparison-urgency` | `ssmcomparison`, `ssmcomparisonstats`, `ssmboundaryaudit`, `ssmrobustnessstats` | H2: all four urgency parameters Fast vs. Slow, and the contrast on the one that moves against its robustness refits |
-| F15 | `ssmparameterrecovery-identifiability` | `ssmparameterrecovery`, `ssmparameterrecoverystats`, `ssmmodelrecoverystats` | Parameter and model recovery in the fitted region: the contested pair against truth, every model × parameter correlation, the selection confusion matrix, and recovery against solver resolution (token-lead models; the log-odds versions are F22) |
+| F15 | `ssmparameterrecovery-identifiability` | `ssmparameterrecovery`, `ssmparameterrecoverystats`, `ssmmodelrecoverystats` | Parameter and model recovery in the fitted region: the contested pair against truth, every model × parameter correlation, the selection confusion matrix, and recovery against solver resolution (token-lead models; recovery of all fourteen is in F25) |
 | F16 | `posterror-slowing` | `posterror`, `posterrorstats` | Post-error slowing and pre-error speeding, and the two conventional measures that combine them |
 | F17 | `choicehistory-effects` | `choicehistory`, `choicehistorystats` | Win-stay/lose-shift and side autocorrelation |
 | F18 | `individualcorrelations-structure` | `individualprofile`, `individualcorrelations` | Correlation matrix (A) and the five strongest significant cells (B–F) |
 | F19 | `designchecks-summary` | `conditionorder`, `conditionorderstats`, `choiceside`, `choicesidestats`, `withinblockdecile`, `trialfeatures` | F02-F04 in one figure: condition order (A), left − right choice, decision time and accuracy (B-D), decision time over blocks (E) and within blocks (F) |
 | F20 | `timing-summary` | `conditionclass`, `dtdistribution`, `dtdistributionstats` | F05-F07 in one figure: decision time (A) and accuracy (B) by condition and trial class, Fast and Slow quantiles (C), quantiles by trial class (D) |
 | F21 | `commitment-summary` | `spdcumulative`, `criterionscale`, `criterionscaleprofile`, `criterionscalestats` | F08-F09 in one figure: success probability at decision by class (A), evidence at commitment against decision time on the first-order (B) and exact-posterior (C) scales, criterion slopes on both (D) |
-| F22 | `ssmcomparison-evidence` | `ssmheldoutstats`, `ssmheldoutpairwise`, `ssmmodelrecoverystats` | The six rules on the token lead and on the log odds of winning: held-out fit against the lead integrator (A), log odds minus lead per rule (B), urgency against a fixed threshold on filtered evidence on each input (C), model recovery for the log-odds models (D) |
 | F23 | `evidenceuse-summary` | `conditionalaccuracy`, `continuousevidenceprofile`, `continuousevidencestats`, `reversecorrelation`, `reversecorrelationstats` | F10-F12 in one figure for reports: accuracy by decision-time bin and class (A), pooled observed vs class-adjusted (B), decision time and accuracy by the chance of winning after 3 tokens (C, D), kernel by jump (E), Fast − Slow weight per jump (F) |
-| F24 | `ssmcomparison-summary` | `ssmheldoutstats`, `ssmheldoutpairwise`, `ssmcomparison`, `ssmcomparisonstats` | The model section in one figure for reports, with the report's model names: F22 A-C (A-C); urgency scale, urgency onset and drift scale of multiplicative urgency, Fast vs. Slow (D-F; F14 B, C and A) |
+| F24 | `ssmcomparison-summary` | `ssmheldoutstats`, `ssmheldoutpairwise`, `ssmcomparison`, `ssmcomparisonstats` | The model section in one figure for reports, with the report's model names: held-out fit of the six rules on each evidence input, log odds minus token lead, and multiplicative urgency minus the filtered fixed threshold (A-C); urgency scale, urgency onset and drift scale of multiplicative urgency, Fast vs. Slow (D-F; F14 B, C and A) |
 | F25 | `ssmparameterrecovery-summary` | `ssmmodelrecoverystats`, `ssmparameterrecoverystats` | Recovery of all fourteen models for reports, with the report's model names: datasets simulated from each model by the model BIC selects, as counts (A); correlation between true and recovered values for every parameter of every model, italic where the 95% CI includes zero (B) |
 | F26 | `ssmcomparison-fitchecks` | `ssmdistributioncheckstats`, `ssmcomparisonstats`, `ssmrobustnessstats` | Model checks for reports: observed minus predicted decision time at the 10th, 50th and 90th percentiles, correct and error trials, six rules on the token lead (A) and on the log odds (B); the Fast − Slow urgency-scale contrast in the main fit and each robustness refit (C) |
 
@@ -549,16 +548,6 @@ Figure: `choiceside-asymmetry` (F03).
 
 - Roughly −272 ms across eight task blocks against +180 ms across a 60-trial
   block: practice between blocks, fatigue or disengagement within them.
-- **The session decline is a learning curve, not a steady drift.** Blocks 1→3
-  account for −198 ms (t(31) = 4.61, p = 6.6e-5); blocks 3→8 for only −73 ms
-  (p = .27). The linear coefficient understates the early change and
-  overstates the late one. Both conditions show the same shape (panel A).
-- **The decline is decisional, not motor.** Motor baseline is a single
-  per-subject constant, so in principle motor learning could masquerade as
-  decision-time drift — but the two RT runs sit at different points in the
-  session and show no change: 451.9 → 446.5 ms, Δ = −5.4 ms, 95% CI
-  [−19.7, +8.9], p = .45. Motor effects larger than ~20 ms are excluded,
-  against a session drift of 199 ms.
 - **Neither slope differs Fast vs. Slow, and here the null is informative.**
   Session drift Δ = −10.4 ms/block, 90% CI [−25.7, +4.9] — the difference is
   bounded well below the drift itself (35.8 ms). Within-block drift
@@ -569,30 +558,14 @@ Figure: `choiceside-asymmetry` (F03).
   balanced across *session blocks* — 25.1% easy / 21.4% ambiguous / 10.5%
   misleading in every one of the eight — and the session slope is unchanged
   by class controls (−35.90 → −35.82 ms/block). Panel A is clean.
-- **Composition accounts for at most 13% of the within-block slope.** Trial
-  class is *not* uniformly distributed across within-block positions — the
-  first decile is 29% easy with almost no ambiguous trials, the second is 25%
-  ambiguous with almost no easy — and easy trials are ~450 ms faster.
-  Re-fitting with trial-class controls drops the slope from **+3.08 to +2.68
-  ms/trial** (95% CI [1.85, 3.52], t(31) = 6.56, p = 2.5e-7; the reduction
-  itself reliable at t(31) = 6.13, p = 8.5e-7). The uncontrolled +3.08 is that
-  re-fit's own baseline; the +3.06 in the table above comes from the pooled
-  model, which also carries the Fast/Slow indicator.
-  Both numbers are bounds rather than point estimates. Class and position are
-  partially confounded, so removing per-class means also removes genuine drift
-  lying between the classes — the adjustment can understate real fatigue but
-  never overstate it. Read **+2.68 ms/trial as a floor on the positional
-  effect and 13% as a ceiling on composition's share of the slope.**
-- **Panel B shows a larger correction than 13%, and both are right.** The
-  panel draws the class-adjusted profile against the observed one, so the
-  compositional contribution is the gap between them: it shrinks the
-  first-to-last rise from +254 to +150 ms (41%) and the group profile's total
-  excursion from 296 to 190 ms (36%). The slope is a linear fit weighting all
-  ten deciles equally; the rise and the excursion are endpoint and range
-  measures, dominated by exactly the deciles where composition is most skewed
-  — the class-imbalanced first two and the decile-6 peak. Quote the 13% for
-  the slope and the panel numbers for the shape; neither is the compositional
-  share of the other.
+- **Trial-class composition shapes the within-block profile.** Trial class is
+  not spread evenly across within-block positions, and panel B draws the
+  class-adjusted profile against the observed one, so the compositional
+  contribution is the gap between them: it shrinks the first-to-last rise
+  from +254 to +150 ms (41%) and the group profile's total excursion from 296
+  to 190 ms (36%). Rise and excursion are endpoint and range measures,
+  dominated by the deciles where composition is most skewed (the first two
+  and the decile-6 peak).
 - **The within-block profile is not linear.** Each subject's decile profile
   is projected onto the orthogonal polynomials above the line, and Hotelling's
   T² tests those eight components together (`withinblockdecilestats`, term
@@ -890,11 +863,6 @@ the quantity tested.
 
 **Scope.**
 
-- "Proportional" describes the *group-level* pattern. Within a single subject
-  the two models are not separable at this trial count: fitting each
-  subject's five quantiles, the scale model's residual (54.9 ms) beats the
-  shift model's (62.3 ms) in only 18 of 32 subjects, t(31) = −0.92, p = .37.
-  The claim rests on the aggregate tests, not on per-subject model selection.
 - A ratio depends on where zero sits. The origin here is decision onset with
   non-decision time subtracted out — the theoretically meaningful zero for a
   deliberation-rate claim, not an arbitrary one.
@@ -2327,7 +2295,7 @@ delay to the integrator and to urgency.
    `filtered_fixed_logodds` commits when the low-pass filtered chance of
    winning reaches a fixed level, the rule a falling token-lead criterion
    cannot rule out (F09); `urgency_logodds` against it is the urgency test on
-   that input (F22). The variability models have no log-odds version: their
+   that input (F24 C). The variability models have no log-odds version: their
    variability terms were not recovered on the lead.
 
 Shared conventions: decision time runs from the go cue, the first token jumps
@@ -2368,7 +2336,7 @@ sidecar records its `git_commit` and `source_tree_sha256`.
 Figures F13-F15:
 `sub-group_task-tokens_desc-ssmcomparison-{model,urgency}_behavior.*` and
 `desc-ssmparameterrecovery-identifiability_behavior.*` in `.../sub-group/fig/`;
-the report summaries F22 and F24-F26 draw from the same derivatives.
+the report summaries F24-F26 draw from the same derivatives.
 
 ## References
 

@@ -174,15 +174,10 @@ def decision_time_distributions(
     are retained with ``n_trials == 0`` and ``NaN`` statistics.  No trial is
     reassigned, imputed, winsorized, or pooled across subjects.
 
-    Distribution shape is described by quantiles and skewness only.  A
-    parametric ex-Gaussian decomposition was fitted here previously and has
-    been removed: at this cohort's per-stratum trial counts (54-128) the
-    three-parameter fit is not identifiable -- subject-level mu/tau and
-    sigma/tau correlations ran -0.5 to -0.65 for every stratum except the
-    individual trial classes, and published recovery studies put sigma's 95%
-    interval at [0, 141] for a true sigma of 100 at n = 50.  Quantile
-    contrasts answer the same shape questions without the identifiability
-    problem, and are what the tokens-task literature reports.
+    Distribution shape is described by quantiles and skewness only: at this
+    cohort's per-stratum trial counts (54-128) a three-parameter ex-Gaussian
+    fit is not identifiable, and quantile contrasts answer the same shape
+    questions.
     """
     trials = task_trials(features)
     rows = []
