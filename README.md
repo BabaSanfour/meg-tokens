@@ -268,7 +268,7 @@ options from `meg-tokens <domain> <command> --help`.
 `meg sensor-spectra`, `analyze band-choice` and `report band-choice` are
 rebuilt: each subject's magnetometer spectra, and the preprint's band choice
 from their spectral peaks (its Fig S1) with the checks of it
-(`docs/pca_replication.md`, claim 0).
+(`pca_replication.md`, claim 0, in the PhD hub `handoff/meg_tokens_notes/`).
 
 `analyze trajectories` is rebuilt: PCA trajectories of the cohort's condition
 means through coco-pipe, fitted on their grand average or on every subject's

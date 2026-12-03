@@ -62,15 +62,16 @@ and fsaverage per subject and lock; sensor averages per run (§2, Event-related
 fields). All 32 subjects in both streams; H10's four empty runs have no sensor
 file.
 
-The audit behind the analysis stage: `docs/analysis_audit.md`; the hypotheses
-it leads to: `docs/analysis_hypotheses.md`.
+The audit behind the analysis stage (`analysis_audit.md`) and the hypotheses
+it leads to (`analysis_hypotheses.md`) are planning notes kept outside the
+repository, in the PhD hub `handoff/meg_tokens_notes/`.
 
 **PCA trajectories — run on the cohort; replication in progress.** All fits
 of `meg.md` §2 (grand-average and pooled; power, log10, dB and the signed
 fields; regions and fsaverage; both streams, three locks), the preprint's
 matched fit, fsaverage band power means and per-source deep power. The
 replication of the preprint claim by claim, its audit and the same analyses
-our way: `docs/pca_replication.md`.
+our way: `pca_replication.md` (PhD hub `handoff/meg_tokens_notes/`).
 
 **Downstream helpers with no callers.**
 `get_peak_latency` / `get_significance_onset` / `compute_motor_lateralization`
@@ -109,7 +110,7 @@ Thiery, Rainville, Cisek, Jerbi (2022),
 | Decoding | LDA, LOSO, 1000 permutations (code: one PC per time bin, condition means as samples, 95 permutations) | same |
 
 "code:" marks where the archived scripts behind the paper did otherwise than
-it states (`docs/analysis_audit.md`, section 4).
+it states (`analysis_audit.md`, section 4, in the PhD hub `handoff/meg_tokens_notes/`).
 
 ---
 
