@@ -411,6 +411,8 @@ def build_parser() -> argparse.ArgumentParser:
     band_power_means.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
     band_power_means.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
     band_power_means.add_argument("--induced", action="store_true", help="the second copy, event responses taken out")
+    band_power_means.add_argument("--variant", help="another named copy (lcmv: through the band beamformers)")
+    band_power_means.add_argument("--output-root", help="read and write under this root instead of the BIDS root")
 
     band_power_merge = meg_commands.add_parser(
         "band-power-merge",
@@ -420,6 +422,8 @@ def build_parser() -> argparse.ArgumentParser:
     band_power_merge.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
     band_power_merge.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
     band_power_merge.add_argument("--induced", action="store_true", help="the second copy, event responses taken out")
+    band_power_merge.add_argument("--variant", help="another named copy (lcmv: through the band beamformers)")
+    band_power_merge.add_argument("--output-root", help="read the parts and write under this root instead of the BIDS root")
 
     features = domains.add_parser("features", help="Neural feature extraction.")
     feature_commands = features.add_subparsers(dest="feature_command", required=True)
@@ -549,6 +553,8 @@ def build_parser() -> argparse.ArgumentParser:
     trajectories.add_argument("--structure", help="the deep structure of an fsaverageaseg fit (Caudate: both sides)")
     trajectories.add_argument("--induced", action="store_true",
                               help="the second copy of band power, task events' responses taken out")
+    trajectories.add_argument("--variant", help="another named copy of region band power (lcmv: band beamformers)")
+    trajectories.add_argument("--means-root", help="where the region band power means are, if not under the BIDS root")
     trajectories.add_argument("--with-deep", action="store_true",
                               help="fit the 17 deep structures beside the 360 regions (HCP-MMP1 band power)")
 
@@ -1084,7 +1090,8 @@ def _meg_band_power_means(project: ProjectConfig, args: argparse.Namespace) -> o
     from meg_tokens.workflows.band_power import band_power_means
 
     return [
-        band_power_means(project, subject, stream=stream, locks=args.locks or LOCKS, induced=args.induced)
+        band_power_means(project, subject, stream=stream, locks=args.locks or LOCKS, induced=args.induced,
+                         variant=args.variant, output_root=args.output_root)
         for subject in args.subjects
         for stream in args.streams
     ]
@@ -1095,7 +1102,8 @@ def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> o
     from meg_tokens.workflows.band_power import band_power_merge
 
     return [
-        band_power_merge(project, subject, stream=stream, locks=args.locks or LOCKS, induced=args.induced)
+        band_power_merge(project, subject, stream=stream, locks=args.locks or LOCKS, induced=args.induced,
+                         variant=args.variant, output_root=args.output_root)
         for subject in args.subjects
         for stream in args.streams
     ]
@@ -1278,11 +1286,12 @@ def _analyze_trajectories(project: ProjectConfig, args: argparse.Namespace) -> o
     settings = TrajectoryConfig(
         fit=args.fit, measure=args.measure, space=args.space, n_components=args.n_components,
         window=tuple(args.window) if args.window else None, deep=args.with_deep, structure=args.structure,
-        induced=args.induced,
+        induced=args.induced, variant=args.variant,
     )
     return [
         trajectories(project, stream=stream, lock=lock, settings=settings, subjects=args.subjects,
-                     fsaverage_root=args.fsaverage_root)
+                     fsaverage_root=args.fsaverage_root, means_root=args.means_root,
+                     output_root=args.means_root if args.variant else None)
         for stream in args.streams
         for lock in args.locks or LOCKS
     ]

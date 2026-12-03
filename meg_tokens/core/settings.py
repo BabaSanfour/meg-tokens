@@ -387,7 +387,8 @@ class TrajectoryConfig:
     ``fsaverageaseg`` is the deep sources' band power on fsaverage's grid, one
     PCA per ``structure``: a structure's name (``Left-Caudate``) or, without
     its side, both sides together (``Caudate``). ``induced`` reads the second
-    copy of band power, with the task events' responses taken out.
+    copy of band power, with the task events' responses taken out;
+    ``variant`` names any other copy (``lcmv``: through the band beamformers).
     """
 
     fit: str = "pooled"
@@ -398,6 +399,7 @@ class TrajectoryConfig:
     deep: bool = False
     structure: Optional[str] = None
     induced: bool = False
+    variant: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.fit not in ("grandaverage", "pooled"):
@@ -412,6 +414,8 @@ class TrajectoryConfig:
             raise ValueError("the deep sources' grid holds band power only")
         if self.induced and (self.measure == "erp" or self.space == "fsaverageaseg"):
             raise ValueError("the induced copy is of band power, in the HCP-MMP1 regions and on fsaverage")
+        if self.variant is not None and (self.induced or self.measure == "erp" or self.space != "HCPMMP1"):
+            raise ValueError("a named variant is a copy of band power in the HCP-MMP1 regions, apart from the induced one")
         if self.deep and (self.space != "HCPMMP1" or self.measure == "erp"):
             raise ValueError("deep structures enter the band power of the HCP-MMP1 regions only")
         if self.window is not None and not self.window[0] < self.window[1]:

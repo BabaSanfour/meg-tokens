@@ -79,6 +79,8 @@ def dics_windows(
     weights, _ = real_part(np.asarray(stc.data))
     out = {}
     for (lock, window_name), window in WINDOWS.items():
+        if lock not in epochs:
+            continue
         side = epochs[lock].metadata["choice_side"].to_numpy(dtype=float)
         for hand, code in HANDS.items():
             mask = np.flatnonzero(side == code)
@@ -179,8 +181,13 @@ def recording(
         for lock in locks
     }
 
+    # A lock with no kept epochs (an empty run) has no windows.
+    epochs = {lock: ep for lock, ep in epochs.items()
+              if len(ep) and ep.metadata is not None and "choice_side" in ep.metadata}
+    windows = {key: span for key, span in WINDOWS.items() if key[0] in epochs}
+
     record = {"subject": run.subject, "condition": run.condition, "run": run.run, "stream": stream,
-              "rank": rank, "n_cortex": int(n_cortex), "bands": {}}
+              "rank": rank, "n_cortex": int(n_cortex), "bands": {}, "locks_without_epochs": sorted(locks - set(epochs))}
 
     # How the stream's cleaning map changes each source's field, before any inverse.
     raw_gain = mne.convert_forward_solution(fwd, surf_ori=False, force_fixed=False, verbose=False)
@@ -212,7 +219,7 @@ def recording(
         entry = {"windows": {}, "crosstalk": {}, "n_epochs": {}, "filter_imaginary_ratio": imaginary}
         continuous = band_raw.get_data()
         continuous_for_pooled, band_raw_first, sfreq = continuous, band_raw.first_samp, band_raw.info["sfreq"]
-        for (lock, window_name), window in WINDOWS.items():
+        for (lock, window_name), window in windows.items():
             data = _window_data(continuous, band_raw.first_samp, band_raw.info["sfreq"], epochs[lock], window)
             side = epochs[lock].metadata["choice_side"].to_numpy(dtype=float)
             for hand, code in HANDS.items():
@@ -258,7 +265,7 @@ def recording(
             filters_pooled = make_beamformer(raw.info, fwd, cov, shared, operator, min(rank, shared_rank))
             pooled_weights, _ = filter_matrix(raw.info, filters_pooled, names)
             entry["pooled_windows"] = {}
-            for (lock, window_name), window in WINDOWS.items():
+            for (lock, window_name), window in windows.items():
                 data = _window_data(continuous_for_pooled, band_raw_first, sfreq, epochs[lock], window)
                 side = epochs[lock].metadata["choice_side"].to_numpy(dtype=float)
                 for hand, code in HANDS.items():

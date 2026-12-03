@@ -184,15 +184,17 @@ def band_power_merge(
     locks: Sequence[str] = LOCKS,
     output_root: Optional[str | Path] = None,
     induced: bool = False,
+    variant: Optional[str] = None,
 ) -> WorkflowResult:
     """A subject's band power per lock, from its parts: every Fast and Slow run, every band.
 
     Writes, per lock, one HDF5 file of trials x bands x (360 regions + 17 deep
     structures) x times, its sidecar, and one table of its trials, row for row.
-    With ``induced`` it assembles the second copy (``band_power_part``); the
-    trials are the same and their table is left as the first copy wrote it.
+    With ``induced`` it assembles the second copy (``band_power_part``), and
+    with ``variant`` any other named copy (``lcmv``, ``beamformer_power``);
+    the trials are the same and their table is left as the first copy wrote it.
     """
-    variant = "induced" if induced else None
+    variant = variant or ("induced" if induced else None)
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     inputs, outputs = [], []
@@ -217,6 +219,7 @@ def band_power_merge(
         with h5py.File(next(iter(parts.values())), "r") as first:
             sources, counts, times = first["sources"][:], first["n_sources"][:], first[f"{lock}/times"][:]
             sfreq = float(first.attrs["sfreq"])
+            method = str(first.attrs.get("method", METHOD))
 
         path = destination.band_power(subject=subject, stream=stream, lock=lock, space=PARCELLATION, variant=variant)
         with h5py.File(path, "w") as handle:
@@ -236,19 +239,22 @@ def band_power_merge(
             handle.create_dataset("sources", data=sources)
             handle.create_dataset("n_sources", data=counts)
             handle.attrs.update({
-                "subject": subject, "stream": stream, "lock": lock, "method": METHOD, "lambda2": LAMBDA2,
+                "subject": subject, "stream": stream, "lock": lock, "method": method,
+                "lambda2": LAMBDA2 if method == METHOD else np.nan,
                 "parcellation": PARCELLATION, "sfreq": sfreq, "power": "linear |z|^2",
             })
         save_sidecar(path, {
             "subject": subject, "stream": stream, "lock": lock, "space": PARCELLATION,
-            "analysis_window_s": list(WINDOWS[lock]), "method": METHOD, "lambda2": LAMBDA2,
-            "orientation": {"cortex": "normal", "deep": "sum of x, y, z power"},
+            "analysis_window_s": list(WINDOWS[lock]), "method": method,
+            "lambda2": LAMBDA2 if method == METHOD else None,
+            "orientation": ({"cortex": "normal", "deep": "sum of x, y, z power"} if method == METHOD
+                            else {"cortex": "max-power", "deep": "max-power"}),
             "bands_hz": BANDS, "transitions_hz": TRANSITIONS, "invalid_near": list(INVALID_NEAR),
             "n_trials": int(len(trials)),
             "empty_sources": [name.decode() for name, count in zip(sources, counts) if count == 0],
         })
         outputs.append(path)
-        if not induced:
+        if variant is None:
             table = destination.band_power_trials(subject=subject, stream=stream, lock=lock)
             trials.to_csv(table, sep="\t", index=False, na_rep="n/a")
             outputs.append(table)
@@ -320,6 +326,7 @@ def band_power_means(
     locks: Sequence[str] = LOCKS,
     output_root: Optional[str | Path] = None,
     induced: bool = False,
+    variant: Optional[str] = None,
 ) -> WorkflowResult:
     """A subject's mean band power per condition and per decision-time quintile, per lock, three ways.
 
@@ -339,7 +346,7 @@ def band_power_means(
     from meg_tokens.meg.evoked import CONDITIONS
 
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
-    variant = "induced" if induced else None
+    variant = variant or ("induced" if induced else None)
     go_keys, go_baseline = _go_baselines(destination, subject, stream, variant)
     inputs, outputs = [], []
     for lock in locks:
