@@ -60,6 +60,7 @@ from preprint_main_figures import (
     PREDICTED,
     RULE_COLOR,
     RULE_NAME,
+    RULES,
     build_figure1,
     harmonize_text,
     legend_row,
@@ -79,9 +80,6 @@ from meg_tokens.reports.behavior.modeling import (
     report_model_name,
     urgency_contrast_rows,
 )
-
-RULES = ("urgency", "urgency_free_tau", "additive_urgency", "collapsing", "filtered_fixed", "ddm")
-
 
 # --- Supplementary --------------------------------------------------------------
 
@@ -138,7 +136,6 @@ _CONDITION_KEY = ("Condition", [({"color": COND[n], "lw": 1.4}, COND_NAME[n]) fo
 # Model names: Figure 1's names everywhere (``RULE_NAME``), with the evidence
 # signal as a suffix where both versions appear.
 _VARIANT_NAME = {"ddm_variability": "DDM with variability", "urgency_variability": "Urgency with variability"}
-_RULE_ORDER = ("urgency", "urgency_free_tau", "additive_urgency", "collapsing", "filtered_fixed", "ddm")
 
 
 def _model_name(model: str) -> str:
@@ -156,21 +153,21 @@ def _grouped_model_axis(ax, axis: str, offset_pt: float = 34.0) -> None:
     own label. Assumes the report's model order (rule pairs, then variants)."""
     from matplotlib.transforms import offset_copy
 
-    n_pairs = len(_RULE_ORDER)
+    n_pairs = len(RULES)
     variants = list(_VARIANT_NAME.values())
     # The report draws the models in this order; check it before relabelling.
-    order = [m for r in _RULE_ORDER for m in (r, r + style.LOGODDS_SUFFIX)] + list(_VARIANT_NAME)
+    order = [m for r in RULES for m in (r, r + style.LOGODDS_SUFFIX)] + list(_VARIANT_NAME)
     drawn = [t.get_text() for t in (ax.get_yticklabels() if axis == "y" else ax.get_xticklabels())]
     assert drawn == [report_model_name(m) for m in order], drawn
     if axis == "y":
         labels = ["token lead", "log odds"] * n_pairs + variants
         ax.set_yticks(range(len(labels)), labels, fontsize=6)
         transform = offset_copy(ax.get_yaxis_transform(), fig=ax.figure, x=-offset_pt, units="points")
-        for k, rule in enumerate(_RULE_ORDER):
+        for k, rule in enumerate(RULES):
             ax.text(0, 2 * k + 0.5, RULE_NAME[rule], transform=transform, ha="right", va="center", fontsize=6)
     else:
         positions = [2 * k + 0.5 for k in range(n_pairs)] + [2 * n_pairs, 2 * n_pairs + 1]
-        labels = [RULE_NAME[r] for r in _RULE_ORDER] + variants
+        labels = [RULE_NAME[r] for r in RULES] + variants
         ax.set_xticks(positions, labels, fontsize=6, rotation=90)
 
 
