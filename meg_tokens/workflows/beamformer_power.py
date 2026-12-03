@@ -38,10 +38,12 @@ from meg_tokens.meg.band_power import (
     LOCKS,
     PARCELLATION,
     analytic,
+    averaging_matrix,
     half_length,
     hcp_labels,
     invalid_samples,
     morph_map,
+    validated_epoch_samples,
     window,
 )
 from meg_tokens.meg.deep import filter_matrix
@@ -63,40 +65,20 @@ VARIANT = "lcmv"
 CHUNK = 6000
 
 
-def averaging_matrix(src: mne.SourceSpaces, labels: list[mne.Label], structures: dict[str, np.ndarray]) -> tuple[sparse.csr_matrix, np.ndarray]:
-    """A (regions + structures) x sources matrix whose rows average a region's or structure's sources, and the counts.
-
-    Sources are in the forward's order: left cortex, right cortex, then the
-    volume. A region with no source has an empty row (its power is set to NaN).
-    """
-    n_left, n_right = src[0]["nuse"], src[1]["nuse"]
-    n_cortex = n_left + n_right
-    n_sources = sum(space["nuse"] for space in src)
-    rows, cols, counts = [], [], []
-    for row, label in enumerate(labels):
-        hemi = 0 if label.hemi == "lh" else 1
-        where = np.flatnonzero(np.isin(src[hemi]["vertno"], label.vertices)) + (0 if hemi == 0 else n_left)
-        rows.extend([row] * where.size)
-        cols.extend(where.tolist())
-        counts.append(where.size)
-    for offset, name in enumerate(VOLUME_LABELS):
-        where = n_cortex + structures.get(name, np.array([], dtype=int))
-        rows.extend([len(labels) + offset] * where.size)
-        cols.extend(where.tolist())
-        counts.append(where.size)
-    counts = np.asarray(counts)
-    weights = np.repeat(1.0 / np.maximum(counts, 1), counts)
-    matrix = sparse.csr_matrix((weights, (rows, cols)), shape=(len(labels) + len(VOLUME_LABELS), n_sources))
-    return matrix, counts
-
-
-def region_power(weights: np.ndarray, signal: np.ndarray, matrix: sparse.csr_matrix) -> np.ndarray:
-    """(regions + structures) x samples: each source's |w^T z|^2, averaged by ``matrix``, in chunks of samples."""
-    out = np.empty((matrix.shape[0], signal.shape[1]), dtype=np.float32)
-    weights = weights.astype(np.float32)
+def region_power(
+    weights: np.ndarray, signal: np.ndarray, matrix: sparse.csr_matrix, *, dtype=np.float32,
+) -> np.ndarray:
+    """(regions + structures) x samples: ``(W @ z.real)**2 + (W @ z.imag)**2`` averaged by ``matrix`` in chunks."""
+    out = np.empty((matrix.shape[0], signal.shape[1]), dtype=dtype)
+    w = np.ascontiguousarray(weights, dtype=dtype)
+    m = matrix.astype(dtype)
     for start in range(0, signal.shape[1], CHUNK):
-        estimate = weights @ signal[:, start:start + CHUNK]
-        out[:, start:start + CHUNK] = matrix @ (estimate.real ** 2 + estimate.imag ** 2)
+        end = min(start + CHUNK, signal.shape[1])
+        zr = np.ascontiguousarray(signal[:, start:end].real, dtype=dtype)
+        zi = np.ascontiguousarray(signal[:, start:end].imag, dtype=dtype)
+        pr = w @ zr
+        pi = w @ zi
+        out[:, start:end] = m @ (pr * pr + pi * pi)
     return out
 
 
@@ -163,7 +145,7 @@ def run_part(
 
     sfreq = raw.info["sfreq"]
     invalid = invalid_samples(raw, half_length(sfreq, band))
-    signal = analytic(raw, band, n_jobs=n_jobs).get_data(picks=names).astype(np.complex64)
+    signal = analytic(raw, band, n_jobs=n_jobs).get_data(picks=names)
     power = region_power(weights, signal, matrix)
     del signal
     power[counts == 0] = np.nan
@@ -185,11 +167,11 @@ def run_part(
         handle.create_dataset("n_sources", data=counts)
         for lock, epochs in kept.items():
             offsets = window(sfreq, lock)
-            samples = epochs.events[:, 0, None] - raw.first_samp + offsets
+            samples = validated_epoch_samples(epochs.events, raw.first_samp, offsets, raw.n_times)
             handle.create_dataset(f"{lock}/power", data=power[:, samples].transpose(1, 0, 2), dtype="float32",
                                   chunks=(1, counts.size, offsets.size))
             handle.create_dataset(f"{lock}/times", data=offsets / sfreq)
-    partial.rename(out)
+    partial.replace(out)
     return out
 
 

@@ -25,9 +25,10 @@ from pathlib import Path
 
 import mne
 import numpy as np
+from scipy import sparse
 
 from meg_tokens.meg.epoching import WINDOWS
-from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, deep_label_averaging
+from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, _identity, deep_label_averaging
 
 BANDS = {
     "theta": (5.0, 8.0),
@@ -237,6 +238,161 @@ def deep_trial_power(epochs: mne.BaseEpochs, inv: mne.minimum_norm.InverseOperat
         yield _power(stc.volume()).data
 
 
+def averaging_matrix(
+    src: mne.SourceSpaces,
+    labels: list[mne.Label],
+    structures: dict[str, np.ndarray],
+) -> tuple[sparse.csr_matrix, np.ndarray]:
+    """A ``(regions + structures) x sources`` sparse matrix averaging each region's or structure's sources.
+
+    Sources follow the forward/inverse order: left cortex, right cortex, then
+    the volume. A region or deep structure with no sources has an empty row
+    (count 0) and is masked to ``NaN`` by callers.
+    """
+    n_left, n_right = int(src[0]["nuse"]), int(src[1]["nuse"])
+    n_cortex = n_left + n_right
+    n_sources = int(sum(space["nuse"] for space in src))
+    rows: list[int] = []
+    cols: list[int] = []
+    counts: list[int] = []
+    for row, label in enumerate(labels):
+        hemi = 0 if label.hemi == "lh" else 1
+        where = np.flatnonzero(np.isin(src[hemi]["vertno"], label.vertices)) + (0 if hemi == 0 else n_left)
+        rows.extend([row] * where.size)
+        cols.extend(where.tolist())
+        counts.append(int(where.size))
+    for offset, name in enumerate(VOLUME_LABELS):
+        where = n_cortex + structures.get(name, np.array([], dtype=int))
+        rows.extend([len(labels) + offset] * where.size)
+        cols.extend(where.tolist())
+        counts.append(int(where.size))
+    counts_arr = np.asarray(counts, dtype=int)
+    weights = np.repeat(1.0 / np.maximum(counts_arr, 1), counts_arr)
+    matrix = sparse.csr_matrix(
+        (weights, (rows, cols)), shape=(len(labels) + len(VOLUME_LABELS), n_sources), dtype=np.float64,
+    )
+    return matrix, counts_arr
+
+
+def inverse_power_kernel(
+    info: mne.Info,
+    inv: mne.minimum_norm.InverseOperator,
+    *,
+    method: str = METHOD,
+    lambda2: float = LAMBDA2,
+) -> tuple[list[str], np.ndarray, int, int]:
+    """Inverse matrix for band power: cortex rows projected onto normals, deep rows kept on x, y, z.
+
+    Built the way MNE builds its resolution-matrix kernel (applying the inverse
+    to an identity :class:`mne.EvokedArray`, ``minimum_norm/resolution_matrix.py:475-498``)
+    and projecting cortical rows once via MNE's
+    :meth:`mne.VectorSourceEstimate.project`.
+    """
+    if info["projs"] or inv["projs"]:
+        raise ValueError(
+            f"inverse_power_kernel expects zero SSP projectors (got info={len(info['projs'])}, inv={len(inv['projs'])})"
+        )
+    names = list(inv["eigen_fields"]["col_names"])
+    ev_id = _identity(info, names)
+    stc_id = mne.minimum_norm.apply_inverse(
+        ev_id, inv, lambda2, method, pick_ori="vector", verbose=False,
+    )
+    src = inv["src"]
+    if src.kind == "mixed":
+        k_cortex = stc_id.surface().project("normal", src[:2])[0].data
+        k_vol = stc_id.volume().data.reshape(-1, len(names))
+        n_cortex = int(k_cortex.shape[0])
+        n_vol = int(stc_id.volume().data.shape[0])
+        matrix = np.ascontiguousarray(np.vstack([k_cortex, k_vol]), dtype=np.float64)
+    elif src.kind == "surface":
+        k_cortex = stc_id.project("normal", src)[0].data
+        n_cortex = int(k_cortex.shape[0])
+        n_vol = 0
+        matrix = np.ascontiguousarray(k_cortex, dtype=np.float64)
+    else:
+        raise ValueError(f"unsupported source space kind for inverse_power_kernel: {src.kind!r}")
+    if np.iscomplexobj(matrix):
+        raise ValueError("inverse_power_kernel expected a real-valued inverse matrix")
+    return names, matrix, n_cortex, n_vol
+
+
+def split_region_power(
+    kernel: np.ndarray,
+    signal: np.ndarray,
+    matrix: sparse.csr_matrix,
+    n_cortex: int,
+    n_vol: int,
+    *,
+    chunk: int = 4000,
+    dtype=np.float64,
+) -> np.ndarray:
+    """Apply real ``kernel`` to complex analytic ``signal`` via split real/imaginary BLAS products.
+
+    Evaluates ``(K @ z.real)**2 + (K @ z.imag)**2`` in sample chunks to avoid
+    NumPy complex promotion of the real matrix, sums the three axes for every
+    deep source, and averages across vertices with the sparse ``matrix``.
+    """
+    out = np.empty((matrix.shape[0], signal.shape[1]), dtype=dtype)
+    k_mat = np.ascontiguousarray(kernel, dtype=dtype)
+    avg = matrix.astype(dtype)
+    for start in range(0, signal.shape[1], chunk):
+        end = min(start + chunk, signal.shape[1])
+        zr = np.ascontiguousarray(signal[:, start:end].real, dtype=dtype)
+        zi = np.ascontiguousarray(signal[:, start:end].imag, dtype=dtype)
+        pr = k_mat @ zr
+        pi = k_mat @ zi
+        power = pr * pr + pi * pi
+        if n_vol:
+            combined = np.empty((n_cortex + n_vol, end - start), dtype=dtype)
+            combined[:n_cortex] = power[:n_cortex]
+            combined[n_cortex:] = power[n_cortex:].reshape(n_vol, 3, -1).sum(axis=1)
+        else:
+            combined = power
+        out[:, start:end] = avg @ combined
+    return out
+
+
+def split_fsaverage_power(
+    cortex_kernel: np.ndarray,
+    signal: np.ndarray,
+    morph: mne.SourceMorph,
+    src: mne.SourceSpaces,
+    *,
+    chunk: int = 4000,
+    dtype=np.float64,
+) -> np.ndarray:
+    """Cortical power morphed to ``fsaverage`` via ``morph.morph_mat`` using split real/imaginary BLAS."""
+    for hemi, expected, actual in zip(
+        ("left", "right"), morph.src_data["vertices_from"], (src[0]["vertno"], src[1]["vertno"]),
+    ):
+        if not np.array_equal(expected, actual):
+            raise ValueError(f"{hemi} hemisphere vertices of morph do not match source space")
+    morph_mat = morph.morph_mat.astype(dtype)
+    out = np.empty((morph_mat.shape[0], signal.shape[1]), dtype=dtype)
+    k_mat = np.ascontiguousarray(cortex_kernel, dtype=dtype)
+    for start in range(0, signal.shape[1], chunk):
+        end = min(start + chunk, signal.shape[1])
+        zr = np.ascontiguousarray(signal[:, start:end].real, dtype=dtype)
+        zi = np.ascontiguousarray(signal[:, start:end].imag, dtype=dtype)
+        pr = k_mat @ zr
+        pi = k_mat @ zi
+        out[:, start:end] = morph_mat @ (pr * pr + pi * pi)
+    return out
+
+
+def validated_epoch_samples(
+    events: np.ndarray, first_samp: int, offsets: np.ndarray, n_times: int,
+) -> np.ndarray:
+    """Epoch sample indices ``(n_epochs, n_offsets)`` verified to lie strictly within ``[0, n_times)``."""
+    samples = events[:, 0, None] - first_samp + offsets
+    if samples.size and (samples.min() < 0 or samples.max() >= n_times):
+        raise ValueError(
+            f"epoch sample indices [{int(samples.min())}, {int(samples.max())}] "
+            f"lie outside recording span [0, {n_times})"
+        )
+    return samples
+
+
 def fsaverage_vertices(subjects_dir: str | Path) -> list[np.ndarray]:
     """The ``fsaverage`` ``oct6`` vertices the fsaverage power is on, left then right."""
     target = mne.setup_source_space("fsaverage", "oct6", subjects_dir=subjects_dir, add_dist=False, verbose=False)
@@ -244,8 +400,10 @@ def fsaverage_vertices(subjects_dir: str | Path) -> list[np.ndarray]:
 
 __all__ = [
     "BANDS", "TRANSITIONS", "LOCKS", "PARCELLATION", "INVALID_NEAR",
-    "half_length", "analytic", "invalid_samples", "window",
-    "morph_map", "prepare_morph_map", "hcp_labels", "deep_labels", "fsaverage_morph", "trial_power",
+    "half_length", "band_passed", "analytic", "invalid_samples", "window",
+    "morph_map", "prepare_morph_map", "hcp_labels", "deep_labels", "fsaverage_morph",
+    "averaging_matrix", "inverse_power_kernel", "split_region_power", "split_fsaverage_power",
+    "validated_epoch_samples", "trial_power",
     "deep_trial_power", "fsaverage_vertices", "RESPONSE_WINDOW", "remove_event_responses",
 ]
 

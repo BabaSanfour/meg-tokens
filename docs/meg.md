@@ -235,9 +235,20 @@ subject's leadfield and this pipeline, with the LCMV beamformer, in the 23
 without tonic neck muscle, and in both streams. What survives is reported.
 
 **Code → MNE-Python wherever it has the function.** Hand-written numerics
-only where MNE has none, said where they are. The band-power stage could apply
-the operator as one matrix 6.7× faster to the same numbers; MNE's own
-`apply_inverse_epochs` is used instead.
+only where MNE has none, said where they are. For single-trial band power on a
+mixed source space, MNE's `apply_inverse_epochs` does not fuse cortical normal
+projection, three-axis volume power summation, and label aggregation without
+materialising full complex vector source estimates per trial (221 s median per
+run, stream, and band on fir). `band_power_run` therefore builds the inverse
+matrix once per run and stream the way MNE builds its resolution matrix
+(`apply_inverse` on an identity `EvokedArray`), projects cortical rows onto the
+surface normals once via `VectorSourceEstimate.project("normal", src[:2])`,
+evaluates `(K @ z.real)**2 + (K @ z.imag)**2` in chunks across all five bands in
+one job with `n_jobs=1` for filtering and Hilbert transforms, aggregates via a
+sparse label matrix (same split real/imaginary multiplication in LCMV
+`region_power`), and slices validated epoch windows. `band_power.trial_power`
+(`apply_inverse_epochs`) stays in the codebase as the permanent reference for
+agreement tests.
 
 **Analyses → coco-pipe.** PCA trajectories, decoding, statistics and reports
 use coco-pipe (pinned in `pyproject.toml`); this repository keeps the glue it

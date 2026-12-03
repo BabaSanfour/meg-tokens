@@ -305,15 +305,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     band_power = meg_commands.add_parser(
         "band-power",
-        help="Single-trial band power in source space for one run, stream and band, every lock.",
+        help="Single-trial band power in source space for one run and stream (one or all bands, every lock).",
     )
     band_power.add_argument("--subjects", nargs=1, required=True)
     band_power.add_argument("--run", required=True)
     band_power.add_argument("--condition", required=True)
     band_power.add_argument("--stream", choices=STREAMS, required=True)
-    band_power.add_argument("--band", required=True, help="theta, alpha, beta, gamma or highgamma")
+    band_power.add_argument("--band", help="single band (theta, alpha, beta, gamma or highgamma)")
+    band_power.add_argument("--bands", nargs="+", help="one or more bands (default: all five bands)")
     band_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
-    band_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering")
+    band_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering (default: 1)")
+    band_power.add_argument("--precision", choices=("float64", "float32"), default="float64",
+                            help="matrix multiplication precision (default: float64)")
     band_power.add_argument("--induced", action="store_true",
                             help="take every task event's response out first and write the second copy")
     band_power.add_argument("--source-root", help="read inverse operators from this root (default: --output-root or bids_root)")
@@ -398,10 +401,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     band_power_tasks = meg_commands.add_parser(
         "band-power-tasks",
-        help="Print one line per band-power job (subject run condition stream band), for Slurm arrays.",
+        help="Print one line per band-power job, for Slurm arrays.",
     )
     band_power_tasks.add_argument("--subjects", nargs="+", help="default: every staged subject")
     band_power_tasks.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
+    band_power_tasks.add_argument("--per-run", action="store_true",
+                                  help="print one task per run and stream (all five bands per job)")
 
     erp = meg_commands.add_parser(
         "erp",
@@ -991,15 +996,20 @@ def _meg_source_beamformers(project: ProjectConfig, args: argparse.Namespace) ->
 
 def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.meg.band_power import BANDS, LOCKS
-    from meg_tokens.workflows.band_power import band_power_part
+    from meg_tokens.workflows.band_power import band_power_run
 
-    if args.band not in BANDS:
-        raise SystemExit(f"--band must be one of {', '.join(BANDS)}")
-    return band_power_part(
+    if args.band and args.bands:
+        raise SystemExit("pass either --band or --bands, not both")
+    bands = [args.band] if args.band else (args.bands or list(BANDS))
+    unknown = sorted(set(bands) - set(BANDS))
+    if unknown:
+        raise SystemExit(f"--band/--bands must be among {', '.join(BANDS)}; got {', '.join(unknown)}")
+    return band_power_run(
         project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
-        stream=args.stream, band=args.band, locks=args.locks or LOCKS,
+        stream=args.stream, bands=bands, locks=args.locks or LOCKS,
         fsaverage_root=args.fsaverage_root or None, source_root=args.source_root,
         output_root=args.output_root, n_jobs=args.n_jobs, induced=args.induced,
+        precision=args.precision,
     )
 
 
@@ -1088,8 +1098,11 @@ def _meg_band_power_tasks(project: ProjectConfig, args: argparse.Namespace) -> o
             if run.condition not in EPOCH_CONDITIONS:
                 continue
             for stream in args.streams:
-                for band in BANDS:
-                    print(subject, run.run, run.condition.lower(), stream, band)
+                if args.per_run:
+                    print(subject, run.run, run.condition.lower(), stream)
+                else:
+                    for band in BANDS:
+                        print(subject, run.run, run.condition.lower(), stream, band)
     return None
 
 
