@@ -1,7 +1,8 @@
 """Behaviour figures of the Study 1 preprint: main Figure 1 and the supplement.
 
 Figure 1 and Figure S4 are drawn in Nature style by ``preprint_main_figures``;
-S1-S3 and S5-S7 reuse the report's figure builders. Model predictions and the
+S1-S3 and S5-S7 reuse the report's figure builders, built at Nature sizes
+(``nature_report_style``) and finished with lowercase letters and no title. Model predictions and the
 urgency time course come from ``scripts/ssm_predictive_checks.py``.
 
     Figure 1   task, behaviour and the commitment rule
@@ -23,11 +24,15 @@ Usage::
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
+import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.text import Text
+from matplotlib.ticker import FuncFormatter
 
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.io import DerivativeLayout
@@ -41,7 +46,7 @@ from meg_tokens.reports.behavior.evidence import (
     kernel_difference_panel,
     kernel_panel,
 )
-from preprint_main_figures import build_figure1, build_supp_predictions, save
+from preprint_main_figures import RULE_COLOR, build_figure1, build_supp_predictions, save
 
 from meg_tokens.reports.behavior.modeling import (
     REPORT_RULE_NAMES,
@@ -151,9 +156,91 @@ def build_supp_recovery(tables: BehaviorTableSet) -> Figure:
     return fig
 
 
+# Nature final artwork, as in Figure 1: 183 mm wide, at most 170 mm tall,
+# Arial, text 5-7 pt, bold lowercase panel letters, no figure title.
+_NATURE_WIDTH_IN = 183 / 25.4
+_NATURE_MAX_HEIGHT_IN = 170 / 25.4
+_NATURE_RC = {
+    "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+    "font.size": 6.5,
+    "axes.labelsize": 7,
+    "axes.titlesize": 7,
+    "axes.titleweight": "normal",
+    "xtick.labelsize": 6,
+    "ytick.labelsize": 6,
+    "legend.fontsize": 6,
+    "axes.linewidth": 0.6,
+    "lines.linewidth": 1.1,
+    "lines.markersize": 3,
+}
+_NATURE_SIZES = {"WIDTH_DOUBLE_IN": _NATURE_WIDTH_IN, "SIGNIFICANCE_PT": 7.0, "ANNOTATION_PT": 6.0,
+                 "DENSE_PT": 5.5, "PANEL_LETTER_PT": 7.0}
+
+
+@contextmanager
+def nature_report_style():
+    """Build a report figure at Nature sizes: the report builders read their
+    rc block and size constants from ``meg_tokens.reports.style`` when they
+    run, so those are swapped for the duration of the build and restored."""
+    saved_rc = style._PUBLICATION_RC
+    saved = {name: getattr(style, name) for name in _NATURE_SIZES}
+    saved_colors = dict(style.MODEL_COLORS)
+    style._PUBLICATION_RC = {**saved_rc, **_NATURE_RC}
+    for name, value in _NATURE_SIZES.items():
+        setattr(style, name, value)
+    # Figure 1's rule colours (a log-odds model takes its rule's colour).
+    for model in list(style.MODEL_COLORS):
+        base = model.removesuffix(style.LOGODDS_SUFFIX)
+        if base in RULE_COLOR:
+            style.MODEL_COLORS[model] = RULE_COLOR[base]
+    try:
+        with plt.rc_context(style._PUBLICATION_RC):
+            yield
+    finally:
+        style._PUBLICATION_RC = saved_rc
+        for name, value in saved.items():
+            setattr(style, name, value)
+        style.MODEL_COLORS.clear()
+        style.MODEL_COLORS.update(saved_colors)
+
+
+def _seconds(value: float, _position: int) -> str:
+    return f"{value / 1000:g}"
+
+
+def _nature_finish(fig: Figure) -> Figure:
+    """Lowercase panel letters, text between 5 and 7 pt, no figure title,
+    time axes in seconds, short axis labels on one line, 183 mm wide
+    and at most 170 mm tall."""
+    if fig._suptitle is not None:
+        fig._suptitle.set_text("")
+    for ax in fig.axes:
+        for axis in (ax.xaxis, ax.yaxis):
+            label = axis.get_label_text()
+            # Times in seconds, as in Figure 1; the simple-RT baseline stays in
+            # ms because the panel quotes its mean in ms.
+            if "(ms)" in label and not label.lower().startswith("baseline"):
+                axis.set_major_formatter(FuncFormatter(_seconds))
+                label = label.replace("(ms)", "(s)")
+            if "\n" in label and len(label) <= 42:
+                label = " ".join(part.strip() for part in label.split("\n"))
+            axis.set_label_text(label)
+    for text in fig.findobj(Text):
+        label = text.get_text()
+        if len(label) == 1 and label.isalpha() and label.isupper() and text.get_fontweight() in ("bold", 700):
+            text.set_text(label.lower())
+            text.set_fontsize(7)
+        text.set_fontsize(min(7.0, max(5.0, float(text.get_fontsize()))))
+    width, height = fig.get_size_inches()
+    fig.set_size_inches(_NATURE_WIDTH_IN, min(_NATURE_MAX_HEIGHT_IN, height * _NATURE_WIDTH_IN / width))
+    return fig
+
+
 def _save(fig: Figure, out: Path, name: str) -> None:
-    fig.savefig(out / f"{name}.pdf")
-    fig.savefig(out / f"{name}.png", dpi=200)
+    fig = _nature_finish(fig)
+    with nature_report_style():
+        fig.savefig(out / f"{name}.pdf")
+        fig.savefig(out / f"{name}.png", dpi=220)
 
 
 def main() -> None:
@@ -164,14 +251,19 @@ def main() -> None:
         data_root / "derivatives" / "sub-group" / "beh" / "sub-group_task-tokens_desc-trialfeatures_beh.tsv"
     )
     save(build_figure1(tables, features, predictive), out, "Fig1_task_behaviour")
-    _save(design.build_summary_cohort(tables)[0], out, "FigS1_cohort")
-    _save(design.build_designchecks_summary(tables)[0], out, "FigS2_design_checks")
-    _save(build_supp_evidence(tables, predictive), out, "FigS3_evidence_use")
     save(build_supp_predictions(tables, predictive), out, "FigS4_model_predictions")
-    _save(build_supp_models(tables), out, "FigS5_model_checks")
-    _save(build_supp_recovery(tables), out, "FigS6_recovery")
-    _save(sequential.build_posterror_slowing(tables)[0], out, "FigS7a_posterror")
-    _save(sequential.build_choicehistory_effects(tables)[0], out, "FigS7b_choicehistory")
+    with nature_report_style():
+        report_figures = {
+            "FigS1_cohort": design.build_summary_cohort(tables)[0],
+            "FigS2_design_checks": design.build_designchecks_summary(tables)[0],
+            "FigS3_evidence_use": build_supp_evidence(tables, predictive),
+            "FigS5_model_checks": build_supp_models(tables),
+            "FigS6_recovery": build_supp_recovery(tables),
+            "FigS7a_posterror": sequential.build_posterror_slowing(tables)[0],
+            "FigS7b_choicehistory": sequential.build_choicehistory_effects(tables)[0],
+        }
+    for name, fig in report_figures.items():
+        _save(fig, out, name)
 
 
 if __name__ == "__main__":
