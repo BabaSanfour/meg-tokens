@@ -164,6 +164,29 @@ def valid_sample_mask(raw: mne.io.BaseRaw, band: str) -> np.ndarray:
     return ~(annotated_bad | edge_bad)
 
 
+def empirical_band_covariance(
+    raw: mne.io.BaseRaw,
+    band: str,
+    *,
+    n_jobs: int = 1,
+) -> tuple[mne.Covariance, int]:
+    """Empirical magnetometer covariance in ``band`` over valid samples (outside BAD and FIR spillover).
+
+    Shared by per-run LCMV filters (``workflows/sources.band_beamformers``),
+    per-run ``beamformer_power``, and ``deep_check.pooled_covariances`` so
+    per-run and pooled filters use the exact same data-covariance estimator.
+    """
+    from meg_tokens.meg.band_power import band_passed
+
+    band_raw = band_passed(raw, band, n_jobs=n_jobs)
+    valid = valid_sample_mask(raw, band)
+    data = band_raw.get_data()[:, valid]
+    data = data - data.mean(axis=1, keepdims=True)
+    n_valid = int(data.shape[1])
+    cov = mne.Covariance(data @ data.T / n_valid, band_raw.ch_names, [], [], n_valid, verbose=False)
+    return cov, n_valid
+
+
 def band_noise_covariances(
     raw: mne.io.BaseRaw,
     *,
@@ -778,7 +801,7 @@ def beamformer_deep_leakage(
 __all__ = [
     "COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
     "METHOD", "LAMBDA2", "BEAMFORMER_REG", "rebuild_metadata", "require_rebuilt_operator",
-    "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "band_noise_covariances",
+    "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "empirical_band_covariance", "band_noise_covariances",
     "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
     "cleaned_forward", "cleaned_noise", "cleaned_emptyroom_csd", "inverse", "beamformer", "whitened_spectrum_metrics",
     "kernel", "beamformer_kernel", "carried_gain",

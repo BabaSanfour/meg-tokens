@@ -388,10 +388,20 @@ def test_valid_sample_mask_and_band_noise_covariances_and_whitened_spectrum():
 
     covs, records = band_noise_covariances(raw, bands=("alpha", "beta"))
     assert set(covs) == {"alpha", "beta"}
-    # In alpha, M2 dominates M1; in beta, M1 dominates M2 (diagonal_fixed shrinks 10% toward channel mean).
+    # In alpha, M2 dominates M1; in beta, M1 dominates M2.
     assert covs["alpha"].data[1, 1] > 20 * covs["alpha"].data[0, 0]
     assert covs["beta"].data[0, 0] > 20 * covs["beta"].data[1, 1]
     assert records["beta"]["valid_samples"] == int(mask.sum())
+
+    # Shared empirical_band_covariance matches direct centered sample covariance on valid samples.
+    from meg_tokens.meg.band_power import band_passed
+    from meg_tokens.meg.sources import empirical_band_covariance
+
+    emp_cov, n_valid = empirical_band_covariance(raw, "beta")
+    assert n_valid == int(mask.sum())
+    x = band_passed(raw, "beta", n_jobs=1).get_data()[:, mask]
+    x = x - x.mean(axis=1, keepdims=True)
+    np.testing.assert_allclose(emp_cov.data, x @ x.T / n_valid, rtol=1e-13, atol=1e-15)
 
     # Whitened spectrum metrics match MNE's _reg_pinv loading factor.
     from mne.utils.numerics import _reg_pinv

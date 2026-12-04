@@ -46,6 +46,7 @@ from meg_tokens.meg.sources import (
     require_rebuilt_operator,
     cleaned_noise,
     deep_structures,
+    empirical_band_covariance,
     valid_sample_mask,
     whitened_spectrum_metrics,
 )
@@ -120,11 +121,8 @@ def band_covariance(project: ProjectConfig, run: RunSpec, stream: str, band: str
     paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
     raw = mne.io.read_raw_fif(paths["cleaned"], preload=True, verbose=False)
     rank = json.loads(paths["sidecar"].read_text(encoding="utf-8"))["rank"]
-    band_raw = band_passed(raw, band, n_jobs=1)
-    valid = valid_sample_mask(raw, band)
-    data = band_raw.get_data()[:, valid]
-    data = data - data.mean(axis=1, keepdims=True)
-    return data @ data.T / data.shape[1], band_raw.ch_names, data.shape[1], rank
+    cov, n_valid = empirical_band_covariance(raw, band, n_jobs=1)
+    return cov.data, list(cov.ch_names), n_valid, rank
 
 
 def pooled_covariances(project: ProjectConfig, runs: Sequence[RunSpec], stream: str,

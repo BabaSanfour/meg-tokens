@@ -27,6 +27,7 @@ from meg_tokens.meg.sources import (
     cleaning_operator,
     deep_leakage,
     deep_structures,
+    empirical_band_covariance,
     forward,
     head_model,
     inverse,
@@ -205,12 +206,7 @@ def band_beamformers(
     written = []
     for band in bands:
         band_cov = cov[band] if isinstance(cov, dict) else cov
-        band_raw = band_passed(raw, band, n_jobs=1)
-        valid = valid_sample_mask(raw, band)
-        kept = mne.io.RawArray(band_raw.get_data()[:, valid], band_raw.info.copy(), verbose=False)
-        data_cov = mne.compute_raw_covariance(
-            kept, method="shrunk", rank={"mag": rank}, verbose=False,
-        )
+        data_cov, n_valid = empirical_band_covariance(raw, band, n_jobs=1)
         filters = beamformer(raw.info, fwd, band_cov, data_cov, operator, rank, reg=reg)
         path = destination.beamformer(**entities, stream=stream, band=band)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -218,14 +214,13 @@ def band_beamformers(
         save_sidecar(path, {
             **rebuild_metadata(),
             "band": band, "rank": rank, "reg": reg,
-            "covariance": "shrunk, valid samples (outside BAD and FIR edge/jump spillover)",
+            "covariance": "empirical, valid samples (outside BAD and FIR edge/jump spillover)",
             "noise_covariance": "band-matched empty room" if isinstance(cov, dict) else "broadband empty room",
-            "valid_samples": int(valid.sum()),
+            "valid_samples": n_valid,
             **covariance_quality(data_cov.data, rank),
             "whitened_spectrum": whitened_spectrum_metrics(data_cov, filters, rank, reg),
         })
         written.append(path)
-        del band_raw, kept
     return written
 
 
