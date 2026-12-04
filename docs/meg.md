@@ -246,10 +246,10 @@ surface normals once via `VectorSourceEstimate.project("normal", src[:2])`,
 evaluates `(K @ z.real)**2 + (K @ z.imag)**2` in `float64` chunks across all
 five bands in one job with `n_jobs=1` for filtering and Hilbert transforms,
 aggregates via a sparse label matrix (for both HCP-MMP1 regions and `fsaverage`
-vertices; same split real/imaginary multiplication in LCMV `region_power`), and
-slices validated epoch windows. `band_power.trial_power`
-(`apply_inverse_epochs`) stays in the codebase as the permanent reference for
-agreement tests.
+vertices; the same function, `band_power.matrix_power`, applies the LCMV
+filters), and slices validated epoch windows. The per-trial
+`apply_inverse_epochs` path stays in `tests/test_band_power.py` as the
+reference the matrix path is tested against.
 
 **Analyses → coco-pipe.** PCA trajectories, decoding, statistics and reports
 use coco-pipe (pinned in `pyproject.toml`); this repository keeps the glue it
@@ -814,26 +814,25 @@ reference sensors recovers under one percentage point more.
 
 | Step | Per | What |
 |---|---|---|
-| noise covariance | subject | the empty room nearest the subject's first run (the same day for 31, the next day for H05); raised to grade 3, flux jumps repaired, ZapLine, 0.5–150 Hz, 600 Hz, all 68 s; `diagonal_fixed` broadband (for sLORETA; beats `shrunk` on held-out broadband likelihood) plus five band-matched `shrunk` covariances through each band's FIR filter with edge/jump spillover trimmed (for band LCMV; `shrunk` beats `diagonal_fixed` in all five bands on H01 70/30 held-out likelihood), and the preprocessed empty-room `Raw` saved for DICS `noise_csd` |
+| noise covariance | subject | the empty room nearest the subject's first run (the same day for 31, the next day for H05); raised to grade 3, flux jumps repaired, ZapLine, 0.5–150 Hz, 600 Hz, all 68 s; `diagonal_fixed` broadband (for sLORETA; beats `shrunk` on held-out broadband likelihood) plus five band-matched `shrunk` covariances through each band's FIR filter with edge/jump spillover trimmed (for band LCMV; `shrunk` beats `diagonal_fixed` in all five bands on H01 70/30 held-out likelihood) |
 | BEM | subject | 1 layer (inner skull, conductivity 0.3), ico 4, via MNE `make_bem_model` and `make_bem_solution` |
 | source space | subject | `oct6`, 8,196 sources; and 17 deep structures of the subject's `aseg` on a 5 mm grid, one volume (1,700 sources in H02) |
 | forward | run | the run's own transform; grade-3 compensation through the 29 reference sensors; sources 5 mm inside the inner skull |
-| inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors; the deep structures' leakage in its sidecar |
-| beamformer | run × stream × band | LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, either pooled equally across Fast and Slow runs as reference or per-run via the same `empirical_band_covariance`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched `shrunk` empty-room noise covariance through `M`, each run's own sidecar rank, regularisation `0.05` fixed in every band (regularisation sweep reported as a sensitivity analysis), one orientation per source (`max-power` with `reduce_rank=True` as main estimate; cortical-normal with `reduce_rank=False` as a separate cohort sensitivity run, variant `lcmv-normal`), `weight_norm="unit-noise-gain-invariant"` |
+| inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors |
+| beamformer | run × stream × band | built where it is applied (`beamformer_power`, `leakage`), not stored: LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, either pooled equally across Fast and Slow runs as reference or per-run via the same `empirical_band_covariance`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched `shrunk` empty-room noise covariance through `M`, each run's own sidecar rank, regularisation `0.05` fixed in every band (regularisation sweep reported as a sensitivity analysis), one orientation per source (`max-power` with `reduce_rank=True` as main estimate; cortical-normal with `reduce_rank=False` as a separate cohort sensitivity run, variant `lcmv-normal`), `weight_norm="unit-noise-gain-invariant"` |
 
 No source estimate is stored (§2). Method, λ², orientation, morphing to
 `fsaverage` and parcels are chosen where the operator is applied.
 
 **Operator provenance guard and valid-sample mask.** Every rebuilt source model,
-forward, inverse, and beamformer writes a JSON sidecar carrying `gain_fix: true`,
-`bem_layers: 1`, the MNE-Python version, and the git commit hash
-(`rebuild_metadata`). Every downstream workflow (`band_power`, `beamformer_power`,
-`deep_check`, `evoked`, `checks`, `deep_morph`) checks these fields through
-`require_rebuilt_operator` before reading any operator and raises an error if a
-sidecar is missing or predates the rebuild, preventing a missing `--source-root`
-flag from silently reading pre-rebuild operators. `deep_check` requires each
-band's band-matched empty-room noise covariance via `require_rebuilt_operator`
-with no fallback to the broadband covariance. `valid_sample_mask` excludes all
+forward and inverse writes a JSON sidecar carrying `gain_fix: true`,
+`bem_layers: 1`, the MNE-Python version and the git commit hash
+(`rebuild_metadata`). Every workflow that reads an operator (`band_power`,
+`beamformer_power`, `leakage`, `evoked`) checks these fields through
+`require_rebuilt_operator` and raises an error if a sidecar is missing or
+predates the rebuild, so a missing `--source-root` flag cannot read pre-rebuild
+operators. The band LCMV reads each band's empty-room noise covariance the
+same way, with no fallback to the broadband covariance. `valid_sample_mask` excludes all
 `BAD_*` annotated segments and adds the band-pass FIR half-length margin around
 `BAD_jump` annotations and recording ends (not around other `BAD_*` segments),
 matching band-power scoring (`invalid_samples`). On H01, pooling the empirical
@@ -897,30 +896,26 @@ filters):
   shares and peak fractions, never `0`. A
 beamformer estimates each location from the data's own covariance and is the
 method recommended where artifacts may be reconstructed as cerebellar
-sources (Andersen et al., 2020): LCMV filters per run, stream and band are
-stored beside the inverse, and a deep-structure result must hold through them.
+sources (Andersen et al., 2020): band LCMV is the deep estimator, built per
+run, stream and band where it is applied.
 Each band's filters come from that band's covariance, so they suppress the
 sources active in the band rather than the slow and alpha activity that set a
 broadband covariance; reducing the leadfield's rank is advised for MEG, where
-one direction of each source is barely seen (Westner et al., 2022). The
-deep-source check (`meg_tokens.workflows.deep_check`) applies the filters to
-the covariance of each epoch window and press hand and sets each result
-beside a cortex-only null: the window's covariance re-projected through the
-minimum-norm estimate of the cortex alone and the forward model the data
-carry. When the DICS frequency-domain cross-check (`--dics`) is enabled,
-`mne.beamformer.make_dics` receives the cleaned forward (`cleaned_forward`), a
-multitaper empty-room `noise_csd` passed through `M` (`cleaned_emptyroom_csd`)
-instead of MNE's identity default, and `depth=None` to match `make_lcmv`. A deep
-effect the null reproduces is cortical activity seen through
-the beamformer. The
+one direction of each source is barely seen (Westner et al., 2022). Deep
+leakage is measured per run and stream by `meg_tokens.workflows.leakage`:
+sLORETA through the stored inverse, and band LCMV with filters from the pooled
+band covariance (with `--per-run`, also from each run's own covariance). The
 cerebellum from `aseg` is a volume, not its folded surface, which
 overestimates its net signal (Samuelsson et al., 2020); its magnitudes are
 upper bounds. The choices below were measured on the cortex-only operator; the
 volume adds sources that share the data's rank, and the cortical figures are
 not yet re-measured on the final operator.
 
-On the cohort (all 512 inverses, median subject over its runs; 1,199–1,777
-deep sources per subject, every structure present in all 32):
+Measured before the 2026-12 source rebuild, with the cleaning map missing from
+the gain copy MNE rebuilds from (`cleaned_forward`); the cohort leakage tables
+of `workflows/leakage.py` replace it. On the cohort (all 512 inverses, median
+subject over its runs; 1,199–1,777 deep sources per subject, every structure
+present in all 32):
 
 | Structure (both sides) | own share, DSS / ICA | from the cortex | its sources peaking inside it | peaking in the cortex |
 |---|---|---|---|---|
@@ -1015,7 +1010,8 @@ and visual comparisons used the measures as the rounds took them. On the
 final operators the visual measure does not separate the minimum-norm
 methods (below). The method and λ² rows were measured again on the final
 operators, all 508 Fast and Slow recordings and streams with a kept epoch,
-each subject's runs averaged (Checks, `inverses`): the PSF and CTF are the
+each subject's runs averaged, by an inverse check since removed (2026-12-03),
+before the source rebuild: the PSF and CTF are the
 magnitude of each estimate's three components to cortical sources along their
 normals, through the map the data carry. On that run the visual measure does
 not separate the minimum-norm methods: they put 10–11% of the strongest
@@ -1177,7 +1173,6 @@ them is in the group files' sidecars.
 |---|---|---|---|
 | `cleaning` | subject, every staged run | line noise of the raw recording (grade 3, flux jumps repaired) after ZapLine and after MNE's default notch, Welch at 0.1 Hz; clean spectra of the raw recording, the trunk (cleaned plus removed) and each stream; averages locked to R peaks, blinks and saccades of each direction (found by the cleaners' detector on the trunk at 600 Hz) against as many random times as R peaks, the random level rescaled to each kind's kept count in each version; every version outside the same marks, the union of the two streams' | `linenoise`, `sensorspectra`, `artifactlocked` |
 | `flicker` | subject and stream, Fast and Slow runs | multitaper spectra of 1 s before the first token and of 1 s before the press amid 200 ms tokens, as cleaned, with the task events' responses regressed out (the induced copy's regression), and regressed with responses fitted on other trials (10 folds) | `flicker` |
-| `inverses` | subject and stream, Fast and Slow runs with kept epochs | the stored operator applied as sLORETA, dSPM, eLORETA and MNE (λ² 1, and 1/9 for sLORETA and dSPM) and the stored LCMV filters; PSF and CTF peak error and spread on the cortex (MNE `resolution_metrics`), the go cue's occipital share, beta and press-field lateralisation, each deep structure's own and cortical share (`deep_leakage`) | `inversemethods`, `deepleakage` |
 
 ## 5. Deviations from the paper
 
@@ -1334,8 +1329,8 @@ list, reproduce the published numbers:
 | Fast vs Slow DT (`00_44_Behavior_Slow_Fast`) | t=-6.08 | t=-6.08 | exact |
 | Fast/Slow errors | 45.11 vs 36.0; t=6.08 | 45.1 vs 36; t=6.10 | within tolerance |
 
-No other subset was tried or needed — this is the preprint's unmodified code producing
-its reported numbers, not curve-fitting.
+No other subset was tried: the preprint's unmodified code produces its reported
+numbers.
 
 Earlier notebook versions carry 22-26 subjects, dropping `H20` first, then
 `H07`/`H10`, then `H06`, so the four were removed one at a time and `H06`'s

@@ -2208,7 +2208,7 @@ silently applied.
   +127.4 → +127.1 ms with identical t and p). The decision time at which
   `spd` counts the tokens seen shifts by 10.4 ms on average under the
   per-hand baseline, which SPD uses.
-- **Trial classification uses the correct-target design frame**, not the
+- **Trial classification uses the correct-target design frame** instead of the
   recorded chosen-target `nProb`. This is the deviation that turns the
   published ambiguous-vs-misleading null into a reliable difference; mechanism
   and evidence in

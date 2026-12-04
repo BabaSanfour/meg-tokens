@@ -122,33 +122,43 @@ derivatives/sub-group/meg/sub-group_task-tokens_proc-dss_desc-epochthresholds_me
 
 ## Source derivatives
 
-Per subject, the noise covariance, BEM solution and source space (the cortex
-and 17 deep structures, one volume); per staged
-Fast and Slow run, the forward model; per run and stream, the inverse
-operator and the LCMV filters that check a deep-structure result. No source
-estimate is stored: analyses apply the operator to the epochs.
+Per subject, the broadband noise covariance (for the inverse), five
+band-matched noise covariances (for the band LCMV), the BEM solution and the
+source space (the cortex and 17 deep structures, one volume); per staged Fast
+and Slow run, the forward model; per run and stream, the inverse operator. No
+source estimate and no LCMV filter is stored: the band-power and leakage
+workflows build what they apply.
 
 ```
 derivatives/sub-H01/meg/sub-H01_task-tokens_desc-noise_cov.fif
+derivatives/sub-H01/meg/sub-H01_task-tokens_desc-noise-<band>_cov.fif
 derivatives/sub-H01/meg/sub-H01_task-tokens_bem.fif
 derivatives/sub-H01/meg/sub-H01_task-tokens_space-subject_src.fif
 derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_desc-fast_fwd.fif
 derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_desc-fast_inv.fif
-derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_desc-fast_lcmv.h5
 ```
 
 The covariance sidecar names the empty room, its acquired compensation grade,
 flux jumps, seconds used, estimator and `hours_from_recording`; the BEM sidecar
-the conductivities and the outer-skull and scalp points moved to clear the
-inner skull (`*_moved`, `*_moved_max_mm`); the source-space sidecar the cortical
-spacing, the volume grid (`volume_spacing_mm`), `n_sources`,
+the conductivity, `ico` and number of layers; the source-space sidecar the
+cortical spacing, the volume grid (`volume_spacing_mm`), `n_sources`,
 `n_cortical_sources` and `n_deep_sources` per `aseg` structure; the inverse
 sidecar the stream, `rank`, `operator_residual`, `operator_rank_gap`, `loose`
-(cortex and volume), `depth` and `deep_leakage`: per deep structure, the shares
-of its sLORETA estimate's cross-talk from itself, the cortex and the other
-structures (`own`, `cortex`, `other_deep`), the shares of its sources whose
+(cortex and volume) and `depth`. Every source-model, forward and inverse
+sidecar also holds `gain_fix`, `bem_layers`, `mne_version` and `git_commit`,
+which the workflows check before reading an operator
+(`sources.require_rebuilt_operator`).
+
+Deep leakage (`python -m meg_tokens.workflows.leakage`) writes one JSON file per
+run and stream into the directory it is given
+(`leakage_<subject>_<condition><run>_<stream>.json`): per deep structure and per
+method (`sloreta`; `lcmv` per band, `pooled` and, with `--per-run`,
+`per_run`), the shares of its estimate's cross-talk from itself, the cortex,
+the other structures and unassigned volume points (`own`, `cortex`,
+`other_deep`, `unassigned_volume`), the shares of its sources whose
 point-spread peaks inside it and in the cortex (`found`, `found_in_cortex`),
 and the cortical sources whose point-spread peaks inside it (`ghosts`).
+`--summary` writes the medians over a directory's files.
 
 ## Band-power derivatives
 
@@ -215,26 +225,6 @@ cohort): `condition_<measure>` (12 x sources x times), `quantile_<measure>`,
 `vertices_lh`, `vertices_rh`. They equal the region means' computation on
 the same trials.
 
-Deep power (`deep-power`) keeps every deep source that the region file
-averages per structure: one file per run, stream and band under the same
-root (`*_run-<n>_proc-<stream>_space-aseg_desc-<cond>-<band>_power.h5`), with
-`<lock>/power` (trials x sources x times, the sum over x, y and z of
-|z|^2, NaN where the filter reaches a flux jump or the recording's end, in
-the order of the lock's epoch file), `<lock>/times`, and per source its
-`structure` (one of the 17), `vertno` and `positions_mri` (metres). Sources
-stay in the subject's own volume; a group analysis brings them to a common
-grid.
-
-Each subject's deep morph (`deep-morph`,
-`sub-<s>_space-fsaverage_desc-deep_morph.h5`, MNE's `SourceMorph` with its
-matrix) carries its deep sources onto fsaverage's grid of the same 17
-structures, built as the subjects' (5 mm, `aseg`); the rebuilt subject volume
-must hold the stored models' sources. The deep means (`deep-power-means`,
-`*_space-fsaverageaseg_desc-<lock>-<band>_powermeans.h5` under the deep root)
-are the region means' three forms, groups and counts, computed on the
-subject's sources and morphed onto that grid, with each source's `vertno`
-and `structure` there, and the morph's `coverage` each mean was divided by.
-
 ## Event-related-field derivatives
 
 Per subject, stream and lock, the twelve condition averages (Fast/Slow ×
@@ -261,15 +251,13 @@ its `comment` the condition name and `nave` its trial count.
 
 ## Check derivatives
 
-What the cleaning and the inverse do, for the report's MEG figures
+What the cleaning does, for the report's MEG figures
 (`docs/meg.md`, Checks). Per subject, then the cohort's under `sub-group`:
 
 ```
 derivatives/sub-H01/meg/sub-H01_task-tokens_desc-cleaning_checks.h5
 derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-flicker_checks.h5
-derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-inverses_checks.tsv
 derivatives/sub-group/meg/sub-group_task-tokens_desc-{cleaning,flicker}_checks.h5
-derivatives/sub-group/meg/sub-group_task-tokens_desc-inverses_checks.tsv
 derivatives/sub-group/fig/sub-group_task-tokens_desc-checks-<view>_meg.{pdf,png}
 ```
 
@@ -281,14 +269,9 @@ and the artifact-locked root mean squares (`locked/<kind>/<version>`,
 `<version>/<window>` spectra (`original`, `regression`, `crossfit`; `tokens`,
 `no_tokens`), each the mean over every window of the subject's Fast and Slow
 runs pooled (the windows' summed spectra over their total count), with that
-count. `inverses` is one row per run and
-variant: resolution in mm, `visual_share`, `occipital_chance`,
-`motor_beta_li`, `motor_field_li`, and `own:` and `cortex:` per deep
-structure. The group `cleaning` file holds one entry per subject, its runs
+count. The group `cleaning` file holds one entry per subject, its runs
 averaged, and the group `flicker` file one per subject from its pooled
-windows; the group `inverses` table holds every run row, and
-its sidecar's numbers average them within subject first. The sidecars hold the
-numbers the report quotes.
+windows. The sidecars hold the numbers the report quotes.
 
 ## Trajectory derivatives
 

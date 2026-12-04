@@ -6,7 +6,7 @@
     flicker          the token stream in the spectrum, before and after the evoked-response regression
 
 Lines are the median subject and shading the bootstrap 95 % CI of the median over subjects unless a
-figure says otherwise; every number the report quotes is in the group files' sidecars, not computed here.
+figure says otherwise; every number the report quotes comes from the group files' sidecars.
 """
 
 from __future__ import annotations
