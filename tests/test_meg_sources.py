@@ -386,8 +386,14 @@ def test_valid_sample_mask_and_band_noise_covariances_and_whitened_spectrum():
     assert not mask[6000: 6300].any()                    # BAD_muscle span
     assert mask[6000 - 1] and mask[6300 + 1]             # BAD_muscle has no extra FIR spillover mask
 
+    from meg_tokens.meg.sources import BAND_COVARIANCE_METHOD, COVARIANCE_METHOD
+
+    assert COVARIANCE_METHOD == "diagonal_fixed"
+    assert BAND_COVARIANCE_METHOD == "shrunk"
     covs, records = band_noise_covariances(raw, bands=("alpha", "beta"))
     assert set(covs) == {"alpha", "beta"}
+    assert records["alpha"]["method"] == "shrunk"
+    assert records["beta"]["method"] == "shrunk"
     # In alpha, M2 dominates M1; in beta, M1 dominates M2.
     assert covs["alpha"].data[1, 1] > 20 * covs["alpha"].data[0, 0]
     assert covs["beta"].data[0, 0] > 20 * covs["beta"].data[1, 1]

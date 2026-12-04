@@ -33,6 +33,7 @@ from meg_tokens.meg.preprocessing import (
 )
 
 COVARIANCE_METHOD = "diagonal_fixed"
+BAND_COVARIANCE_METHOD = "shrunk"
 BEM_CONDUCTIVITY = (0.3,)
 BEM_ICO = 4
 SPACING = "oct6"
@@ -191,7 +192,7 @@ def band_noise_covariances(
     raw: mne.io.BaseRaw,
     *,
     bands: Sequence[str] | None = None,
-    method: str = COVARIANCE_METHOD,
+    method: str = BAND_COVARIANCE_METHOD,
     n_jobs: int = 1,
 ) -> tuple[dict[str, mne.Covariance], dict[str, dict]]:
     """Empty-room noise covariance per band, filtered with the band-power FIR and trimmed of invalid samples."""
@@ -799,7 +800,7 @@ def beamformer_deep_leakage(
 
 
 __all__ = [
-    "COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
+    "COVARIANCE_METHOD", "BAND_COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
     "METHOD", "LAMBDA2", "BEAMFORMER_REG", "rebuild_metadata", "require_rebuilt_operator",
     "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "empirical_band_covariance", "band_noise_covariances",
     "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",

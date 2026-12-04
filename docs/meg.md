@@ -813,7 +813,7 @@ reference sensors recovers under one percentage point more.
 
 | Step | Per | What |
 |---|---|---|
-| noise covariance | subject | the empty room nearest the subject's first run (the same day for 31, the next day for H05); raised to grade 3, flux jumps repaired, ZapLine, 0.5–150 Hz, 600 Hz, all 68 s; `diagonal_fixed` broadband (for sLORETA) plus five band-matched `diagonal_fixed` covariances through each band's FIR filter with edge/jump spillover trimmed (for band LCMV), and the preprocessed empty-room `Raw` saved for DICS `noise_csd` |
+| noise covariance | subject | the empty room nearest the subject's first run (the same day for 31, the next day for H05); raised to grade 3, flux jumps repaired, ZapLine, 0.5–150 Hz, 600 Hz, all 68 s; `diagonal_fixed` broadband (for sLORETA; beats `shrunk` on held-out broadband likelihood) plus five band-matched `shrunk` covariances through each band's FIR filter with edge/jump spillover trimmed (for band LCMV; `shrunk` beats `diagonal_fixed` in all five bands on H01 70/30 held-out likelihood), and the preprocessed empty-room `Raw` saved for DICS `noise_csd` |
 | BEM | subject | 1 layer (inner skull, conductivity 0.3), ico 4, via MNE `make_bem_model` and `make_bem_solution` |
 | source space | subject | `oct6`, 8,196 sources; and 17 deep structures of the subject's `aseg` on a 5 mm grid, one volume (1,700 sources in H02) |
 | forward | run | the run's own transform; grade-3 compensation through the 29 reference sensors; sources 5 mm inside the inner skull |
