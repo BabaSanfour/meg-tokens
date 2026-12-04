@@ -836,7 +836,12 @@ band's band-matched empty-room noise covariance via `require_rebuilt_operator`
 with no fallback to the broadband covariance. `valid_sample_mask` excludes all
 `BAD_*` annotated segments and adds the band-pass FIR half-length margin around
 `BAD_jump` annotations and recording ends (not around other `BAD_*` segments),
-matching band-power scoring (`invalid_samples`).
+matching band-power scoring (`invalid_samples`). On H01, pooling the empirical
+band covariance across each run's distinct cleaning map `M_r` adds `-3.3%` to
+`+4.3%` median relative Frobenius mismatch in run `r`'s whitened space beyond
+the run's own non-idempotency baseline (`‖W_r(M_r C M_r^T - C)W_r^T‖ / ‖W_r C W_r^T‖`:
+pooled `0.083–0.302` vs own-run `0.040–0.286` in DSS; pooled `0.069–0.432` vs
+own-run `0.050–0.465` in ICA).
 
 **The deep structures are those of the paper's code.** Its speed-accuracy
 result, a Fast/Slow shift in β, γ and high-γ power present before the trial
