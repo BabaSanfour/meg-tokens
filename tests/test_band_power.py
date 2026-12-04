@@ -572,12 +572,11 @@ def test_beamformer_power_run_part_writes_consistent_shapes_for_both_orientation
     fwd["sol"]["ncol"] = fwd["sol"]["data"].shape[1]
     fwd["_orig_sol"] = fwd["sol"]["data"].copy()
 
-    bids_root = tmp_path / "BIDS"
     out_root = tmp_path / "REBUILD"
     subjects_dir = tmp_path / "IRM"
     subjects_dir.mkdir(parents=True)
-    project = ProjectConfig(data_root=tmp_path, bids_root=bids_root, subjects_dir=subjects_dir, task="tokens")
-    layout = DerivativeLayout(bids_root, task="tokens")
+    project = ProjectConfig(data_root=tmp_path, subjects_dir=subjects_dir, task="tokens")
+    layout = DerivativeLayout(project.bids_root, task="tokens")
     out_layout = DerivativeLayout(out_root, task="tokens")
     run = RunSpec(subject="H01", run="1", condition="Fast")
     entities = dict(subject="H01", run="1", condition="Fast")
