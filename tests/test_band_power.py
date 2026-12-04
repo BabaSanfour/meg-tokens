@@ -523,3 +523,120 @@ def test_split_matrix_power_matches_apply_inverse_epochs_on_mixed_space(tmp_path
         ).reshape(fake_morph_mat.shape[0], len(events), offsets.size).transpose(1, 0, 2)
         rel_fs = np.max(np.abs(fs_epochs - ref_fs) / np.abs(ref_fs))
         assert rel_fs <= fs_tol, f"{dtype} fsaverage rel err {rel_fs} > {fs_tol}"
+
+
+def test_beamformer_power_run_part_writes_consistent_shapes_for_both_orientations(tmp_path, monkeypatch):
+    import h5py
+    import pytest
+    from meg_tokens.core import ProjectConfig, RunSpec
+    from meg_tokens.io import DerivativeLayout, save_sidecar
+    from meg_tokens.meg.sources import VOLUME_LABELS, rebuild_metadata
+    from meg_tokens.workflows import beamformer_power as bfp
+
+    testing = mne.datasets.testing.data_path(download=False)
+    if not testing.exists():
+        pytest.skip("MNE testing dataset not installed")
+    fwd_file = testing / "MEG" / "sample" / "sample_audvis_trunc-meg-eeg-oct-4-fwd.fif"
+    fwd_surf = mne.read_forward_solution(fwd_file, verbose=False)
+    fwd_surf = mne.pick_types_forward(fwd_surf, meg="mag", eeg=False)
+    info = mne.io.read_info(testing / "MEG" / "sample" / "sample_audvis_trunc_raw.fif", verbose=False)
+    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
+    info["bads"] = []
+    with info._unlock():
+        info["projs"] = []
+        info["sfreq"] = 600.0
+    fwd_surf = mne.pick_channels_forward(fwd_surf, info.ch_names, ordered=True, verbose=False)
+
+    # Append 3 synthetic volume sources so the forward is mixed (surface + volume).
+    n_vol = 3
+    vol_rr = np.array([[0.01, 0.01, 0.01], [-0.01, 0.01, 0.01], [0.0, -0.02, 0.0]])
+    vol_space = {
+        "type": "vol", "id": 100, "coord_frame": mne.io.constants.FIFF.FIFFV_COORD_HEAD,
+        "np": n_vol, "nuse": n_vol, "inuse": np.ones(n_vol, dtype=int),
+        "vertno": np.arange(n_vol, dtype=int), "rr": vol_rr,
+        "nn": np.tile([0.0, 0.0, 1.0], (n_vol, 1)), "subject_his_id": "sample",
+        "mri_ras_t": mne.transforms.Transform("mri_voxel", "mri", np.eye(4)),
+        "src_mri_t": mne.transforms.Transform("mri_voxel", "mri", np.eye(4)),
+        "shape": (3, 3, 3), "mri_width": 3, "mri_height": 3, "mri_depth": 3,
+    }
+    rng = np.random.default_rng(7)
+    n_ch = len(info.ch_names)
+    vol_gain = rng.standard_normal((n_ch, 3 * n_vol)) * 1e-12
+    fwd = fwd_surf.copy()
+    fwd["src"] = mne.SourceSpaces([fwd_surf["src"][0].copy(), fwd_surf["src"][1].copy(), vol_space])
+    fwd["nsource"] = fwd_surf["nsource"] + n_vol
+    fwd["source_rr"] = np.vstack([fwd_surf["source_rr"], vol_rr])
+    fwd["source_nn"] = np.vstack([fwd_surf["source_nn"], np.tile(np.eye(3), (n_vol, 1))])
+    fwd["sol"] = dict(fwd_surf["sol"])
+    fwd["sol"]["data"] = np.hstack([fwd_surf["sol"]["data"], vol_gain])
+    fwd["sol"]["ncol"] = fwd["sol"]["data"].shape[1]
+    fwd["_orig_sol"] = fwd["sol"]["data"].copy()
+
+    bids_root = tmp_path / "BIDS"
+    out_root = tmp_path / "REBUILD"
+    subjects_dir = tmp_path / "IRM"
+    subjects_dir.mkdir(parents=True)
+    project = ProjectConfig(data_root=tmp_path, bids_root=bids_root, subjects_dir=subjects_dir, task="tokens")
+    layout = DerivativeLayout(bids_root, task="tokens")
+    out_layout = DerivativeLayout(out_root, task="tokens")
+    run = RunSpec(subject="H01", run="1", condition="Fast")
+    entities = dict(subject="H01", run="1", condition="Fast")
+
+    # Write cleaned raw, artifact raw, sidecar, go epochs.
+    n_times = 2400  # 4 s at 600 Hz (enough for beta FIR + go window -0.5..1.0 s)
+    cleaned_data = rng.standard_normal((n_ch, n_times)) * 1e-12
+    raw = mne.io.RawArray(cleaned_data, info.copy(), verbose=False)
+    artifact = mne.io.RawArray(np.zeros_like(cleaned_data), info.copy(), verbose=False)
+    from meg_tokens.meg.preprocessing import stream_paths
+    spaths = stream_paths(layout, "H01", "Fast", "1", "dss")
+    spaths["cleaned"].parent.mkdir(parents=True, exist_ok=True)
+    raw.save(spaths["cleaned"], overwrite=True, verbose=False)
+    artifact.save(spaths["artifact"], overwrite=True, verbose=False)
+    spaths["sidecar"].write_text('{"rank": ' + str(n_ch) + '}', encoding="utf-8")
+
+    events = np.array([[600, 0, 1], [1200, 0, 1]])
+    epochs = mne.Epochs(raw, events, {"go": 1}, tmin=-0.5, tmax=1.0, baseline=None, preload=True, verbose=False)
+    ep_path = layout.epochs(**entities, alignment="go", stream="dss")
+    ep_path.parent.mkdir(parents=True, exist_ok=True)
+    epochs.save(ep_path, overwrite=True, verbose=False)
+
+    # Write rebuilt forward and beta band noise covariance with provenance sidecars.
+    meta = rebuild_metadata()
+    fwd_out = out_layout.forward(**entities)
+    fwd_out.parent.mkdir(parents=True, exist_ok=True)
+    mne.write_forward_solution(fwd_out, fwd, overwrite=True, verbose=False)
+    save_sidecar(fwd_out, meta)
+    cov_out = out_layout.band_noise_cov(subject="H01", band="beta")
+    cov = mne.Covariance(np.eye(n_ch) * 1e-24, info.ch_names, [], [], 500)
+    cov.save(cov_out, overwrite=True, verbose=False)
+    save_sidecar(cov_out, meta)
+    data_cov = mne.Covariance(cleaned_data @ cleaned_data.T / n_times, info.ch_names, [], [], n_times)
+
+    # Monkeypatch HCP labels, morph_map, and deep_structures to avoid needing FreeSurfer files.
+    lh_v, rh_v = fwd["src"][0]["vertno"], fwd["src"][1]["vertno"]
+    two_labels = [
+        mne.Label(lh_v[:8], hemi="lh", name="L_4_ROI-lh", subject="sample"),
+        mne.Label(rh_v[:8], hemi="rh", name="R_4_ROI-rh", subject="sample"),
+    ]
+    monkeypatch.setattr(bfp, "morph_map", lambda *a, **k: None)
+    monkeypatch.setattr(bfp, "hcp_labels", lambda *a, **k: two_labels)
+    monkeypatch.setattr(
+        bfp, "deep_structures",
+        lambda *a, **k: {
+            name: (np.array([0, 1]) if i == 0 else np.array([], dtype=int))
+            for i, name in enumerate(VOLUME_LABELS)
+        },
+    )
+
+    for pick_ori, expected_n in (("max-power", 2 + len(VOLUME_LABELS)), ("normal", 2)):
+        written = bfp.run_part(
+            project, run, stream="dss", band="beta", shared=data_cov, locks=("go",),
+            source_root=out_root, output_root=out_root, n_jobs=1, reg=0.05, pick_ori=pick_ori,
+        )
+        assert written is not None and written.is_file()
+        with h5py.File(written, "r") as handle:
+            n_src_names = len(handle["sources"])
+            n_counts = len(handle["n_sources"])
+            n_power = handle["go/power"].shape[1]
+            assert n_src_names == n_counts == n_power == expected_n
+

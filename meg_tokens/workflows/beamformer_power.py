@@ -160,6 +160,8 @@ def run_part(
     if pick_ori == "normal":
         cortex_src = mne.SourceSpaces([src[0], src[1]])
         matrix, counts = averaging_matrix(cortex_src, labels, {})
+        matrix = matrix[: len(labels)].tocsr()
+        counts = counts[: len(labels)]
         source_names = [label.name for label in labels]
         ori_label = "cortical normal (sensitivity)"
     else:
@@ -167,6 +169,7 @@ def run_part(
         matrix, counts = averaging_matrix(src, labels, structures)
         source_names = [label.name for label in labels] + list(VOLUME_LABELS)
         ori_label = f"{pick_ori} per source"
+    assert matrix.shape[0] == counts.size == len(source_names)
 
     sfreq = raw.info["sfreq"]
     invalid = invalid_samples(raw, half_length(sfreq, band))
