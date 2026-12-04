@@ -539,3 +539,34 @@ def test_leakage_from_resolution_handles_mixed_space_signed_lcmv_unassigned_and_
     bad_filters = {"ch_names": ["M1", "M2"], "noise_cov": {"names": ["M2", "M1"], "bads": []}}
     with pytest.raises(ValueError, match="channel order"):
         lcmv_resolution_matrix(mne.create_info(["M1", "M2"], 600.0, "mag"), bad_filters, None, np.eye(2))
+
+
+def test_require_rebuilt_operator_refuses_pre_rebuild_files(tmp_path):
+    import pytest
+    from meg_tokens.io import save_sidecar
+    from meg_tokens.meg.sources import rebuild_metadata, require_rebuilt_operator
+
+    op = tmp_path / "sub-H01_task-tokens_run-1_proc-dss_desc-fast_inv.fif"
+    op.write_bytes(b"stub")
+
+    # Missing sidecar -> refused
+    with pytest.raises(ValueError, match="missing rebuild sidecar"):
+        require_rebuilt_operator(op, purpose="inverse")
+
+    # Pre-rebuild sidecar (3-layer BEM, no gain_fix) -> refused
+    save_sidecar(op, {"stream": "dss", "bem_layers": 3})
+    with pytest.raises(ValueError, match="bem_layers"):
+        require_rebuilt_operator(op, purpose="inverse")
+
+    # 1-layer BEM without gain_fix -> refused when require_gain_fix=True, accepted when False
+    save_sidecar(op, {"bem_layers": 1})
+    with pytest.raises(ValueError, match="gain_fix"):
+        require_rebuilt_operator(op, purpose="inverse")
+    assert require_rebuilt_operator(op, purpose="bem", require_gain_fix=False) == op
+
+    # Full rebuilt sidecar -> accepted
+    meta = rebuild_metadata()
+    assert meta["gain_fix"] is True and meta["bem_layers"] == 1
+    save_sidecar(op, meta)
+    assert require_rebuilt_operator(op, purpose="inverse") == op
+

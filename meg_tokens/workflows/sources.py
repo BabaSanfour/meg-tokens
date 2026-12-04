@@ -32,6 +32,8 @@ from meg_tokens.meg.sources import (
     inverse,
     noise_covariance,
     preprocess_emptyroom,
+    rebuild_metadata,
+    require_rebuilt_operator,
     valid_sample_mask,
     whitened_spectrum_metrics,
 )
@@ -62,15 +64,16 @@ def source_models(
         er_raw, er_record = preprocess_emptyroom(emptyroom)
         er_path = layout.emptyroom_raw(subject=subject)
         er_raw.save(er_path, overwrite=True, verbose=False)
+        meta = rebuild_metadata()
         cov, record = noise_covariance(emptyroom, raw=er_raw, record=er_record)
         cov.save(paths["cov"], overwrite=True, verbose=False)
-        save_sidecar(paths["cov"], {**record, "hours_from_recording": round(hours, 1)})
+        save_sidecar(paths["cov"], {**meta, **record, "hours_from_recording": round(hours, 1)})
         band_covs, band_records = band_noise_covariances(er_raw)
         for band, band_cov in band_covs.items():
             band_path = layout.band_noise_cov(subject=subject, band=band)
             band_cov.save(band_path, overwrite=True, verbose=False)
             save_sidecar(band_path, {
-                **er_record, **band_records[band], "hours_from_recording": round(hours, 1),
+                **meta, **er_record, **band_records[band], "hours_from_recording": round(hours, 1),
             })
             outputs.append(band_path)
         outputs.append(er_path)
@@ -79,8 +82,9 @@ def source_models(
         bem, src, bem_record = head_model(subject, subjects_dir)
         mne.write_bem_solution(paths["bem"], bem, overwrite=True, verbose=False)
         src.save(paths["src"], overwrite=True, verbose=False)
-        save_sidecar(paths["bem"], bem_record)
+        save_sidecar(paths["bem"], {**meta, **bem_record})
         save_sidecar(paths["src"], {
+            **meta,
             "spacing": SPACING,
             "volume_spacing_mm": VOLUME_SPACING_MM,
             "n_sources": int(sum(space["nuse"] for space in src)),
@@ -109,7 +113,9 @@ def source_operators(
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     models = {
-        kind: require_file(path, purpose=f"{run.subject} {kind}; run `meg source-models` first")
+        kind: require_rebuilt_operator(
+            path, purpose=f"{run.subject} {kind}; run `meg source-models` first", require_gain_fix=False,
+        )
         for kind, path in destination.source_models(subject=run.subject).items()
     }
     trans = require_file(
@@ -133,16 +139,24 @@ def source_operators(
         mne.io.read_info(recordings[streams[0]]["cleaned"], verbose=False), trans,
         mne.read_source_spaces(models["src"], verbose=False), mne.read_bem_solution(models["bem"], verbose=False),
     )
+    meta = rebuild_metadata()
     fwd_path = destination.forward(**entities)
     fwd_path.parent.mkdir(parents=True, exist_ok=True)
     mne.write_forward_solution(fwd_path, fwd, overwrite=True, verbose=False)
+    save_sidecar(fwd_path, {
+        **meta, "subject": run.subject, "condition": run.condition, "run": run.run,
+        "n_sources": int(fwd["nsource"]),
+    })
     outputs = [fwd_path]
 
     cov = mne.read_cov(models["cov"], verbose=False)
     band_covs = {
         band: mne.read_cov(
-            require_file(destination.band_noise_cov(subject=run.subject, band=band),
-                         purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first"),
+            require_rebuilt_operator(
+                destination.band_noise_cov(subject=run.subject, band=band),
+                purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first",
+                require_gain_fix=False,
+            ),
             verbose=False,
         )
         for band in BANDS
@@ -156,7 +170,7 @@ def source_operators(
         inv_path = destination.inverse(**entities, stream=stream)
         mne.minimum_norm.write_inverse_operator(inv_path, operator, overwrite=True, verbose=False)
         save_sidecar(inv_path, {
-            **record, "stream": stream, "loose": LOOSE, "depth": DEPTH,
+            **meta, **record, "stream": stream, "loose": LOOSE, "depth": DEPTH,
             "deep_leakage": deep_leakage(raw.info, operator, fwd, cleaning, _subjects_dir(project)),
         })
         outputs.append(inv_path)
@@ -202,6 +216,7 @@ def band_beamformers(
         path.parent.mkdir(parents=True, exist_ok=True)
         filters.save(path, overwrite=True, verbose=False)
         save_sidecar(path, {
+            **rebuild_metadata(),
             "band": band, "rank": rank, "reg": reg,
             "covariance": "shrunk, valid samples (outside BAD and FIR edge/jump spillover)",
             "noise_covariance": "band-matched empty room" if isinstance(cov, dict) else "broadband empty room",
@@ -226,11 +241,16 @@ def source_beamformers(
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition)
-    fwd_path = require_file(destination.forward(**entities), purpose=f"{run.subject} forward; run `meg source-operators` first")
+    fwd_path = require_rebuilt_operator(
+        destination.forward(**entities), purpose=f"{run.subject} forward; run `meg source-operators` first",
+    )
     fwd = mne.read_forward_solution(fwd_path, verbose=False)
     band_cov_paths = {
-        band: require_file(destination.band_noise_cov(subject=run.subject, band=band),
-                           purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first")
+        band: require_rebuilt_operator(
+            destination.band_noise_cov(subject=run.subject, band=band),
+            purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first",
+            require_gain_fix=False,
+        )
         for band in bands
     }
     band_covs = {band: mne.read_cov(path, verbose=False) for band, path in band_cov_paths.items()}

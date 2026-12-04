@@ -34,6 +34,7 @@ from meg_tokens.meg.meg_bids import epoched_meg_runs, raw_meg_path, raw_meg_sess
 from meg_tokens.meg.preprocessing import STREAMS, artifact_events, read_staged_raw, repair_flux_jumps, stream_paths
 from meg_tokens.meg.sources import (
     beamformer_deep_leakage, beamformer_kernel, carried_gain, cleaning_operator, deep_leakage, deep_structures, kernel,
+    require_rebuilt_operator,
 )
 from meg_tokens.workflows.band_power import paired_trials
 
@@ -183,10 +184,16 @@ def inverse_checks(
         operator, _ = cleaning_operator(raw, artifact, json.loads(paths["sidecar"].read_text())["rank"])
         info = raw.info
         del raw, artifact
-        fwd = mne.read_forward_solution(sources_layout.forward(**entities), verbose=False)
-        inv = mne.minimum_norm.read_inverse_operator(sources_layout.inverse(**entities, stream=stream), verbose=False)
+        fwd = mne.read_forward_solution(
+            require_rebuilt_operator(sources_layout.forward(**entities), purpose="forward"), verbose=False,
+        )
+        inv = mne.minimum_norm.read_inverse_operator(
+            require_rebuilt_operator(sources_layout.inverse(**entities, stream=stream), purpose="inverse"), verbose=False,
+        )
         # The beta-band filters: the motor lateralisation they are scored on is beta.
-        filters = mne.beamformer.read_beamformer(sources_layout.beamformer(**entities, stream=stream, band=CHECK_BAND))
+        filters = mne.beamformer.read_beamformer(
+            require_rebuilt_operator(sources_layout.beamformer(**entities, stream=stream, band=CHECK_BAND), purpose="LCMV filters"),
+        )
         names = list(inv["eigen_fields"]["col_names"])
         gain, carried = carried_gain(info, fwd, operator, names)
         structures = deep_structures(carried["src"], subjects_dir)

@@ -823,6 +823,20 @@ reference sensors recovers under one percentage point more.
 No source estimate is stored (§2). Method, λ², orientation, morphing to
 `fsaverage` and parcels are chosen where the operator is applied.
 
+**Operator provenance guard and valid-sample mask.** Every rebuilt source model,
+forward, inverse, and beamformer writes a JSON sidecar carrying `gain_fix: true`,
+`bem_layers: 1`, the MNE-Python version, and the git commit hash
+(`rebuild_metadata`). Every downstream workflow (`band_power`, `beamformer_power`,
+`deep_check`, `evoked`, `checks`, `deep_morph`) checks these fields through
+`require_rebuilt_operator` before reading any operator and raises an error if a
+sidecar is missing or predates the rebuild, preventing a missing `--source-root`
+flag from silently reading pre-rebuild operators. `deep_check` requires each
+band's band-matched empty-room noise covariance via `require_rebuilt_operator`
+with no fallback to the broadband covariance. `valid_sample_mask` excludes all
+`BAD_*` annotated segments and adds the band-pass FIR half-length margin around
+`BAD_jump` annotations and recording ends (not around other `BAD_*` segments),
+matching band-power scoring (`invalid_samples`).
+
 **The deep structures are those of the paper's code.** Its speed-accuracy
 result, a Fast/Slow shift in β, γ and high-γ power present before the trial
 starts, was placed in the cerebellum, pallidum, caudate, amygdala and

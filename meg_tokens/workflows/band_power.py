@@ -39,7 +39,7 @@ from meg_tokens.meg.band_power import (
 from meg_tokens.meg.epoching import WINDOWS, task_events
 from meg_tokens.meg.meg_bids import epoched_meg_runs
 from meg_tokens.meg.preprocessing import stream_paths
-from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, deep_structures
+from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, deep_structures, require_rebuilt_operator
 
 
 def _subjects_dir(project: ProjectConfig) -> Path:
@@ -96,7 +96,7 @@ def band_power_run(
         stream_paths(layout, run.subject, run.condition, run.run, stream)["cleaned"],
         purpose=f"{run.subject} {run.condition} {run.run} {stream} cleaned run",
     )
-    inv_path = require_file(
+    inv_path = require_rebuilt_operator(
         sources_layout.inverse(**entities),
         purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
     )
@@ -675,7 +675,7 @@ def deep_power_part(
     from meg_tokens.meg.band_power import deep_trial_power
 
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    sources_layout = DerivativeLayout(source_root or output_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root, task=project.task)
     subjects_dir = _subjects_dir(project)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition, stream=stream)
@@ -683,7 +683,7 @@ def deep_power_part(
         stream_paths(layout, run.subject, run.condition, run.run, stream)["cleaned"],
         purpose=f"{run.subject} {run.condition} {run.run} {stream} cleaned run",
     )
-    inv_path = require_file(
+    inv_path = require_rebuilt_operator(
         sources_layout.inverse(**entities),
         purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
     )
@@ -760,8 +760,12 @@ def deep_morph_subject(
     sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     models = sources_layout.source_models(subject=subject)
-    stored = mne.read_source_spaces(require_file(models["src"], purpose=f"{subject} source space"), verbose=False)
-    bem = mne.read_bem_solution(require_file(models["bem"], purpose=f"{subject} BEM"), verbose=False)
+    stored = mne.read_source_spaces(
+        require_rebuilt_operator(models["src"], purpose=f"{subject} source space", require_gain_fix=False), verbose=False,
+    )
+    bem = mne.read_bem_solution(
+        require_rebuilt_operator(models["bem"], purpose=f"{subject} BEM", require_gain_fix=False), verbose=False,
+    )
     subjects_dir = _subjects_dir(project)
     volume = deep_volume(stored[0]["subject_his_id"], subjects_dir, bem, interpolator=True)
     if not np.array_equal(volume[0]["vertno"], stored[-1]["vertno"]):

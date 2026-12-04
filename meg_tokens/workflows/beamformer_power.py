@@ -56,6 +56,7 @@ from meg_tokens.meg.sources import (
     beamformer,
     cleaning_operator,
     deep_structures,
+    require_rebuilt_operator,
     whitened_spectrum_metrics,
 )
 from meg_tokens.workflows.deep_check import band_covariance, pooled_covariances
@@ -120,10 +121,16 @@ def run_part(
     del artifact
     band_cov_path = sources_layout.band_noise_cov(subject=run.subject, band=band)
     cov = mne.read_cov(
-        require_file(band_cov_path, purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first"),
+        require_rebuilt_operator(
+            band_cov_path,
+            purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first",
+            require_gain_fix=False,
+        ),
         verbose=False,
     )
-    fwd = mne.read_forward_solution(require_file(sources_layout.forward(**entities), purpose="forward"), verbose=False)
+    fwd = mne.read_forward_solution(
+        require_rebuilt_operator(sources_layout.forward(**entities), purpose="forward"), verbose=False,
+    )
     if shared is None:
         cov_arr, channels, n_valid, _ = band_covariance(project, run, stream, band)
         data_cov = mne.Covariance(cov_arr, channels, [], [], n_valid, verbose=False)

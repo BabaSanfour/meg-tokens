@@ -17,7 +17,7 @@ from meg_tokens.meg.band_power import LOCKS, PARCELLATION, deep_labels, fsaverag
 from meg_tokens.meg.epoching import WINDOWS
 from meg_tokens.meg.evoked import CONDITIONS, condition_masks, source_time_courses
 from meg_tokens.meg.meg_bids import epoched_meg_runs
-from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS
+from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, require_rebuilt_operator
 
 
 def evoked_subject(
@@ -47,7 +47,7 @@ def evoked_subject(
     for lock in locks:
         totals, counts, times = {}, dict.fromkeys(CONDITIONS, 0), None
         for run, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream):
-            inv_path = require_file(
+            inv_path = require_rebuilt_operator(
                 sources_layout.inverse(subject=run.subject, run=run.run, condition=run.condition, stream=stream),
                 purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
             )

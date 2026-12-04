@@ -43,6 +43,7 @@ from meg_tokens.meg.sources import (
     beamformer_deep_leakage,
     cleaned_emptyroom_csd,
     cleaning_operator,
+    require_rebuilt_operator,
     cleaned_noise,
     deep_structures,
     valid_sample_mask,
@@ -154,10 +155,11 @@ def recording(
     project: ProjectConfig, run: RunSpec, stream: str, *, bands: Sequence[str] = tuple(BANDS), dics: bool = False,
     pooled: dict[str, mne.Covariance] | None = None,
     source_root: str | Path | None = None,
+    output_root: str | Path | None = None,
     reg: float = BEAMFORMER_REG,
 ) -> dict:
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    sources_layout = DerivativeLayout(source_root or project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition)
     paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
@@ -167,10 +169,10 @@ def recording(
     operator, _ = cleaning_operator(raw, artifact, rank)
     del artifact
     models = sources_layout.source_models(subject=run.subject)
-    cov = mne.read_cov(require_file(models["cov"], purpose="noise covariance"), verbose=False)
-    fwd = mne.read_forward_solution(require_file(sources_layout.forward(**entities), purpose="forward"), verbose=False)
+    cov = mne.read_cov(require_rebuilt_operator(models["cov"], purpose="noise covariance", require_gain_fix=False), verbose=False)
+    fwd = mne.read_forward_solution(require_rebuilt_operator(sources_layout.forward(**entities), purpose="forward"), verbose=False)
     inv = mne.minimum_norm.read_inverse_operator(
-        require_file(sources_layout.inverse(**entities, stream=stream), purpose="inverse"), verbose=False,
+        require_rebuilt_operator(sources_layout.inverse(**entities, stream=stream), purpose="inverse"), verbose=False,
     )
 
     src = fwd["src"]
@@ -240,12 +242,19 @@ def recording(
         band_raw = band_passed(raw, band, n_jobs=1)
         band_raw.pick(names)
         band_noise_path = sources_layout.band_noise_cov(subject=run.subject, band=band)
-        band_cov = mne.read_cov(band_noise_path, verbose=False) if band_noise_path.is_file() else cov
+        band_cov = mne.read_cov(
+            require_rebuilt_operator(
+                band_noise_path,
+                purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first",
+                require_gain_fix=False,
+            ),
+            verbose=False,
+        )
         band_noise = cleaned_noise(raw.info, band_cov, operator)
         band_noise = band_noise.data[np.ix_(
             [band_noise.ch_names.index(n) for n in names], [band_noise.ch_names.index(n) for n in names],
         )]
-        filters = mne.beamformer.read_beamformer(require_file(
+        filters = mne.beamformer.read_beamformer(require_rebuilt_operator(
             sources_layout.beamformer(**entities, stream=stream, band=band),
             purpose=f"{band} LCMV filters; run `meg source-beamformers` first",
         ))
@@ -326,7 +335,7 @@ def recording(
 
 def subject(project: ProjectConfig, subject_id: str, out: Path, *, streams: Sequence[str] = STREAMS,
             bands: Sequence[str] = tuple(BANDS), dics: bool = False, pooled: bool = False,
-            source_root: str | Path | None = None) -> list[Path]:
+            source_root: str | Path | None = None, output_root: str | Path | None = None) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     written = []
     runs = [run for run, _ in raw_meg_sessions(project.bids_root, subject_id, task=project.task)
@@ -339,7 +348,8 @@ def subject(project: ProjectConfig, subject_id: str, out: Path, *, streams: Sequ
                 written.append(target)
                 continue
             target.write_text(json.dumps(recording(project, run, stream, bands=bands, dics=dics,
-                                                   pooled=shared.get(stream), source_root=source_root), indent=1),
+                                                   pooled=shared.get(stream), source_root=source_root,
+                                                   output_root=output_root), indent=1),
                               encoding="utf-8")
             written.append(target)
             print("wrote", target, flush=True)
@@ -351,7 +361,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--config", required=True)
     parser.add_argument("--subject", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--source-root", help="where source models, forwards, inverses and beamformers are")
+    parser.add_argument("--source-root", help="where rebuilt source models, forwards, inverses and beamformers are")
+    parser.add_argument("--output-root", help="fallback root for rebuilt source operators when --source-root is omitted")
     parser.add_argument("--streams", nargs="+", default=list(STREAMS))
     parser.add_argument("--bands", nargs="+", default=list(BANDS))
     parser.add_argument("--first-only", action="store_true", help="only the subject's first Fast recording")
@@ -368,12 +379,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         for stream in args.streams:
             target = out / f"deep_{run.subject}_{run.condition}{run.run}_{stream}.json"
             target.write_text(json.dumps(recording(project, run, stream, bands=args.bands, dics=args.dics,
-                                                   source_root=args.source_root), indent=1),
+                                                   source_root=args.source_root, output_root=args.output_root), indent=1),
                               encoding="utf-8")
             print("wrote", target, flush=True)
         return
     subject(project, args.subject, Path(args.out), streams=args.streams, bands=args.bands, dics=args.dics,
-            pooled=args.pooled, source_root=args.source_root)
+            pooled=args.pooled, source_root=args.source_root, output_root=args.output_root)
 
 
 if __name__ == "__main__":

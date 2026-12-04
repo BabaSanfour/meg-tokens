@@ -13,7 +13,9 @@ by whichever analysis needs it.
 from __future__ import annotations
 
 from collections.abc import Sequence
+import json
 from pathlib import Path
+import subprocess
 
 import mne
 import numpy as np
@@ -52,6 +54,65 @@ DEPTH = 0.8
 METHOD = "sLORETA"
 LAMBDA2 = 1.0
 BEAMFORMER_REG = 0.05
+
+
+def _git_commit() -> str | None:
+    """Short git commit hash of this package checkout, or None outside a git tree."""
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def rebuild_metadata() -> dict[str, object]:
+    """Provenance tags written into rebuilt source-model and operator sidecars."""
+    return {
+        "gain_fix": True,
+        "bem_layers": len(BEM_CONDUCTIVITY),
+        "mne_version": mne.__version__,
+        "git_commit": _git_commit(),
+    }
+
+
+def require_rebuilt_operator(
+    path: str | Path,
+    *,
+    purpose: str,
+    require_gain_fix: bool = True,
+) -> Path:
+    """Validate that a source model or operator exists and was written by the rebuilt pipeline.
+
+    Refuses operators from the pre-rebuild root (whose sidecars lack
+    ``gain_fix: true`` and ``bem_layers: 1``, or have no sidecar at all), so a
+    missing ``--source-root`` flag can never silently read pre-rebuild files.
+    """
+    from meg_tokens.io.contract import require_file, sidecar_path
+
+    resolved = require_file(path, purpose=purpose)
+    sc = sidecar_path(resolved)
+    if not sc.is_file():
+        raise ValueError(
+            f"{purpose}: missing rebuild sidecar {sc} for {resolved}; "
+            "refusing pre-rebuild operator (pass --source-root pointing to the rebuilt root)"
+        )
+    meta = json.loads(sc.read_text(encoding="utf-8"))
+    if meta.get("bem_layers") != len(BEM_CONDUCTIVITY):
+        raise ValueError(
+            f"{purpose}: {resolved} has bem_layers={meta.get('bem_layers')!r} (expected {len(BEM_CONDUCTIVITY)}); "
+            "refusing pre-rebuild operator (pass --source-root pointing to the rebuilt root)"
+        )
+    if require_gain_fix and meta.get("gain_fix") is not True:
+        raise ValueError(
+            f"{purpose}: {resolved} has gain_fix={meta.get('gain_fix')!r} (expected True); "
+            "refusing pre-rebuild operator (pass --source-root pointing to the rebuilt root)"
+        )
+    return resolved
 
 
 def preprocess_emptyroom(path: str | Path) -> tuple[mne.io.BaseRaw, dict]:
@@ -520,6 +581,7 @@ def _project_cortical_rows_to_normal(
     for start in range(0, resmat.shape[1], block_cols):
         end = min(start + block_cols, resmat.shape[1])
         block = resmat[: 3 * n_cortex, start:end].reshape(n_cortex, 3, -1)
+        assert np.shares_memory(block, resmat)
         projected = np.einsum("ij,ijk->ik", normals, block)
         block[:, 0, :] = 0.0
         block[:, 1, :] = 0.0
@@ -715,7 +777,7 @@ def beamformer_deep_leakage(
 
 __all__ = [
     "COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
-    "METHOD", "LAMBDA2", "BEAMFORMER_REG",
+    "METHOD", "LAMBDA2", "BEAMFORMER_REG", "rebuild_metadata", "require_rebuilt_operator",
     "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "band_noise_covariances",
     "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
     "cleaned_forward", "cleaned_noise", "cleaned_emptyroom_csd", "inverse", "beamformer", "whitened_spectrum_metrics",
