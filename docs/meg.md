@@ -243,10 +243,11 @@ run, stream, and band on fir). `band_power_run` therefore builds the inverse
 matrix once per run and stream the way MNE builds its resolution matrix
 (`apply_inverse` on an identity `EvokedArray`), projects cortical rows onto the
 surface normals once via `VectorSourceEstimate.project("normal", src[:2])`,
-evaluates `(K @ z.real)**2 + (K @ z.imag)**2` in chunks across all five bands in
-one job with `n_jobs=1` for filtering and Hilbert transforms, aggregates via a
-sparse label matrix (same split real/imaginary multiplication in LCMV
-`region_power`), and slices validated epoch windows. `band_power.trial_power`
+evaluates `(K @ z.real)**2 + (K @ z.imag)**2` in `float64` chunks across all
+five bands in one job with `n_jobs=1` for filtering and Hilbert transforms,
+aggregates via a sparse label matrix (for both HCP-MMP1 regions and `fsaverage`
+vertices; same split real/imaginary multiplication in LCMV `region_power`), and
+slices validated epoch windows. `band_power.trial_power`
 (`apply_inverse_epochs`) stays in the codebase as the permanent reference for
 agreement tests.
 
@@ -818,7 +819,7 @@ reference sensors recovers under one percentage point more.
 | source space | subject | `oct6`, 8,196 sources; and 17 deep structures of the subject's `aseg` on a 5 mm grid, one volume (1,700 sources in H02) |
 | forward | run | the run's own transform; grade-3 compensation through the 29 reference sensors; sources 5 mm inside the inner skull |
 | inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors; the deep structures' leakage in its sidecar |
-| beamformer | run × stream × band | LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, either pooled equally across Fast and Slow runs as reference or per-run via the same `empirical_band_covariance`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched empty-room noise covariance through `M`, each run's own sidecar rank, regularisation 0.05 (reference), one orientation per source (maximum power), `reduce_rank=True`, `weight_norm="unit-noise-gain-invariant"` |
+| beamformer | run × stream × band | LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, either pooled equally across Fast and Slow runs as reference or per-run via the same `empirical_band_covariance`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched `shrunk` empty-room noise covariance through `M`, each run's own sidecar rank, regularisation `0.05` fixed in every band (regularisation sweep reported as a sensitivity analysis), one orientation per source (`max-power` with `reduce_rank=True` as main estimate; cortical-normal with `reduce_rank=False` as a separate cohort sensitivity run, variant `lcmv-normal`), `weight_norm="unit-noise-gain-invariant"` |
 
 No source estimate is stored (§2). Method, λ², orientation, morphing to
 `fsaverage` and parcels are chosen where the operator is applied.

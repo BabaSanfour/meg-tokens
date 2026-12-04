@@ -55,6 +55,7 @@ from meg_tokens.meg.sources import (
     VOLUME_LABELS,
     beamformer,
     cleaning_operator,
+    cortical_normal_beamformer,
     deep_structures,
     require_rebuilt_operator,
     whitened_spectrum_metrics,
@@ -62,6 +63,8 @@ from meg_tokens.meg.sources import (
 from meg_tokens.workflows.deep_check import band_covariance, pooled_covariances
 
 VARIANT = "lcmv"
+VARIANT_NORMAL = "lcmv-normal"
+ORIENTATIONS = ("max-power", "normal")
 # Samples passed through the filters at once: sources x CHUNK complex values in memory.
 CHUNK = 6000
 
@@ -138,7 +141,14 @@ def run_part(
     else:
         data_cov = shared
         cov_label = "band, pooled over Fast and Slow runs, conditions equal"
-    filters = beamformer(raw.info, fwd, cov, data_cov, operator, rank, reg=reg, pick_ori=pick_ori)
+    if pick_ori not in ORIENTATIONS:
+        raise ValueError(f"pick_ori must be one of {ORIENTATIONS}, got {pick_ori!r}")
+    if pick_ori == "normal":
+        filters = cortical_normal_beamformer(raw.info, fwd, cov, data_cov, operator, rank, reg=reg)
+        variant = VARIANT_NORMAL
+    else:
+        filters = beamformer(raw.info, fwd, cov, data_cov, operator, rank, reg=reg, pick_ori=pick_ori)
+        variant = VARIANT
     spectrum = whitened_spectrum_metrics(data_cov, filters, rank, reg)
     names = list(filters["ch_names"])
     weights, imaginary = filter_matrix(raw.info, filters, names)
@@ -147,8 +157,16 @@ def run_part(
     anatomy = src[0]["subject_his_id"]
     morph_map(anatomy, subjects_dir)
     labels = hcp_labels(anatomy, subjects_dir)
-    structures = deep_structures(src, subjects_dir)
-    matrix, counts = averaging_matrix(src, labels, structures)
+    if pick_ori == "normal":
+        cortex_src = mne.SourceSpaces([src[0], src[1]])
+        matrix, counts = averaging_matrix(cortex_src, labels, {})
+        source_names = [label.name for label in labels]
+        ori_label = "cortical normal (sensitivity)"
+    else:
+        structures = deep_structures(src, subjects_dir)
+        matrix, counts = averaging_matrix(src, labels, structures)
+        source_names = [label.name for label in labels] + list(VOLUME_LABELS)
+        ori_label = f"{pick_ori} per source"
 
     sfreq = raw.info["sfreq"]
     invalid = invalid_samples(raw, half_length(sfreq, band))
@@ -158,19 +176,19 @@ def run_part(
     power[counts == 0] = np.nan
     power[:, invalid] = np.nan
 
-    out = destination.band_power_part(**entities, stream=stream, band=band, space=PARCELLATION, variant=VARIANT)
+    out = destination.band_power_part(**entities, stream=stream, band=band, space=PARCELLATION, variant=variant)
     out.parent.mkdir(parents=True, exist_ok=True)
     partial = out.with_name(out.name + ".partial")
     with h5py.File(partial, "w") as handle:
         handle.attrs.update({
             "subject": run.subject, "run": run.run, "condition": run.condition, "stream": stream, "band": band,
             "method": "LCMV", "parcellation": PARCELLATION, "sfreq": sfreq, "event_responses": "kept",
-            "orientation": f"{pick_ori} per source", "covariance": cov_label,
+            "orientation": ori_label, "covariance": cov_label,
             "noise_covariance": "band-matched empty room", "rank": rank, "reg": reg,
             "loading_over_median_kept": spectrum["loading_over_median_kept"],
             "filter_imaginary_ratio": imaginary,
         })
-        handle.create_dataset("sources", data=np.array([label.name for label in labels] + list(VOLUME_LABELS), dtype="S"))
+        handle.create_dataset("sources", data=np.array(source_names, dtype="S"))
         handle.create_dataset("n_sources", data=counts)
         for lock, epochs in kept.items():
             offsets = window(sfreq, lock)
@@ -186,27 +204,31 @@ def subject_band(
     project: ProjectConfig, subject: str, *, stream: str, band: str,
     source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
     n_jobs: int = 1, overwrite: bool = False, locks: Sequence[str] = LOCKS,
-    reg: float = BEAMFORMER_REG, covariance: str = "pooled",
+    reg: float = BEAMFORMER_REG, covariance: str = "pooled", pick_ori: str = "max-power",
 ) -> WorkflowResult:
     """Every Fast and Slow run of one subject in one stream and band, through band LCMV filters."""
+    if pick_ori not in ORIENTATIONS:
+        raise ValueError(f"pick_ori must be one of {ORIENTATIONS}, got {pick_ori!r}")
+    variant = VARIANT_NORMAL if pick_ori == "normal" else VARIANT
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     runs = [run for run, _ in raw_meg_sessions(project.bids_root, subject, task=project.task)
             if run.condition in EPOCH_CONDITIONS]
     todo = [run for run in runs if overwrite or not destination.band_power_part(
         subject=subject, run=run.run, condition=run.condition, stream=stream, band=band, space=PARCELLATION,
-        variant=VARIANT).is_file()]
+        variant=variant).is_file()]
     outputs = []
     if todo:
         shared = pooled_covariances(project, runs, stream, [band])[band] if covariance == "pooled" else None
         for run in todo:
             written = run_part(project, run, stream=stream, band=band, shared=shared, locks=locks,
-                               source_root=source_root, output_root=output_root, n_jobs=n_jobs, reg=reg)
+                               source_root=source_root, output_root=output_root, n_jobs=n_jobs,
+                               reg=reg, pick_ori=pick_ori)
             if written is not None:
                 outputs.append(written)
                 print("wrote", written, flush=True)
     return WorkflowResult(stage="beamformer_power", inputs=(), outputs=tuple(outputs),
                           settings={"subject": subject, "stream": stream, "band": band, "reg": reg,
-                                    "covariance": covariance})
+                                    "covariance": covariance, "pick_ori": pick_ori, "variant": variant})
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -220,6 +242,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--n-jobs", type=int, default=1)
     parser.add_argument("--reg", type=float, default=BEAMFORMER_REG)
     parser.add_argument("--covariance", choices=("pooled", "per-run"), default="pooled")
+    parser.add_argument("--orientation", choices=ORIENTATIONS, default="max-power",
+                        help="max-power (main mixed-space LCMV) or normal (cortical-normal sensitivity run)")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
     args = parser.parse_args(argv)
@@ -227,7 +251,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     subject_band(project, args.subject, stream=args.stream, band=args.band,
                  source_root=args.source_root, output_root=args.output_root,
                  n_jobs=args.n_jobs, overwrite=args.overwrite, locks=args.locks or LOCKS,
-                 reg=args.reg, covariance=args.covariance)
+                 reg=args.reg, covariance=args.covariance, pick_ori=args.orientation)
 
 
 if __name__ == "__main__":

@@ -449,6 +449,55 @@ def inverse(
     )
 
 
+def cortical_forward(fwd: mne.Forward) -> mne.Forward:
+    """Slice a mixed free-orientation Cartesian forward to its two cortical hemispheres."""
+    if fwd["surf_ori"] or fwd["source_ori"] != FIFF.FIFFV_MNE_FREE_ORI:
+        raise ValueError("cortical_forward requires a free-orientation Cartesian forward (surf_ori=False)")
+    if fwd["src"].kind == "surface":
+        return fwd.copy()
+    if fwd["src"].kind != "mixed":
+        raise ValueError(f"expected a mixed or surface forward, got src.kind={fwd['src'].kind!r}")
+    src_cortex = mne.SourceSpaces([fwd["src"][0].copy(), fwd["src"][1].copy()])
+    n_cortex = int(src_cortex[0]["nuse"] + src_cortex[1]["nuse"])
+    out = fwd.copy()
+    out["src"] = src_cortex
+    out["nsource"] = n_cortex
+    out["source_rr"] = fwd["source_rr"][:n_cortex].copy()
+    out["source_nn"] = fwd["source_nn"][: 3 * n_cortex].copy()
+    out["sol"] = dict(fwd["sol"])
+    out["sol"]["data"] = fwd["sol"]["data"][:, : 3 * n_cortex].copy()
+    out["sol"]["ncol"] = 3 * n_cortex
+    out["_orig_sol"] = fwd["_orig_sol"][:, : 3 * n_cortex].copy()
+    return out
+
+
+def cortical_normal_beamformer(
+    info: mne.Info,
+    fwd: mne.Forward,
+    cov: mne.Covariance,
+    data_cov: mne.Covariance,
+    operator: np.ndarray,
+    rank: int,
+    *,
+    reg: float = BEAMFORMER_REG,
+) -> mne.beamformer.Beamformer:
+    """Cortical-only LCMV filters fixed to the surface normal (Decision 16 sensitivity analysis).
+
+    Uses ``surf_ori=True`` with ``pick_ori="normal"`` and ``reduce_rank=False``
+    so MNE selects the true cortical surface normal without projecting out a
+    radial direction first; shares the same ``data_cov``, ``cov``, ``operator``,
+    ``rank``, and ``reg`` as :func:`beamformer`.
+    """
+    fwd_cortex = cortical_forward(fwd)
+    fwd_clean = cleaned_forward(info, fwd_cortex, operator)
+    fwd_surf = mne.convert_forward_solution(fwd_clean, surf_ori=True, copy=True, verbose=False)
+    return mne.beamformer.make_lcmv(
+        info, fwd_surf, data_cov, reg=reg,
+        noise_cov=cleaned_noise(info, cov, operator), pick_ori="normal", reduce_rank=False,
+        weight_norm="unit-noise-gain-invariant", rank={"mag": rank}, verbose=False,
+    )
+
+
 def beamformer(
     info: mne.Info,
     fwd: mne.Forward,
@@ -804,7 +853,8 @@ __all__ = [
     "METHOD", "LAMBDA2", "BEAMFORMER_REG", "rebuild_metadata", "require_rebuilt_operator",
     "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "empirical_band_covariance", "band_noise_covariances",
     "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
-    "cleaned_forward", "cleaned_noise", "cleaned_emptyroom_csd", "inverse", "beamformer", "whitened_spectrum_metrics",
+    "cleaned_forward", "cleaned_noise", "cleaned_emptyroom_csd", "inverse", "cortical_forward",
+    "cortical_normal_beamformer", "beamformer", "whitened_spectrum_metrics",
     "kernel", "beamformer_kernel", "carried_gain",
     "inverse_resolution_matrix", "lcmv_resolution_matrix", "leakage_from_resolution",
     "deep_leakage", "beamformer_deep_leakage",

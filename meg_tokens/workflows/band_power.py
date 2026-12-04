@@ -305,8 +305,11 @@ def band_power_merge(
             "subject": subject, "stream": stream, "lock": lock, "space": PARCELLATION,
             "analysis_window_s": list(WINDOWS[lock]), "method": method,
             "lambda2": LAMBDA2 if method == METHOD else None,
-            "orientation": ({"cortex": "normal", "deep": "sum of x, y, z power"} if method == METHOD
-                            else {"cortex": "max-power", "deep": "max-power"}),
+            "orientation": (
+                {"cortex": "normal", "deep": "sum of x, y, z power"} if method == METHOD
+                else {"cortex": "normal"} if variant == "lcmv-normal"
+                else {"cortex": "max-power", "deep": "max-power"}
+            ),
             "bands_hz": BANDS, "transitions_hz": TRANSITIONS, "invalid_near": list(INVALID_NEAR),
             "n_trials": int(len(trials)),
             "empty_sources": [name.decode() for name, count in zip(sources, counts) if count == 0],

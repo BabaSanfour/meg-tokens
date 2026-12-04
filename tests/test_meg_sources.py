@@ -586,3 +586,39 @@ def test_require_rebuilt_operator_refuses_pre_rebuild_files(tmp_path):
     save_sidecar(op, meta)
     assert require_rebuilt_operator(op, purpose="inverse") == op
 
+
+def test_cortical_normal_beamformer_matches_fixed_orientation_and_uses_cleaned_gain():
+    from meg_tokens.meg.sources import (
+        cleaned_forward, cleaned_noise, cortical_forward, cortical_normal_beamformer,
+    )
+
+    info, fwd, cov, _ = _testing_sample()
+    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
+    info["bads"] = []
+    with info._unlock():
+        info["projs"] = []
+    fwd = mne.pick_channels_forward(fwd, info.ch_names, ordered=True, verbose=False)
+    n_ch = len(info.ch_names)
+    rank = n_ch - 6
+    M = _oblique_cleaning_map(n_ch, 6, seed=31)
+    rng = np.random.default_rng(32)
+    z = rng.standard_normal((n_ch, 500))
+    data_cov = mne.Covariance((M @ z) @ (M @ z).T / 500, info.ch_names, [], [], 500)
+
+    bf_norm = cortical_normal_beamformer(info, fwd, cov, data_cov, M, rank, reg=0.05)
+    # Compare against explicit force_fixed=True on cleaned cortical forward (pick_ori=None, reduce_rank=False)
+    fwd_fixed = mne.convert_forward_solution(
+        cleaned_forward(info, cortical_forward(fwd), M),
+        surf_ori=True, force_fixed=True, copy=True, verbose=False,
+    )
+    bf_fixed = mne.beamformer.make_lcmv(
+        info, fwd_fixed, data_cov, reg=0.05, noise_cov=cleaned_noise(info, cov, M),
+        pick_ori=None, reduce_rank=False, weight_norm="unit-noise-gain-invariant",
+        rank={"mag": rank}, verbose=False,
+    )
+    rel_diff = np.linalg.norm(bf_norm["weights"] - bf_fixed["weights"]) / np.linalg.norm(bf_fixed["weights"])
+    assert rel_diff < 1e-6
+    np.testing.assert_allclose(bf_norm["weights"], bf_fixed["weights"], rtol=1e-5, atol=1e-6)
+    assert bf_norm["weights"].shape[0] == fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"]
+
+
