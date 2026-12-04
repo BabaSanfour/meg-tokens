@@ -578,11 +578,15 @@ def test_beamformer_power_run_part_writes_consistent_shapes_for_both_orientation
     run = RunSpec(subject="H01", run="1", condition="Fast")
     entities = dict(subject="H01", run="1", condition="Fast")
 
-    # Write cleaned raw, artifact raw, sidecar, go epochs.
+    # Write cleaned raw, artifact raw, sidecar, go epochs (include one HLC head-coil channel for cleaning_operator).
     n_times = 2400  # 4 s at 600 Hz (enough for beta FIR + go window -0.5..1.0 s)
     cleaned_data = rng.standard_normal((n_ch, n_times)) * 1e-12
     raw = mne.io.RawArray(cleaned_data, info.copy(), verbose=False)
-    artifact = mne.io.RawArray(np.zeros_like(cleaned_data), info.copy(), verbose=False)
+    hlc = mne.io.RawArray(
+        np.zeros((1, n_times)), mne.create_info(["HLC0011"], 600.0, ["misc"]), verbose=False,
+    )
+    raw.add_channels([hlc], force_update_info=True)
+    artifact = mne.io.RawArray(np.zeros((n_ch, n_times)), info.copy(), verbose=False)
     from meg_tokens.meg.preprocessing import stream_paths
     spaths = stream_paths(layout, "H01", "Fast", "1", "dss")
     spaths["cleaned"].parent.mkdir(parents=True, exist_ok=True)
