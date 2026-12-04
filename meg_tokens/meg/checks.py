@@ -19,7 +19,7 @@ import mne
 import numpy as np
 import pandas as pd
 
-from meg_tokens.meg.preprocessing import LINE_FREQ, LINE_HARMONICS
+from meg_tokens.meg.preprocessing import LINE_FREQ, LINE_HARMONICS, magnetometer_picks
 
 LINE_RANGE = (50.0, 130.0)
 LINE_SEGMENT_S = 10.0  # 0.1 Hz resolution, fine enough to see a notch's width
@@ -37,15 +37,6 @@ TOKEN_INTERVAL_MS = 200.0
 TONIC_MUSCLE_SUBJECTS = ("H01", "H02", "H03", "H04", "H16", "H18", "H21", "H24", "H29")
 
 
-def _magnetometers(info: mne.Info) -> np.ndarray:
-    """Every magnetometer, bad or not: the checks' rows follow ``magnetometer_names``."""
-    return mne.pick_types(info, meg="mag", ref_meg=False, exclude=[])
-
-
-def magnetometer_names(info: mne.Info) -> list[str]:
-    return [info.ch_names[pick] for pick in _magnetometers(info)]
-
-
 def rim_index(names: list[str]) -> np.ndarray:
     """Positions of the occipital-rim sensors among ``names``; CTF names carry a suffix (``MLO41-4408``)."""
     return np.array([i for i, name in enumerate(names) if name.startswith(RIM)], dtype=int)
@@ -60,13 +51,13 @@ def line_noise(raw: mne.io.BaseRaw) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     versions = {
         "raw": raw,
         "zapline": ZapLine(sfreq=sfreq, line_freq=LINE_FREQ, n_harmonics=LINE_HARMONICS).fit_transform(raw.copy()),
-        "notch": raw.copy().notch_filter(LINE_FREQ * np.arange(1, LINE_HARMONICS + 1), picks=_magnetometers(raw.info),
+        "notch": raw.copy().notch_filter(LINE_FREQ * np.arange(1, LINE_HARMONICS + 1), picks=magnetometer_picks(raw.info),
                                          verbose=False),
     }
     spectra, freqs = {}, None
     for label, version in versions.items():
         psd, freqs = mne.time_frequency.psd_array_welch(
-            version.get_data(picks=_magnetometers(version.info)), sfreq, fmin=LINE_RANGE[0], fmax=LINE_RANGE[1],
+            version.get_data(picks=magnetometer_picks(version.info)), sfreq, fmin=LINE_RANGE[0], fmax=LINE_RANGE[1],
             n_fft=int(LINE_SEGMENT_S * sfreq), verbose=False)
         spectra[label] = psd
     return freqs, spectra
@@ -77,7 +68,7 @@ def clean_spectra(versions: dict[str, mne.io.BaseRaw]) -> tuple[np.ndarray, dict
     grid: the versions must share their rate."""
     spectra, freqs = {}, None
     for label, version in versions.items():
-        spectrum = version.compute_psd(method="welch", picks=_magnetometers(version.info),
+        spectrum = version.compute_psd(method="welch", picks=magnetometer_picks(version.info),
                                        fmin=SPECTRUM_RANGE[0], fmax=SPECTRUM_RANGE[1],
                                        n_fft=int(SPECTRUM_SEGMENT_S * version.info["sfreq"]),
                                        reject_by_annotation=True, verbose=False)
@@ -111,7 +102,7 @@ def artifact_locked(
                 continue
             array = np.column_stack([samples + version.first_samp, np.zeros_like(samples), np.ones_like(samples)])
             epochs = mne.Epochs(version, array, tmin=LOCKED_WINDOW[0], tmax=LOCKED_WINDOW[1], baseline=None,
-                                picks=_magnetometers(version.info), reject_by_annotation=True, preload=True,
+                                picks=magnetometer_picks(version.info), reject_by_annotation=True, preload=True,
                                 verbose=False)
             kept[f"{kind}/{label}"] = len(epochs)
             if len(epochs):
@@ -154,7 +145,7 @@ def window_spectra(raw: mne.io.BaseRaw, onsets: np.ndarray) -> tuple[np.ndarray,
     sfreq = raw.info["sfreq"]
     events = np.column_stack([raw.first_samp + np.round(onsets * sfreq).astype(int),
                               np.zeros(onsets.size, int), np.ones(onsets.size, int)])
-    epochs = mne.Epochs(raw, events, tmin=0, tmax=FLICKER_WINDOW_S - 1 / sfreq, baseline=None, picks=_magnetometers(raw.info),
+    epochs = mne.Epochs(raw, events, tmin=0, tmax=FLICKER_WINDOW_S - 1 / sfreq, baseline=None, picks=magnetometer_picks(raw.info),
                         reject_by_annotation=True, preload=True, verbose=False)
     if not len(epochs):
         return np.array([]), np.zeros(0), 0
@@ -165,6 +156,6 @@ def window_spectra(raw: mne.io.BaseRaw, onsets: np.ndarray) -> tuple[np.ndarray,
 
 __all__ = [
     "LINE_RANGE", "SPECTRUM_RANGE", "TONIC_MUSCLE_SUBJECTS", "LOCKED_WINDOW", "RIM",
-    "magnetometer_names", "rim_index", "line_noise", "clean_spectra", "random_times", "artifact_locked",
+    "rim_index", "line_noise", "clean_spectra", "random_times", "artifact_locked",
     "token_windows", "parse_token_times", "window_spectra",
 ]

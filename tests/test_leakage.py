@@ -1,18 +1,6 @@
-"""Tests for the operator helpers and the leakage summary (no recording needed)."""
+"""Tests for the leakage summary (no recording needed)."""
 
 import json
-
-import numpy as np
-import pytest
-
-
-def test_real_part_drops_rounding_error_and_refuses_a_real_imaginary_part():
-    from meg_tokens.meg.deep import real_part
-
-    values, ratio = real_part(np.array([1.0 + 1e-12j, -2.0]))
-    assert np.allclose(values, [1.0, -2.0]) and ratio < 1e-11
-    with pytest.raises(ValueError):
-        real_part(np.array([1.0 + 0.1j]))
 
 
 def test_leakage_summary_takes_medians_per_stream_method_and_structure(tmp_path):

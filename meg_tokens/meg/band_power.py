@@ -1,19 +1,16 @@
-"""Band power in source space, from the continuous cleaned recordings, through
-MNE-Python. Specification and rationale: ``docs/meg.md`` (Decisions, Band power).
+"""Band power in source space, from the continuous cleaned recordings. Specification and
+rationale: ``docs/meg.md`` (Decisions, Band power).
 
-    Raw.filter -> Raw.apply_hilbert                        (sensors, per band)
-    -> Epochs at the kept epochs' events
-    -> apply_inverse_epochs, sLORETA, three orientations    (complex, per trial)
-    -> cortex: normal component, |z|^2; deep: sum of |z|^2 over x, y, z
-    -> extract_label_time_course (mean of power)            (regions, structures)
-    -> SourceMorph.apply                                    (fsaverage, power)
+    Raw.filter -> Raw.apply_hilbert                     (sensors, per band, whole run)
+    -> inverse or beamformer matrix (sources x sensors)   (built once per run)
+    -> |W z|^2: cortex normal component; deep x, y, z summed
+    -> mean over each region's and structure's sources, or the fsaverage morph
+    -> each lock's kept epochs cut from the run
 
 The inverse is linear, so the analytic signal filtered and transformed on the
 sensors is the analytic signal of every source. Filtering the whole run gives
 every trial the full span of the filter; samples within half a filter length
-of the recording's ends or of a flux jump are invalid. MNE refuses a normal
-orientation on a mixed source space, so the estimate is taken with all three
-orientations and the cortex projected onto its normals.
+of the recording's ends or of a flux jump are invalid.
 """
 
 from __future__ import annotations
@@ -26,7 +23,7 @@ import numpy as np
 from scipy import sparse
 
 from meg_tokens.meg.epoching import WINDOWS
-from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, _identity
+from meg_tokens.meg.sources import VOLUME_LABELS
 
 BANDS = {
     "theta": (5.0, 8.0),
@@ -200,109 +197,38 @@ def averaging_matrix(
     return matrix, counts_arr
 
 
-def inverse_power_kernel(
-    info: mne.Info,
-    inv: mne.minimum_norm.InverseOperator,
-    *,
-    method: str = METHOD,
-    lambda2: float = LAMBDA2,
-) -> tuple[list[str], np.ndarray, int, int]:
-    """Inverse matrix for band power: cortex rows projected onto normals, deep rows kept on x, y, z.
-
-    Built the way MNE builds its resolution-matrix kernel (applying the inverse
-    to an identity :class:`mne.EvokedArray`, ``minimum_norm/resolution_matrix.py:475-498``)
-    and projecting cortical rows once via MNE's
-    :meth:`mne.VectorSourceEstimate.project`.
-    """
-    if info["projs"] or inv["projs"]:
-        raise ValueError(
-            f"inverse_power_kernel expects zero SSP projectors (got info={len(info['projs'])}, inv={len(inv['projs'])})"
-        )
-    names = list(inv["eigen_fields"]["col_names"])
-    ev_id = _identity(info, names)
-    stc_id = mne.minimum_norm.apply_inverse(
-        ev_id, inv, lambda2, method, pick_ori="vector", verbose=False,
-    )
-    src = inv["src"]
-    if src.kind == "mixed":
-        k_cortex = stc_id.surface().project("normal", src[:2])[0].data
-        k_vol = stc_id.volume().data.reshape(-1, len(names))
-        n_cortex = int(k_cortex.shape[0])
-        n_vol = int(stc_id.volume().data.shape[0])
-        matrix = np.ascontiguousarray(np.vstack([k_cortex, k_vol]), dtype=np.float64)
-    elif src.kind == "surface":
-        k_cortex = stc_id.project("normal", src)[0].data
-        n_cortex = int(k_cortex.shape[0])
-        n_vol = 0
-        matrix = np.ascontiguousarray(k_cortex, dtype=np.float64)
-    else:
-        raise ValueError(f"unsupported source space kind for inverse_power_kernel: {src.kind!r}")
-    if np.iscomplexobj(matrix):
-        raise ValueError("inverse_power_kernel expected a real-valued inverse matrix")
-    return names, matrix, n_cortex, n_vol
-
-
-def split_region_power(
-    kernel: np.ndarray,
+def matrix_power(
+    weights: np.ndarray,
     signal: np.ndarray,
-    matrix: sparse.csr_matrix,
-    n_cortex: int,
-    n_vol: int,
+    average,
     *,
+    n_vol: int = 0,
     chunk: int = 4000,
     dtype=np.float64,
 ) -> np.ndarray:
-    """Apply real ``kernel`` to complex analytic ``signal`` via split real/imaginary BLAS products.
+    """``average @ |weights @ z|**2`` for a complex ``signal`` (sensors x samples), in chunks of samples.
 
-    Evaluates ``(K @ z.real)**2 + (K @ z.imag)**2`` in sample chunks to avoid
-    NumPy complex promotion of the real matrix, sums the three axes for every
-    deep source, and averages across vertices with the sparse ``matrix``.
+    The power is ``(W @ Re z)**2 + (W @ Im z)**2``, which keeps the real
+    matrix ``W`` out of NumPy's complex products. With ``n_vol``, the last
+    ``3 * n_vol`` rows of ``W`` are the deep sources' x, y and z, summed per
+    source before ``average`` (regions and structures x sources, or a morph
+    matrix). Used for the inverse (:func:`sources.inverse_matrix`) and the
+    beamformer (:func:`sources.beamformer_matrix`) alike.
     """
-    out = np.empty((matrix.shape[0], signal.shape[1]), dtype=dtype)
-    k_mat = np.ascontiguousarray(kernel, dtype=dtype)
-    avg = matrix.astype(dtype)
+    w = np.ascontiguousarray(weights, dtype=dtype)
+    avg = average.astype(dtype)
+    n_cortex = w.shape[0] - 3 * n_vol
+    out = np.empty((avg.shape[0], signal.shape[1]), dtype=dtype)
     for start in range(0, signal.shape[1], chunk):
         end = min(start + chunk, signal.shape[1])
         zr = np.ascontiguousarray(signal[:, start:end].real, dtype=dtype)
         zi = np.ascontiguousarray(signal[:, start:end].imag, dtype=dtype)
-        pr = k_mat @ zr
-        pi = k_mat @ zi
+        pr = w @ zr
+        pi = w @ zi
         power = pr * pr + pi * pi
         if n_vol:
-            combined = np.empty((n_cortex + n_vol, end - start), dtype=dtype)
-            combined[:n_cortex] = power[:n_cortex]
-            combined[n_cortex:] = power[n_cortex:].reshape(n_vol, 3, -1).sum(axis=1)
-        else:
-            combined = power
-        out[:, start:end] = avg @ combined
-    return out
-
-
-def split_fsaverage_power(
-    cortex_kernel: np.ndarray,
-    signal: np.ndarray,
-    morph: mne.SourceMorph,
-    src: mne.SourceSpaces,
-    *,
-    chunk: int = 4000,
-    dtype=np.float64,
-) -> np.ndarray:
-    """Cortical power morphed to ``fsaverage`` via ``morph.morph_mat`` using split real/imaginary BLAS."""
-    for hemi, expected, actual in zip(
-        ("left", "right"), morph.src_data["vertices_from"], (src[0]["vertno"], src[1]["vertno"]),
-    ):
-        if not np.array_equal(expected, actual):
-            raise ValueError(f"{hemi} hemisphere vertices of morph do not match source space")
-    morph_mat = morph.morph_mat.astype(dtype)
-    out = np.empty((morph_mat.shape[0], signal.shape[1]), dtype=dtype)
-    k_mat = np.ascontiguousarray(cortex_kernel, dtype=dtype)
-    for start in range(0, signal.shape[1], chunk):
-        end = min(start + chunk, signal.shape[1])
-        zr = np.ascontiguousarray(signal[:, start:end].real, dtype=dtype)
-        zi = np.ascontiguousarray(signal[:, start:end].imag, dtype=dtype)
-        pr = k_mat @ zr
-        pi = k_mat @ zi
-        out[:, start:end] = morph_mat @ (pr * pr + pi * pi)
+            power = np.concatenate([power[:n_cortex], power[n_cortex:].reshape(n_vol, 3, -1).sum(axis=1)])
+        out[:, start:end] = avg @ power
     return out
 
 
@@ -329,7 +255,7 @@ __all__ = [
     "BANDS", "TRANSITIONS", "LOCKS", "PARCELLATION", "INVALID_NEAR",
     "half_length", "band_passed", "analytic", "invalid_samples", "window",
     "morph_map", "prepare_morph_map", "hcp_labels", "deep_labels", "fsaverage_morph",
-    "averaging_matrix", "inverse_power_kernel", "split_region_power", "split_fsaverage_power",
+    "averaging_matrix", "matrix_power",
     "validated_epoch_samples", "fsaverage_vertices", "RESPONSE_WINDOW", "remove_event_responses",
 ]
 

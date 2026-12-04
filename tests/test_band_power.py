@@ -6,7 +6,7 @@ import mne
 import numpy as np
 
 from meg_tokens.meg import band_power as bp
-from meg_tokens.meg.sources import deep_label_averaging
+from meg_tokens.meg.sources import LAMBDA2, METHOD, deep_label_averaging, inverse_matrix
 from meg_tokens.meg.epoching import WINDOWS
 
 
@@ -368,7 +368,7 @@ def _reference_trial_power(
     """
     src = inv["src"]
     estimates = mne.minimum_norm.apply_inverse_epochs(
-        epochs, inv, bp.LAMBDA2, bp.METHOD, pick_ori="vector", prepared=True, return_generator=True, verbose=False,
+        epochs, inv, LAMBDA2, METHOD, pick_ori="vector", prepared=True, return_generator=True, verbose=False,
     )
     # Each estimate (about 1 GB: three orientations, complex) is read once and
     # let go; what the other streams need from it waits in a one-item queue.
@@ -466,7 +466,7 @@ def test_split_matrix_power_matches_apply_inverse_epochs_on_mixed_space(tmp_path
     inv = mne.minimum_norm.make_inverse_operator(
         info, fwd_mixed, cov, loose={"surface": 0.2, "volume": 1.0}, depth=0.8, verbose=False,
     )
-    prepared = mne.minimum_norm.prepare_inverse_operator(inv, 1, bp.LAMBDA2, bp.METHOD, verbose=False)
+    prepared = mne.minimum_norm.prepare_inverse_operator(inv, 1, LAMBDA2, METHOD, verbose=False)
 
     # Synthetic labels: 2 populated cortical labels + 1 empty cortical label; 17 deep labels (15 empty!).
     lh_v = inv["src"][0]["vertno"]
@@ -504,12 +504,12 @@ def test_split_matrix_power_matches_apply_inverse_epochs_on_mixed_space(tmp_path
     ref_regions = np.stack(ref_regions)
     ref_fs = np.stack(ref_fs)
 
-    names, K, nc, nv = bp.inverse_power_kernel(info, inv)
+    names, K, nc, nv = inverse_matrix(info, inv)
     assert nc == n_cortex and nv == n_vol
     z_ordered = raw_c.get_data(picks=names)
 
     for dtype, reg_tol, fs_tol in ((np.float64, 1e-12, 1e-12), (np.float32, 1e-5, 1e-4)):
-        reg_full = bp.split_region_power(K, z_ordered, avg, nc, nv, chunk=35, dtype=dtype)
+        reg_full = bp.matrix_power(K, z_ordered, avg, n_vol=nv, chunk=35, dtype=dtype)
         reg_full[counts == 0] = np.nan
         reg_epochs = reg_full[:, samples].transpose(1, 0, 2)
         np.testing.assert_array_equal(np.isnan(reg_epochs), np.isnan(ref_regions))
@@ -517,8 +517,8 @@ def test_split_matrix_power_matches_apply_inverse_epochs_on_mixed_space(tmp_path
         rel_reg = np.max(np.abs(reg_epochs[ok] - ref_regions[ok]) / np.abs(ref_regions[ok]))
         assert rel_reg <= reg_tol, f"{dtype} regional rel err {rel_reg} > {reg_tol}"
 
-        fs_epochs = bp.split_fsaverage_power(
-            K[:nc], z_ordered[:, samples.ravel()], morph, inv["src"], chunk=35, dtype=dtype,
+        fs_epochs = bp.matrix_power(
+            K[:nc], z_ordered[:, samples.ravel()], morph.morph_mat, chunk=35, dtype=dtype,
         ).reshape(fake_morph_mat.shape[0], len(events), offsets.size).transpose(1, 0, 2)
         rel_fs = np.max(np.abs(fs_epochs - ref_fs) / np.abs(ref_fs))
         assert rel_fs <= fs_tol, f"{dtype} fsaverage rel err {rel_fs} > {fs_tol}"

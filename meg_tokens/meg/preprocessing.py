@@ -101,6 +101,8 @@ HEAD_COILS = tuple(f"HLC00{coil}{axis}" for coil in "123" for axis in "123")
 
 __all__ = [
     "STREAMS",
+    "magnetometer_names",
+    "magnetometer_picks",
     "artifact_events",
     "build_trunk",
     "clean_dss",
@@ -118,6 +120,16 @@ __all__ = [
     "save_stream",
     "stream_paths",
 ]
+
+
+def magnetometer_picks(info: mne.Info) -> np.ndarray:
+    """Every magnetometer, bad or not, in the recording's order; no reference sensor."""
+    return mne.pick_types(info, meg="mag", ref_meg=False, exclude=[])
+
+
+def magnetometer_names(info: mne.Info) -> list[str]:
+    """The names of :func:`magnetometer_picks`."""
+    return [info.ch_names[pick] for pick in magnetometer_picks(info)]
 
 
 def read_staged_raw(path: str | Path, *, preload: bool = True) -> tuple[mne.io.BaseRaw, int]:
@@ -604,7 +616,7 @@ def remove_head_movement(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
         if len(found) != 1:
             raise ValueError(f"head-coil channel {name} absent from the recording")
         coils.append(found[0])
-    picks = mne.pick_types(raw.info, meg="mag", ref_meg=False, exclude=[])
+    picks = magnetometer_picks(raw.info)
     before = np.array([raw._data[pick].var() for pick in picks])
     EOGRegression(picks="mag", picks_artifact=coils).fit(raw).apply(raw, copy=False)
     removed = 1 - np.array([raw._data[pick].var() for pick in picks]) / before

@@ -30,7 +30,6 @@ from typing import Optional, Sequence
 import h5py
 import mne
 import numpy as np
-from scipy import sparse
 
 from meg_tokens.core import EPOCH_LOCKS, ProjectConfig, RunSpec, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file
@@ -43,11 +42,11 @@ from meg_tokens.meg.band_power import (
     half_length,
     hcp_labels,
     invalid_samples,
+    matrix_power,
     morph_map,
     validated_epoch_samples,
     window,
 )
-from meg_tokens.meg.deep import filter_matrix
 from meg_tokens.meg.epoching import EPOCH_CONDITIONS
 from meg_tokens.meg.meg_bids import raw_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
@@ -56,6 +55,7 @@ from meg_tokens.meg.sources import (
     VOLUME_LABELS,
     beamformer,
     cleaning_operator,
+    beamformer_matrix,
     cortical_normal_beamformer,
     deep_structures,
     empirical_band_covariance,
@@ -68,23 +68,6 @@ VARIANT_NORMAL = "lcmv-normal"
 ORIENTATIONS = ("max-power", "normal")
 # Samples passed through the filters at once: sources x CHUNK complex values in memory.
 CHUNK = 6000
-
-
-def region_power(
-    weights: np.ndarray, signal: np.ndarray, matrix: sparse.csr_matrix, *, dtype=np.float32,
-) -> np.ndarray:
-    """(regions + structures) x samples: ``(W @ z.real)**2 + (W @ z.imag)**2`` averaged by ``matrix`` in chunks."""
-    out = np.empty((matrix.shape[0], signal.shape[1]), dtype=dtype)
-    w = np.ascontiguousarray(weights, dtype=dtype)
-    m = matrix.astype(dtype)
-    for start in range(0, signal.shape[1], CHUNK):
-        end = min(start + CHUNK, signal.shape[1])
-        zr = np.ascontiguousarray(signal[:, start:end].real, dtype=dtype)
-        zi = np.ascontiguousarray(signal[:, start:end].imag, dtype=dtype)
-        pr = w @ zr
-        pi = w @ zi
-        out[:, start:end] = m @ (pr * pr + pi * pi)
-    return out
 
 
 def _run_band_covariance(project: ProjectConfig, run: RunSpec, stream: str, band: str) -> mne.Covariance:
@@ -182,7 +165,7 @@ def run_part(
         variant = VARIANT
     spectrum = whitened_spectrum_metrics(data_cov, filters, rank, reg)
     names = list(filters["ch_names"])
-    weights, imaginary = filter_matrix(raw.info, filters, names)
+    weights, imaginary = beamformer_matrix(raw.info, filters, names)
 
     src = fwd["src"]
     anatomy = src[0]["subject_his_id"]
@@ -205,7 +188,7 @@ def run_part(
     sfreq = raw.info["sfreq"]
     invalid = invalid_samples(raw, half_length(sfreq, band))
     signal = analytic(raw, band, n_jobs=n_jobs).get_data(picks=names)
-    power = region_power(weights, signal, matrix)
+    power = matrix_power(weights, signal, matrix, chunk=CHUNK, dtype=np.float32)
     del signal
     power[counts == 0] = np.nan
     power[:, invalid] = np.nan

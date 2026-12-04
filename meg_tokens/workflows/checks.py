@@ -22,12 +22,14 @@ from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.band_power import remove_event_responses
 from meg_tokens.meg.checks import (
-    TONIC_MUSCLE_SUBJECTS, artifact_locked, clean_spectra, line_noise, magnetometer_names, parse_token_times,
-    random_times, rim_index, token_windows, window_spectra,
+    TONIC_MUSCLE_SUBJECTS, artifact_locked, clean_spectra, line_noise, parse_token_times, random_times, rim_index,
+    token_windows, window_spectra,
 )
 from meg_tokens.meg.epoching import task_events
 from meg_tokens.meg.meg_bids import epoched_meg_runs, raw_meg_path, raw_meg_sessions, staged_subjects
-from meg_tokens.meg.preprocessing import STREAMS, artifact_events, read_staged_raw, repair_flux_jumps, stream_paths
+from meg_tokens.meg.preprocessing import (
+    STREAMS, artifact_events, magnetometer_names, magnetometer_picks, read_staged_raw, repair_flux_jumps, stream_paths,
+)
 from meg_tokens.workflows.band_power import paired_trials
 
 CHECKS = ("cleaning", "flicker")
@@ -74,7 +76,7 @@ def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Option
             cleaned = {stream: mne.io.read_raw_fif(paths["cleaned"], preload=True, verbose=False).set_annotations(marks)
                        for stream, paths in streams.items()}
             trunk = cleaned["dss"].copy()
-            picks = mne.pick_types(trunk.info, meg="mag", ref_meg=False, exclude=[])
+            picks = magnetometer_picks(trunk.info)
             trunk._data[picks] += mne.io.read_raw_fif(streams["dss"]["artifact"], verbose=False).get_data(picks=picks)
             rebuilt = cleaned["ica"].get_data(picks=picks) + mne.io.read_raw_fif(
                 streams["ica"]["artifact"], verbose=False).get_data(picks=picks)

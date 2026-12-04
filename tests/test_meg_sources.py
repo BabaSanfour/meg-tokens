@@ -157,18 +157,48 @@ def _testing_sample():
     return info, fwd, cov, inv
 
 
-def test_the_kernel_is_what_apply_inverse_gives_on_one_trial():
-    from meg_tokens.meg.sources import kernel
+def _vector_kernel(info, inv, method="sLORETA", lambda2=1.0):
+    """The inverse on the sensors with all three orientations per source: sources x 3 x sensors."""
+    from meg_tokens.meg.sources import _identity
 
-    info, _, _, inv = _testing_sample()
+    names = list(inv["eigen_fields"]["col_names"])
+    return mne.minimum_norm.apply_inverse(_identity(info, names), inv, lambda2, method, pick_ori="vector",
+                                          verbose=False).data
+
+
+def test_the_inverse_matrix_is_what_apply_inverse_gives_on_one_trial():
+    from meg_tokens.meg.sources import inverse_matrix
+
+    info, fwd, cov, _ = _testing_sample()
+    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
+    info["bads"] = []
+    with info._unlock():
+        info["projs"] = []
+    fwd = mne.pick_channels_forward(fwd, info.ch_names, ordered=True, verbose=False)
+    cov = mne.pick_channels_cov(cov, include=info.ch_names, exclude=[], ordered=True)
+    cov = mne.Covariance(cov.data.copy(), list(info.ch_names), [], [], cov["nfree"])
+    inv = mne.minimum_norm.make_inverse_operator(info, fwd, cov, loose=0.2, depth=0.8, verbose=False)
     rng = np.random.default_rng(0)
     for method, lambda2 in (("sLORETA", 1.0), ("dSPM", 1.0 / 9.0)):
-        names, matrix = kernel(info, inv, method=method, lambda2=lambda2)
+        names, matrix, n_cortex, n_vol = inverse_matrix(info, inv, method=method, lambda2=lambda2)
+        assert n_vol == 0 and matrix.shape == (n_cortex, len(names))
         picks = mne.pick_channels(info.ch_names, names, ordered=True)
         evoked = mne.EvokedArray(1e-12 * rng.standard_normal((len(names), 5)), mne.pick_info(info, picks), nave=1, verbose=False)
         evoked.info["bads"] = []
-        expected = mne.minimum_norm.apply_inverse(evoked, inv, lambda2, method, pick_ori="vector", verbose=False).data
-        np.testing.assert_allclose(np.einsum("sak,kt->sat", matrix, evoked.data), expected, rtol=1e-8, atol=1e-10 * np.abs(expected).max())
+        stc = mne.minimum_norm.apply_inverse(evoked, inv, lambda2, method, pick_ori="vector", verbose=False)
+        expected = stc.project("normal", inv["src"])[0].data
+        np.testing.assert_allclose(matrix @ evoked.data, expected, rtol=1e-8, atol=1e-10 * np.abs(expected).max())
+
+
+def test_real_part_drops_rounding_error_and_refuses_a_real_imaginary_part():
+    import pytest
+
+    from meg_tokens.meg.sources import real_part
+
+    values, ratio = real_part(np.array([1.0 + 1e-12j, -2.0]))
+    assert np.allclose(values, [1.0, -2.0]) and ratio < 1e-11
+    with pytest.raises(ValueError):
+        real_part(np.array([1.0 + 0.1j]))
 
 
 def test_source_root_layout_paths_and_cli_flags(tmp_path):
@@ -211,7 +241,7 @@ def _oblique_cleaning_map(n_channels: int, n_removed: int, seed: int = 7) -> np.
 def test_cleaned_forward_validates_inputs_and_preserves_MG_through_mne():
     import pytest
 
-    from meg_tokens.meg.sources import cleaned_forward, cleaned_noise, kernel
+    from meg_tokens.meg.sources import cleaned_forward, cleaned_noise
 
     info, fwd, cov, _ = _testing_sample()
     info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
@@ -261,9 +291,9 @@ def test_cleaned_forward_validates_inputs_and_preserves_MG_through_mne():
     inv_uncleaned = mne.minimum_norm.make_inverse_operator(
         info, fwd, noise, loose=0.2, depth=0.8, rank={"mag": rank}, verbose=False,
     )
-    _, K_clean = kernel(info, inv_clean)
-    _, K_presurf = kernel(info, inv_from_presurf)
-    _, K_uncleaned = kernel(info, inv_uncleaned)
+    K_clean = _vector_kernel(info, inv_clean)
+    K_presurf = _vector_kernel(info, inv_from_presurf)
+    K_uncleaned = _vector_kernel(info, inv_uncleaned)
     np.testing.assert_allclose(K_clean, K_presurf, rtol=1e-11, atol=1e-12 * np.abs(K_clean).max())
     assert np.linalg.norm(K_clean - K_uncleaned) / np.linalg.norm(K_clean) > 0.05
 

@@ -28,6 +28,7 @@ from meg_tokens.meg.preprocessing import (
     LOW_PASS,
     RESAMPLE_HZ,
     HEAD_COILS,
+    magnetometer_names,
     read_staged_raw,
     repair_flux_jumps,
 )
@@ -308,8 +309,7 @@ def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: i
     head-movement step. ASR acts window by window and is not linear; what it
     leaves unexplained is the fit's residual.
     """
-    picks = mne.pick_types(cleaned.info, meg="mag", ref_meg=False, exclude=[])
-    names = [cleaned.ch_names[pick] for pick in picks]
+    names = magnetometer_names(cleaned.info)
     output = cleaned.get_data(picks=names)
     trunk = output + artifact.get_data(picks=names)
     coils = cleaned.get_data(picks=[name for name in cleaned.ch_names if name.startswith(HEAD_COILS)])
@@ -333,10 +333,6 @@ def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: i
     }
 
 
-def _magnetometers(info: mne.Info) -> list[str]:
-    return [info.ch_names[pick] for pick in mne.pick_types(info, meg="mag", ref_meg=False, exclude=[])]
-
-
 def cleaned_forward(info: mne.Info, fwd: mne.Forward, operator: np.ndarray) -> mne.Forward:
     """The forward the stream's output carries, ``M G``, updated in both gain copies.
 
@@ -352,7 +348,7 @@ def cleaned_forward(info: mne.Info, fwd: mne.Forward, operator: np.ndarray) -> m
         raise ValueError("cleaned_forward requires a free-orientation Cartesian forward (surf_ori=False)")
     if not np.array_equal(fwd["sol"]["data"], fwd["_orig_sol"]):
         raise ValueError("fwd['sol']['data'] and fwd['_orig_sol'] must match before applying the cleaning map")
-    names = _magnetometers(info)
+    names = magnetometer_names(info)
     fwd = fwd.copy()
     rows = [fwd["sol"]["row_names"].index(name) for name in names]
     gain = fwd["sol"]["data"].astype(np.float64, copy=True)
@@ -364,7 +360,7 @@ def cleaned_forward(info: mne.Info, fwd: mne.Forward, operator: np.ndarray) -> m
 
 def cleaned_noise(info: mne.Info, cov: mne.Covariance, operator: np.ndarray) -> mne.Covariance:
     """The noise covariance the stream's output carries, ``M C M^T``."""
-    names = _magnetometers(info)
+    names = magnetometer_names(info)
     order = [cov.ch_names.index(name) for name in names]
     noise = operator @ cov.data[np.ix_(order, order)] @ operator.T
     return mne.Covariance(noise, names, [], [], cov["nfree"], method=cov.get("method"))
@@ -516,22 +512,72 @@ def _identity(info: mne.Info, names: list[str]) -> mne.EvokedArray:
     return mne.EvokedArray(identity, sub, verbose=False)
 
 
-def kernel(
-    info: mne.Info, inv: mne.minimum_norm.InverseOperator, *, method: str = METHOD, lambda2: float = LAMBDA2,
-) -> tuple[list[str], np.ndarray]:
-    """The operator as a matrix on the sensors, applied as ``method`` at ``lambda2`` (by default as analyses
-    apply it: sLORETA at their λ²).
+def inverse_matrix(
+    info: mne.Info,
+    inv: mne.minimum_norm.InverseOperator,
+    *,
+    method: str = METHOD,
+    lambda2: float = LAMBDA2,
+) -> tuple[list[str], np.ndarray, int, int]:
+    """The inverse as a matrix on the sensors: cortex rows projected onto normals, deep rows kept on x, y, z.
 
-    Returns the sensors it reads and an array of sources x 3 x sensors, each
-    source's three components in head coordinates. MNE refuses a normal
-    orientation on a mixed source space, so callers take the cortex's normal
-    component from it themselves; dSPM's and sLORETA's scaling is one factor
-    per source, so each source's rows stand on their own.
+    Built the way MNE builds the inverse matrix of its resolution functions
+    (``_get_matrix_from_inverse_operator``: the inverse applied to an identity
+    :class:`mne.EvokedArray`), the cortical rows projected once with
+    :meth:`mne.VectorSourceEstimate.project`. Returns the sensors it reads, the
+    matrix, and the numbers of cortical and deep sources.
     """
+    if info["projs"] or inv["projs"]:
+        raise ValueError(
+            f"inverse_matrix expects zero SSP projectors (got info={len(info['projs'])}, inv={len(inv['projs'])})"
+        )
     names = list(inv["eigen_fields"]["col_names"])
-    return names, mne.minimum_norm.apply_inverse(
-        _identity(info, names), inv, lambda2, method, pick_ori="vector", verbose=False,
-    ).data
+    ev_id = _identity(info, names)
+    stc_id = mne.minimum_norm.apply_inverse(
+        ev_id, inv, lambda2, method, pick_ori="vector", verbose=False,
+    )
+    src = inv["src"]
+    if src.kind == "mixed":
+        k_cortex = stc_id.surface().project("normal", src[:2])[0].data
+        k_vol = stc_id.volume().data.reshape(-1, len(names))
+        n_cortex = int(k_cortex.shape[0])
+        n_vol = int(stc_id.volume().data.shape[0])
+        matrix = np.ascontiguousarray(np.vstack([k_cortex, k_vol]), dtype=np.float64)
+    elif src.kind == "surface":
+        k_cortex = stc_id.project("normal", src)[0].data
+        n_cortex = int(k_cortex.shape[0])
+        n_vol = 0
+        matrix = np.ascontiguousarray(k_cortex, dtype=np.float64)
+    else:
+        raise ValueError(f"unsupported source space kind for inverse_matrix: {src.kind!r}")
+    if np.iscomplexobj(matrix):
+        raise ValueError("inverse_matrix expected a real-valued inverse matrix")
+    return names, matrix, n_cortex, n_vol
+
+
+def beamformer_matrix(info: mne.Info, filters: mne.beamformer.Beamformer, names: list[str]) -> tuple[np.ndarray, float]:
+    """Single-orientation LCMV filters as a sources x sensors matrix on ``names``, whitening included.
+
+    MNE returns the max-power filters as complex numbers. Their imaginary part
+    is rounding error; it is dropped, and its size relative to the real part
+    is returned so that a filter set where it is not rounding error fails.
+    """
+    channels = list(filters["ch_names"])
+    if set(channels) != set(names):
+        raise ValueError("the filters and the sensors asked for differ")
+    data = mne.beamformer.apply_lcmv(_identity(info, channels), filters).data
+    data = data[:, [channels.index(name) for name in names]]
+    return real_part(data)
+
+
+def real_part(data: np.ndarray, *, tolerance: float = 1e-6) -> tuple[np.ndarray, float]:
+    """``data``'s real part and the largest imaginary part relative to the largest real part; raises above ``tolerance``."""
+    if not np.iscomplexobj(data):
+        return data, 0.0
+    ratio = float(np.abs(data.imag).max() / np.abs(data.real).max())
+    if ratio > tolerance:
+        raise ValueError(f"the filters have an imaginary part {ratio:.2e} of their real part")
+    return data.real.copy(), ratio
 
 
 def _zero_cortical_tangential_columns(resmat: np.ndarray, n_cortex: int) -> None:
@@ -621,8 +667,6 @@ def lcmv_resolution_matrix(
     imaginary parts, and zeros cortical tangential test-dipole columns so the
     test-dipole basis matches :func:`inverse_resolution_matrix`.
     """
-    from meg_tokens.meg.deep import real_part
-
     good_noise_ch = [
         name for name in filters["noise_cov"]["names"] if name not in filters["noise_cov"]["bads"]
     ]
@@ -768,7 +812,7 @@ __all__ = [
     "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
     "cleaned_forward", "cleaned_noise", "inverse", "cortical_forward",
     "cortical_normal_beamformer", "beamformer", "whitened_spectrum_metrics",
-    "kernel",
+    "inverse_matrix", "beamformer_matrix", "real_part",
     "inverse_resolution_matrix", "lcmv_resolution_matrix", "leakage_from_resolution",
     "deep_leakage", "beamformer_deep_leakage",
 ]

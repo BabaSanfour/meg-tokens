@@ -32,12 +32,6 @@ from meg_tokens.meg.sources import (
 )
 
 
-def _subjects_dir(project: ProjectConfig) -> Path:
-    if project.subjects_dir is None:
-        raise ValueError("Project configuration requires subjects_dir for source reconstruction")
-    return Path(project.subjects_dir)
-
-
 def source_models(
     project: ProjectConfig,
     *,
@@ -46,7 +40,7 @@ def source_models(
 ) -> WorkflowResult:
     """Each subject's noise covariance, BEM solution and source space."""
     layout = DerivativeLayout(output_root or project.bids_root, task=project.task)
-    subjects_dir = _subjects_dir(project)
+    subjects_dir = Path(project.subjects_dir)
     inputs: list[Path] = []
     outputs: list[Path] = []
     for subject in subjects:
