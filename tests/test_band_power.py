@@ -547,18 +547,15 @@ def test_beamformer_power_run_part_writes_consistent_shapes_for_both_orientation
         info["sfreq"] = 600.0
     fwd_surf = mne.pick_channels_forward(fwd_surf, info.ch_names, ordered=True, verbose=False)
 
-    # Append 3 synthetic volume sources so the forward is mixed (surface + volume).
+    # Append 3 synthetic volume sources via MNE so the forward is FIF-writable and mixed.
     n_vol = 3
     vol_rr = np.array([[0.01, 0.01, 0.01], [-0.01, 0.01, 0.01], [0.0, -0.02, 0.0]])
-    vol_space = {
-        "type": "vol", "id": 100, "coord_frame": mne.io.constants.FIFF.FIFFV_COORD_HEAD,
-        "np": n_vol, "nuse": n_vol, "inuse": np.ones(n_vol, dtype=int),
-        "vertno": np.arange(n_vol, dtype=int), "rr": vol_rr,
-        "nn": np.tile([0.0, 0.0, 1.0], (n_vol, 1)), "subject_his_id": "sample",
-        "mri_ras_t": mne.transforms.Transform("mri_voxel", "mri", np.eye(4)),
-        "src_mri_t": mne.transforms.Transform("mri_voxel", "mri", np.eye(4)),
-        "shape": (3, 3, 3), "mri_width": 3, "mri_height": 3, "mri_depth": 3,
-    }
+    vol_src = mne.setup_volume_source_space(
+        pos={"rr": vol_rr, "nn": np.tile([0.0, 0.0, 1.0], (n_vol, 1))}, verbose=False,
+    )
+    vol_space = vol_src[0]
+    vol_space["coord_frame"] = fwd_surf["src"][0]["coord_frame"]
+    vol_space["subject_his_id"] = "sample"
     rng = np.random.default_rng(7)
     n_ch = len(info.ch_names)
     vol_gain = rng.standard_normal((n_ch, 3 * n_vol)) * 1e-12
