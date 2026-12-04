@@ -173,9 +173,9 @@ def empirical_band_covariance(
 ) -> tuple[mne.Covariance, int]:
     """Empirical magnetometer covariance in ``band`` over valid samples (outside BAD and FIR spillover).
 
-    Shared by per-run LCMV filters (``workflows/sources.band_beamformers``),
-    per-run ``beamformer_power``, and ``deep_check.pooled_covariances`` so
-    per-run and pooled filters use the exact same data-covariance estimator.
+    Shared by the pooled and the per-run band LCMV filters
+    (``workflows/beamformer_power``, ``workflows/leakage``), so both use the same
+    data-covariance estimator.
     """
     from meg_tokens.meg.band_power import band_passed
 
@@ -292,35 +292,6 @@ def deep_structures(
     return {name: np.flatnonzero(weights[index] > 0) for index, name in enumerate(names)}
 
 
-def deep_volume(subject: str, subjects_dir: str | Path, bem: mne.bem.ConductorModel | None = None,
-                *, interpolator: bool = False) -> mne.SourceSpaces:
-    """The 17 deep structures as one volume source space, as the subject models build it.
-
-    With ``interpolator`` it also carries the map to the MRI grid that MNE's
-    volume morph needs (the stored models leave it out: it is the size of
-    the MRI grid). ``bem`` limits the grid to the inner skull, as the models
-    do; fsaverage's volume, the target of the morph, takes none.
-    """
-    return mne.setup_volume_source_space(
-        subject, pos=VOLUME_SPACING_MM, mri="aseg.mgz", bem=bem, volume_label=list(VOLUME_LABELS),
-        subjects_dir=subjects_dir, single_volume=True, add_interpolator=interpolator, verbose=False,
-    )
-
-
-def deep_morph(volume: mne.SourceSpaces, subjects_dir: str | Path) -> mne.SourceMorph:
-    """The morph of a subject's deep sources onto the same structures' grid on ``fsaverage``.
-
-    MNE's volume morph: the subject's ``brain.mgz`` registered to fsaverage's,
-    affine then symmetric diffeomorphic (dipy), at the grid's 5 mm; its matrix
-    computed once, so applying it is one sparse product.
-    """
-    morph = mne.compute_source_morph(
-        volume, volume[0]["subject_his_id"], "fsaverage", subjects_dir=subjects_dir,
-        src_to=deep_volume("fsaverage", subjects_dir), verbose=False,
-    )
-    return morph.compute_vol_morph_mat(verbose=False)
-
-
 def forward(info: mne.Info, trans: str | Path, src: mne.SourceSpaces, bem: mne.bem.ConductorModel) -> mne.Forward:
     """The run's forward model: magnetometers at the run's compensation grade, from its own transform."""
     return mne.make_forward_solution(info, trans=str(trans), src=src, bem=bem, meg=True, eeg=False, mindist=MINDIST_MM, verbose=False)
@@ -397,34 +368,6 @@ def cleaned_noise(info: mne.Info, cov: mne.Covariance, operator: np.ndarray) -> 
     order = [cov.ch_names.index(name) for name in names]
     noise = operator @ cov.data[np.ix_(order, order)] @ operator.T
     return mne.Covariance(noise, names, [], [], cov["nfree"], method=cov.get("method"))
-
-
-def cleaned_emptyroom_csd(
-    raw_er: mne.io.BaseRaw,
-    info: mne.Info,
-    operator: np.ndarray,
-    band: str,
-    *,
-    duration: float = 1.0,
-) -> mne.time_frequency.CrossSpectralDensity:
-    """Empty-room multitaper cross-spectral density in ``band``, passed through ``operator`` (``M``).
-
-    Used as ``noise_csd`` in :func:`mne.beamformer.make_dics` so DICS whitens
-    against the rank-matched cleaned empty-room noise rather than MNE's
-    identity default.
-    """
-    from meg_tokens.meg.band_power import BANDS
-
-    low, high = BANDS[band]
-    names = _magnetometers(info)
-    er = raw_er.copy().pick(names)
-    data = operator @ er.get_data()
-    cleaned_er = mne.io.RawArray(data, er.info.copy(), first_samp=er.first_samp, verbose=False)
-    cleaned_er.set_annotations(er.annotations.copy())
-    segments = mne.make_fixed_length_epochs(
-        cleaned_er, duration=duration, reject_by_annotation=True, preload=True, verbose=False,
-    )
-    return mne.time_frequency.csd_multitaper(segments, fmin=low, fmax=high, verbose=False).mean()
 
 
 def inverse(
@@ -589,36 +532,6 @@ def kernel(
     return names, mne.minimum_norm.apply_inverse(
         _identity(info, names), inv, lambda2, method, pick_ori="vector", verbose=False,
     ).data
-
-
-def beamformer_kernel(info: mne.Info, filters: mne.beamformer.Beamformer, names: list[str]) -> np.ndarray:
-    """LCMV filters as a matrix on the sensors, sources x 3 x sensors, sensors in ``names``' order.
-
-    Each source's single filter is placed along its orientation, so the three
-    rows carry the filter's output in that direction and the energy of any
-    true source through them is the filter's own.
-    """
-    channels = list(filters["ch_names"])
-    if set(channels) != set(names):
-        raise ValueError(f"the filters and the sensors asked for differ: only in the filters "
-                         f"{sorted(set(channels) - set(names))}, only asked for {sorted(set(names) - set(channels))}")
-    data = mne.beamformer.apply_lcmv(_identity(info, channels), filters).data
-    data = data[..., [channels.index(name) for name in names]]
-    if data.ndim == 3:
-        return data
-    # Max-power filters come back complex; the imaginary part is rounding error.
-    if np.iscomplexobj(data) and np.abs(data.imag).max() > 1e-6 * np.abs(data.real).max():
-        raise ValueError("the beamformer filters have a non-negligible imaginary part")
-    orientation = np.real(np.asarray(filters["max_power_ori"]))
-    return orientation[:, :, np.newaxis] * np.real(data)[:, np.newaxis, :]
-
-
-def carried_gain(info: mne.Info, fwd: mne.Forward, operator: np.ndarray, names: list[str]) -> tuple[np.ndarray, mne.Forward]:
-    """The leadfield the stream's output carries (``M G``) on ``names``, the cortex along its normals: sensors x
-    (3 per cortical source, normal last; 3 per deep source), and the surface-oriented forward it comes from."""
-    carried = mne.convert_forward_solution(cleaned_forward(info, fwd, operator), surf_ori=True, verbose=False)
-    rows = [carried["sol"]["row_names"].index(name) for name in names]
-    return carried["sol"]["data"][rows], carried
 
 
 def _zero_cortical_tangential_columns(resmat: np.ndarray, n_cortex: int) -> None:
@@ -853,9 +766,9 @@ __all__ = [
     "METHOD", "LAMBDA2", "BEAMFORMER_REG", "rebuild_metadata", "require_rebuilt_operator",
     "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "empirical_band_covariance", "band_noise_covariances",
     "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
-    "cleaned_forward", "cleaned_noise", "cleaned_emptyroom_csd", "inverse", "cortical_forward",
+    "cleaned_forward", "cleaned_noise", "inverse", "cortical_forward",
     "cortical_normal_beamformer", "beamformer", "whitened_spectrum_metrics",
-    "kernel", "beamformer_kernel", "carried_gain",
+    "kernel",
     "inverse_resolution_matrix", "lcmv_resolution_matrix", "leakage_from_resolution",
     "deep_leakage", "beamformer_deep_leakage",
 ]

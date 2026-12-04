@@ -4,8 +4,6 @@
     sensorspectra    clean spectra through the pipeline, and what each stream changes
     artifactlocked   averages locked to R peaks, blinks and saccades, per stream
     flicker          the token stream in the spectrum, before and after the evoked-response regression
-    inversemethods   the inverse applied seven ways, on resolution, visual and motor measures
-    deepleakage      how much of each deep structure's estimate is its own, per inverse
 
 Lines are the median subject and shading the bootstrap 95 % CI of the median over subjects unless a
 figure says otherwise; every number the report quotes is in the group files' sidecars, not computed here.
@@ -20,22 +18,16 @@ import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy import stats
-import pandas as pd
 from matplotlib.figure import Figure
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
-from meg_tokens.io import DerivativeLayout, load_table, require_file, save_sidecar
-from meg_tokens.meg.checks import INVERSE_VARIANTS, TONIC_MUSCLE_SUBJECTS
+from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
+from meg_tokens.meg.checks import TONIC_MUSCLE_SUBJECTS
 from meg_tokens.reports import style
 
 FORMATS = (".pdf", ".png")
 VERSION_COLORS = {"raw": style.INK_MUTED, "trunk": style.INK_SECONDARY, **style.STREAM_COLORS}
 VERSION_LABELS = {"raw": "raw", "trunk": "no cleaning", **style.STREAM_LABELS}
-VARIANT_LABELS = {"sLORETA@1": "sLORETA", "sLORETA@1/9": "sLORETA λ² 1/9", "dSPM@1": "dSPM", "dSPM@1/9": "dSPM λ² 1/9",
-                  "eLORETA@1": "eLORETA", "MNE@1": "MNE", "LCMV": "LCMV"}
-DEEP_GROUPS = {"accumbens": "Accumbens-area", "caudate": "Caudate", "putamen": "Putamen", "pallidum": "Pallidum",
-               "thalamus": "Thalamus-Proper", "amygdala": "Amygdala", "hippocampus": "Hippocampus",
-               "brainstem": "Brain-Stem", "cerebellum": "Cerebellum-Cortex"}
 
 
 def _read(path: Path) -> dict[str, np.ndarray]:
@@ -210,80 +202,11 @@ def plot_flicker(flicker: dict[str, np.ndarray]) -> Figure:
         style.panel_label(axes[0, 0], "A")
         style.panel_label(axes[1, 0], "B")
     return fig
-
-
-def _subject_means(table: pd.DataFrame) -> pd.DataFrame:
-    numeric = [c for c in table.columns if c not in {"subject", "condition", "run", "stream", "variant"}]
-    return table.groupby(["stream", "variant", "subject"])[numeric].mean().reset_index()
-
-
-def plot_inverse_methods(table: pd.DataFrame) -> Figure:
-    """Seven measures, the seven variants side by side, median subject and its bootstrap 95 % CI, both streams; the kept variant
-    shaded, the arrow in each title the better direction, chance dashed on the visual measure."""
-    subjects = _subject_means(table)
-    chance = float(subjects.loc[subjects.variant == "sLORETA@1", "occipital_chance"].median())
-    measures = {"psf_peak_err_mm": ("PSF peak error (mm)", "↓"), "psf_sd_ext_mm": ("PSF spread (mm)", "↓"),
-                "ctf_peak_err_mm": ("CTF peak error (mm)", "↓"), "ctf_sd_ext_mm": ("CTF spread (mm)", "↓"),
-                "visual_share": ("go cue: occipital share", "↑"), "motor_beta_li": ("pre-press beta lat.", "↑"),
-                "motor_field_li": ("press-field lat.", "↑")}
-    with style.apply_publication_style():
-        fig, axes = style.figure_grid(2, 4, panel_height_in=2.7)
-        for ax, (measure, (title, arrow)) in zip(axes.flat, measures.items()):
-            ax.axvspan(-0.5, 0.5, color=style.INK_MUTED, alpha=0.12, lw=0, zorder=0)
-            if measure == "visual_share":
-                ax.axhline(chance, color=style.INK_SECONDARY, lw=0.8, ls=(0, (3, 2)), zorder=0)
-            for stream, offset in zip(style.STREAM_ORDER, (-0.15, 0.15)):
-                data = subjects[subjects.stream == stream]
-                for i, variant in enumerate(INVERSE_VARIANTS):
-                    values = data.loc[data.variant == variant, measure].dropna()
-                    if values.empty:
-                        continue
-                    mid = float(np.median(values))
-                    low, high = (float(v[0]) for v in _median_ci(values.to_numpy()[:, np.newaxis]))
-                    ax.errorbar(i + offset, mid, yerr=[[mid - low], [high - mid]], fmt="o", ms=4, capsize=0,
-                                color=style.STREAM_COLORS[stream], label=style.STREAM_LABELS[stream] if i == 0 else None)
-            ax.set_xticks(range(len(INVERSE_VARIANTS)), [VARIANT_LABELS[v] for v in INVERSE_VARIANTS], rotation=60,
-                          ha="right", rotation_mode="anchor")
-            ax.set_title(f"{title} {arrow}", fontsize=10, fontweight="normal")
-        axes.flat[-1].axis("off")
-        axes.flat[-1].legend(*axes.flat[0].get_legend_handles_labels(), loc="center", frameon=False)
-    return fig
-
-
-def plot_deep_leakage(table: pd.DataFrame) -> Figure:
-    """Each deep structure's own share of its estimate (both sides pooled), median subject, per variant and
-    stream; values in the cells, grey on a log scale."""
-    subjects = _subject_means(table)
-    with style.apply_publication_style():
-        fig, axes = style.figure_grid(1, 2, panel_height_in=3.2)
-        for ax, stream in zip(axes.flat, style.STREAM_ORDER):
-            data = subjects[subjects.stream == stream]
-            grid = np.zeros((len(DEEP_GROUPS), len(INVERSE_VARIANTS)))
-            for r, aseg in enumerate(DEEP_GROUPS.values()):
-                columns = [c for c in data.columns if c.startswith("own:") and c.endswith(aseg)]
-                for c, variant in enumerate(INVERSE_VARIANTS):
-                    grid[r, c] = 100 * np.nanmedian(data.loc[data.variant == variant, columns].mean(axis=1))
-            ax.imshow(np.log10(np.clip(grid, 0.05, 100)), cmap="Greys", vmin=-1.3, vmax=2, aspect="auto")
-            for (r, c), value in np.ndenumerate(grid):
-                ax.text(c, r, f"{value:.1f}" if value < 10 else f"{value:.0f}", ha="center", va="center",
-                        fontsize=style.DENSE_PT, color="white" if value > 8 else style.INK)
-            ax.set_xticks(range(len(INVERSE_VARIANTS)), [VARIANT_LABELS[v].replace(" λ²", "\nλ²") for v in INVERSE_VARIANTS],
-                          rotation=90)
-            ax.set_yticks(range(len(DEEP_GROUPS)), list(DEEP_GROUPS))
-            ax.set_title(f"{style.STREAM_LABELS[stream]} stream: own share of the estimate (%)", fontsize=10,
-                         fontweight="normal")
-            for spine in ax.spines.values():
-                spine.set_visible(False)
-    return fig
-
-
 FIGURES: dict[str, tuple[str, Callable]] = {
     "linenoise": ("cleaning", plot_line_noise),
     "sensorspectra": ("cleaning", plot_sensor_spectra),
     "artifactlocked": ("cleaning", plot_artifact_locked),
     "flicker": ("flicker", plot_flicker),
-    "inversemethods": ("inverses", plot_inverse_methods),
-    "deepleakage": ("inverses", plot_deep_leakage),
 }
 
 
@@ -296,11 +219,10 @@ def render_checks(
     inputs, outputs, loaded = [], [], {}
     for view in figures:
         check, plot = FIGURES[view]
-        extension = ".tsv" if check == "inverses" else ".h5"
-        source = require_file(layout.checks(subject="group", check=check, extension=extension),
+        source = require_file(layout.checks(subject="group", check=check, extension=".h5"),
                               purpose=f"the cohort's {check} checks; run `analyze checks` first")
         if check not in loaded:
-            loaded[check] = load_table(source) if extension == ".tsv" else _read(source)
+            loaded[check] = _read(source)
         figure = plot(loaded[check])
         written = []
         for fmt in FORMATS:
@@ -317,5 +239,4 @@ def render_checks(
                           settings={"figures": list(figures)})
 
 
-__all__ = ["FIGURES", "plot_line_noise", "plot_sensor_spectra", "plot_artifact_locked", "plot_flicker",
-           "plot_inverse_methods", "plot_deep_leakage", "render_checks"]
+__all__ = ["FIGURES", "plot_line_noise", "plot_sensor_spectra", "plot_artifact_locked", "plot_flicker", "render_checks"]

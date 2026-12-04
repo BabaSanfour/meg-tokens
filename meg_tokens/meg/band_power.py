@@ -18,9 +18,7 @@ orientations and the cortex projected onto its normals.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from collections import deque
-from itertools import repeat
+from collections.abc import Callable
 from pathlib import Path
 
 import mne
@@ -28,7 +26,7 @@ import numpy as np
 from scipy import sparse
 
 from meg_tokens.meg.epoching import WINDOWS
-from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, _identity, deep_label_averaging
+from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, _identity
 
 BANDS = {
     "theta": (5.0, 8.0),
@@ -164,78 +162,6 @@ def fsaverage_morph(src: mne.SourceSpaces, subjects_dir: str | Path) -> mne.Sour
         mne.SourceSpaces(list(src[:2])), src[0]["subject_his_id"], "fsaverage", subjects_dir=subjects_dir,
         src_to=target, verbose=False,
     )
-
-
-def _power(stc):
-    """|z|^2 of a complex estimate; a vector estimate's three orientations summed."""
-    power = np.abs(stc.data) ** 2
-    if power.ndim == 3:
-        return mne.VolSourceEstimate(power.sum(axis=1), stc.vertices, stc.tmin, stc.tstep, stc.subject)
-    return mne.SourceEstimate(power, stc.vertices, stc.tmin, stc.tstep, stc.subject)
-
-
-def trial_power(
-    epochs: mne.BaseEpochs,
-    inv: mne.minimum_norm.InverseOperator,
-    labels: list[mne.Label],
-    deep: tuple[str, list[str]],
-    morph: mne.SourceMorph | None = None,
-) -> Iterator[tuple[np.ndarray, np.ndarray | None]]:
-    """For each trial of complex epochs, its region and deep-structure power and its fsaverage power.
-
-    ``inv`` is prepared (``mne.minimum_norm.prepare_inverse_operator``). A
-    region's power is the mean of its sources' |z|^2 (``mode="mean"`` on the
-    power estimate, so nothing cancels); a deep structure's, the mean over its
-    sources of the three orientations' summed |z|^2, which does not depend on
-    the axes. Yields (regions + structures) x times, and fsaverage sources x
-    times when ``morph`` is given. A region with no source is NaN.
-    """
-    src = inv["src"]
-    estimates = mne.minimum_norm.apply_inverse_epochs(
-        epochs, inv, LAMBDA2, METHOD, pick_ori="vector", prepared=True, return_generator=True, verbose=False,
-    )
-    # Each estimate (about 1 GB: three orientations, complex) is read once and
-    # let go; what the other streams need from it waits in a one-item queue.
-    # itertools.tee would keep up to 57 estimates alive, in its blocks.
-    deep_waiting, cortex_waiting = deque(), deque()
-
-    def cortex() -> Iterator[mne.SourceEstimate]:
-        for stc in estimates:
-            deep_waiting.append(_power(stc.volume()))
-            power = _power(stc.surface().project("normal", src[:2])[0])
-            if morph is not None:
-                cortex_waiting.append(power)
-            yield power
-
-    deep_power = (deep_waiting.popleft() for _ in repeat(None))
-    fsaverage = repeat(None) if morph is None else (morph.apply(cortex_waiting.popleft()).data for _ in repeat(None))
-    regions = mne.extract_label_time_course(
-        cortex(), labels, src[:2], mode="mean", allow_empty=True, return_generator=True, verbose=False,
-    )
-    structures = mne.extract_label_time_course(
-        deep_power, deep, src[2:], mode="mean", mri_resolution=False, allow_empty="ignore",
-        return_generator=True, verbose=False,
-    )
-    deep_empty = deep_label_averaging(src[2:], names=deep[1], aseg=deep[0]).sum(axis=1) == 0
-    empty = np.r_[[len(label.restrict(src[:2]).vertices) == 0 for label in labels], deep_empty]
-    for region, structure, average in zip(regions, structures, fsaverage):
-        power = np.concatenate([region, structure])
-        power[empty] = np.nan
-        yield power, average
-
-
-
-def deep_trial_power(epochs: mne.BaseEpochs, inv: mne.minimum_norm.InverseOperator) -> Iterator[np.ndarray]:
-    """For each trial of complex epochs, the power of every deep source, sources x times.
-
-    A deep source has no surface to be normal to: its power is the sum over x,
-    y and z of |z|^2, which does not depend on the axes. ``inv`` is prepared;
-    MNE applies the whole operator, and only the volume's estimate is kept.
-    """
-    for stc in mne.minimum_norm.apply_inverse_epochs(
-        epochs, inv, LAMBDA2, METHOD, pick_ori="vector", prepared=True, return_generator=True, verbose=False,
-    ):
-        yield _power(stc.volume()).data
 
 
 def averaging_matrix(
@@ -398,13 +324,13 @@ def fsaverage_vertices(subjects_dir: str | Path) -> list[np.ndarray]:
     target = mne.setup_source_space("fsaverage", "oct6", subjects_dir=subjects_dir, add_dist=False, verbose=False)
     return [hemisphere["vertno"] for hemisphere in target]
 
+
 __all__ = [
     "BANDS", "TRANSITIONS", "LOCKS", "PARCELLATION", "INVALID_NEAR",
     "half_length", "band_passed", "analytic", "invalid_samples", "window",
     "morph_map", "prepare_morph_map", "hcp_labels", "deep_labels", "fsaverage_morph",
     "averaging_matrix", "inverse_power_kernel", "split_region_power", "split_fsaverage_power",
-    "validated_epoch_samples", "trial_power",
-    "deep_trial_power", "fsaverage_vertices", "RESPONSE_WINDOW", "remove_event_responses",
+    "validated_epoch_samples", "fsaverage_vertices", "RESPONSE_WINDOW", "remove_event_responses",
 ]
 
 

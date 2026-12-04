@@ -330,14 +330,6 @@ class DerivativeLayout:
         """One subject's empty-room noise covariance band-passed to ``band``."""
         return self.path(subject=subject, description=f"noise-{band}", suffix="cov", extension=".fif")
 
-    def emptyroom_raw(self, *, subject: str) -> Path:
-        """One subject's preprocessed empty-room recording (grade 3, ZapLine, 0.5-150 Hz, 600 Hz)."""
-        return self.path(subject=subject, description="emptyroom", suffix="raw", extension=".fif")
-
-    def deep_morph(self, *, subject: str) -> Path:
-        """The morph of one subject's deep sources onto fsaverage's grid of the same structures."""
-        return self.path(subject=subject, space="fsaverage", description="deep", suffix="morph", extension=".h5")
-
     def trans(self, *, subject: str, run: str, condition: str) -> Path:
         """One recording's MEG-MRI transform, as coregistration writes it."""
         return self.source(subject=subject, run=run, condition=condition, suffix="trans", extension=".fif")
@@ -384,9 +376,8 @@ class DerivativeLayout:
     def band_power_means_space(
         self, *, subject: str, stream: str, lock: str, band: str, space: str, variant: Optional[str] = None,
     ) -> Path:
-        """A subject's mean band power per condition and decision-time quintile, one lock and band, in one
-        group space: ``fsaverage`` (the cortex's 8,196 sources) or ``fsaverageaseg`` (the deep sources on
-        fsaverage's grid)."""
+        """A subject's mean band power per condition and decision-time quintile, one lock and band, on
+        ``fsaverage`` (the cortex's 8,196 sources)."""
         return self.path(
             subject=subject, processing=stream, space=space, description=_description(lock, band, variant),
             suffix="powermeans", extension=".h5",
@@ -406,22 +397,19 @@ class DerivativeLayout:
 
     def trajectories(
         self, *, stream: str, lock: str, space: str, fit: str, measure: str,
-        window: Optional[tuple[float, float]] = None, deep: bool = False, structure: Optional[str] = None,
-        variant: Optional[str] = None,
+        window: Optional[tuple[float, float]] = None, deep: bool = False, variant: Optional[str] = None,
     ) -> Path:
         """The cohort's PCA trajectories around one lock: one fit, one measure, every band.
 
         A window other than the lock's whole one is named in milliseconds,
         ``m`` for minus: ``-1.25, 1.2`` is ``m1250to1200ms``; a fit with the deep
-        structures beside the regions adds ``withdeep``, a deep structure its name.
+        structures beside the regions adds ``withdeep``.
         """
         def ms(seconds: float) -> str:
             value = int(round(seconds * 1000))
             return f"m{-value}" if value < 0 else str(value)
 
         tag = ("" if window is None else f"-{ms(window[0])}to{ms(window[1])}ms") + ("-withdeep" if deep else "")
-        if structure is not None:
-            tag += "-" + structure.replace("-", "")
         if variant is not None:
             tag += f"-{variant}"
         return self.path(
@@ -439,13 +427,6 @@ class DerivativeLayout:
             description=_description(_condition(condition or inferred), lock),
             suffix="ave",
             extension=".fif",
-        )
-
-    def beamformer(self, *, subject: str, run: str, condition: str, stream: str, band: str) -> Path:
-        """One recording's LCMV filters for one stream and frequency band, the check on deep-structure results."""
-        return self.source(
-            subject=subject, run=run, condition=condition, description=band, processing=stream,
-            suffix="lcmv", extension=".h5",
         )
 
     def find_source_manifest(

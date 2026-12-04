@@ -2,15 +2,16 @@
 
 One job per subject, stream and band. The band's data covariance is pooled
 over the subject's Fast and Slow runs, the two conditions weighted equally
-(``deep_check.pooled_covariances``), so that the filters favour neither
-condition. For each run, filters are built from that covariance through the
-run's own forward model and cleaning map (``sources.beamformer``: max-power
-orientation, ``reduce_rank``, unit-noise-gain), the run's analytic signal in
+(:func:`pooled_covariances`), so that the filters favour neither condition;
+``--covariance per-run`` uses each run's own covariance instead. For each run,
+filters are built from that covariance through the run's own forward model and
+cleaning map (``sources.beamformer``: max-power orientation, ``reduce_rank``,
+unit-noise-gain), the run's analytic signal in
 the band is passed through them, and each source's power |w^T z|^2 is
 averaged over the sources of each HCP-MMP1 region and each deep structure.
 Every lock's kept epochs are cut from these time courses. A sample whose band
 filter reaches a flux jump or the recording's end is NaN, as in
-``band_power_part``.
+``band_power_run``.
 
 The parts are written with the variant ``lcmv``; ``band_power_merge`` and
 ``band_power_means`` with ``variant="lcmv"`` assemble them exactly as they
@@ -57,10 +58,10 @@ from meg_tokens.meg.sources import (
     cleaning_operator,
     cortical_normal_beamformer,
     deep_structures,
+    empirical_band_covariance,
     require_rebuilt_operator,
     whitened_spectrum_metrics,
 )
-from meg_tokens.workflows.deep_check import band_covariance, pooled_covariances
 
 VARIANT = "lcmv"
 VARIANT_NORMAL = "lcmv-normal"
@@ -84,6 +85,37 @@ def region_power(
         pi = w @ zi
         out[:, start:end] = m @ (pr * pr + pi * pi)
     return out
+
+
+def _run_band_covariance(project: ProjectConfig, run: RunSpec, stream: str, band: str) -> mne.Covariance:
+    """One run's empirical band covariance over its valid samples (:func:`sources.empirical_band_covariance`)."""
+    paths = stream_paths(DerivativeLayout(project.bids_root, task=project.task), run.subject, run.condition, run.run,
+                         stream)
+    raw = mne.io.read_raw_fif(require_file(paths["cleaned"], purpose="cleaned recording"), preload=True, verbose=False)
+    return empirical_band_covariance(raw, band, n_jobs=1)[0]
+
+
+def pooled_covariances(project: ProjectConfig, runs: Sequence[RunSpec], stream: str,
+                       bands: Sequence[str]) -> dict[str, mne.Covariance]:
+    """Per band, one empirical covariance shared by a participant's Fast and Slow runs.
+
+    Each condition's covariance is the sample-weighted mean over its runs'
+    valid samples, and Fast and Slow carry equal weight. Each run keeps its
+    own rank when its filters are built.
+    """
+    pooled = {}
+    for band in bands:
+        by_condition, names, count = {}, None, 0
+        for run in runs:
+            cov = _run_band_covariance(project, run, stream, band)
+            names = names or list(cov.ch_names)
+            order = [cov.ch_names.index(name) for name in names]
+            total, samples = by_condition.get(run.condition, (0.0, 0))
+            by_condition[run.condition] = (total + cov.data[np.ix_(order, order)] * cov["nfree"], samples + cov["nfree"])
+            count += cov["nfree"]
+        shared = np.mean([total / samples for total, samples in by_condition.values()], axis=0)
+        pooled[band] = mne.Covariance(shared, names, [], [], count, verbose=False)
+    return pooled
 
 
 def run_part(
@@ -135,8 +167,7 @@ def run_part(
         require_rebuilt_operator(sources_layout.forward(**entities), purpose="forward"), verbose=False,
     )
     if shared is None:
-        cov_arr, channels, n_valid, _ = band_covariance(project, run, stream, band)
-        data_cov = mne.Covariance(cov_arr, channels, [], [], n_valid, verbose=False)
+        data_cov = empirical_band_covariance(raw, band, n_jobs=1)[0]
         cov_label = "band, per-run valid samples"
     else:
         data_cov = shared

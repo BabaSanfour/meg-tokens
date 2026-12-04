@@ -292,17 +292,6 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
     source.add_argument("--output-root")
 
-    source_beamformers = meg_commands.add_parser(
-        "source-beamformers",
-        help="LCMV filters per frequency band, per recording and stream, from the stored forward models.",
-    )
-    source_beamformers.add_argument("--subjects", nargs="+", required=True)
-    source_beamformers.add_argument("--run", help="one recording; default every Fast and Slow run")
-    source_beamformers.add_argument("--condition")
-    source_beamformers.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
-    source_beamformers.add_argument("--bands", nargs="+", help="default: every band")
-    source_beamformers.add_argument("--output-root")
-
     band_power = meg_commands.add_parser(
         "band-power",
         help="Single-trial band power in source space for one run and stream (one or all bands, every lock).",
@@ -327,20 +316,6 @@ def build_parser() -> argparse.ArgumentParser:
         "empty for none",
     )
 
-    deep_power = meg_commands.add_parser(
-        "deep-power",
-        help="Single-trial band power at every deep source for one run, stream and band, every lock.",
-    )
-    deep_power.add_argument("--subjects", nargs=1, required=True)
-    deep_power.add_argument("--run", required=True)
-    deep_power.add_argument("--condition", required=True)
-    deep_power.add_argument("--stream", choices=STREAMS, required=True)
-    deep_power.add_argument("--band", required=True, help="theta, alpha, beta, gamma or highgamma")
-    deep_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
-    deep_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering")
-    deep_power.add_argument("--source-root", help="read inverse operators from this root (default: --output-root)")
-    deep_power.add_argument("--output-root", required=True, help="the BIDS-like root of the deep power (in /project)")
-
     sensor_spectra = meg_commands.add_parser(
         "sensor-spectra",
         help="A subject's trial-averaged magnetometer spectra around one lock, every Fast and Slow run (Welch).",
@@ -352,14 +327,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     checks = meg_commands.add_parser(
         "checks",
-        help="The report's checks for a subject: cleaning (every staged run), flicker or inverses (per stream, "
-             "every Fast and Slow run).",
+        help="The report's checks for a subject: cleaning (every staged run) or flicker (per stream, every Fast "
+             "and Slow run).",
     )
-    checks.add_argument("--check", choices=["cleaning", "flicker", "inverses"], required=True)
+    checks.add_argument("--check", choices=["cleaning", "flicker"], required=True)
     checks.add_argument("--subjects", nargs="+", required=True)
     checks.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS),
-                        help="for flicker and inverses; cleaning measures both streams at once")
-    checks.add_argument("--source-root")
+                        help="for flicker; cleaning measures both streams at once")
     checks.add_argument("--output-root")
 
     band_power_means_fsaverage = meg_commands.add_parser(
@@ -373,25 +347,6 @@ def build_parser() -> argparse.ArgumentParser:
     band_power_means_fsaverage.add_argument("--fsaverage-root", required=True, help="where the fsaverage band power is")
     band_power_means_fsaverage.add_argument("--output-root", help="write the means under this root instead of the fsaverage root")
     band_power_means_fsaverage.add_argument("--induced", action="store_true", help="the second copy, event responses taken out")
-
-    deep_morph = meg_commands.add_parser(
-        "deep-morph",
-        help="Each subject's morph of its deep sources onto fsaverage's grid of the same structures, once.",
-    )
-    deep_morph.add_argument("--subjects", nargs="+", required=True)
-    deep_morph.add_argument("--source-root")
-    deep_morph.add_argument("--output-root")
-
-    deep_power_means = meg_commands.add_parser(
-        "deep-power-means",
-        help="A subject's mean deep-source band power per condition and quintile on fsaverage's grid, one band.",
-    )
-    deep_power_means.add_argument("--subjects", nargs="+", required=True)
-    deep_power_means.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
-    deep_power_means.add_argument("--bands", nargs="+", help="default: every band")
-    deep_power_means.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
-    deep_power_means.add_argument("--deep-root", required=True, help="where the deep power is")
-    deep_power_means.add_argument("--output-root", help="write the means under this root instead of the deep root")
 
     band_power_prepare = meg_commands.add_parser(
         "band-power-prepare",
@@ -565,7 +520,6 @@ def build_parser() -> argparse.ArgumentParser:
     trajectories.add_argument("--window", type=float, nargs=2, metavar=("TMIN", "TMAX"),
                               help="seconds from the lock; default: the lock's whole analysis window")
     trajectories.add_argument("--fsaverage-root", help="where the fsaverage band power means are (power on fsaverage)")
-    trajectories.add_argument("--structure", help="the deep structure of an fsaverageaseg fit (Caudate: both sides)")
     trajectories.add_argument("--induced", action="store_true",
                               help="the second copy of band power, task events' responses taken out")
     trajectories.add_argument("--variant", help="another named copy of region band power (lcmv: band beamformers)")
@@ -651,8 +605,7 @@ def build_parser() -> argparse.ArgumentParser:
         "checks", help="The report's MEG figures from the cohort's checks, beside the behavioural figures."
     )
     checks_report.add_argument("--figures", nargs="+", default=["all"],
-                               choices=["all", "linenoise", "sensorspectra", "artifactlocked", "flicker",
-                                        "inversemethods", "deepleakage"])
+                               choices=["all", "linenoise", "sensorspectra", "artifactlocked", "flicker"])
     checks_report.add_argument("--output-root")
 
     coreg_report = report_commands.add_parser(
@@ -974,24 +927,6 @@ def _meg_source(project: ProjectConfig, args: argparse.Namespace) -> object:
     )
 
 
-def _meg_source_beamformers(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.meg.band_power import BANDS
-    from meg_tokens.workflows.sources import source_beamformer_subjects, source_beamformers
-
-    bands = args.bands or list(BANDS)
-    unknown = sorted(set(bands) - set(BANDS))
-    if unknown:
-        raise SystemExit(f"--bands must be among {', '.join(BANDS)}; got {', '.join(unknown)}")
-    if args.run is None:
-        return source_beamformer_subjects(
-            project, subjects=args.subjects, streams=args.streams, bands=bands, output_root=args.output_root,
-        )
-    if len(args.subjects) != 1:
-        raise SystemExit("--run narrows to a single recording, so it needs exactly one --subjects.")
-    return source_beamformers(
-        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
-        streams=args.streams, bands=bands, output_root=args.output_root,
-    )
 
 
 def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
@@ -1013,17 +948,6 @@ def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
     )
 
 
-def _meg_deep_power(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.meg.band_power import BANDS, LOCKS
-    from meg_tokens.workflows.band_power import deep_power_part
-
-    if args.band not in BANDS:
-        raise SystemExit(f"--band must be one of {', '.join(BANDS)}")
-    return deep_power_part(
-        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
-        stream=args.stream, band=args.band, locks=args.locks or LOCKS,
-        source_root=args.source_root, output_root=args.output_root, n_jobs=args.n_jobs,
-    )
 
 
 def _meg_sensor_spectra(project: ProjectConfig, args: argparse.Namespace) -> object:
@@ -1054,29 +978,8 @@ def _meg_band_power_means_fsaverage(project: ProjectConfig, args: argparse.Names
     ]
 
 
-def _meg_deep_morph(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.workflows.band_power import deep_morph_subject
-
-    return [
-        deep_morph_subject(project, subject, output_root=args.output_root, source_root=args.source_root)
-        for subject in args.subjects
-    ]
 
 
-def _meg_deep_power_means(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.meg.band_power import BANDS, LOCKS
-    from meg_tokens.workflows.band_power import deep_power_means
-
-    unknown = sorted(set(args.bands or ()) - set(BANDS))
-    if unknown:
-        raise SystemExit(f"--bands must be among {', '.join(BANDS)}, got {unknown}")
-    return [
-        deep_power_means(project, subject, stream=stream, band=band, locks=args.locks or LOCKS,
-                         deep_root=args.deep_root, output_root=args.output_root)
-        for subject in args.subjects
-        for stream in args.streams
-        for band in args.bands or BANDS
-    ]
 
 
 def _meg_band_power_prepare(project: ProjectConfig, args: argparse.Namespace) -> object:
@@ -1318,7 +1221,7 @@ def _analyze_trajectories(project: ProjectConfig, args: argparse.Namespace) -> o
 
     settings = TrajectoryConfig(
         fit=args.fit, measure=args.measure, space=args.space, n_components=args.n_components,
-        window=tuple(args.window) if args.window else None, deep=args.with_deep, structure=args.structure,
+        window=tuple(args.window) if args.window else None, deep=args.with_deep,
         induced=args.induced, variant=args.variant,
     )
     return [
@@ -1331,15 +1234,11 @@ def _analyze_trajectories(project: ProjectConfig, args: argparse.Namespace) -> o
 
 
 def _meg_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.workflows.checks import cleaning_checks, flicker_checks, inverse_checks
+    from meg_tokens.workflows.checks import cleaning_checks, flicker_checks
 
     if args.check == "cleaning":
         return [cleaning_checks(project, subject, output_root=args.output_root) for subject in args.subjects]
-    if args.check == "flicker":
-        return [flicker_checks(project, subject, stream=stream, output_root=args.output_root)
-                for subject in args.subjects for stream in args.streams]
-    return [inverse_checks(project, subject, stream=stream,
-                           source_root=args.source_root, output_root=args.output_root)
+    return [flicker_checks(project, subject, stream=stream, output_root=args.output_root)
             for subject in args.subjects for stream in args.streams]
 
 
@@ -1535,16 +1434,12 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("meg", "epoch"): _meg_epoch,
     ("meg", "source-models"): _meg_source_models,
     ("meg", "source"): _meg_source,
-    ("meg", "source-beamformers"): _meg_source_beamformers,
     ("meg", "band-power"): _meg_band_power,
     ("meg", "band-power-merge"): _meg_band_power_merge,
     ("meg", "band-power-tasks"): _meg_band_power_tasks,
     ("meg", "erp"): _meg_erp,
     ("meg", "band-power-means"): _meg_band_power_means,
     ("meg", "band-power-prepare"): _meg_band_power_prepare,
-    ("meg", "deep-power"): _meg_deep_power,
-    ("meg", "deep-morph"): _meg_deep_morph,
-    ("meg", "deep-power-means"): _meg_deep_power_means,
     ("meg", "sensor-spectra"): _meg_sensor_spectra,
     ("meg", "checks"): _meg_checks,
     ("meg", "band-power-means-fsaverage"): _meg_band_power_means_fsaverage,

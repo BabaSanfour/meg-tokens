@@ -12,7 +12,7 @@ import mne
 import numpy as np
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
-from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
+from meg_tokens.io import DerivativeLayout, save_sidecar
 from meg_tokens.meg.band_power import LOCKS, PARCELLATION, deep_labels, fsaverage_morph, hcp_labels, morph_map
 from meg_tokens.meg.epoching import WINDOWS
 from meg_tokens.meg.evoked import CONDITIONS, condition_masks, source_time_courses

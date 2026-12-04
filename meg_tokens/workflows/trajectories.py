@@ -52,7 +52,7 @@ class _PowerMeans:
     def __init__(
         self, layout: DerivativeLayout, fsaverage: Optional[DerivativeLayout], subjects: Sequence[str], *,
         stream: str, lock: str, measure: str, band: int, space: str, window: Optional[tuple[float, float]],
-        deep: bool = False, structure: Optional[str] = None, variant: Optional[str] = None,
+        deep: bool = False, variant: Optional[str] = None,
     ) -> None:
         self.measure, self.band, self.space = measure, band, space
         if space == PARCELLATION:
@@ -62,7 +62,7 @@ class _PowerMeans:
                 for subject in subjects
             ]
         else:
-            command = "band-power-means-fsaverage" if space == "fsaverage" else "deep-power-means"
+            command = "band-power-means-fsaverage"
             self.paths = [
                 require_file(fsaverage.band_power_means_space(subject=subject, stream=stream, lock=lock,
                                                               band=list(BANDS)[band], space=space, variant=variant),
@@ -74,15 +74,9 @@ class _PowerMeans:
                 names = _names(first["sources"][:])
                 self.cortex = np.ones(len(names), bool) if deep else ~np.isin(names, VOLUME_LABELS)
                 sources = np.array(names)[self.cortex].tolist()
-            elif space == "fsaverage":
+            else:
                 sources = [f"lh-{v}" for v in first["vertices_lh"][:]] + [f"rh-{v}" for v in first["vertices_rh"][:]]
                 self.cortex = np.ones(len(sources), bool)
-            else:
-                names = np.array(_names(first["structure"][:]))
-                self.cortex = (names == structure) | np.isin(names, [f"Left-{structure}", f"Right-{structure}"])
-                if not self.cortex.any():
-                    raise ValueError(f"no deep source of {structure!r}; the structures are {sorted(set(names))}")
-                sources = [f"{name}-{v}" for name, v in zip(names[self.cortex], first["vertno"][:][self.cortex])]
             self.crop = _in_window(first["times"][:], window)
             self.meta = {
                 "conditions": _names(first["conditions"][:]), "quantiles": _names(first["quantiles"][:]),
@@ -186,7 +180,7 @@ def trajectories(
         else:
             source = _PowerMeans(means_layout, fsaverage, selected, stream=stream, lock=lock, measure=settings.measure,
                                  band=band_index, space=settings.space, window=settings.window, deep=settings.deep,
-                                 structure=settings.structure, variant=variant)
+                                 variant=variant)
             means, meta, paths = source.conditions(), source.meta, source.paths
         keep = np.isfinite(means).all(axis=(0, 1, 2))
         if not keep.all():
@@ -210,8 +204,7 @@ def trajectories(
 
     path = destination.trajectories(
         stream=stream, lock=lock, space=settings.space, fit=settings.fit, measure=settings.measure,
-        window=settings.window, deep=settings.deep, structure=settings.structure,
-        variant=variant,
+        window=settings.window, deep=settings.deep, variant=variant,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     projection = "uncentred" if settings.fit == "grandaverage" else "centred"

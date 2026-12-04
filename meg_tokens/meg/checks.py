@@ -35,16 +35,6 @@ FLICKER_BANDWIDTH = 2.0
 TOKEN_INTERVAL_MS = 200.0
 # The nine with tonic neck muscle (meg.md §4, Preprocessing): rim over the median sensor above 6 dB at 40-100 Hz.
 TONIC_MUSCLE_SUBJECTS = ("H01", "H02", "H03", "H04", "H16", "H18", "H21", "H24", "H29")
-# Ways of applying the stored inverse: method at lambda2 (1/9 is the preprint's code), and the LCMV filters.
-INVERSE_VARIANTS = ("sLORETA@1", "sLORETA@1/9", "dSPM@1", "dSPM@1/9", "eLORETA@1", "MNE@1", "LCMV")
-VARIANT_LAMBDA2 = {"1": 1.0, "1/9": 1.0 / 9.0}
-OCCIPITAL = ("lateraloccipital", "lingual", "cuneus", "pericalcarine")
-MOTOR = ("precentral", "postcentral")
-VISUAL_WINDOW = (0.08, 0.2)
-VISUAL_TOP = 0.05
-BETA = (16.0, 24.0)
-BETA_WINDOW = (-0.5, 0.0)
-FIELD_WINDOW = (-0.1, 0.1)
 
 
 def _magnetometers(info: mne.Info) -> np.ndarray:
@@ -173,74 +163,8 @@ def window_spectra(raw: mne.io.BaseRaw, onsets: np.ndarray) -> tuple[np.ndarray,
     return spectrum.freqs, spectrum.get_data(exclude=()).sum(axis=0), len(epochs)
 
 
-def label_mask(src: mne.SourceSpaces, labels: dict[str, mne.Label], names: tuple[str, ...], hemis=("lh", "rh")) -> np.ndarray:
-    """Cortical sources (left then right hemisphere, as the source space orders them) inside the named
-    ``aparc`` regions of the given hemispheres."""
-    mask = np.zeros(src[0]["nuse"] + src[1]["nuse"], dtype=bool)
-    offsets = {"lh": 0, "rh": src[0]["nuse"]}
-    for hemi in hemis:
-        space = src[0 if hemi == "lh" else 1]
-        for name in names:
-            mask[offsets[hemi] + np.flatnonzero(np.isin(space["vertno"], labels[f"{name}-{hemi}"].vertices))] = True
-    return mask
-
-
-def resolution(estimate: np.ndarray, gain: np.ndarray, src: mne.SourceSpaces) -> dict[str, float]:
-    """Median point-spread and cross-talk peak error and spatial deviation on the cortex, in mm.
-
-    ``estimate`` is the cortex's rows of a variant's matrix (sources x 3 x sensors), ``gain`` the cortical
-    sources' leadfield along their normals (sensors x sources); the resolution matrix is the magnitude of
-    each estimate's three components, so the measure does not depend on the axes. MNE's
-    ``resolution_metrics`` reports centimetres.
-    """
-    matrix = np.sqrt(sum((estimate[:, axis, :] @ gain) ** 2 for axis in range(3)))
-    cortex = mne.SourceSpaces([src[0], src[1]])
-    scores = {}
-    for function in ("psf", "ctf"):
-        for metric in ("peak_err", "sd_ext"):
-            values = mne.minimum_norm.resolution_metrics(matrix, cortex, function=function, metric=metric, verbose=False)
-            scores[f"{function}_{metric}_mm"] = float(np.median(values.data[:, 0]) * 10)
-    return scores
-
-
-def visual_share(estimate: np.ndarray, go: mne.Evoked, occipital: np.ndarray) -> float:
-    """The share of the cortex's strongest 5 % of sources 80-200 ms after the go cue that lie in occipital
-    cortex; ``go`` on the variant's sensors, baseline-corrected."""
-    window = (go.times >= VISUAL_WINDOW[0]) & (go.times <= VISUAL_WINDOW[1])
-    amplitude = np.sqrt(((estimate @ go.data[:, window]) ** 2).sum(axis=1)).mean(axis=1)
-    return float(occipital[amplitude >= np.quantile(amplitude, 1 - VISUAL_TOP)].mean())
-
-
-def motor_lateralisation(
-    estimate: np.ndarray, epochs: mne.BaseEpochs, motor: dict[str, np.ndarray], side_column: str = "choice_side",
-) -> tuple[float | None, float | None]:
-    """Pre- and postcentral cortex, contralateral against ipsilateral to the hand (side 1 the right):
-    16-24 Hz power over the 0.5 s before the press, (ipsi - contra) / (ipsi + contra), and the press-locked
-    average's magnitude over -0.1 to +0.1 s, (contra - ipsi) / (contra + ipsi); each hand separately (five
-    trials at least), then averaged. ``epochs`` are press-locked, on the variant's sensors."""
-    beta, field = [], []
-    for side, (contra, ipsi) in ((1, ("lh", "rh")), (2, ("rh", "lh"))):
-        hand = epochs[epochs.metadata[side_column] == side]
-        if len(hand) < 5:
-            continue
-        before = (hand.times >= BETA_WINDOW[0]) & (hand.times <= BETA_WINDOW[1])
-        analytic = hand.copy().filter(*BETA, verbose=False).apply_hilbert(verbose=False).get_data()[:, :, before]
-        power = np.zeros(estimate.shape[0])
-        for trial in analytic:
-            power += sum((np.abs(estimate[:, axis, :] @ trial) ** 2).mean(axis=1) for axis in range(3))
-        power /= len(hand)
-        beta.append((power[motor[ipsi]].mean() - power[motor[contra]].mean())
-                    / (power[motor[ipsi]].mean() + power[motor[contra]].mean()))
-        around = (hand.times >= FIELD_WINDOW[0]) & (hand.times <= FIELD_WINDOW[1])
-        size = np.sqrt(((estimate @ hand.average().data[:, around]) ** 2).sum(axis=1)).mean(axis=1)
-        field.append((size[motor[contra]].mean() - size[motor[ipsi]].mean())
-                     / (size[motor[contra]].mean() + size[motor[ipsi]].mean()))
-    return (float(np.mean(beta)) if beta else None), (float(np.mean(field)) if field else None)
-
-
 __all__ = [
-    "LINE_RANGE", "SPECTRUM_RANGE", "TONIC_MUSCLE_SUBJECTS", "LOCKED_WINDOW", "RIM", "INVERSE_VARIANTS", "VARIANT_LAMBDA2", "OCCIPITAL", "MOTOR",
+    "LINE_RANGE", "SPECTRUM_RANGE", "TONIC_MUSCLE_SUBJECTS", "LOCKED_WINDOW", "RIM",
     "magnetometer_names", "rim_index", "line_noise", "clean_spectra", "random_times", "artifact_locked",
-    "token_windows", "parse_token_times", "window_spectra", "label_mask", "resolution", "visual_share",
-    "motor_lateralisation",
+    "token_windows", "parse_token_times", "window_spectra",
 ]

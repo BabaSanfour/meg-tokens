@@ -171,47 +171,12 @@ def test_the_kernel_is_what_apply_inverse_gives_on_one_trial():
         np.testing.assert_allclose(np.einsum("sak,kt->sat", matrix, evoked.data), expected, rtol=1e-8, atol=1e-10 * np.abs(expected).max())
 
 
-def test_the_beamformer_kernel_is_what_apply_lcmv_gives_in_the_order_asked():
-    from meg_tokens.meg.sources import beamformer_kernel
-
-    info, fwd, cov, _ = _testing_sample()
-    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
-    info["bads"] = []
-    fwd = mne.pick_channels_forward(fwd, info.ch_names, verbose=False)
-    filters = mne.beamformer.make_lcmv(info, fwd, cov, reg=0.05, noise_cov=cov, pick_ori="vector",
-                                       weight_norm="unit-noise-gain-invariant", verbose=False)
-    names = list(np.random.default_rng(1).permutation(filters["ch_names"]))
-    matrix = beamformer_kernel(info, filters, names)
-    evoked = mne.EvokedArray(1e-12 * np.random.default_rng(2).standard_normal((len(names), 4)), info, verbose=False)
-    expected = mne.beamformer.apply_lcmv(evoked, filters).data
-    data = evoked.copy().pick(names).data  # the sensors in the order the matrix reads them
-    np.testing.assert_allclose(np.einsum("sak,kt->sat", matrix, data), expected, rtol=1e-8, atol=1e-10 * np.abs(expected).max())
-
-
-def test_a_max_power_beamformer_kernel_carries_each_filter_along_its_orientation():
-    from meg_tokens.meg.sources import beamformer_kernel
-
-    info, fwd, cov, _ = _testing_sample()
-    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
-    info["bads"] = []
-    fwd = mne.pick_channels_forward(fwd, info.ch_names, verbose=False)
-    filters = mne.beamformer.make_lcmv(info, fwd, cov, reg=0.05, noise_cov=cov, pick_ori="max-power",
-                                       reduce_rank=True, weight_norm="unit-noise-gain-invariant", verbose=False)
-    names = list(filters["ch_names"])
-    matrix = beamformer_kernel(info, filters, names)
-    evoked = mne.EvokedArray(1e-12 * np.random.default_rng(3).standard_normal((len(names), 4)), info, verbose=False)
-    expected = mne.beamformer.apply_lcmv(evoked, filters).data
-    along = np.einsum("sak,kt,sa->st", matrix, evoked.copy().pick(names).data, filters["max_power_ori"])
-    np.testing.assert_allclose(along, expected, rtol=1e-8, atol=1e-10 * np.abs(expected).max())
-
-
 def test_source_root_layout_paths_and_cli_flags(tmp_path):
     from meg_tokens.cli.main import build_parser
     from meg_tokens.io import DerivativeLayout
 
     layout = DerivativeLayout(tmp_path)
     assert layout.band_noise_cov(subject="H01", band="beta").name == "sub-H01_task-tokens_desc-noise-beta_cov.fif"
-    assert layout.emptyroom_raw(subject="H01").name == "sub-H01_task-tokens_desc-emptyroom_raw.fif"
 
     parser = build_parser()
     args = parser.parse_args([
@@ -422,37 +387,6 @@ def test_valid_sample_mask_and_band_noise_covariances_and_whitened_spectrum():
     assert metrics["rank"] == 2 and metrics["n_channels"] == 3
 
 
-def test_dics_with_cleaned_emptyroom_csd_zeros_no_channels():
-    from meg_tokens.meg.sources import cleaned_emptyroom_csd, cleaned_forward
-
-    info, fwd, _, _ = _testing_sample()
-    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
-    info["bads"] = []
-    with info._unlock():
-        info["projs"] = []
-    fwd = mne.pick_channels_forward(fwd, info.ch_names, ordered=True, verbose=False)
-    n_ch = len(info.ch_names)
-    rank = n_ch - 6
-    M = _oblique_cleaning_map(n_ch, 6, seed=19)
-
-    rng = np.random.default_rng(23)
-    n_times = int(round(12.0 * info["sfreq"]))
-    er_raw = mne.io.RawArray(1e-13 * rng.standard_normal((n_ch, n_times)), info.copy(), verbose=False)
-    task_raw = mne.io.RawArray(M @ (1e-12 * rng.standard_normal((n_ch, n_times))), info.copy(), verbose=False)
-
-    noise_csd = cleaned_emptyroom_csd(er_raw, info, M, "beta", duration=1.0)
-    segments = mne.make_fixed_length_epochs(task_raw, duration=1.0, preload=True, verbose=False)
-    data_csd = mne.time_frequency.csd_multitaper(segments, fmin=16.0, fmax=24.0, verbose=False).mean()
-
-    filters = mne.beamformer.make_dics(
-        info, cleaned_forward(info, fwd, M), data_csd, reg=0.05, noise_csd=noise_csd,
-        pick_ori="max-power", reduce_rank=True, weight_norm="unit-noise-gain-invariant",
-        depth=None, real_filter=True, rank={"mag": rank}, verbose=False,
-    )
-    whitener_col_energy = np.sum(np.abs(filters["whitener"]) ** 2, axis=0)
-    assert np.count_nonzero(whitener_col_energy == 0) == 0
-
-
 def test_inverse_resolution_matrix_projects_cortical_rows_to_normal_and_matches_kernel():
     from meg_tokens.meg.sources import cleaned_forward, cleaned_noise, inverse_resolution_matrix
 
@@ -516,7 +450,7 @@ def test_leakage_from_resolution_handles_mixed_space_signed_lcmv_unassigned_and_
         "nn": np.tile([0.0, 0.0, 1.0], (3, 1)), "subject_his_id": "S",
     }
     src = mne.SourceSpaces([_surf([0, 1]), _surf([0, 1]), vol])
-    n_cortex, n_sources = 4, 7
+    n_sources = 7
     structures = {
         "StructA": np.array([0]),
         "StructB": np.array([1]),
@@ -620,5 +554,3 @@ def test_cortical_normal_beamformer_matches_fixed_orientation_and_uses_cleaned_g
     assert rel_diff < 1e-6
     np.testing.assert_allclose(bf_norm["weights"], bf_fixed["weights"], rtol=1e-5, atol=1e-6)
     assert bf_norm["weights"].shape[0] == fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"]
-
-

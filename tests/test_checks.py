@@ -4,8 +4,7 @@ import pandas as pd
 import pytest
 
 from meg_tokens.meg.checks import (
-    LOCKED_WINDOW, artifact_locked, clean_spectra, line_noise, motor_lateralisation, random_times, rim_index, token_windows,
-    visual_share, window_spectra,
+    LOCKED_WINDOW, artifact_locked, clean_spectra, line_noise, random_times, rim_index, token_windows, window_spectra,
 )
 
 
@@ -86,44 +85,6 @@ def test_rim_sensors_are_found_by_their_name_whatever_the_suffix():
     assert rim_index(["MLC11-4408", "MLO41-4408", "MZO02-4408", "MRO53-4408"]).tolist() == [1, 2, 3]
 
 
-def _two_sensor_estimate() -> np.ndarray:
-    """Four sources: 0-1 read sensor 0, 2-3 sensor 1, along the first axis."""
-    estimate = np.zeros((4, 3, 2))
-    estimate[[0, 1], 0, 0] = 1.0
-    estimate[[2, 3], 0, 1] = 1.0
-    return estimate
-
-
-def test_the_visual_share_counts_the_strongest_sources_inside_occipital_cortex():
-    info = mne.create_info(["MLO11", "MRF11"], 600.0, "mag")
-    times = np.arange(-120, 300) / 600.0
-    data = np.zeros((2, times.size))
-    data[0, (times > 0.08) & (times < 0.2)] = 1e-12  # the occipital sensor responds
-    go = mne.EvokedArray(data, info, tmin=times[0], verbose=False)
-    estimate = _two_sensor_estimate()
-    assert visual_share(estimate, go, np.array([True, True, False, False])) == 1.0
-    assert visual_share(estimate, go, np.array([False, False, True, True])) == 0.0
-
-
-def test_motor_lateralisation_is_positive_when_the_hemisphere_opposite_the_hand_desynchronises():
-    sfreq, rng = 600.0, np.random.default_rng(4)
-    info = mne.create_info(["MLC11", "MRC11"], sfreq, "mag")
-    times = np.arange(-900, 1201) / sfreq
-    trials, sides = [], []
-    for side in (1, 2):  # 1: right hand, left hemisphere contralateral
-        for _ in range(10):
-            beta = np.sin(2 * np.pi * 20 * times + rng.uniform(0, 2 * np.pi))
-            left, right = (0.3, 1.0) if side == 1 else (1.0, 0.3)
-            noise = 1e-14 * rng.normal(size=(2, times.size))
-            trials.append(1e-12 * np.vstack([left * beta, right * beta]) + noise)
-            sides.append(side)
-    epochs = mne.EpochsArray(np.array(trials), info, tmin=times[0], verbose=False,
-                             metadata=pd.DataFrame({"choice_side": sides}))
-    motor = {"lh": np.array([True, True, False, False]), "rh": np.array([False, False, True, True])}
-    beta, _ = motor_lateralisation(_two_sensor_estimate(), epochs, motor)
-    assert beta > 0.5
-
-
 def _marked(data: np.ndarray, sfreq: float, onset: float) -> mne.io.RawArray:
     raw = _raw(data, sfreq)
     raw.set_annotations(mne.Annotations(onset, 4.0, "BAD_muscle"))
@@ -198,8 +159,7 @@ def cohort_checks(tmp_path, *, old_schema=False):
     needs) and no crossfit windows for H05. Returns the project and its layout."""
     h5py = pytest.importorskip("h5py")
     from meg_tokens.core import ProjectConfig
-    from meg_tokens.io import DerivativeLayout, save_table
-    from meg_tokens.meg.checks import INVERSE_VARIANTS
+    from meg_tokens.io import DerivativeLayout
     from meg_tokens.workflows.checks import FLICKER_VERSIONS, LOCKED_KINDS
 
     project = ProjectConfig(data_root=tmp_path)
@@ -230,11 +190,6 @@ def cohort_checks(tmp_path, *, old_schema=False):
                         continue  # no window survived
                     handle[f"{version}/tokens"] = np.full((3, flicker_freqs.size), 2.0)
                     handle[f"{version}/no_tokens"] = np.ones((3, flicker_freqs.size))
-            rows = [{"subject": subject, "condition": "Fast", "run": "1", "stream": stream, "variant": variant,
-                     "psf_peak_err_mm": 1.0, "psf_sd_ext_mm": 1.0, "ctf_peak_err_mm": 1.0, "ctf_sd_ext_mm": 1.0,
-                     "visual_share": 0.1, "occipital_chance": 0.08, "motor_beta_li": 0.05, "motor_field_li": 0.3,
-                     "own:Left-Caudate": 0.2, "cortex:Left-Caudate": 0.5} for variant in INVERSE_VARIANTS]
-            save_table(layout.checks(subject=subject, check="inverses", stream=stream, extension=".tsv"), pd.DataFrame(rows))
     return project, layout
 
 
@@ -255,7 +210,7 @@ def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker
     checks_group(project, subjects=["H05", "H06"])
 
     sidecars = {check: _strict_json(sidecar_path(layout.checks(subject="group", check=check, extension=extension)))
-                for check, extension in (("cleaning", ".h5"), ("flicker", ".h5"), ("inverses", ".tsv"))}
+                for check, extension in (("cleaning", ".h5"), ("flicker", ".h5"))}
     numbers = sidecars["cleaning"]["numbers"]
     assert numbers["artifact_peak_db"]["ecg"] is None
     assert numbers["artifact_peak_db"]["blink"]["dss"] == 0.0
@@ -271,31 +226,6 @@ def test_the_cohort_summary_refuses_cleaning_checks_kept_per_kind_only(tmp_path)
 
     with pytest.raises(ValueError, match="rerun `meg checks --check cleaning`"):
         checks_group(project, subjects=["H05", "H06"])
-
-
-def test_an_identity_resolution_matrix_has_no_peak_error_or_spread():
-    from meg_tokens.meg.checks import resolution
-
-    root = mne.datasets.testing.data_path(download=False)
-    path = root / "MEG" / "sample" / "sample_audvis_trunc-meg-eeg-oct-4-meg-inv.fif" if str(root) else None
-    if path is None or not path.is_file():
-        pytest.skip("MNE's testing data are not on this machine")
-    src = mne.minimum_norm.read_inverse_operator(path, verbose=False)["src"]
-    n = src[0]["nuse"] + src[1]["nuse"]
-    estimate = np.zeros((n, 3, n))
-    estimate[:, 1, :] = np.eye(n)  # any one axis: the measure takes the magnitude
-    scores = resolution(estimate, np.eye(n), src)
-    assert scores == {"psf_peak_err_mm": 0.0, "psf_sd_ext_mm": 0.0, "ctf_peak_err_mm": 0.0, "ctf_sd_ext_mm": 0.0}
-
-
-def test_a_label_mask_orders_the_left_hemisphere_first():
-    from meg_tokens.meg.checks import label_mask
-
-    src = [{"nuse": 3, "vertno": np.array([1, 5, 9])}, {"nuse": 2, "vertno": np.array([2, 4])}]
-    labels = {"precentral-lh": mne.Label(np.array([5, 9, 30]), hemi="lh"),
-              "precentral-rh": mne.Label(np.array([2]), hemi="rh")}
-    assert label_mask(src, labels, ("precentral",)).tolist() == [False, True, True, True, False]
-    assert label_mask(src, labels, ("precentral",), hemis=("rh",)).tolist() == [False, False, False, True, False]
 
 
 def test_window_spectra_sum_the_windows_the_marks_leave():
@@ -328,15 +258,11 @@ def test_the_check_files_are_where_the_data_contract_puts_them(tmp_path):
     layout = DerivativeLayout(tmp_path, task="tokens")
     found = [layout.checks(subject="H01", check="cleaning"),
              layout.checks(subject="H01", check="flicker", stream="dss"),
-             layout.checks(subject="H01", check="inverses", stream="dss", extension=".tsv"),
              layout.checks(subject="group", check="flicker"),
-             layout.checks(subject="group", check="inverses", extension=".tsv"),
              layout.checks_figure(view="linenoise", extension=".pdf")]
     assert [str(path.relative_to(tmp_path)) for path in found] == [
         "derivatives/sub-H01/meg/sub-H01_task-tokens_desc-cleaning_checks.h5",
         "derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-flicker_checks.h5",
-        "derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-inverses_checks.tsv",
         "derivatives/sub-group/meg/sub-group_task-tokens_desc-flicker_checks.h5",
-        "derivatives/sub-group/meg/sub-group_task-tokens_desc-inverses_checks.tsv",
         "derivatives/sub-group/fig/sub-group_task-tokens_desc-checks-linenoise_meg.pdf",
     ]

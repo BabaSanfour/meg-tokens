@@ -3,13 +3,11 @@
     meg checks --check cleaning    every staged run: line noise, clean spectra, artifact-locked averages
     meg checks --check flicker     every Fast and Slow run, per stream: the token flicker, with and without
                                    the task events' responses regressed out
-    meg checks --check inverses    every Fast and Slow run, per stream: the inverse applied seven ways, scored
     analyze checks                 the cohort's summaries and the numbers the report quotes (sidecars)
 """
 
 from __future__ import annotations
 
-import json
 from functools import partial
 from pathlib import Path
 from typing import Optional, Sequence
@@ -17,30 +15,22 @@ from typing import Optional, Sequence
 import h5py
 import mne
 import numpy as np
-import pandas as pd
 from scipy.stats import ttest_1samp
 
 from meg_tokens.behavior.tables import read_behavior_table
 from meg_tokens.core import ProjectConfig, WorkflowResult
-from meg_tokens.io import DerivativeLayout, load_table, require_file, save_sidecar, save_table
+from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.band_power import remove_event_responses
 from meg_tokens.meg.checks import (
-    INVERSE_VARIANTS, VARIANT_LAMBDA2, MOTOR, OCCIPITAL, TONIC_MUSCLE_SUBJECTS, artifact_locked, clean_spectra, label_mask, line_noise,
-    magnetometer_names, motor_lateralisation, parse_token_times, random_times, resolution, rim_index,
-    token_windows, visual_share, window_spectra,
+    TONIC_MUSCLE_SUBJECTS, artifact_locked, clean_spectra, line_noise, magnetometer_names, parse_token_times,
+    random_times, rim_index, token_windows, window_spectra,
 )
-from meg_tokens.meg.epoching import EPOCH_CONDITIONS, task_events
+from meg_tokens.meg.epoching import task_events
 from meg_tokens.meg.meg_bids import epoched_meg_runs, raw_meg_path, raw_meg_sessions, staged_subjects
 from meg_tokens.meg.preprocessing import STREAMS, artifact_events, read_staged_raw, repair_flux_jumps, stream_paths
-from meg_tokens.meg.sources import (
-    beamformer_deep_leakage, beamformer_kernel, carried_gain, cleaning_operator, deep_leakage, deep_structures, kernel,
-    require_rebuilt_operator,
-)
 from meg_tokens.workflows.band_power import paired_trials
 
-CHECKS = ("cleaning", "flicker", "inverses")
-# The beamformer the inverse check scores: the beta-band LCMV filters.
-CHECK_BAND = "beta"
+CHECKS = ("cleaning", "flicker")
 FLICKER_VERSIONS = ("original", "regression", "crossfit")
 # The regression fitted on the run itself, and on other trials than the ones it cleans (10 folds).
 REGRESSION_FOLDS = {"regression": None, "crossfit": 10}
@@ -153,96 +143,6 @@ def flicker_checks(
     save_sidecar(path, {"stage": "flicker_checks", "subject": subject, "stream": stream, "n_windows": counts,
                         "inputs": [str(p) for p in inputs]})
     return WorkflowResult(stage="flicker_checks", inputs=tuple(inputs), outputs=(path,),
-                          settings={"subject": subject, "stream": stream})
-
-
-def inverse_checks(
-    project: ProjectConfig, subject: str, *, stream: str,
-    source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
-) -> WorkflowResult:
-    """One subject's inverse operators in one stream, every Fast and Slow run with kept epochs, applied seven
-    ways (``INVERSE_VARIANTS``) and scored: resolution on the cortex, the go cue's occipital share, motor
-    lateralisation before and at the press, and each deep structure's own and cortical share of its estimate.
-    One table, a row per run and variant; ``occipital_chance`` is the occipital share of the cortex's sources."""
-    layout, destination = _layouts(project, output_root)
-    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
-    subjects_dir = Path(project.subjects_dir)
-    labels = {label.name: label for label in mne.read_labels_from_annot(subject, "aparc", subjects_dir=subjects_dir,
-                                                                        verbose=False)}
-    rows, inputs = [], []
-    for run, _ in raw_meg_sessions(project.bids_root, subject, task=project.task):
-        if run.condition not in EPOCH_CONDITIONS:
-            continue
-        entities = dict(subject=subject, run=run.run, condition=run.condition)
-        enter_path = layout.epochs(**entities, alignment="enter", stream=stream)
-        enter = mne.read_epochs(enter_path, preload=True, verbose=False) if enter_path.is_file() else None
-        if enter is None or not len(enter):
-            continue
-        paths = stream_paths(layout, subject, run.condition, run.run, stream)
-        raw = mne.io.read_raw_fif(paths["cleaned"], preload=True, verbose=False)
-        artifact = mne.io.read_raw_fif(paths["artifact"], preload=True, verbose=False)
-        operator, _ = cleaning_operator(raw, artifact, json.loads(paths["sidecar"].read_text())["rank"])
-        info = raw.info
-        del raw, artifact
-        fwd = mne.read_forward_solution(
-            require_rebuilt_operator(sources_layout.forward(**entities), purpose="forward"), verbose=False,
-        )
-        inv = mne.minimum_norm.read_inverse_operator(
-            require_rebuilt_operator(sources_layout.inverse(**entities, stream=stream), purpose="inverse"), verbose=False,
-        )
-        # The beta-band filters: the motor lateralisation they are scored on is beta.
-        filters = mne.beamformer.read_beamformer(
-            require_rebuilt_operator(sources_layout.beamformer(**entities, stream=stream, band=CHECK_BAND), purpose="LCMV filters"),
-        )
-        names = list(inv["eigen_fields"]["col_names"])
-        gain, carried = carried_gain(info, fwd, operator, names)
-        structures = deep_structures(carried["src"], subjects_dir)
-        src = inv["src"]
-        n_cortex = src[0]["nuse"] + src[1]["nuse"]
-        cortex_gain = gain[:, 3 * np.arange(n_cortex) + 2]
-        occipital = label_mask(src, labels, OCCIPITAL)
-        motor = {hemi: label_mask(src, labels, MOTOR, hemis=(hemi,)) for hemi in ("lh", "rh")}
-        motor_rows = motor["lh"] | motor["rh"]  # the lateralisation reads these sources only
-        go_path = layout.evoked_sensors(**entities, stream=stream, lock="go")
-        go = None
-        if go_path.is_file():
-            go = mne.combine_evoked(mne.read_evokeds(go_path, verbose=False), weights="nave")
-            go = go.apply_baseline((-0.2, 0.0), verbose=False).pick(names)
-            inputs.append(go_path)
-        enter.pick(names)
-        for variant in INVERSE_VARIANTS:
-            if variant == "LCMV":
-                estimate = beamformer_kernel(info, filters, names)
-                leakage = beamformer_deep_leakage(info, filters, fwd, operator, subjects_dir, structures=structures)
-            else:
-                method, lambda2 = variant.split("@")
-                estimate = kernel(info, inv, method=method, lambda2=VARIANT_LAMBDA2[lambda2])[1]
-                leakage = deep_leakage(info, inv, fwd, operator, subjects_dir,
-                                       method=method, lambda2=VARIANT_LAMBDA2[lambda2], structures=structures)
-            if estimate.shape[0] != sum(space["nuse"] for space in src):
-                raise ValueError(f"{variant} estimates {estimate.shape[0]} sources, the source space holds "
-                                 f"{sum(space['nuse'] for space in src)}")
-            cortex = estimate[:n_cortex]
-            beta, field = motor_lateralisation(cortex[motor_rows], enter,
-                                               {hemi: mask[motor_rows] for hemi, mask in motor.items()})
-            rows.append({
-                "subject": subject, "condition": run.condition, "run": str(run.run), "stream": stream,
-                "variant": variant, **resolution(cortex, cortex_gain, src),
-                "visual_share": visual_share(cortex, go, occipital) if go is not None else np.nan,
-                "occipital_chance": float(occipital.mean()), "motor_beta_li": beta, "motor_field_li": field,
-                **{f"{share}:{structure}": values[share] for structure, values in leakage.items()
-                   for share in ("own", "cortex")},
-            })
-        inputs.extend([enter_path, paths["cleaned"], paths["artifact"], paths["sidecar"], sources_layout.forward(**entities),
-                       sources_layout.inverse(**entities, stream=stream), sources_layout.beamformer(**entities, stream=stream, band=CHECK_BAND)])
-    if not rows:
-        raise FileNotFoundError(f"{subject} {stream}: no Fast or Slow run with kept epochs")
-    path = destination.checks(subject=subject, check="inverses", stream=stream, extension=".tsv")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    save_table(path, pd.DataFrame(rows))
-    save_sidecar(path, {"stage": "inverse_checks", "subject": subject, "stream": stream,
-                        "variants": list(INVERSE_VARIANTS), "inputs": [str(p) for p in inputs]})
-    return WorkflowResult(stage="inverse_checks", inputs=tuple(inputs), outputs=(path,),
                           settings={"subject": subject, "stream": stream})
 
 
@@ -379,41 +279,8 @@ def checks_group(
                            "inputs": [str(p) for p in flicker_inputs]})
     outputs.append(flicker)
 
-    # Inverses: every row, then the medians and how many subjects each variant beats sLORETA at lambda2 1 in.
-    tables = []
-    for stream in STREAMS:
-        for subject in selected:
-            source = require_file(layout.checks(subject=subject, check="inverses", stream=stream, extension=".tsv"),
-                                  purpose=f"{subject} {stream} inverse checks; run `meg checks --check inverses` first")
-            tables.append(load_table(source))
-            inputs.append(source)
-    table = pd.concat(tables, ignore_index=True)
-    inverses = destination.checks(subject="group", check="inverses", extension=".tsv")
-    save_table(inverses, table)
-    measures = {"psf_peak_err_mm": "lower", "psf_sd_ext_mm": "lower", "ctf_peak_err_mm": "lower",
-                "ctf_sd_ext_mm": "lower", "visual_share": "higher", "motor_beta_li": "higher", "motor_field_li": "higher"}
-    numeric = [c for c in table.columns if c not in {"subject", "condition", "run", "stream", "variant"}]
-    subject_means = table.groupby(["stream", "variant", "subject"])[numeric].mean()
-    inverse_numbers = {}
-    for stream in STREAMS:
-        base = subject_means.loc[(stream, "sLORETA@1")]
-        for variant in INVERSE_VARIANTS:
-            values = subject_means.loc[(stream, variant)]
-            inverse_numbers[f"{stream}/{variant}"] = {
-                measure: {"median": round(float(values[measure].median()), 4),
-                          **({"better_than_sloreta": int(((values[measure] < base[measure]) if better == "lower"
-                                                          else (values[measure] > base[measure])).sum())}
-                             if variant != "sLORETA@1" else {})}
-                for measure, better in measures.items()}
-            inverse_numbers[f"{stream}/{variant}"]["deep_own_percent"] = {
-                column.split(":", 1)[1]: round(float(100 * values[column].median()), 2)
-                for column in numeric if column.startswith("own:")}
-        inverse_numbers[f"{stream}/occipital_chance"] = round(float(base["occipital_chance"].median()), 3)
-    save_sidecar(inverses, {"stage": "inverse_checks_group", "subjects": selected, "n_rows": int(len(table)),
-                            "numbers": _finite(inverse_numbers)})
-    outputs.append(inverses)
     return WorkflowResult(stage="checks_group", inputs=tuple(inputs + flicker_inputs), outputs=tuple(outputs),
                           settings={"subjects": selected})
 
 
-__all__ = ["CHECKS", "cleaning_checks", "flicker_checks", "inverse_checks", "checks_group"]
+__all__ = ["CHECKS", "cleaning_checks", "flicker_checks", "checks_group"]

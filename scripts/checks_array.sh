@@ -1,6 +1,6 @@
 #!/bin/bash
 # Slurm array for the report's checks (meg.md, Checks): cleaning one task per
-# subject (32), flicker and inverses one per subject and stream (64). Never run
+# subject (32), flicker one per subject and stream (64). Never run
 # this command directly on a login node. Each check gets its own memory; the
 # command line overrides the --mem below, which is the largest.
 #
@@ -8,17 +8,14 @@
 #   sbatch --array=1-31 --mem=12000M --dependency=afterok:<canary> scripts/checks_array.sh tokens.toml cleaning
 #   sbatch --array=0 --mem=8000M scripts/checks_array.sh tokens.toml flicker        # canary
 #   sbatch --array=1-63 --mem=8000M --dependency=afterok:<canary> scripts/checks_array.sh tokens.toml flicker
-#   sbatch --array=0 --mem=5000M scripts/checks_array.sh tokens.toml inverses       # canary
-#   sbatch --array=1-63 --mem=5000M --dependency=afterok:<canary> scripts/checks_array.sh tokens.toml inverses
 #
-# For flicker and inverses, task i takes subject i // 2 and stream i % 2 (dss,
-# then ica); for cleaning, subject i. Measured on fir, one core: cleaning about
-# 6 minutes and 7 GB per subject (ten runs, the raw recording at 1200 Hz);
-# inverses about 4 minutes and 3.6 GB per run, so about 35 minutes per task.
+# For flicker, task i takes subject i // 2 and stream i % 2 (dss, then ica);
+# for cleaning, subject i. Measured on fir, one core: cleaning about 6 minutes
+# and 7 GB per subject (ten runs, the raw recording at 1200 Hz).
 # Flicker has not been measured: 8000M is a guess with room (one cleaned
 # recording at 600 Hz and a regressed copy); set it from the canary's peak
-# (GNU time below). Needs the cleaned recordings, epochs, sensor averages and
-# source operators. The cohort's summaries and the figures follow
+# (GNU time below). Needs the cleaned recordings and epochs. The cohort's
+# summaries and the figures follow
 # (scripts/checks.sh).
 
 #SBATCH --account=rrg-kjerbi_cpu
@@ -31,8 +28,8 @@
 
 set -euo pipefail
 
-CONFIG="${1:?usage: sbatch --array=... scripts/checks_array.sh <config.toml> <cleaning|flicker|inverses>}"
-CHECK="${2:?usage: sbatch --array=... scripts/checks_array.sh <config.toml> <cleaning|flicker|inverses>}"
+CONFIG="${1:?usage: sbatch --array=... scripts/checks_array.sh <config.toml> <cleaning|flicker>}"
+CHECK="${2:?usage: sbatch --array=... scripts/checks_array.sh <config.toml> <cleaning|flicker>}"
 STREAMS=(dss ica)
 mapfile -t SUBJECTS < <(./.venv/bin/meg-tokens --config "$CONFIG" behavior subjects)
 if [ "$CHECK" = "cleaning" ]; then
