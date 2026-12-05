@@ -61,34 +61,6 @@ BEAMFORMER_REG = 0.05
 _GIT_DIR = Path(__file__).resolve().parent
 
 
-def _git_commit() -> str | None:
-    """Full 40-character git commit hash of this package checkout, or None outside a git tree."""
-    try:
-        out = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"],
-            cwd=_GIT_DIR,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return out or None
-    except Exception:
-        return None
-
-
-def _git_dirty() -> bool | None:
-    """Whether tracked files in this package checkout have uncommitted changes, or None outside a git tree."""
-    try:
-        out = subprocess.check_output(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            cwd=_GIT_DIR,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return bool(out)
-    except Exception:
-        return None
-
-
 def provenance_metadata(*, hdf5: bool = False) -> dict[str, str | bool | None]:
     """Commit, dirty flag, and MNE version stored on every source-space output.
 
@@ -96,8 +68,16 @@ def provenance_metadata(*, hdf5: bool = False) -> dict[str, str | bool | None]:
     stored: an unavailable commit is written as ``""`` and ``git_dirty`` is
     omitted when git is unavailable.
     """
-    commit = _git_commit()
-    dirty = None if commit is None else _git_dirty()
+    def _git(*args: str) -> str | None:
+        try:
+            return subprocess.check_output(
+                ["git", *args], cwd=_GIT_DIR, stderr=subprocess.DEVNULL, text=True,
+            ).strip()
+        except Exception:
+            return None
+
+    commit = _git("rev-parse", "HEAD") or None
+    dirty = None if commit is None else _git("status", "--porcelain", "--untracked-files=no")
     record: dict[str, str | bool | None] = {
         "git_commit": "" if hdf5 and commit is None else commit,
         "mne_version": mne.__version__,
@@ -563,93 +543,59 @@ def real_part(data: np.ndarray, *, tolerance: float = 1e-6) -> tuple[np.ndarray,
     return data.real.copy(), ratio
 
 
-def _zero_cortical_tangential_columns(resmat: np.ndarray, n_cortex: int) -> None:
-    """Zero cortical tangential test-dipole columns in place on a surf_ori=True resolution matrix.
-
-    With ``surf_ori=True``, cortical columns are ordered ``(tan1, tan2, normal)``
-    and deep volume columns are ``(x, y, z)``. Zeroing columns ``3*i`` and
-    ``3*i + 1`` for ``i < n_cortex`` leaves shape ``(..., 3 * n_sources)`` intact
-    for MNE's :func:`mne.minimum_norm.get_cross_talk` and
-    :func:`mne.minimum_norm.get_point_spread` while restricting cortical test
-    dipoles strictly to the surface normal.
-    """
-    for axis in (0, 1):
-        resmat[:, axis : 3 * n_cortex : 3] = 0.0
-
-
-def _project_cortical_rows_to_normal(
-    resmat: np.ndarray, inv: mne.minimum_norm.InverseOperator, n_cortex: int, *, block_cols: int = 2048,
-) -> None:
-    """Project cortical estimate rows onto their head-frame normals in place.
-
-    ``make_inverse_resolution_matrix`` returns vector rows in head Cartesian
-    ``(x, y, z)`` coordinates. Replacing each cortical triple ``R[3i:3i+3, :]``
-    with ``(0, 0, n_i . R[3i:3i+3, :])`` keeps shape ``(3 * n_sources, ...)``
-    valid for MNE while making ``get_point_spread(vector=False)`` return the
-    normal-projected cortical amplitude (matching band power). Deep rows retain
-    all three axes.
-    """
-    if inv._is_surf_ori:
-        normals = inv["source_nn"][2 : 3 * n_cortex : 3]
-    else:
-        normals = np.vstack([space["nn"][space["vertno"]] for space in inv["src"][:2]])
-    for start in range(0, resmat.shape[1], block_cols):
-        end = min(start + block_cols, resmat.shape[1])
-        block = resmat[: 3 * n_cortex, start:end].reshape(n_cortex, 3, -1)
-        assert np.shares_memory(block, resmat)
-        projected = np.einsum("ij,ijk->ik", normals, block)
-        block[:, 0, :] = 0.0
-        block[:, 1, :] = 0.0
-        block[:, 2, :] = projected
-
-
-def inverse_resolution_matrix(
+def resolution_matrix(
     info: mne.Info,
-    inv: mne.minimum_norm.InverseOperator,
+    estimator: mne.minimum_norm.InverseOperator | mne.beamformer.Beamformer,
     fwd: mne.Forward,
     operator: np.ndarray,
 ) -> np.ndarray:
-    """Resolution matrix via MNE's :func:`mne.minimum_norm.make_inverse_resolution_matrix`.
+    """Resolution matrix for an sLORETA inverse or LCMV beamformer via MNE.
 
-    Evaluated against the cleaned surface-oriented forward (``M G``), with
-    cortical test dipoles and estimate rows restricted to the surface normal
-    while deep sources keep all three axes on both sides.
+    Evaluated against the cleaned surface-oriented forward (``M G``). Cortical
+    test-dipole columns are restricted to the surface normal (tangential columns
+    zeroed), and for sLORETA cortical estimate rows are projected onto the
+    surface normal in place (MNE has no mixed-space normal-only resolution
+    option). Deep sources keep all three axes.
     """
-    fwd_clean = cleaned_forward(info, fwd, operator)
-    fwd_surf = mne.convert_forward_solution(fwd_clean, surf_ori=True, force_fixed=False, copy=True, verbose=False)
-    resmat = mne.minimum_norm.make_inverse_resolution_matrix(
-        fwd_surf, inv, method=METHOD, lambda2=LAMBDA2, verbose=False,
+    is_inverse = isinstance(estimator, mne.minimum_norm.InverseOperator)
+    if not is_inverse:
+        good_noise_ch = [
+            name for name in estimator["noise_cov"]["names"] if name not in estimator["noise_cov"]["bads"]
+        ]
+        if list(estimator["ch_names"]) != good_noise_ch:
+            raise ValueError(
+                "LCMV filter channel order does not match noise covariance channel order "
+                "required by mne.beamformer.make_lcmv_resolution_matrix"
+            )
+    fwd_surf = mne.convert_forward_solution(
+        cleaned_forward(info, fwd, operator), surf_ori=True, force_fixed=False, copy=True, verbose=False,
     )
-    n_cortex = inv["src"][0]["nuse"] + inv["src"][1]["nuse"] if inv["src"].kind in ("surface", "mixed") else 0
-    if n_cortex:
-        _zero_cortical_tangential_columns(resmat, n_cortex)
-    if n_cortex and resmat.shape[0] == 3 * inv["nsource"]:
-        _project_cortical_rows_to_normal(resmat, inv, n_cortex)
-    return resmat
-
-
-def lcmv_resolution_matrix(
-    info: mne.Info,
-    filters: mne.beamformer.Beamformer,
-    fwd: mne.Forward,
-    operator: np.ndarray,
-) -> np.ndarray:
-    """Resolution matrix via MNE's :func:`mne.beamformer.make_lcmv_resolution_matrix`."""
-    good_noise_ch = [
-        name for name in filters["noise_cov"]["names"] if name not in filters["noise_cov"]["bads"]
-    ]
-    if list(filters["ch_names"]) != good_noise_ch:
-        raise ValueError(
-            "LCMV filter channel order does not match noise covariance channel order "
-            "required by mne.beamformer.make_lcmv_resolution_matrix"
+    if is_inverse:
+        resmat = mne.minimum_norm.make_inverse_resolution_matrix(
+            fwd_surf, estimator, method=METHOD, lambda2=LAMBDA2, verbose=False,
         )
-    fwd_clean = cleaned_forward(info, fwd, operator)
-    fwd_surf = mne.convert_forward_solution(fwd_clean, surf_ori=True, force_fixed=False, copy=True, verbose=False)
-    resmat = mne.beamformer.make_lcmv_resolution_matrix(filters, fwd_surf, info)
-    resmat, _ = real_part(resmat)
-    n_cortex = fwd_surf["src"][0]["nuse"] + fwd_surf["src"][1]["nuse"] if fwd_surf["src"].kind in ("surface", "mixed") else 0
+        src = estimator["src"]
+    else:
+        resmat, _ = real_part(mne.beamformer.make_lcmv_resolution_matrix(estimator, fwd_surf, info))
+        src = fwd_surf["src"]
+    n_cortex = src[0]["nuse"] + src[1]["nuse"] if src.kind in ("surface", "mixed") else 0
     if n_cortex:
-        _zero_cortical_tangential_columns(resmat, n_cortex)
+        for axis in (0, 1):
+            resmat[:, axis : 3 * n_cortex : 3] = 0.0
+    if is_inverse and n_cortex and resmat.shape[0] == 3 * estimator["nsource"]:
+        normals = (
+            estimator["source_nn"][2 : 3 * n_cortex : 3]
+            if estimator._is_surf_ori
+            else np.vstack([space["nn"][space["vertno"]] for space in src[:2]])
+        )
+        for start in range(0, resmat.shape[1], 2048):
+            end = min(start + 2048, resmat.shape[1])
+            block = resmat[: 3 * n_cortex, start:end].reshape(n_cortex, 3, -1)
+            assert np.shares_memory(block, resmat)
+            projected = np.einsum("ij,ijk->ik", normals, block)
+            block[:, 0, :] = 0.0
+            block[:, 1, :] = 0.0
+            block[:, 2, :] = projected
     return resmat
 
 
@@ -729,44 +675,6 @@ def leakage_from_resolution(
     return record
 
 
-def deep_leakage(
-    info: mne.Info,
-    inv: mne.minimum_norm.InverseOperator,
-    fwd: mne.Forward,
-    operator: np.ndarray,
-    subjects_dir: str | Path,
-    *,
-    structures: dict[str, np.ndarray] | None = None,
-) -> dict[str, dict[str, float | int]]:
-    """Deep-structure cross-talk and point-spread audit for a minimum-norm inverse via MNE."""
-    if structures is None:
-        structures = deep_structures(inv["src"], subjects_dir)
-    resmat = inverse_resolution_matrix(info, inv, fwd, operator)
-    try:
-        return leakage_from_resolution(resmat, inv["src"], structures)
-    finally:
-        del resmat
-
-
-def beamformer_deep_leakage(
-    info: mne.Info,
-    filters: mne.beamformer.Beamformer,
-    fwd: mne.Forward,
-    operator: np.ndarray,
-    subjects_dir: str | Path,
-    *,
-    structures: dict[str, np.ndarray] | None = None,
-) -> dict[str, dict[str, float | int]]:
-    """Deep-structure cross-talk and point-spread audit for an LCMV beamformer via MNE."""
-    if structures is None:
-        structures = deep_structures(fwd["src"], subjects_dir)
-    resmat = lcmv_resolution_matrix(info, filters, fwd, operator)
-    try:
-        return leakage_from_resolution(resmat, fwd["src"], structures)
-    finally:
-        del resmat
-
-
 __all__ = [
     "COVARIANCE_METHOD", "BAND_COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
     "METHOD", "LAMBDA2", "BEAMFORMER_REG", "provenance_metadata", "rebuild_metadata", "require_rebuilt_operator",
@@ -775,6 +683,5 @@ __all__ = [
     "cleaned_forward", "cleaned_noise", "inverse", "cortical_forward",
     "cortical_normal_beamformer", "beamformer",
     "inverse_matrix", "beamformer_matrix", "real_part",
-    "inverse_resolution_matrix", "lcmv_resolution_matrix", "leakage_from_resolution",
-    "deep_leakage", "beamformer_deep_leakage",
+    "resolution_matrix", "leakage_from_resolution",
 ]

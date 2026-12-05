@@ -34,13 +34,13 @@ from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
     BEAMFORMER_REG,
     beamformer,
-    beamformer_deep_leakage,
     cleaning_operator,
-    deep_leakage,
     deep_structures,
     empirical_band_covariance,
+    leakage_from_resolution,
     provenance_metadata,
     require_rebuilt_operator,
+    resolution_matrix,
 )
 from meg_tokens.workflows.beamformer_power import pooled_covariances
 
@@ -72,13 +72,20 @@ def recording(
     for where in structures.values():
         assigned[where] = True
 
+    def _audit(estimator, src):
+        resmat = resolution_matrix(raw.info, estimator, fwd, operator)
+        try:
+            return leakage_from_resolution(resmat, src, structures)
+        finally:
+            del resmat
+
     record = {
         **provenance_metadata(),
         "subject": run.subject, "condition": run.condition, "run": run.run, "stream": stream, "rank": rank,
         "n_cortex": int(fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"]),
         "unassigned_volume_sources": int((~assigned).sum()),
         "empty_structures": [name for name, where in structures.items() if where.size == 0],
-        "sloreta": deep_leakage(raw.info, inv, fwd, operator, subjects_dir, structures=structures),
+        "sloreta": _audit(inv, inv["src"]),
         "lcmv": {},
     }
     for band in bands:
@@ -90,10 +97,7 @@ def recording(
         if per_run:
             covariances["per_run"] = empirical_band_covariance(raw, band, n_jobs=1)[0]
         record["lcmv"][band] = {
-            label: beamformer_deep_leakage(
-                raw.info, beamformer(raw.info, fwd, noise, data_cov, operator, rank, reg=reg), fwd, operator,
-                subjects_dir, structures=structures,
-            )
+            label: _audit(beamformer(raw.info, fwd, noise, data_cov, operator, rank, reg=reg), fwd["src"])
             for label, data_cov in covariances.items()
         }
     return record

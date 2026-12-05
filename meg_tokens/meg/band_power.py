@@ -72,11 +72,7 @@ def band_passed(raw: mne.io.BaseRaw, band: str, *, n_jobs: int = 1) -> mne.io.Ba
 
 def analytic(raw: mne.io.BaseRaw, band: str, *, n_jobs: int = 1) -> mne.io.BaseRaw:
     """The magnetometers' band-passed analytic signal, as a complex Raw."""
-    return (
-        raw.copy().pick("mag")
-        .filter(**_filter_kwargs(band), pad="reflect_limited", n_jobs=n_jobs, verbose=False)
-        .apply_hilbert(envelope=False, n_jobs=n_jobs, verbose=False)
-    )
+    return band_passed(raw, band, n_jobs=n_jobs).apply_hilbert(envelope=False, n_jobs=n_jobs, verbose=False)
 
 
 def invalid_samples(raw: mne.io.BaseRaw, half: int) -> np.ndarray:

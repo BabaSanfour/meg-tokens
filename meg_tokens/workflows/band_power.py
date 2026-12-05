@@ -300,6 +300,12 @@ BASELINE = (-0.2, 0.0)
 
 # The three forms of power averaged per condition and quintile.
 MEASURES = ("power", "log10", "db")
+_MEANS_ATTRS = {
+    "power": "linear |z|^2, mean of trials",
+    "log10": "log10 of each trial's power, mean of trials",
+    "db": "10 log10 of each trial's power over its mean power in the go epoch's baseline, mean of trials",
+    "baseline_s": BASELINE,
+}
 
 # Trials read at once by the passes over every trial of a file.
 BLOCK = 32
@@ -430,11 +436,7 @@ def band_power_means(
                 handle.create_dataset(key, data=value)
             handle.attrs.update({
                 "subject": subject, "stream": stream, "lock": lock,
-                "power": "linear |z|^2, mean of trials",
-                "log10": "log10 of each trial's power, mean of trials",
-                "db": "10 log10 of each trial's power over its mean power in the go epoch's baseline, mean of trials",
-                "baseline_s": BASELINE,
-                **provenance_metadata(hdf5=True),
+                **_MEANS_ATTRS, **provenance_metadata(hdf5=True),
             })
         outputs.append(path)
     return WorkflowResult(
@@ -567,14 +569,7 @@ def _write_means(path: Path, lock_means: dict, extra: dict, attrs: dict) -> None
         handle.create_dataset("quantiles", data=np.array(lock_means["quantiles"], dtype="S"))
         handle.create_dataset("quantile_dt_ms", data=lock_means["quantile_dt_ms"])
         handle.create_dataset("times", data=lock_means["times"])
-        handle.attrs.update({
-            **attrs,
-            "power": "linear |z|^2, mean of trials",
-            "log10": "log10 of each trial's power, mean of trials",
-            "db": "10 log10 of each trial's power over its mean power in the go epoch's baseline, mean of trials",
-            "baseline_s": BASELINE,
-            **provenance_metadata(hdf5=True),
-        })
+        handle.attrs.update({**attrs, **_MEANS_ATTRS, **provenance_metadata(hdf5=True)})
 
 
 def band_power_means_fsaverage(

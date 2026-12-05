@@ -406,7 +406,7 @@ def test_valid_sample_mask_and_band_noise_covariances():
 
 
 def test_inverse_resolution_matrix_projects_cortical_rows_to_normal_and_matches_kernel():
-    from meg_tokens.meg.sources import cleaned_forward, cleaned_noise, inverse_resolution_matrix
+    from meg_tokens.meg.sources import cleaned_forward, cleaned_noise, resolution_matrix
 
     info, fwd, cov, _ = _testing_sample()
     info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
@@ -426,7 +426,7 @@ def test_inverse_resolution_matrix_projects_cortical_rows_to_normal_and_matches_
         info, fwd_clean, noise, loose=0.2, depth=0.8, rank={"mag": rank}, verbose=False,
     )
 
-    resmat = inverse_resolution_matrix(info, inv, fwd, M)
+    resmat = resolution_matrix(info, inv, fwd, M)
     n_cortex = inv["src"][0]["nuse"] + inv["src"][1]["nuse"]
 
     # Tangential columns and tangential cortical rows must be exactly zero.
@@ -451,7 +451,7 @@ def test_inverse_resolution_matrix_projects_cortical_rows_to_normal_and_matches_
 def test_leakage_from_resolution_handles_mixed_space_signed_lcmv_unassigned_and_empty():
     import pytest
 
-    from meg_tokens.meg.sources import lcmv_resolution_matrix, leakage_from_resolution
+    from meg_tokens.meg.sources import leakage_from_resolution, resolution_matrix
 
     # Minimal synthetic mixed source space: 2 lh + 2 rh cortical vertices, 3 volume vertices
     # (structure A = vol[0], structure B = vol[1], unassigned = vol[2], empty structure C = []).
@@ -503,10 +503,10 @@ def test_leakage_from_resolution_handles_mixed_space_signed_lcmv_unassigned_and_
     assert np.isnan(rec["EmptyStruct"]["found"])
     assert rec["EmptyStruct"]["n_sources"] == 0
 
-    # Channel-order guard in lcmv_resolution_matrix fires on mismatched noise_cov order.
+    # Channel-order guard in resolution_matrix fires on mismatched noise_cov order.
     bad_filters = {"ch_names": ["M1", "M2"], "noise_cov": {"names": ["M2", "M1"], "bads": []}}
     with pytest.raises(ValueError, match="channel order"):
-        lcmv_resolution_matrix(mne.create_info(["M1", "M2"], 600.0, "mag"), bad_filters, None, np.eye(2))
+        resolution_matrix(mne.create_info(["M1", "M2"], 600.0, "mag"), bad_filters, None, np.eye(2))
 
 
 def test_require_rebuilt_operator_refuses_pre_rebuild_files(tmp_path):

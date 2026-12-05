@@ -105,11 +105,6 @@ def test_provenance_metadata_matches_rebuild_metadata_and_handles_missing_git(tm
     assert set(prov) == {"git_commit", "git_dirty", "mne_version"}
     assert set(reb) == {"gain_fix", "bem_layers", "git_commit", "git_dirty", "mne_version"}
 
-    monkeypatch.setattr(sources_domain, "_git_commit", lambda: None)
-    assert provenance_metadata() == {"git_commit": None, "mne_version": mne.__version__}
-    assert provenance_metadata(hdf5=True) == {"git_commit": "", "mne_version": mne.__version__}
-
-    monkeypatch.undo()
     monkeypatch.setattr(sources_domain, "_GIT_DIR", tmp_path)
     assert provenance_metadata() == {"git_commit": None, "mne_version": mne.__version__}
     assert provenance_metadata(hdf5=True) == {"git_commit": "", "mne_version": mne.__version__}
@@ -457,9 +452,9 @@ def test_leakage_recording_and_summary_write_provenance_with_identical_data(tmp_
     monkeypatch.setattr(mne, "read_cov", lambda path, verbose=False: dummy_cov)
     monkeypatch.setattr(wf, "cleaning_operator", lambda r, a, rank: (np.eye(2), {}))
     monkeypatch.setattr(wf, "deep_structures", lambda src, subjects_dir: {"Left-Caudate": np.array([0])})
-    monkeypatch.setattr(wf, "deep_leakage", lambda *a, **kw: sample_shares)
+    monkeypatch.setattr(wf, "resolution_matrix", lambda *a, **kw: np.zeros((1, 3)))
+    monkeypatch.setattr(wf, "leakage_from_resolution", lambda *a, **kw: sample_shares)
     monkeypatch.setattr(wf, "beamformer", lambda *a, **kw: "filters")
-    monkeypatch.setattr(wf, "beamformer_deep_leakage", lambda *a, **kw: sample_shares)
 
     rec_with = wf.recording(
         project, run, "dss", bands=("beta",), pooled={"beta": dummy_cov}, source_root=project.bids_root,
