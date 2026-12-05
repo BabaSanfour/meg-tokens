@@ -160,8 +160,7 @@ sources found in the subject's own `aseg`.
   γ share 52–68 Hz.
 - Band-pass and Hilbert on each continuous cleaned run in sensor space
   (`Raw.filter`, `Raw.apply_hilbert`), complex signals mapped through the
-  normal-projected inverse matrix (`band_power.matrix_power`; algebraically
-  equal to `apply_inverse_epochs`, kept as the reference test), power = \|z\|²,
+  normal-projected inverse matrix (`band_power.matrix_power`), power = \|z\|²,
   and trials cut from it at the kept epochs' events.
   Filtering the whole run gives every trial the full filter span; a window
   within half a filter length of a `BAD_jump` or the recording's edge is
@@ -248,9 +247,7 @@ evaluates `(K @ z.real)**2 + (K @ z.imag)**2` in `float64` chunks across all
 five bands in one job with `n_jobs=1` for filtering and Hilbert transforms,
 aggregates via a sparse label matrix (for both HCP-MMP1 regions and `fsaverage`
 vertices; the same function, `band_power.matrix_power`, applies the LCMV
-filters), and slices validated epoch windows. The per-trial
-`apply_inverse_epochs` path stays in `tests/test_band_power.py` as the
-reference the matrix path is tested against.
+filters), and slices validated epoch windows.
 
 **Analyses → coco-pipe.** PCA trajectories, decoding, statistics and reports
 use coco-pipe (pinned in `pyproject.toml`); this repository keeps the glue it
@@ -815,26 +812,23 @@ reference sensors recovers under one percentage point more.
 | source space | subject | `oct6`, 8,196 sources; and 17 deep structures of the subject's `aseg` on a 5 mm grid, one volume (1,700 sources in H02) |
 | forward | run | the run's own transform; grade-3 compensation through the 29 reference sensors; sources 5 mm inside the inner skull |
 | inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors |
-| beamformer | run × stream × band | built where it is applied (`beamformer_power`, `leakage`), not stored: LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, either pooled equally across Fast and Slow runs as reference or per-run via the same `empirical_band_covariance`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched `shrunk` empty-room noise covariance through `M`, each run's own sidecar rank, regularisation `0.05` fixed in every band (regularisation sweep reported as a sensitivity analysis), one orientation per source (`max-power` with `reduce_rank=True` as main estimate; cortical-normal with `reduce_rank=False` as a separate cohort sensitivity run, variant `lcmv-normal`), `weight_norm="unit-noise-gain-invariant"` |
+| beamformer | run × stream × band | built where it is applied (`beamformer_power`, `leakage`), not stored: LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, pooled equally across Fast and Slow runs via `empirical_band_covariance`; `leakage` also accepts `--per-run`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched `shrunk` empty-room noise covariance through `M`, each run's own sidecar rank, regularisation `0.05` fixed in every band, one orientation per source (`max-power` with `reduce_rank=True` as main estimate; cortical-normal with `reduce_rank=False` as a separate cohort sensitivity run, variant `lcmv-normal`), `weight_norm="unit-noise-gain-invariant"` |
 
 No source estimate is stored (§2). Method, λ², orientation, morphing to
 `fsaverage` and parcels are chosen where the operator is applied.
 
-**Operator provenance guard and valid-sample mask.** Every rebuilt source model,
-forward and inverse writes a JSON sidecar carrying `gain_fix: true`,
-`bem_layers: 1`, the MNE-Python version and the git commit hash
-(`rebuild_metadata`). Every workflow that reads an operator (`band_power`,
-`beamformer_power`, `leakage`, `evoked`) checks these fields through
-`require_rebuilt_operator` and raises an error if a sidecar is missing or
-predates the rebuild, so a missing `--source-root` flag cannot read pre-rebuild
-operators. The band LCMV reads each band's empty-room noise covariance the
-same way, with no fallback to the broadband covariance. `valid_sample_mask` excludes all
-`BAD_*` annotated segments and adds the band-pass FIR half-length margin around
-`BAD_jump` annotations and recording ends (not around other `BAD_*` segments),
-matching band-power scoring (`invalid_samples`). On H01, pooling the empirical
-band covariance across each run's distinct cleaning map `M_r` adds `-3.3%` to
-`+4.3%` median relative Frobenius mismatch in run `r`'s whitened space beyond
-the run's own non-idempotency baseline (`‖W_r(M_r C M_r^T - C)W_r^T‖ / ‖W_r C W_r^T‖`:
+**Provenance and valid-sample mask.** Every source model, forward, and inverse
+writes a JSON sidecar carrying `gain_fix: true`, `bem_layers: 1`, `mne_version`,
+the 40-character `git_commit`, and `git_dirty` (`rebuild_metadata`). Every
+power, merged-power, means, evoked, and leakage output stores `mne_version`,
+`git_commit`, and `git_dirty` (`provenance_metadata`). Workflows check operator
+sidecars through `require_rebuilt_operator` before reading any operator or band
+noise covariance. `valid_sample_mask` excludes all `BAD_*` annotated segments
+and adds the band-pass FIR half-length margin around `BAD_jump` annotations and
+recording ends (matching `invalid_samples`). On H01, pooling the empirical band
+covariance across each run's distinct cleaning map `M_r` adds `-3.3%` to `+4.3%`
+median relative Frobenius mismatch in run `r`'s whitened space beyond the run's
+own non-idempotency baseline (`‖W_r(M_r C M_r^T - C)W_r^T‖ / ‖W_r C W_r^T‖`:
 pooled `0.083–0.302` vs own-run `0.040–0.286` in DSS; pooled `0.069–0.432` vs
 own-run `0.050–0.465` in ICA).
 
@@ -857,7 +851,7 @@ grid, source points, and atlas lookup (`_source_space.py:2170–2220`). Which
 structure a source belongs to is read from `aseg.mgz` through MNE's public
 `extract_label_time_course(..., (aseg.mgz, names), vol_src, mode="mean",
 mri_resolution=False, allow_empty="ignore")` applied to an identity volume
-source estimate (`deep_label_averaging`, `deep_structures`). Empty regions and
+source estimate (`deep_structures`). Empty regions and
 empty deep structures are set to `NaN` in both the sLORETA and LCMV paths, and
 the source-space sidecar records the count per structure.
 
@@ -967,7 +961,7 @@ projector onto the exact null space of `M` still misses by `9.6%` (DSS) and
 own null space also differ from `M G` by 34% (DSS) and 14% (ICA) of the
 leadfield at the median source.
 
-**One-layer BEM replaces the three-layer watershed repair.** Study 1 records MEG only, so the skull and scalp shells do not change the magnetic field (earlier cohort comparison measured a 0.9997 leadfield correlation between one-layer and three-layer models). On five subjects (H05, H16, H24, H25 and H28) the FreeSurfer watershed inner skull crosses the outer skull by 0.9–2.5 mm, which previously required a local outer-skull repair and private MNE helpers. Using MNE's public one-layer model (`mne.make_bem_model(subject, ico=4, conductivity=(0.3,))`, `mne.make_bem_solution`) removes the custom surface repair and uses only each subject's inner skull surface.
+**One-layer inner-skull BEM.** Study 1 records MEG only, so MNE's public one-layer inner-skull model (`mne.make_bem_model(subject, ico=4, conductivity=(0.3,))`, `mne.make_bem_solution`) models the magnetic field directly using each subject's inner skull surface without outer-skull or scalp shells (leadfields correlate 0.9997 with three-layer models, and five FreeSurfer watershed inner-skull surfaces cross the outer skull by 0.9–2.5 mm).
 
 **How each choice was made.** Every alternative was built on all 256 Fast and
 Slow runs, both streams, one factor at a time around a base, in two rounds
