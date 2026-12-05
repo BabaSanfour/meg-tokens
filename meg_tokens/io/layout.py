@@ -348,7 +348,7 @@ class DerivativeLayout:
         """One subject's single-trial band power around one lock, every Fast and Slow run, one stream and space.
 
         ``variant`` names a second copy computed differently, ``induced`` for
-        the task events' responses taken out (``band_power_part``).
+        the task events' responses taken out (``band_power_run``).
         """
         return self.path(
             subject=subject, processing=stream, space=space, description=_description(lock, variant),
@@ -601,7 +601,7 @@ class DerivativeLayout:
         )
 
     def checks(self, *, subject: str, check: str, stream: Optional[str] = None, extension: str = ".h5") -> Path:
-        """One subject's measurements for one of the report's checks (``cleaning``, ``flicker``, ``inverses``),
+        """One subject's measurements for one of the report's checks (``cleaning``, ``flicker``),
         or with subject ``group`` the cohort's; a check made per stream names it."""
         return self.path(subject=subject, processing=stream, description=check, suffix="checks", extension=extension)
 

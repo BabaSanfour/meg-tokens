@@ -1,6 +1,6 @@
 #!/bin/bash
 # The cohort's checks and the report's MEG figures (meg.md, Checks). One job,
-# after every task of scripts/checks_array.sh for the three checks. Never run
+# after every task of scripts/checks_array.sh for the two checks. Never run
 # this command directly on a login node.
 #
 #   sbatch scripts/checks.sh tokens.toml

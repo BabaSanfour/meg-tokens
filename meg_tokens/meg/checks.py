@@ -1,11 +1,10 @@
-"""What the cleaning and the inverse do to the data, measured: the checks behind the report's MEG figures
+"""What the cleaning does to the data, measured: the checks behind the report's MEG figures
 (``docs/meg.md``, Checks).
 
     line noise          raw recording, ZapLine as the trunk applies it, MNE's default notch
     clean spectra       raw, trunk, each stream, outside the same marks
     artifact-locked     averages locked to R peaks, blinks and saccades against random times
     token flicker       the 1 s before the press (tokens every 200 ms) against the 1 s before the first token
-    inverse variants    resolution, visual response, motor lateralisation of each way of applying the inverse
 
 Functions take MNE objects and arrays and return arrays; where files are found and written is the
 workflow's (``workflows/checks.py``).
