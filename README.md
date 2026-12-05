@@ -7,13 +7,12 @@ Analysis library for decision-making dynamics on the **Tokens Task** with MEG. `
 *   **`meg_tokens/`**: package.
     *   `core/`: subject/run identifiers, project config, workflow result models.
     *   `behavior/`: TDMS parsing, behavioral metrics.
-    *   `meg/`: raw staging, coregistration, two-stream preprocessing (DSS and ICA), epoching, source localization.
-    *   `features/`: ERP, power, spectral, Hilbert, PAC, connectivity estimators.
-    *   `analysis/`: statistics, decoding, PCA trajectories.
-    *   `workflows/`: filesystem-aware processing/analysis stages.
-    *   `reports/`: figures, report tables.
+    *   `meg/`: raw staging, coregistration, two-stream preprocessing (DSS and ICA), epoching, source localization, band-power extraction.
+    *   `analysis/`: trial-table/model-latent joining, PCA (`coco-pipe`), trajectory geometry (`coco-pipe`), band-choice spectral analysis.
+    *   `workflows/`: filesystem-aware processing and state-space analysis stages.
+    *   `reports/`: behavioral, MEG-check, and band-choice figures.
     *   `cli/`: the `meg-tokens` command.
-    *   `io/`: derivative layout, `.npy`/JSON/xarray/table contracts.
+    *   `io/`: BIDS derivative layout (`DerivativeLayout`) and state-space run layout (`StateSpaceLayout`).
     *   `validation/`: golden-reference comparisons (`meg-tokens validate golden`).
 *   **`workflow/`**: Snakemake DAG, local/Slurm profiles.
 *   **`tests/`**: unit tests.
@@ -22,7 +21,7 @@ Analysis library for decision-making dynamics on the **Tokens Task** with MEG. `
 *   **`archive/`**: raw scripts copied from the external drives -- `DDM_scripts/` (`scripts_new/` Python/Jupyter + `matlab_scripts/`), `DDM_analysis_scripts/` (Jupyter, from `DDM/scripts/`).
 
 Dependencies point down this list and never back up: `core` → `io` → domain
-packages (`behavior`, `meg`, `features`, `analysis`, `reports`) → `workflows` →
+packages (`behavior`, `meg`, `analysis`, `reports`) → `workflows` →
 `cli` → `workflow/`. The CLI holds no scientific calculation or derivative
 naming; domain modules never import workflows or the CLI; the Snakefile invokes
 only `meg-tokens` commands, and its profiles change resources, never scientific
@@ -42,9 +41,8 @@ Module map, in pipeline order. Stage numbers live only under [Running the Pipeli
 | **MEG Preprocessing** | [`preprocessing.py`](meg_tokens/meg/preprocessing.py) | One shared trunk per recording (compensation, ZapLine, band-pass, bad channels and segments), then two cleaners -- DSS and ICA -- each persisted with its artifact estimate. |
 | **Epoch Extraction & Event Alignment** | [`epoching.py`](meg_tokens/meg/epoching.py) | Pairs go cues with behavioral trials and cuts padded epochs around four locks. |
 | **Neural Source Localization** | [`sources.py`](meg_tokens/meg/sources.py) | Computes noise covariance, BEM models, sets up source spaces, and applies minimum-norm inverses. |
-| **Source-Space Time-Frequency Power** | [`time_frequency.py`](meg_tokens/features/time_frequency.py) | Extracts band power from source estimates using modern MNE calls. |
-| **ERP Slicing, Parcellation, & Export** | [`erp.py`](meg_tokens/features/erp.py) | Aligns, pads, parcellates, and exports labeled `.npy` arrays with JSON sidecars. |
-| **Group Analyses** | [`analysis/`](meg_tokens/analysis) | Provides permutation statistics, decoding, and PCA trajectories (`trajectories.py`, through coco-pipe). |
+| **Source-Space Time-Frequency Power** | [`band_power.py`](meg_tokens/meg/band_power.py), [`workflows/band_power.py`](meg_tokens/workflows/band_power.py) | Extracts Hilbert band-power envelopes in HCP-MMP1 regions and fsaverage surface space. |
+| **State-Space Group Analyses** | [`analysis/`](meg_tokens/analysis), [`workflows/trial_tables.py`](meg_tokens/workflows/trial_tables.py), [`workflows/state_space.py`](meg_tokens/workflows/state_space.py), [`workflows/geometry.py`](meg_tokens/workflows/geometry.py) | Joins trial tables with locked behavioral model signals, fits shared-basis PCA, and computes per-participant trajectory geometry via `coco-pipe`. |
 | **Workflow Orchestration** | [`Snakefile`](workflow/Snakefile) | Schedules subjects, runs, shared source models, features, analyses, and reports. |
 
 ## 💾 Data Locations
@@ -254,21 +252,10 @@ Renders the behavioral figure battery from the group derivatives (`--list-figure
 meg-tokens --config tokens.toml report behavior --figures all
 ```
 
-### Stages 6 onward: source reconstruction, features, group analyses
+### Stages 6 onward: checks, band choice, and state-space analyses
 
-Commands exist for every later stage -- `meg source`, `features
-{erp,power,hilbert,pac,connectivity}`, `analyze
-{statistics,lateralization,decoding,spatial-decoding}`, the
-matching `report` figures, and `validate golden` -- but they were ported from
-the original notebooks and **none has run on this project's data**. Each is
-rebuilt against [`docs/meg.md`](docs/meg.md) when
-its stage is reached; until then treat them as unverified, and read their
-options from `meg-tokens <domain> <command> --help`.
-
-`meg sensor-spectra`, `analyze band-choice` and `report band-choice` are
-rebuilt: each subject's magnetometer spectra, and the preprint's band choice
-from their spectral peaks (its Fig S1) with the checks of it
-(`pca_replication.md`, claim 0, in the PhD hub `handoff/meg_tokens_notes/`).
+`report band-choice` regenerates the cohort's sensor-spectra band-choice
+results and figures (preprint Fig S1 and checks) in one command (`scripts/band_choice.sh`).
 
 `meg checks`, `analyze checks` and `report checks` measure what the cleaning
 and the inverse do (line noise, clean spectra, artifact-locked averages, the
@@ -276,10 +263,64 @@ token flicker, the inverse applied seven ways) and draw the report's MEG
 figures beside the behavioural ones (`docs/meg.md`, Checks); on `fir` through
 `scripts/checks_array.sh` and `scripts/checks.sh`.
 
-`analyze trajectories` is rebuilt: PCA trajectories of the cohort's condition
-means through coco-pipe, fitted on their grand average or on every subject's
-means pooled (`docs/meg.md` §2, Analyses). It runs on `fir` as a Slurm array,
-`scripts/trajectories_array.sh`, one task per analysis, stream and lock.
+## From the rebuilt derivatives to results
+
+One TOML file specifies a state-space analysis run ([`config/state_space.toml.template`](config/state_space.toml.template)).
+Every step reads the previous step's outputs and writes only under `output_root`,
+alongside a copy of the config and a `*_provenance.json` record (git commits,
+package versions, timings, and run-health checks). The rebuilt MEG derivatives
+and locked behavioral derivatives are read-only.
+
+### Main specification (DSS × total sLORETA, 4 groups, `db_run`, HCP-MMP1 regions)
+
+Create `main.toml` with the three paths (all analysis settings default to the
+main specification):
+
+```toml
+[paths]
+bids_root = "/scratch/hamza97/meg-rebuild/BIDS"
+behavior_root = "/scratch/hamza97/meg-tokens-recheck3/BIDS"
+output_root = "/scratch/hamza97/state-space/main_dss_sloreta"
+```
+
+Run steps 1–3 on the cluster via Slurm from a clean git checkout at the expected commit:
+
+```bash
+EXPECTED_COMMIT=$(git rev-parse HEAD) COCO_PIPE_EXPECTED_COMMIT=<coco-pipe-sha> \
+    sbatch scripts/state_space.sh /scratch/hamza97/state-space/main_dss_sloreta/main.toml
+```
+
+Or run one step at a time (each command takes the same TOML file):
+
+```bash
+meg-tokens --config main.toml state-space trial-tables
+meg-tokens --config main.toml state-space pca
+meg-tokens --config main.toml state-space geometry
+```
+
+### Example check (ICA stream with 12 trial classes)
+
+Override only the settings that change and point `output_root` to a new run folder:
+
+```toml
+[paths]
+bids_root = "/scratch/hamza97/meg-rebuild/BIDS"
+behavior_root = "/scratch/hamza97/meg-tokens-recheck3/BIDS"
+output_root = "/scratch/hamza97/state-space/check_ica_12classes"
+
+[data]
+stream = "ica"
+
+[pca]
+condition_set = "12classes"
+```
+
+Then submit the exact same launcher:
+
+```bash
+EXPECTED_COMMIT=$(git rev-parse HEAD) COCO_PIPE_EXPECTED_COMMIT=<coco-pipe-sha> \
+    sbatch scripts/state_space.sh /scratch/hamza97/state-space/check_ica_12classes/check.toml
+```
 
 ## Workflow Orchestration
 
