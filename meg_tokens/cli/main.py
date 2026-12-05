@@ -19,6 +19,7 @@ from meg_tokens.core import (
     PreprocessingConfig,
     ProjectConfig,
     RunSpec,
+    StateSpaceConfig,
     normalize_subject_id,
 )
 
@@ -31,6 +32,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--config", required=True, help="Project or state-space TOML configuration.")
     domains = parser.add_subparsers(dest="domain", required=True)
+
+    # --- state-space (TOML-driven state-space analysis pipeline) -------------
+    state_space = domains.add_parser(
+        "state-space",
+        help="State-space analysis pipeline (trial-tables, pca, geometry from TOML).",
+    )
+    state_space_commands = state_space.add_subparsers(dest="state_space_command", required=True)
+    state_space_commands.add_parser(
+        "trial-tables",
+        help="Step 1: join MEG trial tables to locked behaviour and compute model latent signals.",
+    )
 
     # --- behavior (locked v3) ------------------------------------------------
     behavior = domains.add_parser("behavior", help="Behavior ingestion and analysis.")
@@ -324,12 +336,22 @@ def _project_from_args(args: argparse.Namespace) -> ProjectConfig:
 
 
 _COMMAND_DEST: dict[str, str] = {
+    "state-space": "state_space_command",
     "behavior": "behavior_command",
     "meg": "meg_command",
     "analyze": "analysis_command",
     "report": "report_command",
     "validate": "validation_command",
 }
+
+
+# --- state-space handlers ----------------------------------------------------
+
+
+def _state_space_trial_tables(config: StateSpaceConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.workflows.trial_tables import build_trial_tables
+
+    return build_trial_tables(config, config_path=args.config)
 
 
 # --- behavior handlers -------------------------------------------------------
@@ -755,6 +777,7 @@ def _validate_golden(project: ProjectConfig, args: argparse.Namespace) -> object
 
 
 _HANDLERS: dict[tuple[str, str], Handler] = {
+    ("state-space", "trial-tables"): _state_space_trial_tables,
     ("behavior", "ingest"): _behavior_ingest,
     ("behavior", "analyze"): _behavior_analyze,
     ("behavior", "characterization"): _behavior_characterization,
@@ -806,7 +829,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parser.error(str(error))
     command = getattr(args, _COMMAND_DEST[args.domain])
     try:
-        cfg = _project_from_args(args)
+        cfg = (
+            StateSpaceConfig.from_toml(args.config)
+            if args.domain == "state-space"
+            else _project_from_args(args)
+        )
         result = _HANDLERS[(args.domain, command)](cfg, args)
     except (FileNotFoundError, ValueError) as error:
         parser.error(str(error))
