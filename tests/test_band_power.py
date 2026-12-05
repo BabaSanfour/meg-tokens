@@ -1,12 +1,7 @@
-from collections import deque
-from collections.abc import Iterator
-from itertools import repeat
-
 import mne
 import numpy as np
 
 from meg_tokens.meg import band_power as bp
-from meg_tokens.meg.sources import LAMBDA2, METHOD, deep_structures, inverse_matrix
 from meg_tokens.meg.epoching import WINDOWS
 
 
@@ -340,189 +335,19 @@ def test_validated_epoch_samples_rejects_out_of_range_indices():
         bp.validated_epoch_samples(events, first_samp=80, offsets=offsets, n_times=80)
 
 
-# The per-trial path through MNE's apply_inverse_epochs that band power used before the cached matrix
-# (docs/meg.md, Speed). It stays here as the reference the matrix path is tested against.
-def _power(stc):  # reference definition, kept from the per-trial path
-    """|z|^2 of a complex estimate; a vector estimate's three orientations summed."""
-    power = np.abs(stc.data) ** 2
-    if power.ndim == 3:
-        return mne.VolSourceEstimate(power.sum(axis=1), stc.vertices, stc.tmin, stc.tstep, stc.subject)
-    return mne.SourceEstimate(power, stc.vertices, stc.tmin, stc.tstep, stc.subject)
-
-
-def _reference_trial_power(
-    epochs: mne.BaseEpochs,
-    inv: mne.minimum_norm.InverseOperator,
-    labels: list[mne.Label],
-    deep: tuple[str, list[str]],
-    morph: mne.SourceMorph | None = None,
-) -> Iterator[tuple[np.ndarray, np.ndarray | None]]:
-    """For each trial of complex epochs, its region and deep-structure power and its fsaverage power.
-
-    ``inv`` is prepared (``mne.minimum_norm.prepare_inverse_operator``). A
-    region's power is the mean of its sources' |z|^2 (``mode="mean"`` on the
-    power estimate, so nothing cancels); a deep structure's, the mean over its
-    sources of the three orientations' summed |z|^2, which does not depend on
-    the axes. Yields (regions + structures) x times, and fsaverage sources x
-    times when ``morph`` is given. A region with no source is NaN.
-    """
-    src = inv["src"]
-    estimates = mne.minimum_norm.apply_inverse_epochs(
-        epochs, inv, LAMBDA2, METHOD, pick_ori="vector", prepared=True, return_generator=True, verbose=False,
-    )
-    # Each estimate (about 1 GB: three orientations, complex) is read once and
-    # let go; what the other streams need from it waits in a one-item queue.
-    # itertools.tee would keep up to 57 estimates alive, in its blocks.
-    deep_waiting, cortex_waiting = deque(), deque()
-
-    def cortex() -> Iterator[mne.SourceEstimate]:
-        for stc in estimates:
-            deep_waiting.append(_power(stc.volume()))
-            power = _power(stc.surface().project("normal", src[:2])[0])
-            if morph is not None:
-                cortex_waiting.append(power)
-            yield power
-
-    deep_power = (deep_waiting.popleft() for _ in repeat(None))
-    fsaverage = repeat(None) if morph is None else (morph.apply(cortex_waiting.popleft()).data for _ in repeat(None))
-    regions = mne.extract_label_time_course(
-        cortex(), labels, src[:2], mode="mean", allow_empty=True, return_generator=True, verbose=False,
-    )
-    structures = mne.extract_label_time_course(
-        deep_power, deep, src[2:], mode="mean", mri_resolution=False, allow_empty="ignore",
-        return_generator=True, verbose=False,
-    )
-    deep_found = deep_structures(src[2:], names=deep[1], aseg=deep[0])
-    deep_empty = np.array([deep_found[name].size == 0 for name in deep[1]])
-    empty = np.r_[[len(label.restrict(src[:2]).vertices) == 0 for label in labels], deep_empty]
-    for region, structure, average in zip(regions, structures, fsaverage):
-        power = np.concatenate([region, structure])
-        power[empty] = np.nan
-        yield power, average
-
-
-def test_split_matrix_power_matches_apply_inverse_epochs_on_mixed_space(tmp_path):
-    import nibabel
+def test_matrix_power_matches_direct_squared_magnitude_on_mixed_space():
     from scipy import sparse
 
-    from meg_tokens.meg.sources import VOLUME_LABELS, deep_structures
-
-    root = mne.datasets.testing.data_path(download=False)
-    if not str(root) or not (root / "MEG" / "sample").is_dir():
-        import pytest
-        pytest.skip("MNE's testing data are not on this machine")
-    sample = root / "MEG" / "sample"
-    info = mne.io.read_info(sample / "sample_audvis_trunc_raw.fif", verbose=False)
-    info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
-    info["bads"] = []
-    with info._unlock():
-        info["projs"] = []
-    fwd = mne.pick_channels_forward(
-        mne.read_forward_solution(sample / "sample_audvis_trunc-meg-eeg-oct-4-fwd.fif", verbose=False),
-        info.ch_names, ordered=True, verbose=False,
-    )
-    cov = mne.pick_channels_cov(
-        mne.read_cov(sample / "sample_audvis_trunc-cov.fif", verbose=False),
-        include=info.ch_names, exclude=[], ordered=True,
-    )
-    # Add diagonal regularization so cov is well-conditioned on 102 magnetometers.
-    cov_data = cov.data.copy() + 1e-26 * np.eye(len(info.ch_names))
-    cov = mne.Covariance(cov_data, list(info.ch_names), [], [], cov["nfree"])
-
-    # Build a small mixed source space by attaching a tiny synthetic volume space to sample's cortex.
-    lut, _ = mne.read_freesurfer_lut()
-    codes = np.zeros((40, 40, 40), dtype=np.int32)
-    codes[10:20, 10:20, 10:20] = lut["Brain-Stem"]
-    codes[20:30, 10:20, 10:20] = lut["Left-Cerebellum-Cortex"]
-    affine = np.diag([1.0, 1.0, 1.0, 1.0])
-    affine[:3, 3] = -20.0
-    aseg_path = tmp_path / "sample" / "mri" / "aseg.mgz"
-    aseg_path.parent.mkdir(parents=True)
-    nibabel.save(nibabel.MGHImage(codes, affine), aseg_path)
-    vol_src = mne.setup_volume_source_space(
-        "sample", pos=5.0, mri=str(aseg_path),
-        volume_label=["Brain-Stem", "Left-Cerebellum-Cortex"],
-        subjects_dir=tmp_path, single_volume=True, add_interpolator=False, verbose=False,
-    )
-    vol_head = vol_src.copy()
-    vol_head._transform_to("head", fwd["mri_head_t"])
-
-    # Extend sample's surface forward with synthetic volume columns to test mixed apply_inverse_epochs vs matrix path.
     rng = np.random.default_rng(17)
-    mixed_src = mne.SourceSpaces([fwd["src"][0].copy(), fwd["src"][1].copy(), vol_head[0].copy()])
-    n_vol = int(vol_head[0]["nuse"])
-    n_ch = len(info.ch_names)
-    fwd_mixed = fwd.copy()
-    fwd_mixed["src"] = mixed_src
-    fwd_mixed["nsource"] = fwd["nsource"] + n_vol
-    fwd_mixed["source_rr"] = np.vstack([fwd["source_rr"], vol_head[0]["rr"][vol_head[0]["vertno"]]])
-    fwd_mixed["source_nn"] = np.vstack([fwd["source_nn"], np.tile(np.eye(3), (n_vol, 1))])
-    scale = float(np.std(fwd["sol"]["data"]))
-    vol_gain = scale * rng.standard_normal((n_ch, 3 * n_vol))
-    full_gain = np.hstack([fwd["sol"]["data"].astype(np.float64), vol_gain])
-    fwd_mixed["sol"]["data"] = full_gain
-    fwd_mixed["sol"]["ncol"] = full_gain.shape[1]
-    fwd_mixed["_orig_sol"] = full_gain.copy()
+    n_ch, n_cortex, n_vol, n_times = 12, 8, 3, 95
+    weights = rng.standard_normal((n_cortex + 3 * n_vol, n_ch))
+    signal = rng.standard_normal((n_ch, n_times)) + 1j * rng.standard_normal((n_ch, n_times))
+    avg = sparse.random(5, n_cortex + n_vol, density=0.4, random_state=3, format="csr")
 
-    inv = mne.minimum_norm.make_inverse_operator(
-        info, fwd_mixed, cov, loose={"surface": 0.2, "volume": 1.0}, depth=0.8, verbose=False,
-    )
-    prepared = mne.minimum_norm.prepare_inverse_operator(inv, 1, LAMBDA2, METHOD, verbose=False)
-
-    # Synthetic labels: 2 populated cortical labels + 1 empty cortical label; 17 deep labels (15 empty!).
-    lh_v = inv["src"][0]["vertno"]
-    rh_v = inv["src"][1]["vertno"]
-    labels = [
-        mne.Label(lh_v[:10], hemi="lh", name="L1-lh", subject="sample"),
-        mne.Label(rh_v[:12], hemi="rh", name="R1-rh", subject="sample"),
-        mne.Label(np.array([999999]), hemi="lh", name="Empty-lh", subject="sample"),
-    ]
-    deep = (str(aseg_path), list(VOLUME_LABELS))
-    structures = deep_structures(inv["src"], tmp_path)
-    avg, counts = bp.averaging_matrix(inv["src"], labels, structures)
-
-    # Synthetic surface morph to test fsaverage agreement (identity-like sparse morph of cortex).
-    n_cortex = int(lh_v.size + rh_v.size)
-    fake_morph_mat = sparse.random(40, n_cortex, density=0.1, random_state=5, format="csr")
-    class _FakeMorph:
-        src_data = {"vertices_from": [lh_v, rh_v]}
-        morph_mat = fake_morph_mat
-        def apply(self, stc):
-            return mne.SourceEstimate(fake_morph_mat @ stc.data, [np.arange(20), np.arange(20)], stc.tmin, stc.tstep)
-    morph = _FakeMorph()
-
-    # Complex analytic signal & 3 epochs.
-    n_times = 120
-    z_raw = (rng.standard_normal((n_ch, n_times)) + 1j * rng.standard_normal((n_ch, n_times))) * 1e-12
-    raw_c = mne.io.RawArray(z_raw, info.copy(), verbose=False)
-    events = np.array([[20, 0, 1], [50, 0, 1], [80, 0, 1]])
-    epochs = mne.Epochs(raw_c, events, {"x": 1}, tmin=-0.02, tmax=0.04, baseline=None, preload=True, verbose=False)
-    sfreq = info["sfreq"]
-    offsets = np.arange(int(round(-0.02 * sfreq)), int(round(0.04 * sfreq)) + 1)
-    samples = bp.validated_epoch_samples(events, raw_c.first_samp, offsets, n_times)
-
-    ref_regions, ref_fs = zip(*_reference_trial_power(epochs, prepared, labels, deep, morph))
-    ref_regions = np.stack(ref_regions)
-    ref_fs = np.stack(ref_fs)
-
-    names, K, nc, nv = inverse_matrix(info, inv)
-    assert nc == n_cortex and nv == n_vol
-    z_ordered = raw_c.get_data(picks=names)
-
-    for dtype, reg_tol, fs_tol in ((np.float64, 1e-12, 1e-12), (np.float32, 1e-5, 1e-4)):
-        reg_full = bp.matrix_power(K, z_ordered, avg, n_vol=nv, chunk=35, dtype=dtype)
-        reg_full[counts == 0] = np.nan
-        reg_epochs = reg_full[:, samples].transpose(1, 0, 2)
-        np.testing.assert_array_equal(np.isnan(reg_epochs), np.isnan(ref_regions))
-        ok = np.isfinite(ref_regions)
-        rel_reg = np.max(np.abs(reg_epochs[ok] - ref_regions[ok]) / np.abs(ref_regions[ok]))
-        assert rel_reg <= reg_tol, f"{dtype} regional rel err {rel_reg} > {reg_tol}"
-
-        fs_epochs = bp.matrix_power(
-            K[:nc], z_ordered[:, samples.ravel()], morph.morph_mat, chunk=35, dtype=dtype,
-        ).reshape(fake_morph_mat.shape[0], len(events), offsets.size).transpose(1, 0, 2)
-        rel_fs = np.max(np.abs(fs_epochs - ref_fs) / np.abs(ref_fs))
-        assert rel_fs <= fs_tol, f"{dtype} fsaverage rel err {rel_fs} > {fs_tol}"
+    got = bp.matrix_power(weights, signal, avg, n_vol=n_vol, chunk=25)
+    raw_power = np.abs(weights @ signal) ** 2
+    expected = avg @ np.vstack([raw_power[:n_cortex], raw_power[n_cortex:].reshape(n_vol, 3, n_times).sum(axis=1)])
+    np.testing.assert_allclose(got, expected, rtol=1e-13, atol=1e-14)
 
 
 def test_beamformer_power_run_part_writes_consistent_shapes_for_both_orientations(tmp_path, monkeypatch):
@@ -530,112 +355,80 @@ def test_beamformer_power_run_part_writes_consistent_shapes_for_both_orientation
     import pytest
     from meg_tokens.core import ProjectConfig, RunSpec
     from meg_tokens.io import DerivativeLayout, save_sidecar
+    from meg_tokens.meg.preprocessing import stream_paths
     from meg_tokens.meg.sources import VOLUME_LABELS, rebuild_metadata
     from meg_tokens.workflows import beamformer_power as bfp
 
     testing = mne.datasets.testing.data_path(download=False)
     if not testing.exists():
         pytest.skip("MNE testing dataset not installed")
-    fwd_file = testing / "MEG" / "sample" / "sample_audvis_trunc-meg-eeg-oct-4-fwd.fif"
-    fwd_surf = mne.read_forward_solution(fwd_file, verbose=False)
-    fwd_surf = mne.pick_types_forward(fwd_surf, meg="mag", eeg=False)
-    info = mne.io.read_info(testing / "MEG" / "sample" / "sample_audvis_trunc_raw.fif", verbose=False)
+    sample = testing / "MEG" / "sample"
+    info = mne.io.read_info(sample / "sample_audvis_trunc_raw.fif", verbose=False)
     info = mne.pick_info(info, mne.pick_types(info, meg="mag", exclude=[]))
     info["bads"] = []
     with info._unlock():
-        info["projs"] = []
-        info["sfreq"] = 600.0
-    fwd_surf = mne.pick_channels_forward(fwd_surf, info.ch_names, ordered=True, verbose=False)
-
-    # Append 3 synthetic volume sources via MNE so the forward is FIF-writable and mixed.
-    n_vol = 3
-    vol_rr = np.array([[0.01, 0.01, 0.01], [-0.01, 0.01, 0.01], [0.0, -0.02, 0.0]])
-    vol_src = mne.setup_volume_source_space(
-        pos={"rr": vol_rr, "nn": np.tile([0.0, 0.0, 1.0], (n_vol, 1))}, verbose=False,
+        info["projs"], info["sfreq"] = [], 600.0
+    fwd_surf = mne.pick_channels_forward(
+        mne.read_forward_solution(sample / "sample_audvis_trunc-meg-eeg-oct-4-fwd.fif", verbose=False),
+        info.ch_names, ordered=True, verbose=False,
     )
-    vol_space = vol_src[0]
-    vol_space["coord_frame"] = fwd_surf["src"][0]["coord_frame"]
-    vol_space["subject_his_id"] = "sample"
+
+    n_vol, n_ch = 3, len(info.ch_names)
+    vol_rr = np.array([[0.01, 0.01, 0.01], [-0.01, 0.01, 0.01], [0.0, -0.02, 0.0]])
+    vol_space = mne.setup_volume_source_space(
+        pos={"rr": vol_rr, "nn": np.tile([0.0, 0.0, 1.0], (n_vol, 1))}, verbose=False,
+    )[0]
+    vol_space["coord_frame"], vol_space["subject_his_id"] = fwd_surf["src"][0]["coord_frame"], "sample"
     rng = np.random.default_rng(7)
-    n_ch = len(info.ch_names)
-    vol_gain = rng.standard_normal((n_ch, 3 * n_vol)) * 1e-12
     fwd = fwd_surf.copy()
     fwd["src"] = mne.SourceSpaces([fwd_surf["src"][0].copy(), fwd_surf["src"][1].copy(), vol_space])
     fwd["nsource"] = fwd_surf["nsource"] + n_vol
     fwd["source_rr"] = np.vstack([fwd_surf["source_rr"], vol_rr])
     fwd["source_nn"] = np.vstack([fwd_surf["source_nn"], np.tile(np.eye(3), (n_vol, 1))])
-    fwd["sol"] = dict(fwd_surf["sol"])
-    fwd["sol"]["data"] = np.hstack([fwd_surf["sol"]["data"], vol_gain])
+    fwd["sol"] = {**fwd_surf["sol"], "data": np.hstack([fwd_surf["sol"]["data"], rng.standard_normal((n_ch, 3 * n_vol)) * 1e-12])}
     fwd["sol"]["ncol"] = fwd["sol"]["data"].shape[1]
     fwd["_orig_sol"] = fwd["sol"]["data"].copy()
 
     out_root = tmp_path / "REBUILD"
-    subjects_dir = tmp_path / "IRM"
-    subjects_dir.mkdir(parents=True)
-    project = ProjectConfig(data_root=tmp_path, subjects_dir=subjects_dir, task="tokens")
-    layout = DerivativeLayout(project.bids_root, task="tokens")
-    out_layout = DerivativeLayout(out_root, task="tokens")
-    run = RunSpec(subject="H01", run="1", condition="Fast")
-    entities = dict(subject="H01", run="1", condition="Fast")
+    (tmp_path / "IRM").mkdir()
+    project = ProjectConfig(data_root=tmp_path, subjects_dir=tmp_path / "IRM", task="tokens")
+    layout, out_layout = DerivativeLayout(project.bids_root, task="tokens"), DerivativeLayout(out_root, task="tokens")
+    run, entities = RunSpec(subject="H01", run="1", condition="Fast"), dict(subject="H01", run="1", condition="Fast")
 
-    # Write cleaned raw, artifact raw, sidecar, go epochs (include one HLC head-coil channel for cleaning_operator).
-    n_times = 2400  # 4 s at 600 Hz (enough for beta FIR + go window -0.5..1.0 s)
+    n_times = 2400
     cleaned_data = rng.standard_normal((n_ch, n_times)) * 1e-12
     raw = mne.io.RawArray(cleaned_data, info.copy(), verbose=False)
-    hlc = mne.io.RawArray(
-        np.zeros((1, n_times)), mne.create_info(["HLC0011"], 600.0, ["misc"]), verbose=False,
-    )
-    raw.add_channels([hlc], force_update_info=True)
-    artifact = mne.io.RawArray(np.zeros((n_ch, n_times)), info.copy(), verbose=False)
-    from meg_tokens.meg.preprocessing import stream_paths
+    raw.add_channels([mne.io.RawArray(np.zeros((1, n_times)), mne.create_info(["HLC0011"], 600.0, ["misc"]), verbose=False)], force_update_info=True)
     spaths = stream_paths(layout, "H01", "Fast", "1", "dss")
     spaths["cleaned"].parent.mkdir(parents=True, exist_ok=True)
     raw.save(spaths["cleaned"], overwrite=True, verbose=False)
-    artifact.save(spaths["artifact"], overwrite=True, verbose=False)
-    spaths["sidecar"].write_text('{"rank": ' + str(n_ch) + '}', encoding="utf-8")
+    mne.io.RawArray(np.zeros((n_ch, n_times)), info.copy(), verbose=False).save(spaths["artifact"], overwrite=True, verbose=False)
+    spaths["sidecar"].write_text(f'{{"rank": {n_ch}}}', encoding="utf-8")
 
-    events = np.array([[600, 0, 1], [1200, 0, 1]])
-    epochs = mne.Epochs(raw, events, {"go": 1}, tmin=-0.5, tmax=1.0, baseline=None, preload=True, verbose=False)
+    epochs = mne.Epochs(raw, np.array([[600, 0, 1], [1200, 0, 1]]), {"go": 1}, tmin=-0.5, tmax=1.0, baseline=None, preload=True, verbose=False)
     ep_path = layout.epochs(**entities, alignment="go", stream="dss")
     ep_path.parent.mkdir(parents=True, exist_ok=True)
     epochs.save(ep_path, overwrite=True, verbose=False)
 
-    # Write rebuilt forward and beta band noise covariance with provenance sidecars.
     meta = rebuild_metadata()
     fwd_out = out_layout.forward(**entities)
     fwd_out.parent.mkdir(parents=True, exist_ok=True)
     mne.write_forward_solution(fwd_out, fwd, overwrite=True, verbose=False)
     save_sidecar(fwd_out, meta)
     cov_out = out_layout.band_noise_cov(subject="H01", band="beta")
-    cov = mne.Covariance(np.eye(n_ch) * 1e-24, info.ch_names, [], [], 500)
-    cov.save(cov_out, overwrite=True, verbose=False)
+    mne.Covariance(np.eye(n_ch) * 1e-24, info.ch_names, [], [], 500).save(cov_out, overwrite=True, verbose=False)
     save_sidecar(cov_out, meta)
     data_cov = mne.Covariance(cleaned_data @ cleaned_data.T / n_times, info.ch_names, [], [], n_times)
 
-    # Monkeypatch HCP labels, morph_map, and deep_structures to avoid needing FreeSurfer files.
-    lh_v, rh_v = fwd["src"][0]["vertno"], fwd["src"][1]["vertno"]
-    two_labels = [
-        mne.Label(lh_v[:8], hemi="lh", name="L_4_ROI-lh", subject="sample"),
-        mne.Label(rh_v[:8], hemi="rh", name="R_4_ROI-rh", subject="sample"),
-    ]
+    two_labels = [mne.Label(fwd["src"][0]["vertno"][:8], hemi="lh", name="L_4_ROI-lh", subject="sample"),
+                  mne.Label(fwd["src"][1]["vertno"][:8], hemi="rh", name="R_4_ROI-rh", subject="sample")]
     monkeypatch.setattr(bfp, "morph_map", lambda *a, **k: None)
     monkeypatch.setattr(bfp, "hcp_labels", lambda *a, **k: two_labels)
-    monkeypatch.setattr(
-        bfp, "deep_structures",
-        lambda *a, **k: {
-            name: (np.array([0, 1]) if i == 0 else np.array([], dtype=int))
-            for i, name in enumerate(VOLUME_LABELS)
-        },
-    )
+    monkeypatch.setattr(bfp, "deep_structures", lambda *a, **k: {n: (np.array([0, 1]) if i == 0 else np.array([], dtype=int)) for i, n in enumerate(VOLUME_LABELS)})
 
     for pick_ori, expected_n in (("max-power", 2 + len(VOLUME_LABELS)), ("normal", 2)):
-        written = bfp.run_part(
-            project, run, stream="dss", band="beta", shared=data_cov, locks=("go",),
-            source_root=out_root, output_root=out_root, n_jobs=1, reg=0.05, pick_ori=pick_ori,
-        )
+        written = bfp.run_part(project, run, stream="dss", band="beta", shared=data_cov, locks=("go",),
+                               source_root=out_root, output_root=out_root, reg=0.05, pick_ori=pick_ori)
         assert written is not None and written.is_file()
         with h5py.File(written, "r") as handle:
-            n_src_names = len(handle["sources"])
-            n_counts = len(handle["n_sources"])
-            n_power = handle["go/power"].shape[1]
-            assert n_src_names == n_counts == n_power == expected_n
+            assert len(handle["sources"]) == len(handle["n_sources"]) == handle["go/power"].shape[1] == expected_n

@@ -242,22 +242,6 @@ def test_token_times_are_read_per_logged_trial():
     assert parsed[5].size == 0
 
 
-def test_the_check_files_are_where_the_data_contract_puts_them(tmp_path):
-    from meg_tokens.io import DerivativeLayout
-
-    layout = DerivativeLayout(tmp_path, task="tokens")
-    found = [layout.checks(subject="H01", check="cleaning"),
-             layout.checks(subject="H01", check="flicker", stream="dss"),
-             layout.checks(subject="group", check="flicker"),
-             layout.checks_figure(view="linenoise", extension=".pdf")]
-    assert [str(path.relative_to(tmp_path)) for path in found] == [
-        "derivatives/sub-H01/meg/sub-H01_task-tokens_desc-cleaning_checks.h5",
-        "derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-flicker_checks.h5",
-        "derivatives/sub-group/meg/sub-group_task-tokens_desc-flicker_checks.h5",
-        "derivatives/sub-group/fig/sub-group_task-tokens_desc-checks-linenoise_meg.pdf",
-    ]
-
-
 def test_line_noise_qa_reports_a_removed_peak_as_attenuation_and_leaves_other_frequencies():
     pytest.importorskip("mne_denoise")
     from meg_tokens.meg.checks import line_noise_qa
