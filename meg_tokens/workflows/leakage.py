@@ -39,6 +39,7 @@ from meg_tokens.meg.sources import (
     deep_leakage,
     deep_structures,
     empirical_band_covariance,
+    provenance_metadata,
     require_rebuilt_operator,
 )
 from meg_tokens.workflows.beamformer_power import pooled_covariances
@@ -72,6 +73,7 @@ def recording(
         assigned[where] = True
 
     record = {
+        **provenance_metadata(),
         "subject": run.subject, "condition": run.condition, "run": run.run, "stream": stream, "rank": rank,
         "n_cortex": int(fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"]),
         "unassigned_volume_sources": int((~assigned).sum()),
@@ -140,6 +142,7 @@ def summary(directory: Path) -> dict:
                     if value is not None and np.isfinite(value):
                         bucket[part].append(float(value))
     return {
+        **provenance_metadata(),
         "n_records": {stream: sum(r["stream"] == stream for r in records) for stream in sorted({r["stream"] for r in records})},
         "medians": {
             key: {name: {part: (round(float(np.median(v)), 4) if v else None) for part, v in parts.items()}

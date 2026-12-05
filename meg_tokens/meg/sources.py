@@ -72,13 +72,25 @@ def _git_commit() -> str | None:
         return None
 
 
+def provenance_metadata(*, hdf5: bool = False) -> dict[str, str | None]:
+    """Commit and MNE version stored on every source-space output.
+
+    Pass ``hdf5=True`` when updating HDF5 attributes, where ``None`` cannot be
+    stored and an unavailable commit is written as an empty string.
+    """
+    commit = _git_commit()
+    return {
+        "git_commit": "" if hdf5 and commit is None else commit,
+        "mne_version": mne.__version__,
+    }
+
+
 def rebuild_metadata() -> dict[str, object]:
     """Provenance tags written into rebuilt source-model and operator sidecars."""
     return {
         "gain_fix": True,
         "bem_layers": len(BEM_CONDUCTIVITY),
-        "mne_version": mne.__version__,
-        "git_commit": _git_commit(),
+        **provenance_metadata(),
     }
 
 
@@ -807,7 +819,7 @@ def beamformer_deep_leakage(
 
 __all__ = [
     "COVARIANCE_METHOD", "BAND_COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
-    "METHOD", "LAMBDA2", "BEAMFORMER_REG", "rebuild_metadata", "require_rebuilt_operator",
+    "METHOD", "LAMBDA2", "BEAMFORMER_REG", "provenance_metadata", "rebuild_metadata", "require_rebuilt_operator",
     "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "empirical_band_covariance", "band_noise_covariances",
     "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
     "cleaned_forward", "cleaned_noise", "inverse", "cortical_forward",

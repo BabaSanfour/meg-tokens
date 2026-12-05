@@ -17,7 +17,7 @@ from meg_tokens.meg.band_power import LOCKS, PARCELLATION, deep_labels, fsaverag
 from meg_tokens.meg.epoching import WINDOWS
 from meg_tokens.meg.evoked import CONDITIONS, condition_masks, source_time_courses
 from meg_tokens.meg.meg_bids import epoched_meg_runs
-from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, require_rebuilt_operator
+from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, provenance_metadata, require_rebuilt_operator
 
 
 def evoked_subject(
@@ -94,6 +94,7 @@ def evoked_subject(
         attrs = {
             "subject": subject, "stream": stream, "lock": lock, "method": METHOD, "lambda2": LAMBDA2,
             "nave": 1, "filter": "0.5-150 Hz as cleaned", "baseline": "none",
+            **provenance_metadata(hdf5=True),
         }
         path = destination.evoked(subject=subject, stream=stream, lock=lock, space=PARCELLATION)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -118,6 +119,7 @@ def evoked_subject(
             handle.create_dataset("times", data=times)
             handle.attrs.update({**attrs, "orientation": "cortex normal", "space": "fsaverage oct6"})
         save_sidecar(path, {
+            **provenance_metadata(),
             "subject": subject, "stream": stream, "lock": lock, "analysis_window_s": list(WINDOWS[lock]),
             "method": METHOD, "lambda2": LAMBDA2, "nave": 1, "filter": "0.5-150 Hz as cleaned",
             "regions": "cortex normal component, mean_flip per HCP-MMP1 region",

@@ -59,6 +59,7 @@ from meg_tokens.meg.sources import (
     cortical_normal_beamformer,
     deep_structures,
     empirical_band_covariance,
+    provenance_metadata,
     require_rebuilt_operator,
     whitened_spectrum_metrics,
 )
@@ -204,6 +205,7 @@ def run_part(
             "noise_covariance": "band-matched empty room", "rank": rank, "reg": reg,
             "loading_over_median_kept": spectrum["loading_over_median_kept"],
             "filter_imaginary_ratio": imaginary,
+            **provenance_metadata(hdf5=True),
         })
         handle.create_dataset("sources", data=np.array(source_names, dtype="S"))
         handle.create_dataset("n_sources", data=counts)

@@ -38,7 +38,7 @@ from meg_tokens.meg.epoching import WINDOWS, task_events
 from meg_tokens.meg.meg_bids import epoched_meg_runs
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
-    LAMBDA2, METHOD, VOLUME_LABELS, deep_structures, inverse_matrix, require_rebuilt_operator,
+    LAMBDA2, METHOD, VOLUME_LABELS, deep_structures, inverse_matrix, provenance_metadata, require_rebuilt_operator,
 )
 
 
@@ -146,6 +146,7 @@ def band_power_run(
             "subject": run.subject, "run": run.run, "condition": run.condition, "stream": stream, "band": band,
             "method": METHOD, "lambda2": LAMBDA2, "parcellation": PARCELLATION, "sfreq": sfreq,
             "event_responses": "taken out" if induced else "kept", "precision": precision,
+            **provenance_metadata(hdf5=True),
         }
         handles = {"regions": h5py.File(region_partial, "w")}
         if fsavg_partial is not None:
@@ -267,8 +268,10 @@ def band_power_merge(
                 "subject": subject, "stream": stream, "lock": lock, "method": method,
                 "lambda2": LAMBDA2 if method == METHOD else np.nan,
                 "parcellation": PARCELLATION, "sfreq": sfreq, "power": "linear |z|^2",
+                **provenance_metadata(hdf5=True),
             })
         save_sidecar(path, {
+            **provenance_metadata(),
             "subject": subject, "stream": stream, "lock": lock, "space": PARCELLATION,
             "analysis_window_s": list(WINDOWS[lock]), "method": method,
             "lambda2": LAMBDA2 if method == METHOD else None,
@@ -436,6 +439,7 @@ def band_power_means(
                 "log10": "log10 of each trial's power, mean of trials",
                 "db": "10 log10 of each trial's power over its mean power in the go epoch's baseline, mean of trials",
                 "baseline_s": BASELINE,
+                **provenance_metadata(hdf5=True),
             })
         outputs.append(path)
     return WorkflowResult(
@@ -574,6 +578,7 @@ def _write_means(path: Path, lock_means: dict, extra: dict, attrs: dict) -> None
             "log10": "log10 of each trial's power, mean of trials",
             "db": "10 log10 of each trial's power over its mean power in the go epoch's baseline, mean of trials",
             "baseline_s": BASELINE,
+            **provenance_metadata(hdf5=True),
         })
 
 
