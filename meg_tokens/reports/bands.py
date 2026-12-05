@@ -123,15 +123,20 @@ def render_band_choice(
     """For each stream, specparam's group report of the model and the band-choice figure, under ``fig``."""
     from specparam import SpectralGroupModel
 
-    layout = DerivativeLayout(project.bids_root, task=project.task)
+    layout = DerivativeLayout(output_root or project.bids_root, task=project.task)
+    fallback_layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     inputs, outputs = [], []
     for stream in streams:
         entities = dict(stream=stream, lock=settings.lock, aperiodic=settings.aperiodic)
-        bands = require_file(layout.band_choice(**entities, suffix="bands", extension=".h5"),
-                             purpose=f"{stream} band choice; run `analyze band-choice` first")
-        model_path = require_file(layout.band_choice(**entities, suffix="specparam", extension=".json"),
-                                  purpose=f"{stream} specparam model; run `analyze band-choice` first")
+        bands_path = layout.band_choice(**entities, suffix="bands", extension=".h5")
+        if not bands_path.is_file():
+            bands_path = fallback_layout.band_choice(**entities, suffix="bands", extension=".h5")
+        bands = require_file(bands_path, purpose=f"{stream} band choice; run `report band-choice`")
+        model_candidate = layout.band_choice(**entities, suffix="specparam", extension=".json")
+        if not model_candidate.is_file():
+            model_candidate = fallback_layout.band_choice(**entities, suffix="specparam", extension=".json")
+        model_path = require_file(model_candidate, purpose=f"{stream} specparam model; run `report band-choice`")
         report = destination.band_choice(**entities, suffix="specparam", extension=".pdf", datatype="fig")
         report.parent.mkdir(parents=True, exist_ok=True)
         model = SpectralGroupModel()

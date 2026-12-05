@@ -13,13 +13,14 @@ from meg_tokens.analysis.bands import (
     FOOOF_SETTINGS,
     band_at,
     bands_above,
+    compute_psd,
+    fit_specparam,
     line_sweep,
     peak_shares,
     periodic_power,
     resampled_bands,
 )
 from meg_tokens.core import BandChoiceConfig, ProjectConfig, SpectralConfig, WorkflowResult
-from meg_tokens.features.time_frequency import compute_psd, fit_specparam
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.band_power import BANDS
 from meg_tokens.meg.meg_bids import epoched_meg_runs, staged_subjects
@@ -83,6 +84,7 @@ def band_choice(
     settings: BandChoiceConfig,
     subjects: Optional[Sequence[str]] = None,
     output_root: Optional[str | Path] = None,
+    ensure_spectra: bool = False,
 ) -> WorkflowResult:
     """The preprint's band choice (its Fig S1) on the cohort's sensor spectra, and the checks of it.
 
@@ -103,8 +105,22 @@ def band_choice(
     selected = list(subjects or staged_subjects(project.bids_root))
     spectra, owner, inputs, freqs = [], [], [], None
     for index, subject in enumerate(selected):
-        path = require_file(layout.sensor_spectra(subject=subject, stream=stream, lock=settings.lock),
-                            purpose=f"{subject} {stream} sensor spectra; run `meg sensor-spectra` first")
+        candidate = destination.sensor_spectra(subject=subject, stream=stream, lock=settings.lock)
+        if not candidate.is_file():
+            candidate = layout.sensor_spectra(subject=subject, stream=stream, lock=settings.lock)
+        if not candidate.is_file() and ensure_spectra:
+            sensor_spectra(
+                project,
+                subject,
+                stream=stream,
+                settings=SpectralConfig(lock=settings.lock),
+                output_root=output_root,
+            )
+            candidate = destination.sensor_spectra(subject=subject, stream=stream, lock=settings.lock)
+        path = require_file(
+            candidate,
+            purpose=f"{subject} {stream} sensor spectra",
+        )
         with h5py.File(path, "r") as handle:
             spectra.append(handle["psd"][:])
             freqs = handle["freqs"][:]
