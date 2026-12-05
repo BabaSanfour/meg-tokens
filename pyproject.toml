@@ -7,7 +7,8 @@ name = "meg-tokens"
 version = "0.2.0"
 description = "Library for analyzing brain dynamics and behavior during the Tokens decision-making task."
 readme = "README.md"
-requires-python = ">=3.11"
+# Required by coco-pipe (coco-pipe/pyproject.toml sets requires-python = ">=3.12").
+requires-python = ">=3.12"
 authors = [
     { name = "Karim" }
 ]
@@ -33,11 +34,9 @@ dependencies = [
     "matplotlib>=3.4.0",
     "seaborn>=0.11.0",
     "nptdms>=1.3.0",
-    "scikit-learn>=1.0.0",
-    "mne-connectivity>=0.5.0",
+    "scikit-learn==1.10.0rc1",
     "specparam>=2.0.0rc0",
-    "xarray>=2023.1.0",
-    "coco-pipe @ git+https://github.com/BabaSanfour/coco-pipe@4c88ff3096b955788ed5ac0ac567cf787d4357dd"
+    "coco-pipe @ git+https://github.com/BabaSanfour/coco-pipe@3482a0f583060246c3b8b2dd9d307185c5280929"
 ]
 
 [project.scripts]
