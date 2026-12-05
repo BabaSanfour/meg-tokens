@@ -33,6 +33,7 @@ _EXPORTS = {
     "sensor_spectra": ("meg_tokens.workflows.spectral", "sensor_spectra"),
     "band_choice": ("meg_tokens.workflows.spectral", "band_choice"),
     "build_trial_tables": ("meg_tokens.workflows.trial_tables", "build_trial_tables"),
+    "fit_state_space_pca": ("meg_tokens.workflows.state_space", "fit_state_space_pca"),
 }
 
 __all__ = sorted(_EXPORTS)

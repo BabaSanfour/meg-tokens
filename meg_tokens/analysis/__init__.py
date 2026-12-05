@@ -9,6 +9,10 @@ _EXPORTS = {
     "build_condition_groups": ("meg_tokens.analysis.trials", "build_condition_groups"),
     "join_trial_table": ("meg_tokens.analysis.trials", "join_trial_table"),
     "trial_latent_time_courses": ("meg_tokens.analysis.trials", "trial_latent_time_courses"),
+    "fit_pca": ("meg_tokens.analysis.pca", "fit_pca"),
+    "project_centered": ("meg_tokens.analysis.pca", "project_centered"),
+    "loo_stability": ("meg_tokens.analysis.pca", "loo_stability"),
+    "split_half_replication": ("meg_tokens.analysis.pca", "split_half_replication"),
 }
 
 __all__ = sorted(_EXPORTS)

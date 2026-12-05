@@ -43,6 +43,10 @@ def build_parser() -> argparse.ArgumentParser:
         "trial-tables",
         help="Step 1: join MEG trial tables to locked behaviour and compute model latent signals.",
     )
+    state_space_commands.add_parser(
+        "pca",
+        help="Step 2: fit shared press-locked PCA, project all locks/splits, run replication checks.",
+    )
 
     # --- behavior (locked v3) ------------------------------------------------
     behavior = domains.add_parser("behavior", help="Behavior ingestion and analysis.")
@@ -352,6 +356,12 @@ def _state_space_trial_tables(config: StateSpaceConfig, args: argparse.Namespace
     from meg_tokens.workflows.trial_tables import build_trial_tables
 
     return build_trial_tables(config, config_path=args.config)
+
+
+def _state_space_pca(config: StateSpaceConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.workflows.state_space import fit_state_space_pca
+
+    return fit_state_space_pca(config, config_path=args.config)
 
 
 # --- behavior handlers -------------------------------------------------------
@@ -778,6 +788,7 @@ def _validate_golden(project: ProjectConfig, args: argparse.Namespace) -> object
 
 _HANDLERS: dict[tuple[str, str], Handler] = {
     ("state-space", "trial-tables"): _state_space_trial_tables,
+    ("state-space", "pca"): _state_space_pca,
     ("behavior", "ingest"): _behavior_ingest,
     ("behavior", "analyze"): _behavior_analyze,
     ("behavior", "characterization"): _behavior_characterization,
