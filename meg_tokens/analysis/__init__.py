@@ -13,6 +13,7 @@ _EXPORTS = {
     "project_centered": ("meg_tokens.analysis.pca", "project_centered"),
     "loo_stability": ("meg_tokens.analysis.pca", "loo_stability"),
     "split_half_replication": ("meg_tokens.analysis.pca", "split_half_replication"),
+    "compute_band_geometry": ("meg_tokens.analysis.geometry", "compute_band_geometry"),
 }
 
 __all__ = sorted(_EXPORTS)
