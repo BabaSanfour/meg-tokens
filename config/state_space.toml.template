@@ -1,0 +1,45 @@
+# State-space analysis specification (HCP-MMP1 cortical regions).
+# Copy this file to your run directory, fill in [paths], and override only the
+# fields that differ from the main specification (DSS x total sLORETA, HCP-MMP1
+# cortical regions, 4 groups, dB against per-run pre-go reference, grand-average fit).
+
+[paths]
+bids_root = "/scratch/hamza97/meg-rebuild/BIDS"
+behavior_root = "/scratch/hamza97/meg-tokens-recheck3/BIDS"
+output_root = "/scratch/hamza97/state-space/main_dss_sloreta"
+task = "tokens"
+# Omit subjects to use every participant present in bids_root for the chosen stream.
+# subjects = ["H01", "H02"]
+
+[data]
+stream = "dss"                                        # "dss" | "ica"
+source_method = "sloreta"                             # "sloreta" | "induced" | "lcmv" | "lcmv-normal"
+bands = ["theta", "alpha", "beta", "gamma", "highgamma"]
+fit_lock = "enter"                                    # "enter" | "go" | "decision" | "feedback"
+project_locks = ["go", "decision", "enter", "feedback"]
+
+[pca]
+condition_set = "4groups"                             # "4groups" | "12classes" | "fast_only" | "slow_only" | "8groups" | "feedback_4groups"
+fit_window_s = [-1.25, 1.2]
+fit_matrix = "grandaverage"                           # "grandaverage" | "stacked"
+measure = "db_run"                                    # "db_run" | "log10" | "db_trial"
+single_trial_components = 20
+top_k_check = 4
+loo_median_min = 0.90
+loo_min_min = 0.80
+split_half_n = 200
+split_half_seed = 0
+split_half_median_min = 0.80
+split_half_q05_min = 0.60
+
+[geometry]
+smooth_sigma_ms = 25.0
+smooth_checks_ms = [10.0, 50.0]
+equalize_trials = true
+equalize_draws = 50
+equalize_seed = 0
+turn_window_s = [-1.0, 0.13]
+turn_margin_s = 0.10
+turn_step_ms = 10.0
+turn_wide_window_s = [-1.0, 0.30]
+angular_min_speed_fraction = 0.25

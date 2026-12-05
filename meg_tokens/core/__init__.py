@@ -17,6 +17,7 @@ from .settings import (
     PreprocessingConfig,
     RawStagingConfig,
     SpectralConfig,
+    StateSpaceConfig,
 )
 
 __all__ = [
@@ -35,6 +36,7 @@ __all__ = [
     "SOURCE_METHODS",
     "STREAMS",
     "SpectralConfig",
+    "StateSpaceConfig",
     "WorkflowResult",
     "normalize_subject_id",
     "parse_run_label",

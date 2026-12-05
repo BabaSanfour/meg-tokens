@@ -13,12 +13,13 @@ from .contract import (
     save_array,
     sidecar_path,
 )
-from .layout import DerivativeLayout
+from .layout import DerivativeLayout, StateSpaceLayout
 
 __all__ = [
     "ArrayWithMetadata",
     "derivative_path",
     "DerivativeLayout",
+    "StateSpaceLayout",
     "ensure_dir",
     "git_provenance",
     "load_array",
