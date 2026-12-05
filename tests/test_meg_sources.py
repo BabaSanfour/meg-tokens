@@ -222,11 +222,8 @@ def test_source_root_layout_paths_and_cli_flags(tmp_path):
         "--config", "c.toml", "meg", "erp", "--subjects", "H01", "--source-root", "/tmp/src", "--output-root", "/tmp/out",
     ])
     assert args.source_root == "/tmp/src" and args.output_root == "/tmp/out"
-    args = parser.parse_args([
-        "--config", "c.toml", "analyze", "trajectories", "--fit", "pooled", "--measure", "log10",
-        "--means-root", "/tmp/m", "--output-root", "/tmp/out",
-    ])
-    assert args.means_root == "/tmp/m" and args.output_root == "/tmp/out"
+    args = parser.parse_args(["--config", "state_space.toml", "state-space", "pca"])
+    assert args.domain == "state-space" and args.state_space_command == "pca"
 
 
 def _oblique_cleaning_map(n_channels: int, n_removed: int, seed: int = 7) -> np.ndarray:

@@ -23,6 +23,5 @@ CONFIG="${1:?usage: sbatch scripts/band_choice.sh <config.toml> [--aperiodic kne
 EXTRA=("${@:2}")
 echo "started=$(date --iso-8601=seconds) job=${SLURM_JOB_ID} host=$(hostname)"
 echo "commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';')"
-/usr/bin/time -v ./.venv/bin/meg-tokens --config "$CONFIG" analyze band-choice "${EXTRA[@]}"
 /usr/bin/time -v ./.venv/bin/meg-tokens --config "$CONFIG" report band-choice "${EXTRA[@]}"
 echo "finished=$(date --iso-8601=seconds)"
