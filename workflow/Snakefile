@@ -1,4 +1,11 @@
-"""End-to-end MEG Tokens workflow over real staged derivatives."""
+"""End-to-end MEG Tokens workflow over real staged derivatives.
+
+Note: The source-reconstruction and band-power rules in this Snakefile are not
+the execution path used for the cohort rebuild. Cohort source models, operators,
+ERPs, total/induced sLORETA band power and means, pooled band LCMV (max-power
+and lcmv-normal), and cohort leakage run via the dedicated Slurm array launchers
+documented in ``docs/meg.md``.
+"""
 
 from pathlib import Path
 
