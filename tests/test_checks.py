@@ -139,6 +139,7 @@ def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_mar
     monkeypatch.setattr(workflow, "raw_meg_path", lambda *a, **k: tmp_path / "staged.ds")
     monkeypatch.setattr(workflow, "read_staged_raw", lambda path: (_raw(data.copy(), sfreq), 3))
     monkeypatch.setattr(workflow, "line_noise", lambda raw: (np.arange(2.0), {k: np.ones((3, 2)) for k in ("raw", "zapline", "notch")}))
+    monkeypatch.setattr(workflow, "line_noise_qa", lambda freqs, spectra: {})
     monkeypatch.setattr(workflow, "stream_paths", lambda layout, subject, condition, run, stream: files[stream])
     monkeypatch.setattr(workflow, "artifact_events", lambda raw: {"ecg": beats})
 
@@ -279,3 +280,42 @@ def test_line_noise_qa_reports_a_removed_peak_as_attenuation_and_leaves_other_fr
     clean = np.ones_like(raw)
     record = line_noise_qa(freqs, {"raw": raw, "zapline": clean, "notch": clean})
     assert record["qa_zapline_peak_attenuation_db_60"] > 19 and record["qa_zapline_distortion_db"] < 1e-9
+
+
+def test_checks_group_summarizes_line_qa_across_subjects_and_skips_missing_subjects(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    from meg_tokens.io.contract import sidecar_path
+    from meg_tokens.workflows.checks import checks_group
+
+    project, layout = cohort_checks(tmp_path)
+    # Add a second run to H05 and populate qa_* attrs on H05 (two runs, mean 20.0) and H06 (one run, 26.0),
+    # plus a third subject H07 without any qa_* attrs to verify it is excluded from the median and n_subjects.
+    h05_path = layout.checks(subject="H05", check="cleaning")
+    with h5py.File(h05_path, "a") as handle:
+        handle.copy("Fast1", "Slow1")
+        handle["Fast1"].attrs["qa_zapline_peak_attenuation_db_60"] = 18.0
+        handle["Slow1"].attrs["qa_zapline_peak_attenuation_db_60"] = 22.0
+        handle["Fast1"].attrs["qa_zapline_distortion_db"] = 0.01
+        handle["Slow1"].attrs["qa_zapline_distortion_db"] = 0.03
+    h06_path = layout.checks(subject="H06", check="cleaning")
+    with h5py.File(h06_path, "a") as handle:
+        handle["Fast1"].attrs["qa_zapline_peak_attenuation_db_60"] = 26.0
+        handle["Fast1"].attrs["qa_zapline_distortion_db"] = 0.05
+    h07_path = layout.checks(subject="H07", check="cleaning")
+    h07_path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(h06_path, "r") as src, h5py.File(h07_path, "w") as dst:
+        src.copy("Fast1", dst)
+        for key in list(dst["Fast1"].attrs):
+            if key.startswith("qa_"):
+                del dst["Fast1"].attrs[key]
+    for stream in ("dss", "ica"):
+        src_fl = layout.checks(subject="H06", check="flicker", stream=stream)
+        dst_fl = layout.checks(subject="H07", check="flicker", stream=stream)
+        dst_fl.write_bytes(src_fl.read_bytes())
+
+    checks_group(project, subjects=["H05", "H06", "H07"])
+
+    sidecar = _strict_json(sidecar_path(layout.checks(subject="group", check="cleaning", extension=".h5")))
+    line_qa = sidecar["numbers"]["line_qa"]
+    assert line_qa["qa_zapline_peak_attenuation_db_60"] == {"median": 23.0, "n_subjects": 2}
+    assert line_qa["qa_zapline_distortion_db"] == {"median": 0.035, "n_subjects": 2}
