@@ -163,7 +163,7 @@ and the cortical sources whose point-spread peaks inside it (`ghosts`).
 ## Band-power derivatives
 
 Computed per run, stream and band (every lock), then assembled per subject,
-stream and lock (`go`, `decision`, `enter`): every kept trial of the eight
+stream and lock (`go`, `decision`, `enter`, `feedback`): every kept trial of the eight
 Fast and Slow runs, in run order, with one table of its trials.
 
 ```
@@ -224,6 +224,17 @@ cohort): `condition_<measure>` (12 x sources x times), `quantile_<measure>`,
 `*_n`, `*_n_db`, `log10_center` (sources), `quantile_dt_ms`, `times`,
 `vertices_lh`, `vertices_rh`. They equal the region means' computation on
 the same trials.
+
+**Band LCMV copies (`lcmv` and `lcmv-normal`).** `beamformer_power` computes
+two pooled band-specific LCMV copies across the same four locks (`go`,
+`decision`, `enter`, `feedback`) using band-matched `shrunk` empty-room noise
+covariances and `reg = 0.05`: `variant="lcmv"` (`--orientation max-power`,
+`reduce_rank=True`, all 377 regions/structures: `..._desc-<lock>-lcmv_power.h5`
+and `..._desc-<lock>-lcmv_powermeans.h5`) and the cortical sensitivity copy
+`variant="lcmv-normal"` (`--orientation normal`, `reduce_rank=False`, 360
+cortical HCP-MMP1 regions only: `..._desc-<lock>-lcmv-normal_power.h5` and
+`..._desc-<lock>-lcmv-normal_powermeans.h5`). Runs with zero kept epochs write
+no LCMV part and are skipped cleanly during merge and means assembly.
 
 ## Event-related-field derivatives
 

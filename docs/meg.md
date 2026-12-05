@@ -32,9 +32,9 @@ the workflow (§4, Preprocessing).
 locks, with the cohort outlier rule (§4, Epoching).
 
 **Source reconstruction — complete, with the deep structures.** 32 subject
-models (the cortex and the paper's 17 deep structures), 256 forward models,
-512 inverse operators and 512 LCMV beamformers (both streams), through the
-workflow (§4, Source reconstruction).
+models (the cortex and the paper's 17 deep structures), 256 forward models, and
+512 inverse operators (both streams; pooled band LCMV filters are built on the
+fly by `beamformer_power`), through the workflow (§4, Source reconstruction).
 
 **Band power — complete, both streams.** Single-trial power from the
 continuous cleaned runs through MNE (§2, Band power): 2,560 parts and 64
@@ -69,7 +69,7 @@ repository, in the PhD hub `handoff/meg_tokens_notes/`.
 **PCA trajectories — run on the cohort; replication in progress.** All fits
 of `meg.md` §2 (grand-average and pooled; power, log10, dB and the signed
 fields; regions and fsaverage; both streams, three locks), the preprint's
-matched fit, fsaverage band power means and per-source deep power. The
+matched fit, and fsaverage band power means. The
 replication of the preprint claim by claim, its audit and the same analyses
 our way: `pca_replication.md` (PhD hub `handoff/meg_tokens_notes/`).
 
@@ -101,8 +101,8 @@ Thiery, Rainville, Cisek, Jerbi (2022),
 | Epoch locks | token jump, button press, feedback, decision time | `go`, `enter`, `feedback`, `decision` |
 | Epoch windows | −500/+1000 token; −1500/+2000 press/fb/DT | per-lock, matching |
 | Noise covariance | baseline [−200, 0] ms, shrunk (code: empty room, shrunk) | empty-room through the trunk's temporal steps, `diagonal_fixed`, passed through each stream's cleaning map |
-| BEM | 3-layer, [0.3, 0.006, 0.3] (code: 1-layer) | 3-layer |
-| Source space | ~8196 vertices; its code adds 17 `aseg` structures on a 5 mm grid for the subcortical analysis (1-layer BEM, free orientation, no depth weighting, data at 200 Hz) | `oct6` = 8196, and the same 17 structures, 5 mm, free orientation, in the 3-layer BEM with depth weighting |
+| BEM | 3-layer, [0.3, 0.006, 0.3] (code: 1-layer) | 1-layer, [0.3] |
+| Source space | ~8196 vertices; its code adds 17 `aseg` structures on a 5 mm grid for the subcortical analysis (1-layer BEM, free orientation, no depth weighting, data at 200 Hz) | `oct6` = 8196, and the same 17 structures, 5 mm, free orientation, in the 1-layer BEM with depth weighting |
 | Inverse | dSPM, λ² = 1, single-trial (code: λ² = 1/9, normal orientation, on the cortex) | operator stored per run and stream; method and λ² chosen where it is applied (sLORETA measured best) |
 | Bands | FOOOF: θ5–8, α9–13, β16–24, γ30–60, hγ60–90 | same |
 | Power | "FIR1 order 3" + Hilbert, 500 ms / 50 ms step (code: FIR of 3 cycles of the low band edge, \|Hilbert\|², no baseline, log or z-score before PCA) | Hilbert, same windowing |
@@ -139,11 +139,12 @@ read against that stream's weakness.
 **Applying the inverse → sLORETA, λ² = 1, normal orientation, two spaces.**
 Each analysis applies the stored operator with sLORETA (no point-spread
 peak error, the spread and motor lateralisation of dSPM; §4, Source
-reconstruction, and Checks) at λ² = 1, the value the paper states (its code used
+reconstruction) at λ² = 1, the value the paper states (its code used
 1/9), which the motor measure favours over 1/9. MNE refuses a normal
-orientation on a mixed source space, so the estimate is taken with all three
-orientations (`apply_inverse_epochs`, `pick_ori="vector"`) and each cortical
-source projected onto its normal; the deep sources keep their three. Every cortical result is computed in both
+orientation on a mixed source space, so the inverse matrix is built with all
+three orientations (`sources.inverse_matrix`, matching `apply_inverse_epochs`
+with `pick_ori="vector"`) and each cortical source is projected onto its
+normal; the deep sources keep their three. Every cortical result is computed in both
 spaces: the 8,196 sources morphed to `fsaverage` (`oct6`), and the 360 regions
 of the HCP multimodal parcellation (HCP-MMP1.0, `HCPMMP1`) morphed onto each
 subject's own cortex. 360 regions exceed the data's rank (246 DSS, 265 ICA), so
@@ -158,9 +159,10 @@ sources found in the subject's own `aseg`.
   high γ), so no two bands overlap; MNE's default transitions make γ and high
   γ share 52–68 Hz.
 - Band-pass and Hilbert on each continuous cleaned run in sensor space
-  (`Raw.filter`, `Raw.apply_hilbert`), trials cut from it at the kept epochs'
-  events (`mne.Epochs`), the inverse applied to the complex trials
-  (`apply_inverse_epochs`; exact, the inverse being linear), power = \|z\|².
+  (`Raw.filter`, `Raw.apply_hilbert`), complex signals mapped through the
+  normal-projected inverse matrix (`band_power.matrix_power`; algebraically
+  equal to `apply_inverse_epochs`, kept as the reference test), power = \|z\|²,
+  and trials cut from it at the kept epochs' events.
   Filtering the whole run gives every trial the full filter span; a window
   within half a filter length of a `BAD_jump` or the recording's edge is
   invalid (NaN).
@@ -226,9 +228,8 @@ Maxwell filtering, so runs combine in source space only, each through its own
 inverse, and any sensor-level analysis combines runs itself.
 
 **Deep structures → the paper's analyses replicated, then measured.** The
-paper's deep results are reproduced (per-structure PCA on the first-token
-lock, Fast/Slow components in β, γ and high γ, the cortex-wide PCA's
-"subcortical" loadings), with its two code faults corrected (power from
+17 deep structures' region-level estimates are computed alongside the 360
+cortical regions (with the paper's two code faults corrected: power from
 oriented sources, deep sources indexed as such), and each result is measured
 four ways: against a forward simulation of the cortical effect through each
 subject's leadfield and this pipeline, with the LCMV beamformer, in the 23
@@ -265,15 +266,10 @@ permutes labels within subject, and Fast/Slow by run within subject.
   matched fit cuts the window before fitting (a PCA fits what it is given),
   at 600 Hz, on all 32 subjects, our trial classes and both streams. Band
   power on the 8,196 fsaverage sources has its own condition and quintile
-  means, read once from the 24 TB of single-trial power. Every deep source's
-  power (all 17 structures, whatever share of their estimate is cortex) is
-  kept per trial as a derivative, for the preprint's per-structure PCA and
-  later analyses.
-- For the per-structure PCA every subject's deep sources are morphed onto
-  fsaverage's grid of the same structures (MNE's volume morph, affine then
-  SDR through dipy, on `brain.mgz`), and a structure is fitted on its
-  sources there, both sides together unless one is named. A cortex-wide fit
-  can also take the 17 structures' power beside the 360 regions
+  means, read once from the 24 TB of single-trial power. Deep structures are
+  summarised by the 17 structure-level means (voxel-level deep power and
+  `fsaverage` volume morphing were dropped before the cohort rebuild). A
+  cortex-wide fit can also take the 17 structures' power beside the 360 regions
   (`--with-deep`), the test of the preprint's "mostly subcortical" claim its
   own PCA, of the cortex alone, could not make.
 - The means are held in the float32 they are stored in. The grand-average fit
@@ -869,7 +865,7 @@ the source-space sidecar records the count per structure.
 deep field with cortical currents almost as well as with the deep source (a
 thalamic pattern at 98.5%; Krishnaswamy et al., 2017), and noise-normalised
 methods add spurious deep peaks, more for sLORETA than for dSPM (Attal and
-Schwartz, 2013). The inverse sidecar and deep-source check therefore record leakage through
+Schwartz, 2013). The leakage workflow (`meg_tokens/workflows/leakage.py`) therefore records leakage through
 MNE-Python's resolution functions (`make_inverse_resolution_matrix`,
 `make_lcmv_resolution_matrix`, `get_cross_talk`, and `get_point_spread`) under
 one shared definition for both sLORETA and band LCMV (per-run and pooled
@@ -1162,7 +1158,7 @@ it (`docs/behavior.md`, Response side).
 
 ### Checks · `built`
 
-What the cleaning and the inverse do, measured on the cohort for the report's
+What the cleaning does, measured on the cohort for the report's
 MEG figures (`meg checks`, `analyze checks`, `report checks`; arrays
 `scripts/checks_array.sh` and `scripts/checks.sh`). Figures go to
 `sub-group/fig` beside the behavioural ones, as
