@@ -304,8 +304,6 @@ def build_parser() -> argparse.ArgumentParser:
     band_power.add_argument("--bands", nargs="+", help="one or more bands (default: all five bands)")
     band_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
     band_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering (default: 1)")
-    band_power.add_argument("--precision", choices=("float64", "float32"), default="float64",
-                            help="matrix multiplication precision (default: float64)")
     band_power.add_argument("--induced", action="store_true",
                             help="take every task event's response out first and write the second copy")
     band_power.add_argument("--source-root", help="read inverse operators from this root (default: --output-root or bids_root)")
@@ -944,7 +942,6 @@ def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
         stream=args.stream, bands=bands, locks=args.locks or LOCKS,
         fsaverage_root=args.fsaverage_root or None, source_root=args.source_root,
         output_root=args.output_root, n_jobs=args.n_jobs, induced=args.induced,
-        precision=args.precision,
     )
 
 

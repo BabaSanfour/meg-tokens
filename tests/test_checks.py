@@ -155,7 +155,7 @@ def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_mar
         assert group.attrs["kept_random_dss"] == group.attrs["kept_random_ica"]
 
 
-def cohort_checks(tmp_path, *, old_schema=False):
+def cohort_checks(tmp_path):
     """Two subjects' check files, neither of the nine with tonic muscle: five R peaks each (fewer than a curve
     needs) and no crossfit windows for H05. Returns the project and its layout."""
     h5py = pytest.importorskip("h5py")
@@ -178,11 +178,8 @@ def cohort_checks(tmp_path, *, old_schema=False):
                                  **{f"locked/{k}/{v}": np.ones(times.size) for k in LOCKED_KINDS for v in ("trunk", "dss", "ica")},
                                  }.items():
                 group[name] = values
-            if old_schema:
-                group.attrs.update({f"kept_{k}": 20 for k in LOCKED_KINDS})
-            else:
-                group.attrs.update({f"kept_{k}_{v}": 5 if k == "ecg" else 20 for k in LOCKED_KINDS
-                                    for v in ("trunk", "dss", "ica")})
+            group.attrs.update({f"kept_{k}_{v}": 5 if k == "ecg" else 20 for k in LOCKED_KINDS
+                                for v in ("trunk", "dss", "ica")})
         for stream in ("dss", "ica"):
             with h5py.File(layout.checks(subject=subject, check="flicker", stream=stream), "w") as handle:
                 handle["freqs"] = flicker_freqs
@@ -219,14 +216,6 @@ def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker
     flicker = sidecars["flicker"]["excess_over_neighbours"]
     assert flicker["crossfit_dss_5hz"]["n"] == 1 and flicker["crossfit_dss_5hz"]["t"] is None
     assert flicker["original_dss_5hz"]["n"] == 2
-
-
-def test_the_cohort_summary_refuses_cleaning_checks_kept_per_kind_only(tmp_path):
-    project, _ = cohort_checks(tmp_path, old_schema=True)  # skips without h5py
-    from meg_tokens.workflows.checks import checks_group
-
-    with pytest.raises(ValueError, match="rerun `meg checks --check cleaning`"):
-        checks_group(project, subjects=["H05", "H06"])
 
 
 def test_window_spectra_sum_the_windows_the_marks_leave():

@@ -227,8 +227,6 @@ def band_noise_covariances(
     raw: mne.io.BaseRaw,
     *,
     bands: Sequence[str] | None = None,
-    method: str = BAND_COVARIANCE_METHOD,
-    n_jobs: int = 1,
 ) -> tuple[dict[str, mne.Covariance], dict[str, dict]]:
     """Empty-room noise covariance per band, filtered with the band-power FIR and trimmed of invalid samples."""
     from meg_tokens.meg.band_power import BANDS, band_passed
@@ -237,15 +235,15 @@ def band_noise_covariances(
     covariances: dict[str, mne.Covariance] = {}
     records: dict[str, dict] = {}
     for band in selected:
-        band_raw = band_passed(raw, band, n_jobs=n_jobs)
+        band_raw = band_passed(raw, band)
         valid = valid_sample_mask(raw, band)
         if not valid.any():
             raise ValueError(f"empty-room recording has no valid samples left after trimming {band} filter edges")
         kept = mne.io.RawArray(band_raw.get_data()[:, valid], band_raw.info.copy(), verbose=False)
-        covariances[band] = mne.compute_raw_covariance(kept, picks="mag", method=method, verbose=False)
+        covariances[band] = mne.compute_raw_covariance(kept, picks="mag", method=BAND_COVARIANCE_METHOD, verbose=False)
         records[band] = {
             "band": band,
-            "method": method,
+            "method": BAND_COVARIANCE_METHOD,
             "valid_samples": int(valid.sum()),
             "valid_seconds": round(float(valid.sum() / raw.info["sfreq"]), 2),
         }
@@ -256,24 +254,19 @@ def band_noise_covariances(
 def head_model(
     subject: str,
     subjects_dir: str | Path,
-    *,
-    conductivity: tuple[float, ...] = BEM_CONDUCTIVITY,
-    spacing: str = SPACING,
 ) -> tuple[mne.bem.ConductorModel, mne.SourceSpaces, dict]:
     """The subject's one-layer BEM solution and mixed source space: cortex and deep structures.
 
     Study 1 is MEG-only, so MNE's homogeneous inner-skull BEM (``conductivity=(0.3,)``,
-    ``ico=4``) is used directly without outer-skull or scalp shells or surface repair.
-    The 17 deep structures of :data:`VOLUME_LABELS` form one volume source space
-    (``single_volume=True``, ``add_interpolator=False``); structure memberships are read
-    from ``aseg.mgz`` through MNE's volume-label extraction.
+    ``ico=4``) is used directly. The 17 deep structures of :data:`VOLUME_LABELS`
+    form one volume source space (``single_volume=True``, ``add_interpolator=False``).
     """
     model = mne.make_bem_model(
-        subject, ico=BEM_ICO, conductivity=conductivity, subjects_dir=subjects_dir, verbose=False,
+        subject, ico=BEM_ICO, conductivity=BEM_CONDUCTIVITY, subjects_dir=subjects_dir, verbose=False,
     )
     bem = mne.make_bem_solution(model, verbose=False)
-    record = {"conductivity": list(conductivity), "ico": BEM_ICO, "n_layers": len(conductivity)}
-    src = mne.setup_source_space(subject, spacing=spacing, add_dist=False, subjects_dir=subjects_dir, verbose=False)
+    record = {"conductivity": list(BEM_CONDUCTIVITY), "ico": BEM_ICO, "n_layers": len(BEM_CONDUCTIVITY)}
+    src = mne.setup_source_space(subject, spacing=SPACING, add_dist=False, subjects_dir=subjects_dir, verbose=False)
     src += mne.setup_volume_source_space(
         subject, pos=VOLUME_SPACING_MM, mri="aseg.mgz", bem=bem, volume_label=list(VOLUME_LABELS),
         subjects_dir=subjects_dir, single_volume=True, add_interpolator=False, verbose=False,
@@ -406,9 +399,6 @@ def inverse(
     cov: mne.Covariance,
     operator: np.ndarray,
     rank: int,
-    *,
-    loose: dict[str, float] = LOOSE,
-    depth: float | None = DEPTH,
 ) -> mne.minimum_norm.InverseOperator:
     """Minimum-norm inverse of what the stream left: forward and noise both through its map.
 
@@ -418,7 +408,7 @@ def inverse(
     """
     return mne.minimum_norm.make_inverse_operator(
         info, cleaned_forward(info, fwd, operator), cleaned_noise(info, cov, operator),
-        loose=loose, depth=depth, rank={"mag": rank}, verbose=False,
+        loose=LOOSE, depth=DEPTH, rank={"mag": rank}, verbose=False,
     )
 
 
@@ -480,60 +470,19 @@ def beamformer(
     rank: int,
     *,
     reg: float = BEAMFORMER_REG,
-    pick_ori: str = "max-power",
 ) -> mne.beamformer.Beamformer:
     """LCMV filters for one frequency band, through the stream's map.
 
     ``cov`` is the band-matched empty-room noise covariance, ``data_cov`` is
-    the band-passed recording covariance (pooled over Fast and Slow runs or
-    per-run), and ``rank`` is the recording's own retained rank. Each source
-    keeps one orientation (default ``max-power``) with ``reduce_rank=True``
-    dropping the weakest direction of the 3-axis MEG leadfield before
-    inversion and ``unit-noise-gain-invariant`` normalisation.
+    the band-passed recording covariance, and ``rank`` is the recording's own
+    retained rank. Each source keeps its ``max-power`` orientation with
+    ``reduce_rank=True`` and ``unit-noise-gain-invariant`` normalisation.
     """
     return mne.beamformer.make_lcmv(
         info, cleaned_forward(info, fwd, operator), data_cov, reg=reg,
-        noise_cov=cleaned_noise(info, cov, operator), pick_ori=pick_ori, reduce_rank=True,
+        noise_cov=cleaned_noise(info, cov, operator), pick_ori="max-power", reduce_rank=True,
         weight_norm="unit-noise-gain-invariant", rank={"mag": rank}, verbose=False,
     )
-
-
-def whitened_spectrum_metrics(
-    data_cov: mne.Covariance,
-    filters: mne.beamformer.Beamformer,
-    rank: int,
-    reg: float = BEAMFORMER_REG,
-) -> dict[str, float | int | list[float]]:
-    """Whitened data-covariance eigenvalue spectrum and effective Tikhonov loading (MNE ``_reg_pinv``)."""
-    names = list(filters["ch_names"])
-    white = np.asarray(filters["whitener"])
-    order = [data_cov.ch_names.index(name) for name in names]
-    cm = data_cov.data[np.ix_(order, order)]
-    cm_w = white @ cm @ white.T
-    cm_w = 0.5 * (cm_w + cm_w.T)
-    eig = np.linalg.eigvalsh(cm_w)[::-1]
-    kept = eig[:rank]
-    loading = float(reg * np.mean(eig))
-    median_kept = float(np.median(kept))
-    min_kept = float(kept[-1])
-    max_kept = float(kept[0])
-    return {
-        "rank": int(rank),
-        "n_channels": len(names),
-        "reg": float(reg),
-        "loading_factor": loading,
-        "mean_all_eig": float(np.mean(eig)),
-        "mean_kept_eig": float(np.mean(kept)),
-        "loading_over_mean_kept": float(loading / np.mean(kept)),
-        "loading_over_median_kept": float(loading / median_kept),
-        "loading_over_min_kept": float(loading / min_kept) if min_kept > 0 else float("inf"),
-        "loading_over_max_kept": float(loading / max_kept),
-        "kept_eig_max_med_min": [max_kept, median_kept, min_kept],
-        "condition_kept_unreg": float(max_kept / min_kept) if min_kept > 0 else float("inf"),
-        "condition_kept_reg": float((max_kept + loading) / (min_kept + loading)),
-        "n_kept_eig_below_loading": int(np.sum(kept < loading)),
-        "frac_kept_eig_below_loading": float(np.mean(kept < loading)),
-    }
 
 
 def _identity(info: mne.Info, names: list[str]) -> mne.EvokedArray:
@@ -659,28 +608,22 @@ def inverse_resolution_matrix(
     inv: mne.minimum_norm.InverseOperator,
     fwd: mne.Forward,
     operator: np.ndarray,
-    *,
-    method: str = METHOD,
-    lambda2: float = LAMBDA2,
-    project_cortex_rows: bool = True,
-    cortex_normal_columns: bool = True,
 ) -> np.ndarray:
     """Resolution matrix via MNE's :func:`mne.minimum_norm.make_inverse_resolution_matrix`.
 
-    Evaluated against the cleaned surface-oriented forward (``M G``). By default,
-    cortical test-dipole columns are restricted to the surface normal (tangential
-    columns zeroed) and cortical estimate rows are projected onto the surface
-    normal, while deep sources keep all three axes on both sides.
+    Evaluated against the cleaned surface-oriented forward (``M G``), with
+    cortical test dipoles and estimate rows restricted to the surface normal
+    while deep sources keep all three axes on both sides.
     """
     fwd_clean = cleaned_forward(info, fwd, operator)
     fwd_surf = mne.convert_forward_solution(fwd_clean, surf_ori=True, force_fixed=False, copy=True, verbose=False)
     resmat = mne.minimum_norm.make_inverse_resolution_matrix(
-        fwd_surf, inv, method=method, lambda2=lambda2, verbose=False,
+        fwd_surf, inv, method=METHOD, lambda2=LAMBDA2, verbose=False,
     )
     n_cortex = inv["src"][0]["nuse"] + inv["src"][1]["nuse"] if inv["src"].kind in ("surface", "mixed") else 0
-    if n_cortex and cortex_normal_columns:
+    if n_cortex:
         _zero_cortical_tangential_columns(resmat, n_cortex)
-    if n_cortex and project_cortex_rows and resmat.shape[0] == 3 * inv["nsource"]:
+    if n_cortex and resmat.shape[0] == 3 * inv["nsource"]:
         _project_cortical_rows_to_normal(resmat, inv, n_cortex)
     return resmat
 
@@ -690,17 +633,8 @@ def lcmv_resolution_matrix(
     filters: mne.beamformer.Beamformer,
     fwd: mne.Forward,
     operator: np.ndarray,
-    *,
-    cortex_normal_columns: bool = True,
 ) -> np.ndarray:
-    """Resolution matrix via MNE's :func:`mne.beamformer.make_lcmv_resolution_matrix`.
-
-    Asserts that ``filters['ch_names']`` matches the good channel order of
-    ``filters['noise_cov']['names']`` (guarding channel alignment between the
-    identity evoked and forward rows in MNE), drops negligible rounding
-    imaginary parts, and zeros cortical tangential test-dipole columns so the
-    test-dipole basis matches :func:`inverse_resolution_matrix`.
-    """
+    """Resolution matrix via MNE's :func:`mne.beamformer.make_lcmv_resolution_matrix`."""
     good_noise_ch = [
         name for name in filters["noise_cov"]["names"] if name not in filters["noise_cov"]["bads"]
     ]
@@ -714,7 +648,7 @@ def lcmv_resolution_matrix(
     resmat = mne.beamformer.make_lcmv_resolution_matrix(filters, fwd_surf, info)
     resmat, _ = real_part(resmat)
     n_cortex = fwd_surf["src"][0]["nuse"] + fwd_surf["src"][1]["nuse"] if fwd_surf["src"].kind in ("surface", "mixed") else 0
-    if n_cortex and cortex_normal_columns:
+    if n_cortex:
         _zero_cortical_tangential_columns(resmat, n_cortex)
     return resmat
 
@@ -802,18 +736,12 @@ def deep_leakage(
     operator: np.ndarray,
     subjects_dir: str | Path,
     *,
-    method: str = METHOD,
-    lambda2: float = LAMBDA2,
     structures: dict[str, np.ndarray] | None = None,
-    project_cortex_rows: bool = True,
 ) -> dict[str, dict[str, float | int]]:
     """Deep-structure cross-talk and point-spread audit for a minimum-norm inverse via MNE."""
     if structures is None:
         structures = deep_structures(inv["src"], subjects_dir)
-    resmat = inverse_resolution_matrix(
-        info, inv, fwd, operator, method=method, lambda2=lambda2,
-        project_cortex_rows=project_cortex_rows,
-    )
+    resmat = inverse_resolution_matrix(info, inv, fwd, operator)
     try:
         return leakage_from_resolution(resmat, inv["src"], structures)
     finally:
@@ -845,7 +773,7 @@ __all__ = [
     "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "empirical_band_covariance", "band_noise_covariances",
     "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
     "cleaned_forward", "cleaned_noise", "inverse", "cortical_forward",
-    "cortical_normal_beamformer", "beamformer", "whitened_spectrum_metrics",
+    "cortical_normal_beamformer", "beamformer",
     "inverse_matrix", "beamformer_matrix", "real_part",
     "inverse_resolution_matrix", "lcmv_resolution_matrix", "leakage_from_resolution",
     "deep_leakage", "beamformer_deep_leakage",

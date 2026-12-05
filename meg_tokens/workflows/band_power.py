@@ -66,7 +66,6 @@ def band_power_run(
     output_root: Optional[str | Path] = None,
     n_jobs: int = 1,
     induced: bool = False,
-    precision: str = "float64",
 ) -> WorkflowResult:
     """One run's band power across one or all bands, reading raw, inverse, labels and morph once.
 
@@ -75,10 +74,6 @@ def band_power_run(
     every lock's kept epochs are then cut from the result. Writes one HDF5 file
     per band, through a ``.partial`` file renamed when complete.
     """
-    if precision not in ("float64", "float32"):
-        raise ValueError(f"precision must be 'float64' or 'float32', got {precision!r}")
-    dtype = np.float64 if precision == "float64" else np.float32
-
     layout = DerivativeLayout(project.bids_root, task=project.task)
     sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
@@ -126,7 +121,7 @@ def band_power_run(
     for band in bands:
         signal_data = analytic(raw, band, n_jobs=n_jobs).get_data(picks=names)
         invalid = invalid_samples(raw, half_length(sfreq, band))
-        region_power = matrix_power(kernel, signal_data, avg_matrix, n_vol=n_vol, dtype=dtype)
+        region_power = matrix_power(kernel, signal_data, avg_matrix, n_vol=n_vol)
         region_power[counts == 0] = np.nan
         region_power[:, invalid] = np.nan
 
@@ -145,7 +140,7 @@ def band_power_run(
         record = {
             "subject": run.subject, "run": run.run, "condition": run.condition, "stream": stream, "band": band,
             "method": METHOD, "lambda2": LAMBDA2, "parcellation": PARCELLATION, "sfreq": sfreq,
-            "event_responses": "taken out" if induced else "kept", "precision": precision,
+            "event_responses": "taken out" if induced else "kept", "precision": "float64",
             **provenance_metadata(hdf5=True),
         }
         handles = {"regions": h5py.File(region_partial, "w")}
@@ -177,7 +172,7 @@ def band_power_run(
                         batch_end = min(batch_start + PART_BLOCK, len(epochs))
                         batch_samples = samples[batch_start:batch_end]
                         morphed = matrix_power(
-                            kernel[:n_cortex], signal_data[:, batch_samples.ravel()], morph.morph_mat, dtype=dtype,
+                            kernel[:n_cortex], signal_data[:, batch_samples.ravel()], morph.morph_mat,
                         ).reshape(widths["fsaverage"], batch_end - batch_start, offsets.size).transpose(1, 0, 2)
                         fs_ds[batch_start:batch_end] = np.where(
                             bad[batch_start:batch_end, None, :], np.nan, morphed,
@@ -198,7 +193,7 @@ def band_power_run(
         inputs=(raw_path, inv_path),
         outputs=tuple(outputs),
         settings={"run": f"{run.subject} {run.condition} {run.run}", "stream": stream,
-                  "bands": list(bands), "locks": list(kept), "precision": precision},
+                  "bands": list(bands), "locks": list(kept)},
     )
 
 

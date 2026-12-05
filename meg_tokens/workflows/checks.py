@@ -189,9 +189,6 @@ def checks_group(
         with h5py.File(source, "r") as handle:
             for run in handle:
                 group, rim = handle[run], handle[run]["rim"][:]
-                if "kept_ecg_trunk" not in group.attrs:
-                    raise ValueError(f"{source} {run}: kept counts not stored per version, a file from before the "
-                                     "versions shared their marks; rerun `meg checks --check cleaning`")
                 entry = {f"line_{v}": np.median(np.log10(group[f"line_{v}"][:]), axis=0) for v in ("raw", "zapline", "notch")}
                 for version in ("raw", "trunk", "dss", "ica"):
                     power = np.log10(group[f"spectrum_{version}"][:])

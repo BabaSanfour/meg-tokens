@@ -2,8 +2,7 @@
 
 One job per subject, stream and band. The band's data covariance is pooled
 over the subject's Fast and Slow runs, the two conditions weighted equally
-(:func:`pooled_covariances`), so that the filters favour neither condition;
-``--covariance per-run`` uses each run's own covariance instead. For each run,
+(:func:`pooled_covariances`), so that the filters favour neither condition. For each run,
 filters are built from that covariance through the run's own forward model and
 cleaning map (``sources.beamformer``: max-power orientation, ``reduce_rank``,
 unit-noise-gain), the run's analytic signal in
@@ -61,7 +60,6 @@ from meg_tokens.meg.sources import (
     empirical_band_covariance,
     provenance_metadata,
     require_rebuilt_operator,
-    whitened_spectrum_metrics,
 )
 
 VARIANT = "lcmv"
@@ -108,7 +106,7 @@ def run_part(
     *,
     stream: str,
     band: str,
-    shared: mne.Covariance | None,
+    shared: mne.Covariance,
     locks: Sequence[str] = LOCKS,
     source_root: Optional[str | Path] = None,
     output_root: Optional[str | Path] = None,
@@ -150,22 +148,21 @@ def run_part(
     fwd = mne.read_forward_solution(
         require_rebuilt_operator(sources_layout.forward(**entities), purpose="forward"), verbose=False,
     )
-    if shared is None:
-        data_cov = empirical_band_covariance(raw, band, n_jobs=1)[0]
-        cov_label = "band, per-run valid samples"
-    else:
-        data_cov = shared
-        cov_label = "band, pooled over Fast and Slow runs, conditions equal"
     if pick_ori not in ORIENTATIONS:
         raise ValueError(f"pick_ori must be one of {ORIENTATIONS}, got {pick_ori!r}")
     if pick_ori == "normal":
-        filters = cortical_normal_beamformer(raw.info, fwd, cov, data_cov, operator, rank, reg=reg)
+        filters = cortical_normal_beamformer(raw.info, fwd, cov, shared, operator, rank, reg=reg)
         variant = VARIANT_NORMAL
     else:
-        filters = beamformer(raw.info, fwd, cov, data_cov, operator, rank, reg=reg, pick_ori=pick_ori)
+        filters = beamformer(raw.info, fwd, cov, shared, operator, rank, reg=reg)
         variant = VARIANT
-    spectrum = whitened_spectrum_metrics(data_cov, filters, rank, reg)
     names = list(filters["ch_names"])
+    white = np.asarray(filters["whitener"])
+    order = [shared.ch_names.index(name) for name in names]
+    cm_w = white @ shared.data[np.ix_(order, order)] @ white.T
+    cm_w = 0.5 * (cm_w + cm_w.T)
+    eig = np.linalg.eigvalsh(cm_w)[::-1]
+    loading_over_median_kept = float(reg * np.mean(eig) / np.median(eig[:rank]))
     weights, imaginary = beamformer_matrix(raw.info, filters, names)
 
     src = fwd["src"]
@@ -201,9 +198,9 @@ def run_part(
         handle.attrs.update({
             "subject": run.subject, "run": run.run, "condition": run.condition, "stream": stream, "band": band,
             "method": "LCMV", "parcellation": PARCELLATION, "sfreq": sfreq, "event_responses": "kept",
-            "orientation": ori_label, "covariance": cov_label,
+            "orientation": ori_label, "covariance": "band, pooled over Fast and Slow runs, conditions equal",
             "noise_covariance": "band-matched empty room", "rank": rank, "reg": reg,
-            "loading_over_median_kept": spectrum["loading_over_median_kept"],
+            "loading_over_median_kept": loading_over_median_kept,
             "filter_imaginary_ratio": imaginary,
             **provenance_metadata(hdf5=True),
         })
@@ -223,7 +220,7 @@ def subject_band(
     project: ProjectConfig, subject: str, *, stream: str, band: str,
     source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
     n_jobs: int = 1, overwrite: bool = False, locks: Sequence[str] = LOCKS,
-    reg: float = BEAMFORMER_REG, covariance: str = "pooled", pick_ori: str = "max-power",
+    reg: float = BEAMFORMER_REG, pick_ori: str = "max-power",
 ) -> WorkflowResult:
     """Every Fast and Slow run of one subject in one stream and band, through band LCMV filters."""
     if pick_ori not in ORIENTATIONS:
@@ -237,7 +234,7 @@ def subject_band(
         variant=variant).is_file()]
     outputs = []
     if todo:
-        shared = pooled_covariances(project, runs, stream, [band])[band] if covariance == "pooled" else None
+        shared = pooled_covariances(project, runs, stream, [band])[band]
         for run in todo:
             written = run_part(project, run, stream=stream, band=band, shared=shared, locks=locks,
                                source_root=source_root, output_root=output_root, n_jobs=n_jobs,
@@ -247,7 +244,7 @@ def subject_band(
                 print("wrote", written, flush=True)
     return WorkflowResult(stage="beamformer_power", inputs=(), outputs=tuple(outputs),
                           settings={"subject": subject, "stream": stream, "band": band, "reg": reg,
-                                    "covariance": covariance, "pick_ori": pick_ori, "variant": variant})
+                                    "pick_ori": pick_ori, "variant": variant})
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -260,7 +257,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--output-root")
     parser.add_argument("--n-jobs", type=int, default=1)
     parser.add_argument("--reg", type=float, default=BEAMFORMER_REG)
-    parser.add_argument("--covariance", choices=("pooled", "per-run"), default="pooled")
     parser.add_argument("--orientation", choices=ORIENTATIONS, default="max-power",
                         help="max-power (main mixed-space LCMV) or normal (cortical-normal sensitivity run)")
     parser.add_argument("--overwrite", action="store_true")
@@ -270,7 +266,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     subject_band(project, args.subject, stream=args.stream, band=args.band,
                  source_root=args.source_root, output_root=args.output_root,
                  n_jobs=args.n_jobs, overwrite=args.overwrite, locks=args.locks or LOCKS,
-                 reg=args.reg, covariance=args.covariance, pick_ori=args.orientation)
+                 reg=args.reg, pick_ori=args.orientation)
 
 
 if __name__ == "__main__":
