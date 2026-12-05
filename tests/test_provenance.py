@@ -10,6 +10,7 @@ writing provenance leaves every output array byte-identical.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -43,7 +44,11 @@ def _assert_h5_provenance_and_byte_identical(with_prov: Path, without_prov: Path
     expected = provenance_metadata(hdf5=True)
     with h5py.File(with_prov, "r") as h_with, h5py.File(without_prov, "r") as h_without:
         for key, value in expected.items():
-            assert h_with.attrs[key] == value
+            if isinstance(value, bool):
+                assert isinstance(h_with.attrs[key], (bool, np.bool_))
+                assert bool(h_with.attrs[key]) is value
+            else:
+                assert h_with.attrs[key] == value
             assert key not in h_without.attrs
     assert _read_h5_datasets(with_prov) == _read_h5_datasets(without_prov)
 
@@ -87,18 +92,68 @@ def _make_raw_and_epochs(layout: DerivativeLayout, run: RunSpec, *, stream: str 
     return raw, epochs
 
 
-def test_provenance_metadata_matches_rebuild_metadata_and_handles_missing_git(monkeypatch):
+def test_provenance_metadata_matches_rebuild_metadata_and_handles_missing_git(tmp_path, monkeypatch):
     prov = provenance_metadata()
     reb = rebuild_metadata()
     assert prov["mne_version"] == mne.__version__
+    assert isinstance(prov["git_commit"], str) and len(prov["git_commit"]) == 40
+    int(prov["git_commit"], 16)
+    assert isinstance(prov["git_dirty"], bool)
     assert prov["git_commit"] == reb["git_commit"]
+    assert prov["git_dirty"] is reb["git_dirty"]
     assert prov["mne_version"] == reb["mne_version"]
-    assert set(prov) == {"git_commit", "mne_version"}
-    assert set(reb) == {"gain_fix", "bem_layers", "git_commit", "mne_version"}
+    assert set(prov) == {"git_commit", "git_dirty", "mne_version"}
+    assert set(reb) == {"gain_fix", "bem_layers", "git_commit", "git_dirty", "mne_version"}
 
     monkeypatch.setattr(sources_domain, "_git_commit", lambda: None)
     assert provenance_metadata() == {"git_commit": None, "mne_version": mne.__version__}
     assert provenance_metadata(hdf5=True) == {"git_commit": "", "mne_version": mne.__version__}
+
+    monkeypatch.undo()
+    monkeypatch.setattr(sources_domain, "_GIT_DIR", tmp_path)
+    assert provenance_metadata() == {"git_commit": None, "mne_version": mne.__version__}
+    assert provenance_metadata(hdf5=True) == {"git_commit": "", "mne_version": mne.__version__}
+
+
+def test_provenance_metadata_reports_clean_and_dirty_in_temporary_git_repo(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_git = lambda *args: subprocess.run(
+        ["git", *args], cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    run_git("init")
+    run_git("config", "user.name", "Test User")
+    run_git("config", "user.email", "test@example.com")
+    tracked = repo / "tracked.txt"
+    tracked.write_text("initial\n", encoding="utf-8")
+    run_git("add", "tracked.txt")
+    run_git("commit", "-m", "initial commit")
+    expected_sha = run_git("rev-parse", "HEAD").stdout.strip()
+    assert len(expected_sha) == 40
+
+    monkeypatch.setattr(sources_domain, "_GIT_DIR", repo)
+
+    # Clean tree: 40-character commit and git_dirty=False
+    clean = provenance_metadata()
+    assert clean == {"git_commit": expected_sha, "git_dirty": False, "mne_version": mne.__version__}
+
+    # Untracked file is ignored by --untracked-files=no
+    (repo / "untracked.txt").write_text("scratch\n", encoding="utf-8")
+    assert provenance_metadata()["git_dirty"] is False
+
+    # Modified tracked file flips git_dirty to True (stored as bool in HDF5 attrs)
+    tracked.write_text("modified\n", encoding="utf-8")
+    dirty = provenance_metadata()
+    assert dirty == {"git_commit": expected_sha, "git_dirty": True, "mne_version": mne.__version__}
+    dirty_h5 = provenance_metadata(hdf5=True)
+    assert dirty_h5["git_dirty"] is True
+    h5_path = tmp_path / "probe.h5"
+    with h5py.File(h5_path, "w") as handle:
+        handle.attrs.update(dirty_h5)
+    with h5py.File(h5_path, "r") as handle:
+        assert isinstance(handle.attrs["git_dirty"], (bool, np.bool_))
+        assert bool(handle.attrs["git_dirty"]) is True
+        assert handle.attrs["git_commit"] == expected_sha
 
 
 def test_band_power_run_writes_provenance_with_byte_identical_data(tmp_path, monkeypatch):

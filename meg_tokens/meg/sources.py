@@ -58,12 +58,15 @@ LAMBDA2 = 1.0
 BEAMFORMER_REG = 0.05
 
 
+_GIT_DIR = Path(__file__).resolve().parent
+
+
 def _git_commit() -> str | None:
-    """Short git commit hash of this package checkout, or None outside a git tree."""
+    """Full 40-character git commit hash of this package checkout, or None outside a git tree."""
     try:
         out = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=Path(__file__).resolve().parent,
+            ["git", "rev-parse", "HEAD"],
+            cwd=_GIT_DIR,
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
@@ -72,17 +75,36 @@ def _git_commit() -> str | None:
         return None
 
 
-def provenance_metadata(*, hdf5: bool = False) -> dict[str, str | None]:
-    """Commit and MNE version stored on every source-space output.
+def _git_dirty() -> bool | None:
+    """Whether tracked files in this package checkout have uncommitted changes, or None outside a git tree."""
+    try:
+        out = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=_GIT_DIR,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return bool(out)
+    except Exception:
+        return None
+
+
+def provenance_metadata(*, hdf5: bool = False) -> dict[str, str | bool | None]:
+    """Commit, dirty flag, and MNE version stored on every source-space output.
 
     Pass ``hdf5=True`` when updating HDF5 attributes, where ``None`` cannot be
-    stored and an unavailable commit is written as an empty string.
+    stored: an unavailable commit is written as ``""`` and ``git_dirty`` is
+    omitted when git is unavailable.
     """
     commit = _git_commit()
-    return {
+    dirty = None if commit is None else _git_dirty()
+    record: dict[str, str | bool | None] = {
         "git_commit": "" if hdf5 and commit is None else commit,
         "mne_version": mne.__version__,
     }
+    if dirty is not None:
+        record["git_dirty"] = bool(dirty)
+    return record
 
 
 def rebuild_metadata() -> dict[str, object]:
