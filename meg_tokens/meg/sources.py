@@ -155,22 +155,6 @@ def preprocess_emptyroom(path: str | Path) -> tuple[mne.io.BaseRaw, dict]:
     }
 
 
-def noise_covariance(
-    path: str | Path,
-    *,
-    method: str = COVARIANCE_METHOD,
-    raw: mne.io.BaseRaw | None = None,
-    record: dict | None = None,
-) -> tuple[mne.Covariance, dict]:
-    """Broadband empty-room noise covariance (0.5-150 Hz, 600 Hz, grade 3)."""
-    if raw is None:
-        raw, record = preprocess_emptyroom(path)
-    else:
-        record = dict(record or {"emptyroom": Path(path).name, "seconds": float(raw.times[-1])})
-    cov = mne.compute_raw_covariance(raw, picks="mag", method=method, verbose=False)
-    return cov, {**record, "method": method}
-
-
 def valid_sample_mask(raw: mne.io.BaseRaw, band: str) -> np.ndarray:
     """Boolean mask of samples outside all BAD annotations and outside FIR edge/jump spillover."""
     from meg_tokens.meg.band_power import half_length, invalid_samples
@@ -254,20 +238,18 @@ def head_model(
     return bem, src, record
 
 
-def deep_label_averaging(
+def deep_structures(
     src: mne.SourceSpaces,
     subjects_dir: str | Path | None = None,
     *,
     names: Sequence[str] = VOLUME_LABELS,
     aseg: str | Path | None = None,
-) -> np.ndarray:
-    """Structure-by-volume-source averaging matrix from MNE's aseg volume-label extraction.
+) -> dict[str, np.ndarray]:
+    """For each deep structure, the indices of its sources among the volume's, from MNE's aseg lookup.
 
-    Applies :func:`mne.extract_label_time_course` (``mode="mean"``,
-    ``mri_resolution=False``, ``allow_empty="ignore"``) to an identity
-    :class:`mne.VolSourceEstimate`. Works identically whether ``src`` is in MRI
-    or head coordinates because MNE maps volume grid indices via ``src_mri_t``.
-    An empty structure has an all-zero row.
+    Applies :func:`mne.extract_label_time_course` to an identity volume source
+    estimate so MNE maps volume grid indices via ``src_mri_t`` in either MRI or
+    head coordinates.
     """
     vol_src = src[2:] if src.kind == "mixed" else src
     if vol_src.kind != "volume" or len(vol_src) != 1:
@@ -276,33 +258,16 @@ def deep_label_averaging(
     subject = volume["subject_his_id"]
     if aseg is None:
         if subjects_dir is None:
-            raise ValueError("deep_label_averaging requires either subjects_dir or aseg")
+            raise ValueError("deep_structures requires either subjects_dir or aseg")
         aseg = Path(subjects_dir) / subject / "mri" / "aseg.mgz"
-    n_vol = int(volume["nuse"])
     marker = mne.VolSourceEstimate(
-        np.eye(n_vol, dtype=np.float64), [volume["vertno"]], 0.0, 1.0, subject,
+        np.eye(int(volume["nuse"]), dtype=np.float64), [volume["vertno"]], 0.0, 1.0, subject,
     )
-    return mne.extract_label_time_course(
+    weights = mne.extract_label_time_course(
         marker, (str(aseg), list(names)), vol_src, mode="mean",
         mri_resolution=False, allow_empty="ignore", verbose=False,
     )
-
-
-def deep_structures(
-    src: mne.SourceSpaces,
-    subjects_dir: str | Path | None = None,
-    *,
-    names: Sequence[str] = VOLUME_LABELS,
-    aseg: str | Path | None = None,
-) -> dict[str, np.ndarray]:
-    """For each deep structure, the indices of its sources among the volume's, from MNE's aseg lookup."""
-    weights = deep_label_averaging(src, subjects_dir, names=names, aseg=aseg)
     return {name: np.flatnonzero(weights[index] > 0) for index, name in enumerate(names)}
-
-
-def forward(info: mne.Info, trans: str | Path, src: mne.SourceSpaces, bem: mne.bem.ConductorModel) -> mne.Forward:
-    """The run's forward model: magnetometers at the run's compensation grade, from its own transform."""
-    return mne.make_forward_solution(info, trans=str(trans), src=src, bem=bem, meg=True, eeg=False, mindist=MINDIST_MM, verbose=False)
 
 
 def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: int) -> tuple[np.ndarray, dict]:
@@ -392,28 +357,6 @@ def inverse(
     )
 
 
-def cortical_forward(fwd: mne.Forward) -> mne.Forward:
-    """Slice a mixed free-orientation Cartesian forward to its two cortical hemispheres."""
-    if fwd["surf_ori"] or fwd["source_ori"] != FIFF.FIFFV_MNE_FREE_ORI:
-        raise ValueError("cortical_forward requires a free-orientation Cartesian forward (surf_ori=False)")
-    if fwd["src"].kind == "surface":
-        return fwd.copy()
-    if fwd["src"].kind != "mixed":
-        raise ValueError(f"expected a mixed or surface forward, got src.kind={fwd['src'].kind!r}")
-    src_cortex = mne.SourceSpaces([fwd["src"][0].copy(), fwd["src"][1].copy()])
-    n_cortex = int(src_cortex[0]["nuse"] + src_cortex[1]["nuse"])
-    out = fwd.copy()
-    out["src"] = src_cortex
-    out["nsource"] = n_cortex
-    out["source_rr"] = fwd["source_rr"][:n_cortex].copy()
-    out["source_nn"] = fwd["source_nn"][: 3 * n_cortex].copy()
-    out["sol"] = dict(fwd["sol"])
-    out["sol"]["data"] = fwd["sol"]["data"][:, : 3 * n_cortex].copy()
-    out["sol"]["ncol"] = 3 * n_cortex
-    out["_orig_sol"] = fwd["_orig_sol"][:, : 3 * n_cortex].copy()
-    return out
-
-
 def cortical_normal_beamformer(
     info: mne.Info,
     fwd: mne.Forward,
@@ -426,14 +369,31 @@ def cortical_normal_beamformer(
 ) -> mne.beamformer.Beamformer:
     """Cortical-only LCMV filters fixed to the surface normal (Decision 16 sensitivity analysis).
 
-    Uses ``surf_ori=True`` with ``pick_ori="normal"`` and ``reduce_rank=False``
-    so MNE selects the true cortical surface normal without projecting out a
-    radial direction first; shares the same ``data_cov``, ``cov``, ``operator``,
-    ``rank``, and ``reg`` as :func:`beamformer`.
+    Slices a mixed forward to its two cortical hemispheres (MNE has no mixed-to-
+    surface forward slicer) and runs ``make_lcmv`` with ``surf_ori=True``,
+    ``pick_ori="normal"``, and ``reduce_rank=False``.
     """
-    fwd_cortex = cortical_forward(fwd)
-    fwd_clean = cleaned_forward(info, fwd_cortex, operator)
-    fwd_surf = mne.convert_forward_solution(fwd_clean, surf_ori=True, copy=True, verbose=False)
+    if fwd["surf_ori"] or fwd["source_ori"] != FIFF.FIFFV_MNE_FREE_ORI:
+        raise ValueError("cortical_normal_beamformer requires a free-orientation Cartesian forward (surf_ori=False)")
+    if fwd["src"].kind == "surface":
+        fwd_cortex = fwd.copy()
+    elif fwd["src"].kind == "mixed":
+        src_cortex = mne.SourceSpaces([fwd["src"][0].copy(), fwd["src"][1].copy()])
+        n_cortex = int(src_cortex[0]["nuse"] + src_cortex[1]["nuse"])
+        fwd_cortex = fwd.copy()
+        fwd_cortex["src"] = src_cortex
+        fwd_cortex["nsource"] = n_cortex
+        fwd_cortex["source_rr"] = fwd["source_rr"][:n_cortex].copy()
+        fwd_cortex["source_nn"] = fwd["source_nn"][: 3 * n_cortex].copy()
+        fwd_cortex["sol"] = dict(fwd["sol"])
+        fwd_cortex["sol"]["data"] = fwd["sol"]["data"][:, : 3 * n_cortex].copy()
+        fwd_cortex["sol"]["ncol"] = 3 * n_cortex
+        fwd_cortex["_orig_sol"] = fwd["_orig_sol"][:, : 3 * n_cortex].copy()
+    else:
+        raise ValueError(f"expected a mixed or surface forward, got src.kind={fwd['src'].kind!r}")
+    fwd_surf = mne.convert_forward_solution(
+        cleaned_forward(info, fwd_cortex, operator), surf_ori=True, copy=True, verbose=False,
+    )
     return mne.beamformer.make_lcmv(
         info, fwd_surf, data_cov, reg=reg,
         noise_cov=cleaned_noise(info, cov, operator), pick_ori="normal", reduce_rank=False,
@@ -676,11 +636,12 @@ def leakage_from_resolution(
 
 
 __all__ = [
-    "COVARIANCE_METHOD", "BAND_COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
-    "METHOD", "LAMBDA2", "BEAMFORMER_REG", "provenance_metadata", "rebuild_metadata", "require_rebuilt_operator",
-    "preprocess_emptyroom", "noise_covariance", "valid_sample_mask", "empirical_band_covariance", "band_noise_covariances",
-    "head_model", "deep_label_averaging", "deep_structures", "forward", "cleaning_operator",
-    "cleaned_forward", "cleaned_noise", "inverse", "cortical_forward",
+    "COVARIANCE_METHOD", "BAND_COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS",
+    "VOLUME_SPACING_MM", "MINDIST_MM", "LOOSE", "DEPTH", "METHOD", "LAMBDA2", "BEAMFORMER_REG",
+    "provenance_metadata", "rebuild_metadata", "require_rebuilt_operator",
+    "preprocess_emptyroom", "valid_sample_mask", "empirical_band_covariance", "band_noise_covariances",
+    "head_model", "deep_structures", "cleaning_operator",
+    "cleaned_forward", "cleaned_noise", "inverse",
     "cortical_normal_beamformer", "beamformer",
     "inverse_matrix", "beamformer_matrix", "real_part",
     "resolution_matrix", "leakage_from_resolution",

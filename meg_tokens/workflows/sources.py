@@ -15,17 +15,17 @@ from meg_tokens.meg.epoching import EPOCH_CONDITIONS
 from meg_tokens.meg.meg_bids import nearest_emptyroom, raw_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
+    COVARIANCE_METHOD,
     DEPTH,
     LOOSE,
+    MINDIST_MM,
     SPACING,
     VOLUME_SPACING_MM,
     band_noise_covariances,
     cleaning_operator,
     deep_structures,
-    forward,
     head_model,
     inverse,
-    noise_covariance,
     preprocess_emptyroom,
     rebuild_metadata,
     require_rebuilt_operator,
@@ -50,9 +50,11 @@ def source_models(
         emptyroom, hours = nearest_emptyroom(project.bids_root, subject)
         er_raw, er_record = preprocess_emptyroom(emptyroom)
         meta = rebuild_metadata()
-        cov, record = noise_covariance(emptyroom, raw=er_raw, record=er_record)
+        cov = mne.compute_raw_covariance(er_raw, picks="mag", method=COVARIANCE_METHOD, verbose=False)
         cov.save(paths["cov"], overwrite=True, verbose=False)
-        save_sidecar(paths["cov"], {**meta, **record, "hours_from_recording": round(hours, 1)})
+        save_sidecar(paths["cov"], {
+            **meta, **er_record, "method": COVARIANCE_METHOD, "hours_from_recording": round(hours, 1),
+        })
         band_covs, band_records = band_noise_covariances(er_raw)
         for band, band_cov in band_covs.items():
             band_path = layout.band_noise_cov(subject=subject, band=band)
@@ -119,9 +121,11 @@ def source_operators(
 
     # Every stream carries the run's own head position and channels; the
     # forward model is one per recording.
-    fwd = forward(
-        mne.io.read_info(recordings[streams[0]]["cleaned"], verbose=False), trans,
-        mne.read_source_spaces(models["src"], verbose=False), mne.read_bem_solution(models["bem"], verbose=False),
+    fwd = mne.make_forward_solution(
+        mne.io.read_info(recordings[streams[0]]["cleaned"], verbose=False), trans=str(trans),
+        src=mne.read_source_spaces(models["src"], verbose=False),
+        bem=mne.read_bem_solution(models["bem"], verbose=False),
+        meg=True, eeg=False, mindist=MINDIST_MM, verbose=False,
     )
     meta = rebuild_metadata()
     fwd_path = destination.forward(**entities)

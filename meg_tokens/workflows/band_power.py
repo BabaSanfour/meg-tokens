@@ -331,25 +331,6 @@ def _trial_keys(trials: pd.DataFrame) -> pd.MultiIndex:
     return pd.MultiIndex.from_frame(trials[["condition", "run", "nTrialIndex"]])
 
 
-def _go_baselines(
-    destination: DerivativeLayout, subject: str, stream: str, variant: Optional[str] = None,
-) -> tuple[pd.MultiIndex, np.ndarray]:
-    """Each go epoch's mean linear power over ``BASELINE``, trials x bands x sources, with its trials' keys."""
-    path = require_file(
-        destination.band_power(subject=subject, stream=stream, lock="go", space=PARCELLATION, variant=variant),
-        purpose=f"{subject} {stream} go band power, the baseline of every lock; run `meg band-power-merge` first",
-    )
-    trials = pd.read_csv(destination.band_power_trials(subject=subject, stream=stream, lock="go"), sep="\t")
-    with h5py.File(path, "r") as source:
-        power, times = source["power"], source["times"][:]
-        span = (times >= BASELINE[0]) & (times <= BASELINE[1])
-        baseline = np.concatenate([
-            np.nanmean(power[start:start + BLOCK][..., span], axis=-1)
-            for start in range(0, power.shape[0], BLOCK)
-        ])
-    return _trial_keys(trials), baseline
-
-
 def band_power_means(
     project: ProjectConfig,
     subject: str,
@@ -379,7 +360,19 @@ def band_power_means(
 
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     variant = variant or ("induced" if induced else None)
-    go_keys, go_baseline = _go_baselines(destination, subject, stream, variant)
+    go_path = require_file(
+        destination.band_power(subject=subject, stream=stream, lock="go", space=PARCELLATION, variant=variant),
+        purpose=f"{subject} {stream} go band power, the baseline of every lock; run `meg band-power-merge` first",
+    )
+    go_trials = pd.read_csv(destination.band_power_trials(subject=subject, stream=stream, lock="go"), sep="\t")
+    with h5py.File(go_path, "r") as source:
+        power, times = source["power"], source["times"][:]
+        span = (times >= BASELINE[0]) & (times <= BASELINE[1])
+        go_baseline = np.concatenate([
+            np.nanmean(power[start:start + BLOCK][..., span], axis=-1)
+            for start in range(0, power.shape[0], BLOCK)
+        ])
+    go_keys = _trial_keys(go_trials)
     inputs, outputs = [], []
     for lock in locks:
         power_path = require_file(
@@ -451,25 +444,35 @@ def band_power_means(
 PART_BLOCK = 8
 
 
-def _part_means(
-    project: ProjectConfig, subject: str, *, stream: str, band: str, root: str | Path, space: str,
-    locks: Sequence[str], variant: Optional[str] = None, trials_root: Optional[str | Path] = None,
-) -> Iterator[dict]:
-    """A subject's condition and quintile means of one band, per lock, from its run files of ``space``.
+def band_power_means_fsaverage(
+    project: ProjectConfig,
+    subject: str,
+    *,
+    stream: str,
+    band: str,
+    fsaverage_root: str | Path,
+    locks: Sequence[str] = LOCKS,
+    output_root: Optional[str | Path] = None,
+    trials_root: Optional[str | Path] = None,
+    induced: bool = False,
+) -> WorkflowResult:
+    """A subject's mean fsaverage band power per condition and decision-time quintile, one band, every lock.
 
-    The groups, the three forms and the baseline are those of
-    ``band_power_means``. The power stays one file per run and band
-    (the region or the ``fsaverage`` part), each holding a run's
-    trials in the order of the subject's trial table, so every run's file is
-    read once per lock and each trial added to the sums of its condition and
-    its quintile. Yields, per lock, the means (groups x sources x times) by
-    ``<group>_<measure>``, the counts, the centre (sources), the quintiles'
-    mean decision times, the times and the files read.
+    Streams each run's ``fsaverage`` part file once per lock on the 8,196
+    sources. Writes one HDF5 file per lock under ``fsaverage_root`` (or
+    ``output_root``): ``condition_<measure>`` (12 x 8,196 x times) and
+    ``quantile_<measure>`` (10 x ...) for each of ``MEASURES``, the counts
+    (``*_n``, ``*_n_db``), ``log10_center`` (sources), ``quantile_dt_ms``,
+    ``times`` and ``vertices_lh`` / ``vertices_rh``.
     """
+    from meg_tokens.meg.band_power import fsaverage_vertices
     from meg_tokens.meg.evoked import CONDITIONS
 
     layout = DerivativeLayout(trials_root or project.bids_root, task=project.task)
-    source = DerivativeLayout(root, task=project.task)
+    source = DerivativeLayout(fsaverage_root, task=project.task)
+    destination = DerivativeLayout(output_root or fsaverage_root, task=project.task)
+    vertices = fsaverage_vertices(Path(project.subjects_dir))
+    variant = "induced" if induced else None
     tables = {
         lock: pd.read_csv(layout.band_power_trials(subject=subject, stream=stream, lock=lock), sep="\t")
         for lock in dict.fromkeys(("go", *locks))
@@ -479,8 +482,8 @@ def _part_means(
         for (condition, run), rows in table.groupby(["condition", "run"], sort=False).indices.items():
             yield require_file(
                 source.band_power_part(subject=subject, run=str(run), condition=condition, stream=stream,
-                                       band=band, space=space, variant=variant),
-                purpose=f"{subject} {condition} {run} {stream} {band} {space} band power",
+                                       band=band, space="fsaverage", variant=variant),
+                purpose=f"{subject} {condition} {run} {stream} {band} fsaverage band power",
             ), np.sort(rows)
 
     def blocks(path: Path, lock: str, rows: np.ndarray) -> Iterator[tuple[np.ndarray, np.ndarray]]:
@@ -504,6 +507,7 @@ def _part_means(
             baseline[block_rows] = np.nanmean(block[..., span], axis=-1)
     go_keys = _trial_keys(go)
 
+    outputs = []
     for lock in locks:
         trials = tables[lock]
         groups, quantiles = _groups(trials)
@@ -545,71 +549,36 @@ def _part_means(
                 n = counts[prefix, "n_db" if measure == "db" else "n"]
                 means[f"{prefix}_{measure}"] = np.full(sums[prefix, measure].shape, np.nan, np.float32)
                 np.divide(sums[prefix, measure], n, out=means[f"{prefix}_{measure}"], where=n > 0)
-        yield {
-            "lock": lock, "means": means, "times": times, "centre": centre_sum / centre_n, "inputs": inputs,
-            "conditions": list(CONDITIONS), "quantiles": list(quantiles),
-            "counts": {
-                f"{prefix}_n": np.array([rows.size for rows in members]) for prefix, members in partitions.items()
-            } | {
-                f"{prefix}_n_db": np.array([int((position[rows] >= 0).sum()) for rows in members])
-                for prefix, members in partitions.items()
-            },
-            "quantile_dt_ms": np.array([
-                trials.loc[rows, "dt_ms"].mean() if rows.size else np.nan for rows in quantiles.values()
-            ]),
+        out_counts = {
+            f"{prefix}_n": np.array([rows.size for rows in members]) for prefix, members in partitions.items()
+        } | {
+            f"{prefix}_n_db": np.array([int((position[rows] >= 0).sum()) for rows in members])
+            for prefix, members in partitions.items()
         }
-
-
-def _write_means(path: Path, lock_means: dict, extra: dict, attrs: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with h5py.File(path, "w") as handle:
-        for key, value in {**lock_means["means"], **lock_means["counts"], **extra}.items():
-            handle.create_dataset(key, data=value)
-        handle.create_dataset("conditions", data=np.array(lock_means["conditions"], dtype="S"))
-        handle.create_dataset("quantiles", data=np.array(lock_means["quantiles"], dtype="S"))
-        handle.create_dataset("quantile_dt_ms", data=lock_means["quantile_dt_ms"])
-        handle.create_dataset("times", data=lock_means["times"])
-        handle.attrs.update({**attrs, **_MEANS_ATTRS, **provenance_metadata(hdf5=True)})
-
-
-def band_power_means_fsaverage(
-    project: ProjectConfig,
-    subject: str,
-    *,
-    stream: str,
-    band: str,
-    fsaverage_root: str | Path,
-    locks: Sequence[str] = LOCKS,
-    output_root: Optional[str | Path] = None,
-    trials_root: Optional[str | Path] = None,
-    induced: bool = False,
-) -> WorkflowResult:
-    """A subject's mean fsaverage band power per condition and decision-time quintile, one band, every lock.
-
-    ``_part_means`` on the 8,196 fsaverage sources. Writes one file per lock
-    under ``fsaverage_root`` (or ``output_root``): ``condition_<measure>`` (12
-    x 8,196 x times) and ``quantile_<measure>`` (10 x ...) for each of
-    ``MEASURES``, the counts (``*_n``, ``*_n_db``), ``log10_center``
-    (sources), ``quantile_dt_ms``, ``times`` and ``vertices_lh`` / ``vertices_rh``.
-    """
-    from meg_tokens.meg.band_power import fsaverage_vertices
-
-    destination = DerivativeLayout(output_root or fsaverage_root, task=project.task)
-    vertices = fsaverage_vertices(Path(project.subjects_dir))
-    outputs, inputs = [], ()
-    variant = "induced" if induced else None
-    for lock_means in _part_means(project, subject, stream=stream, band=band, root=fsaverage_root,
-                                  space="fsaverage", locks=locks, variant=variant, trials_root=trials_root):
-        path = destination.band_power_means_space(subject=subject, stream=stream, lock=lock_means["lock"],
+        path = destination.band_power_means_space(subject=subject, stream=stream, lock=lock,
                                                   band=band, space="fsaverage", variant=variant)
-        _write_means(path, lock_means, {
-            "log10_center": lock_means["centre"], "vertices_lh": vertices[0], "vertices_rh": vertices[1],
-        }, {"subject": subject, "stream": stream, "lock": lock_means["lock"], "band": band})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(path, "w") as handle:
+            for key, value in {
+                **means, **out_counts,
+                "log10_center": centre_sum / centre_n,
+                "vertices_lh": vertices[0], "vertices_rh": vertices[1],
+            }.items():
+                handle.create_dataset(key, data=value)
+            handle.create_dataset("conditions", data=np.array(list(CONDITIONS), dtype="S"))
+            handle.create_dataset("quantiles", data=np.array(list(quantiles), dtype="S"))
+            handle.create_dataset("quantile_dt_ms", data=np.array([
+                trials.loc[rows, "dt_ms"].mean() if rows.size else np.nan for rows in quantiles.values()
+            ]))
+            handle.create_dataset("times", data=times)
+            handle.attrs.update({
+                "subject": subject, "stream": stream, "lock": lock, "band": band,
+                **_MEANS_ATTRS, **provenance_metadata(hdf5=True),
+            })
         outputs.append(path)
-        inputs = tuple(lock_means["inputs"])
     return WorkflowResult(
         stage="band_power_means_fsaverage",
-        inputs=inputs,
+        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={"subject": subject, "stream": stream, "band": band, "locks": list(locks)},
     )

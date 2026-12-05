@@ -158,16 +158,6 @@ def _finite(value):
     return value
 
 
-def _share_test(values: np.ndarray) -> dict:
-    """A per-subject log10 ratio: its geometric mean as a percentage, t, p and the subjects above zero, over the
-    subjects that have it; no t or p from fewer than two."""
-    values = values[np.isfinite(values)]
-    test = ttest_1samp(values, 0.0) if values.size >= 2 else None
-    return {"percent": round(float(100 * (10 ** values.mean() - 1)), 2) if values.size else None,
-            "t": round(float(test.statistic), 2) if test else None, "p": float(test.pvalue) if test else None,
-            "higher": int((values > 0).sum()), "n": int(values.size)}
-
-
 def checks_group(
     project: ProjectConfig, *, subjects: Optional[Sequence[str]] = None, output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
@@ -283,7 +273,14 @@ def checks_group(
         for harmonic in (5.0, 10.0, 15.0, 20.0):
             at = np.argmin(np.abs(flicker_freqs - harmonic))
             side = [np.argmin(np.abs(flicker_freqs - (harmonic - 2))), np.argmin(np.abs(flicker_freqs - (harmonic + 2)))]
-            flicker_numbers[f"{key}_{harmonic:.0f}hz"] = _share_test(values[:, at] - values[:, side].mean(axis=1))
+            excess = values[:, at] - values[:, side].mean(axis=1)
+            excess = excess[np.isfinite(excess)]
+            test = ttest_1samp(excess, 0.0) if excess.size >= 2 else None
+            flicker_numbers[f"{key}_{harmonic:.0f}hz"] = {
+                "percent": round(float(100 * (10 ** excess.mean() - 1)), 2) if excess.size else None,
+                "t": round(float(test.statistic), 2) if test else None, "p": float(test.pvalue) if test else None,
+                "higher": int((excess > 0).sum()), "n": int(excess.size),
+            }
     save_sidecar(flicker, {"stage": "flicker_checks_group", "subjects": selected, "excess_over_neighbours": _finite(flicker_numbers),
                            "inputs": [str(p) for p in flicker_inputs]})
     outputs.append(flicker)

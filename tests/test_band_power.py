@@ -6,7 +6,7 @@ import mne
 import numpy as np
 
 from meg_tokens.meg import band_power as bp
-from meg_tokens.meg.sources import LAMBDA2, METHOD, deep_label_averaging, inverse_matrix
+from meg_tokens.meg.sources import LAMBDA2, METHOD, deep_structures, inverse_matrix
 from meg_tokens.meg.epoching import WINDOWS
 
 
@@ -392,7 +392,8 @@ def _reference_trial_power(
         deep_power, deep, src[2:], mode="mean", mri_resolution=False, allow_empty="ignore",
         return_generator=True, verbose=False,
     )
-    deep_empty = deep_label_averaging(src[2:], names=deep[1], aseg=deep[0]).sum(axis=1) == 0
+    deep_found = deep_structures(src[2:], names=deep[1], aseg=deep[0])
+    deep_empty = np.array([deep_found[name].size == 0 for name in deep[1]])
     empty = np.r_[[len(label.restrict(src[:2]).vertices) == 0 for label in labels], deep_empty]
     for region, structure, average in zip(regions, structures, fsaverage):
         power = np.concatenate([region, structure])

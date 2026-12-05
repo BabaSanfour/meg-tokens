@@ -69,14 +69,6 @@ ORIENTATIONS = ("max-power", "normal")
 CHUNK = 6000
 
 
-def _run_band_covariance(project: ProjectConfig, run: RunSpec, stream: str, band: str) -> mne.Covariance:
-    """One run's empirical band covariance over its valid samples (:func:`sources.empirical_band_covariance`)."""
-    paths = stream_paths(DerivativeLayout(project.bids_root, task=project.task), run.subject, run.condition, run.run,
-                         stream)
-    raw = mne.io.read_raw_fif(require_file(paths["cleaned"], purpose="cleaned recording"), preload=True, verbose=False)
-    return empirical_band_covariance(raw, band, n_jobs=1)[0]
-
-
 def pooled_covariances(project: ProjectConfig, runs: Sequence[RunSpec], stream: str,
                        bands: Sequence[str]) -> dict[str, mne.Covariance]:
     """Per band, one empirical covariance shared by a participant's Fast and Slow runs.
@@ -85,11 +77,16 @@ def pooled_covariances(project: ProjectConfig, runs: Sequence[RunSpec], stream: 
     valid samples, and Fast and Slow carry equal weight. Each run keeps its
     own rank when its filters are built.
     """
+    layout = DerivativeLayout(project.bids_root, task=project.task)
     pooled = {}
     for band in bands:
         by_condition, names, count = {}, None, 0
         for run in runs:
-            cov = _run_band_covariance(project, run, stream, band)
+            paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
+            raw = mne.io.read_raw_fif(
+                require_file(paths["cleaned"], purpose="cleaned recording"), preload=True, verbose=False,
+            )
+            cov = empirical_band_covariance(raw, band, n_jobs=1)[0]
             names = names or list(cov.ch_names)
             order = [cov.ch_names.index(name) for name in names]
             total, samples = by_condition.get(run.condition, (0.0, 0))

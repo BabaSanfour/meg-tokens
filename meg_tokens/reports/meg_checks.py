@@ -30,33 +30,18 @@ VERSION_COLORS = {"raw": style.INK_MUTED, "trunk": style.INK_SECONDARY, **style.
 VERSION_LABELS = {"raw": "raw", "trunk": "no cleaning", **style.STREAM_LABELS}
 
 
-def _read(path: Path) -> dict[str, np.ndarray]:
-    with h5py.File(path, "r") as handle:
-        return {name: handle[name][:] for name in handle}
-
-
-def _median_ci(values: np.ndarray, *, n_boot: int = 2000, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """Bootstrap 95 % confidence interval of the median over rows (subjects), per column.
-
-    Every error bar in the figures is a 95 % CI: of the median where the text
-    quotes the median subject, of the mean (t interval) where it quotes a mean.
-    """
-    values = np.asarray(values, dtype=float)
-    if len(values) == 0:
-        empty = np.full(values.shape[1:], np.nan)
-        return empty, empty.copy()
-    if len(values) == 1:
-        return values[0].copy(), values[0].copy()
-    rng = np.random.default_rng(seed)
-    rows = rng.integers(0, len(values), size=(n_boot, len(values)))
-    medians = np.nanmedian(values[rows], axis=1)
-    return tuple(np.nanpercentile(medians, [2.5, 97.5], axis=0))
-
-
-def _band(ax, x: np.ndarray, values: np.ndarray, color: str, **kw) -> None:
-    """Median subject, band: bootstrap 95 % CI of the median."""
-    ax.fill_between(x, *_median_ci(values), color=color, alpha=0.15, lw=0)
-    ax.plot(x, np.nanmedian(values, axis=0), color=color, **kw)
+def _band(ax, x: np.ndarray, values: np.ndarray, color: str, *, n_boot: int = 2000, seed: int = 0, **kw) -> None:
+    """Median subject and bootstrap 95 % CI of the median over rows (subjects)."""
+    arr = np.asarray(values, dtype=float)
+    if len(arr) == 0:
+        lo = hi = np.full(arr.shape[1:], np.nan)
+    elif len(arr) == 1:
+        lo = hi = arr[0]
+    else:
+        rows = np.random.default_rng(seed).integers(0, len(arr), size=(n_boot, len(arr)))
+        lo, hi = np.nanpercentile(np.nanmedian(arr[rows], axis=1), [2.5, 97.5], axis=0)
+    ax.fill_between(x, lo, hi, color=color, alpha=0.15, lw=0)
+    ax.plot(x, np.nanmedian(arr, axis=0), color=color, **kw)
 
 
 def _finite_rows(values: np.ndarray) -> np.ndarray:
@@ -222,7 +207,8 @@ def render_checks(
         source = require_file(layout.checks(subject="group", check=check, extension=".h5"),
                               purpose=f"the cohort's {check} checks; run `analyze checks` first")
         if check not in loaded:
-            loaded[check] = _read(source)
+            with h5py.File(source, "r") as handle:
+                loaded[check] = {name: handle[name][:] for name in handle}
         figure = plot(loaded[check])
         written = []
         for fmt in FORMATS:

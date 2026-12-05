@@ -87,7 +87,7 @@ def test_every_deep_structure_is_named_as_freesurfer_6_names_it():
 def test_a_deep_source_belongs_to_the_structure_the_aseg_puts_it_in(tmp_path):
     import nibabel
 
-    from meg_tokens.meg.sources import deep_label_averaging, deep_structures
+    from meg_tokens.meg.sources import deep_structures
 
     lut, _ = mne.read_freesurfer_lut()
     codes = np.zeros((64, 64, 64), dtype=np.int32)
@@ -126,20 +126,6 @@ def test_a_deep_source_belongs_to_the_structure_the_aseg_puts_it_in(tmp_path):
     found_head = deep_structures(vol_head, tmp_path)
     for name in found_mri:
         np.testing.assert_array_equal(found_head[name], found_mri[name])
-
-    # Averaging matrix matches mne.extract_label_time_course directly on random data.
-    rng = np.random.default_rng(3)
-    data = rng.standard_normal((vol_src[0]["nuse"], 7))
-    stc = mne.VolSourceEstimate(data, [vol_src[0]["vertno"]], 0.0, 1.0, "S")
-    expected = mne.extract_label_time_course(
-        stc, (str(aseg_path), ["Brain-Stem", "Left-Cerebellum-Cortex", "Right-Cerebellum-Cortex"]),
-        vol_src, mode="mean", mri_resolution=False, allow_empty="ignore", verbose=False,
-    )
-    W = deep_label_averaging(
-        vol_head, tmp_path, names=["Brain-Stem", "Left-Cerebellum-Cortex", "Right-Cerebellum-Cortex"],
-    )
-    np.testing.assert_allclose(W @ data, expected, rtol=1e-13, atol=1e-14)
-    assert W[2].sum() == 0.0
 
 
 def _testing_sample():
@@ -541,7 +527,7 @@ def test_require_rebuilt_operator_refuses_pre_rebuild_files(tmp_path):
 
 def test_cortical_normal_beamformer_matches_fixed_orientation_and_uses_cleaned_gain():
     from meg_tokens.meg.sources import (
-        cleaned_forward, cleaned_noise, cortical_forward, cortical_normal_beamformer,
+        cleaned_forward, cleaned_noise, cortical_normal_beamformer,
     )
 
     info, fwd, cov, _ = _testing_sample()
@@ -560,7 +546,7 @@ def test_cortical_normal_beamformer_matches_fixed_orientation_and_uses_cleaned_g
     bf_norm = cortical_normal_beamformer(info, fwd, cov, data_cov, M, rank, reg=0.05)
     # Compare against explicit force_fixed=True on cleaned cortical forward (pick_ori=None, reduce_rank=False)
     fwd_fixed = mne.convert_forward_solution(
-        cleaned_forward(info, cortical_forward(fwd), M),
+        cleaned_forward(info, fwd, M),
         surf_ori=True, force_fixed=True, copy=True, verbose=False,
     )
     bf_fixed = mne.beamformer.make_lcmv(
