@@ -442,3 +442,57 @@ class DerivativeLayout:
             extension=extension,
         )
 
+
+@dataclass(frozen=True)
+class StateSpaceLayout:
+    """Output paths for one state-space analysis run under ``output_root``."""
+
+    output_root: Path
+
+    def __init__(self, output_root: str | Path) -> None:
+        object.__setattr__(self, "output_root", Path(output_root))
+
+    def config_copy(self) -> Path:
+        return self.output_root / "config.toml"
+
+    def provenance(self, step: str) -> Path:
+        return self.output_root / f"{step}_provenance.json"
+
+    def trial_table(self, *, subject: str, lock: str) -> Path:
+        sub = normalize_subject_id(subject)
+        return self.output_root / "trial_tables" / f"sub-{sub}_lock-{lock}_trials.tsv"
+
+    def trial_latents(self, *, subject: str, lock: str) -> Path:
+        sub = normalize_subject_id(subject)
+        return self.output_root / "trial_tables" / f"sub-{sub}_lock-{lock}_latents.h5"
+
+    def trial_summary(self) -> Path:
+        return self.output_root / "trial_tables" / "summary.tsv"
+
+    def pca_band(self, *, band: str) -> Path:
+        return self.output_root / "pca" / f"band-{band}_pca.h5"
+
+    def pca_replication(self, *, band: str) -> Path:
+        return self.output_root / "pca" / f"band-{band}_replication.h5"
+
+    def pca_single_trials(self, *, subject: str, lock: str) -> Path:
+        sub = normalize_subject_id(subject)
+        return self.output_root / "pca" / "single_trials" / f"sub-{sub}_lock-{lock}_scores.h5"
+
+    def pca_summary(self) -> Path:
+        return self.output_root / "pca" / "summary.tsv"
+
+    def pca_run_baselines(self) -> Path:
+        return self.output_root / "pca" / "run_baselines.h5"
+
+    def pca_run_baseline_counts(self) -> Path:
+        return self.output_root / "pca" / "run_baseline_counts.tsv"
+
+    def geometry_band(self, *, band: str) -> Path:
+        return self.output_root / "geometry" / f"band-{band}_geometry.h5"
+
+    def geometry_summary(self) -> Path:
+        return self.output_root / "geometry" / "summary.tsv"
+
+    def geometry_dropped_trials(self) -> Path:
+        return self.output_root / "geometry" / "dropped_trials.tsv"
