@@ -35,7 +35,6 @@ def test_final_package_dependency_direction():
                     "meg_tokens.io",
                     "meg_tokens.behavior",
                     "meg_tokens.meg",
-                    "meg_tokens.features",
                     "meg_tokens.analysis",
                     "meg_tokens.reports",
                     "meg_tokens.workflows",
@@ -46,7 +45,6 @@ def test_final_package_dependency_direction():
             (
                 "meg_tokens/behavior/",
                 "meg_tokens/meg/",
-                "meg_tokens/features/",
                 "meg_tokens/analysis/",
                 "meg_tokens/reports/",
             )

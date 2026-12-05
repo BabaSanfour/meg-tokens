@@ -13,11 +13,120 @@ from __future__ import annotations
 
 from typing import Mapping
 
+import mne
 import numpy as np
 from specparam.sim.gen import gen_aperiodic
 
 # FOOOF's defaults, which the preprint ran with: peaks 0.5-12 Hz wide, as many as found, any height above 2 SD.
 FOOOF_SETTINGS = dict(peak_width_limits=(0.5, 12.0), max_n_peaks=np.inf, min_peak_height=0.0, peak_threshold=2.0)
+
+
+def compute_psd(
+    epochs: mne.BaseEpochs,
+    fmin: float = 1.0,
+    fmax: float = 100.0,
+    method: str = "welch",
+    n_fft: int = 2048,
+    n_overlap: int = 150,
+    n_jobs: int = 1,
+    picks=None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute PSD for an MNE Epochs object using MNE's ``compute_psd``."""
+    if not isinstance(epochs, mne.BaseEpochs):
+        raise TypeError("epochs must be an MNE Epochs object")
+    if fmax <= fmin:
+        raise ValueError("fmax must be greater than fmin")
+
+    if method == "welch":
+        if n_fft <= 0:
+            raise ValueError("n_fft must be positive")
+        if n_overlap < 0:
+            raise ValueError("n_overlap must be non-negative")
+        n_times = len(epochs.times)
+        fft = min(int(n_fft), n_times)
+        overlap = min(int(n_overlap), max(0, fft - 1))
+        spectrum = epochs.compute_psd(
+            method="welch",
+            fmin=fmin,
+            fmax=fmax,
+            n_fft=fft,
+            n_overlap=overlap,
+            n_jobs=n_jobs,
+            picks=picks,
+            verbose=False,
+        )
+    elif method == "multitaper":
+        spectrum = epochs.compute_psd(
+            method="multitaper",
+            fmin=fmin,
+            fmax=fmax,
+            n_jobs=n_jobs,
+            picks=picks,
+            verbose=False,
+        )
+    else:
+        raise ValueError(f"Unknown PSD method: {method}")
+
+    return np.asarray(spectrum.get_data()), np.asarray(spectrum.freqs)
+
+
+def fit_specparam(
+    freqs: np.ndarray,
+    spectra: np.ndarray,
+    peak_width_limits: tuple[float, float] = (1.0, 10.0),
+    min_peak_height: float = 0.1,
+    max_n_peaks: float = 6,
+    peak_threshold: float = 2.0,
+    freq_range: tuple[float, float] | None = None,
+    aperiodic_mode: str = "fixed",
+    n_jobs: int = 1,
+    verbose: bool = False,
+):
+    """Fit specparam spectral parameterization to one or more spectra."""
+    try:
+        from specparam import SpectralGroupModel, SpectralModel
+    except ImportError as exc:
+        raise ImportError("specparam is required for spectral parameterization.") from exc
+
+    freq_values = np.asarray(freqs, dtype=float)
+    spectrum_values = np.asarray(spectra, dtype=float)
+    if freq_values.ndim != 1:
+        raise ValueError("freqs must be one-dimensional")
+    if spectrum_values.shape[-1] != freq_values.size:
+        raise ValueError("spectra last dimension must match freqs")
+    if not np.all(np.isfinite(spectrum_values)):
+        raise ValueError("specparam requires finite spectra")
+    if np.any(spectrum_values <= 0):
+        raise ValueError("specparam requires strictly positive spectra")
+
+    if freq_range is None:
+        freq_range = (float(freq_values[0]), float(freq_values[-1]))
+
+    settings = dict(
+        aperiodic_mode=aperiodic_mode,
+        peak_width_limits=peak_width_limits,
+        min_peak_height=min_peak_height,
+        max_n_peaks=max_n_peaks,
+        peak_threshold=peak_threshold,
+        verbose=verbose,
+    )
+
+    if spectrum_values.ndim == 1:
+        model = SpectralModel(**settings)
+        model.fit(freq_values, spectrum_values, list(freq_range))
+        return model
+    if spectrum_values.ndim == 2:
+        model = SpectralGroupModel(**settings)
+        model.fit(freq_values, spectrum_values, list(freq_range), n_jobs=n_jobs)
+        return model
+    if spectrum_values.ndim == 3:
+        leading_shape = spectrum_values.shape[:-1]
+        flat = spectrum_values.reshape(-1, spectrum_values.shape[-1])
+        model = SpectralGroupModel(**settings)
+        model.fit(freq_values, flat, list(freq_range), n_jobs=n_jobs)
+        model.input_shape = leading_shape
+        return model
+    raise ValueError("spectra must be 1D, 2D, or 3D")
 
 
 def periodic_power(log_power: np.ndarray, aperiodic: np.ndarray, freqs: np.ndarray, mode: str) -> np.ndarray:
@@ -71,5 +180,13 @@ def line_sweep(shares: np.ndarray, lines: np.ndarray) -> np.ndarray:
 
 
 __all__ = [
-    "FOOOF_SETTINGS", "periodic_power", "peak_shares", "bands_above", "band_at", "resampled_bands", "line_sweep",
+    "FOOOF_SETTINGS",
+    "compute_psd",
+    "fit_specparam",
+    "periodic_power",
+    "peak_shares",
+    "bands_above",
+    "band_at",
+    "resampled_bands",
+    "line_sweep",
 ]

@@ -27,19 +27,11 @@ _EXPORTS = {
     "apply_raw_staging": ("meg_tokens.workflows.raw_staging", "apply_raw_staging"),
     "preprocess_run": ("meg_tokens.workflows.preprocessing", "preprocess_run"),
     "preprocess_subjects": ("meg_tokens.workflows.preprocessing", "preprocess_subjects"),
-    "extract_power_features": ("meg_tokens.workflows.power", "extract_power_features"),
     "source_models": ("meg_tokens.workflows.sources", "source_models"),
     "source_operators": ("meg_tokens.workflows.sources", "source_operators"),
     "source_operator_subjects": ("meg_tokens.workflows.sources", "source_operator_subjects"),
     "sensor_spectra": ("meg_tokens.workflows.spectral", "sensor_spectra"),
     "band_choice": ("meg_tokens.workflows.spectral", "band_choice"),
-    "extract_hilbert_features": ("meg_tokens.workflows.hilbert", "extract_hilbert_features"),
-    "extract_pac_features": ("meg_tokens.workflows.pac", "extract_pac_features"),
-    "extract_connectivity_features": ("meg_tokens.workflows.connectivity", "extract_connectivity_features"),
-    "run_group_statistics": ("meg_tokens.workflows.statistics", "run_group_statistics"),
-    "run_lateralized_statistics": ("meg_tokens.workflows.statistics", "run_lateralized_statistics"),
-    "run_decoding": ("meg_tokens.workflows.decoding", "run_decoding"),
-    "run_spatial_decoding": ("meg_tokens.workflows.spatial_decoding", "run_spatial_decoding"),
 }
 
 __all__ = sorted(_EXPORTS)
