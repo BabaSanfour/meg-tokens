@@ -1,14 +1,4 @@
-"""Table factories shared by the behavioral test modules.
-
-The behavioral pipeline has two canonical table shapes: the Stage 1 run table
-written by TDMS ingestion, and the analysis-ready trial-feature table written by
-``behavior analyze``. Every behavioral test builds one of them, so they are
-constructed here once with valid defaults and overridden per test.
-
-Values here are written out literally rather than computed with the functions
-under test, so that a test asserting a scientific quantity is never comparing a
-module against itself.
-"""
+"""Table factories shared by the behavioral test modules."""
 
 from __future__ import annotations
 
@@ -18,12 +8,11 @@ import pandas as pd
 from meg_tokens.io import DerivativeLayout, save_table
 
 
-# A 15-jump design with a 8-to-7 majority for target 1.
+# A 15-jump design with an 8-to-7 majority for target 1.
 TOKEN_DIRECTIONS = "121121122112212"
 
-# One logged success-probability entry per jump, referenced to the chosen
-# target. Written literally: these are inputs, not pipeline outputs.
-LOGGED_PROBABILITIES = [
+# Literal 15-element design success-probability profile (test fixture input).
+DESIGN_PROBABILITIES = [
     0.60, 0.55, 0.62, 0.70, 0.65, 0.72, 0.78, 0.72,
     0.68, 0.75, 0.82, 0.78, 0.72, 0.80, 1.00,
 ]
@@ -47,22 +36,15 @@ def stage1_run(
     first_trial_index: int = 1,
     initial_time_ms: int = 0,
     token_directions: str = TOKEN_DIRECTIONS,
-    probabilities: list[float] | None = None,
+    log_rows: int = 15,
     **columns,
 ) -> pd.DataFrame:
-    """Build one valid Stage 1 behavioral run table.
-
-    ``raw_rts`` drives the trial count and the event timeline: a trial with a
-    null RT is a no-response trial, and ``tGO``/``tExitCenter``/``tEnterTarget``
-    /``tTrialEnd`` are laid out in the order the Stage 1 schema requires.
-    """
+    """Build one valid Stage 1 behavioral run table."""
     n_trials = len(raw_rts)
     choices = [1] * n_trials if choices is None else choices
     correct_choices = [1] * n_trials if correct_choices is None else correct_choices
     trial_classes = [1] * n_trials if trial_classes is None else trial_classes
     outcomes = [0] * n_trials if outcomes is None else outcomes
-    probabilities = LOGGED_PROBABILITIES if probabilities is None else probabilities
-    log_rows = len(probabilities)
 
     enter_target = [
         GO_CUE_MS + float(rt) if rt is not None else 0 for rt in raw_rts
@@ -78,7 +60,7 @@ def stage1_run(
         "sTrialClassRaw": [class_labels[code] for code in trial_classes],
         "trial_class_source": ["design"] * n_trials,
         "trial_class_rule": ["recorded_label"] * n_trials,
-        "sp_design_correct": [list(probabilities)] * n_trials,
+        "sp_design_correct": [list(DESIGN_PROBABILITIES)] * n_trials,
         "nInitialTime": [
             initial_time_ms + 5000 * index for index in range(n_trials)
         ],
@@ -88,17 +70,14 @@ def stage1_run(
         ],
         "nCorrectChoice": correct_choices,
         "tGO": [GO_CUE_MS] * n_trials,
-        "tEnterCenter": [0] * n_trials,
         "tExitCenter": enter_target,
         "tEnterTarget": enter_target,
         "tTrialEnd": [value + 200 for value in enter_target],
         "sTokenDirs": [token_directions] * n_trials,
-        "nTokenNum": [list(range(1, log_rows + 1))] * n_trials,
         "nTokenDir": [
             [int(character) for character in token_directions[:log_rows]]
         ] * n_trials,
         "tTime": [list(TOKEN_TIMES[:log_rows])] * n_trials,
-        "nProb": [list(probabilities)] * n_trials,
         "token_log_rows": [log_rows] * n_trials,
         "token_log_short": [log_rows == 14] * n_trials,
         "nOutcome": outcomes,
@@ -114,14 +93,7 @@ def stage1_run(
 
 
 def trial_features(**columns) -> pd.DataFrame:
-    """Build a canonical trial-feature table with valid defaults.
-
-    Every column declared by ``TRIAL_FEATURE_COLUMNS`` is present, so the table
-    passes ``validate_trial_features`` unchanged. The trial count comes from the
-    first supplied column. ``spd_log_odds`` and ``evidence_at_decision``
-    follow ``spd`` unless overridden, so a test that varies SPD does not have
-    to restate its transforms.
-    """
+    """Build a canonical trial-feature table matching ``TRIAL_FEATURE_COLUMNS``."""
     if not columns:
         raise ValueError("supply at least one column to set the trial count")
     length = len(next(iter(columns.values())))
@@ -173,16 +145,11 @@ def trial_features(**columns) -> pd.DataFrame:
 
     spd = pd.to_numeric(table["spd"], errors="coerce")
     if "spd_log_odds" not in columns:
-        # ln(p / (1 - p)), left missing wherever SPD is missing.
         with np.errstate(divide="ignore", invalid="ignore"):
             table["spd_log_odds"] = np.log(spd / (1.0 - spd))
     if "evidence_at_decision" not in columns:
         table["evidence_at_decision"] = spd - 0.5
     if "sum_log_lr_design_early" not in columns:
-        # The real contract keeps these two exactly consistent: early evidence
-        # in log odds *is* logit(sp_design_early). A test that varies one and
-        # leaves the other at a default would assert against a pair the
-        # pipeline can never produce.
         early = pd.to_numeric(table["sp_design_early"], errors="coerce")
         with np.errstate(divide="ignore", invalid="ignore"):
             table["sum_log_lr_design_early"] = np.log(early / (1.0 - early))
@@ -194,10 +161,6 @@ def trial_features(**columns) -> pd.DataFrame:
     return table
 
 
-# Three subjects, each with an RT baseline run plus one Fast and one Slow task
-# run. Decision times differ by subject and condition so group-level contrasts
-# have something to find, and the Slow blocks are recorded before the Fast
-# blocks on the session clock so block-order analyses see a real interleaving.
 SESSION_LAYOUT = {
     "H01": {"rt": [340.0, 360.0], "fast": 900.0, "slow": 1300.0},
     "H02": {"rt": [380.0, 420.0], "fast": 1000.0, "slow": 1500.0},
@@ -206,7 +169,7 @@ SESSION_LAYOUT = {
 
 
 def stage_behavior(bids_root, layout=SESSION_LAYOUT):
-    """Write a small but complete Stage 1 dataset under ``bids_root``."""
+    """Write a small Stage 1 dataset under ``bids_root``."""
     derivatives = DerivativeLayout(bids_root)
     for subject, timing in layout.items():
         runs = [

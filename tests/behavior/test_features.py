@@ -5,7 +5,6 @@ import pytest
 
 from meg_tokens.behavior.features import (
     build_trial_features,
-    calculate_decision_times,
     decision_token_count,
 )
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
@@ -22,45 +21,15 @@ def _built(**run_kwargs):
     return build_trial_features({subject: [run]}, {subject: BASELINE})
 
 
-# --- decision times -----------------------------------------------------------
-
-
-def test_decision_time_removes_the_baseline_keeps_the_index_and_keeps_anticipations():
-    assert calculate_decision_times(
-        stage1_run(raw_rts=[1000.0, 1200.0, 1100.0]), 360.0
-    ).tolist() == [640.0, 840.0, 740.0]
-
-    with_gap = calculate_decision_times(stage1_run(raw_rts=[1000.0, None, 1100.0]), 360.0)
-    assert with_gap.index.tolist() == [0, 2]
-    assert with_gap.tolist() == [640.0, 740.0]
-
-    # A response faster than the motor baseline is flagged later, not dropped.
-    assert calculate_decision_times(stage1_run(raw_rts=[200.0]), 360.0).tolist() == [-160.0]
-
-
-# --- tokens seen at commitment ------------------------------------------------
-
-
-def _trial(raw_rt, times):
-    return pd.Series({"tTime": list(times), "tEnterTarget": GO_CUE_MS + raw_rt})
-
-
-def test_the_tokens_seen_are_counted_on_the_token_log_clock_after_the_motor_latency():
-    # Commitment lands at 1500 ms once the 400 ms baseline is removed.
-    trial = _trial(900.0, [1200, 1400, 1600])
+def test_decision_token_count_uses_motor_corrected_time():
+    trial = pd.Series({"tTime": [1200, 1400, 1600], "tEnterTarget": GO_CUE_MS + 900.0})
     assert decision_token_count(trial, motor_baseline=400.0) == 2
-    # The same response sees another token without the correction, so the
-    # baseline is not cosmetic.
     assert decision_token_count(trial, motor_baseline=0.0) == 3
 
 
-# --- the canonical feature table ----------------------------------------------
-
-
-def test_the_join_key_is_positional_within_the_run_and_counts_started_trials_apart():
+def test_join_key_is_positional_and_counts_started_trials_separately():
     features = _built(raw_rts=[900.0, 1100.0, 1000.0], first_trial_index=7)
     assert features["run_trial_index"].tolist() == [1, 2, 3]
-    # The acquisition counter is preserved separately, not used as the key.
     assert features["nTrialIndex"].tolist() == [7, 8, 9]
 
     started = _built(raw_rts=[900.0, None, 1100.0], outcomes=[0, OUTCOME_NEVER_STARTED, 0])
@@ -69,12 +38,10 @@ def test_the_join_key_is_positional_within_the_run_and_counts_started_trials_apa
     assert started["started_trial_index"].tolist()[2] == 2
 
 
-def test_per_hand_baselines_are_applied_to_the_hand_that_answered_or_fall_back():
+def test_per_hand_baselines_fallback_and_anticipations():
     run = stage1_run(condition="Fast", raw_rts=[900.0, 900.0], choices=[1, 2])
     subject = str(run["subject"].iloc[0])
 
-    # Pooled: both hands lose the same constant, so identical rawRTs give
-    # identical decision times and any hand difference survives into dt_ms.
     pooled = build_trial_features({subject: [run]}, {subject: 350.0})
     assert pooled["dt_ms"].tolist() == pytest.approx([550.0, 550.0])
 
@@ -84,25 +51,25 @@ def test_per_hand_baselines_are_applied_to_the_hand_that_answered_or_fall_back()
     assert per_hand["dt_ms"].tolist() == pytest.approx([600.0, 500.0])
     assert per_hand["motor_baseline_ms"].tolist() == pytest.approx([300.0, 400.0])
 
-    # Only the right hand (side 1) has an RT-run estimate; the left must not be dropped
-    # or invented, it falls back to the pooled baseline.
     partial = build_trial_features({subject: [run]}, {subject: 350.0}, {subject: {1: 300.0}})
     assert partial["motor_baseline_ms"].tolist() == pytest.approx([300.0, 350.0])
 
+    # Responses faster than motor baseline produce negative dt_ms and are flagged, not dropped.
+    ant = _built(raw_rts=[200.0]).iloc[0]
+    assert ant["dt_ms"] == pytest.approx(-150.0)
+    assert ant["dt_anticipation"]
 
-def test_design_evidence_is_measured_against_the_correct_target_or_withheld():
+
+def test_design_evidence_is_measured_against_correct_target_or_withheld():
     features = _built(
         raw_rts=[1000.0, 1000.0], correct_choices=[1, 2], token_directions="112" + "1" * 12
     )
-    # After three jumps target 1 leads 2-1 and target 2 trails by the same
-    # amount, so their early evidence is symmetric about chance.
     leading, trailing = features["sp_design_early"].tolist()
     assert leading > 0.5 > trailing
     assert leading + trailing == pytest.approx(1.0)
     leading_odds, trailing_odds = features["sum_log_lr_design_early"].tolist()
     assert leading_odds == pytest.approx(-trailing_odds)
 
-    # The lead counts only the jumps the subject had actually seen.
     seen = _built(raw_rts=[1000.0], token_directions="111" + "2" * 12)
     assert seen["decision_token_index"].tolist() == [3]
     assert seen["token_lead_at_decision"].tolist() == [3]
@@ -114,24 +81,17 @@ def test_design_evidence_is_measured_against_the_correct_target_or_withheld():
     assert pd.isna(withheld["correct_side"])
 
 
-def test_spd_is_the_15_token_success_probability_of_the_chosen_target():
-    # SPD follows from the token directions and the tokens seen, not from the
-    # logged probabilities, which here stop before the 15th token. Three jumps
-    # for target 1 are seen by the press.
+def test_spd_is_15_token_success_probability_of_chosen_target():
+    # Three jumps for target 1 are seen by the press; 14-row log stays aligned.
     short = _built(
         raw_rts=[1000.0],
         token_directions="111" + "2" * 12,
-        probabilities=[0.60, 0.55, 0.62, 0.70, 0.65, 0.72, 0.78,
-                       0.72, 0.68, 0.75, 0.82, 0.78, 0.72, 0.80],
+        log_rows=14,
     ).iloc[0]
     assert short["decision_token_index"] == 3
-    # 3-0 after three jumps, 12 left, target 1 needs 5 of them:
-    # 1 - (C(12,0) + ... + C(12,4)) / 2**12 = 3302 / 4096.
+    # 3-0 after three jumps, 12 left, target 1 needs 5 of them: 3302 / 4096.
     assert short["spd"] == pytest.approx(3302 / 4096)
-    # The tokens before the press are logged, so the trial stays aligned.
     assert short["design_time_alignment_valid"]
 
-    # The chosen target is the reference: choosing target 2 on the same
-    # sequence gives the complement.
     other = _built(raw_rts=[1000.0], choices=[2], token_directions="111" + "2" * 12).iloc[0]
     assert other["spd"] == pytest.approx(794 / 4096)

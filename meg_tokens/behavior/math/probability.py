@@ -1,10 +1,7 @@
 """Pure success-probability mathematics for the 15-token Tokens task.
 
-This module implements five distinct operations: calculate one exact success
-probability, build its token-by-token profile, validate a recorded probability
-path, classify a complete designed profile, and select the probability
-available at a decision time. Serialized table values and runtime-log policy
-are handled outside the mathematics layer.
+Computes exact win probabilities, token-by-token probability profiles,
+design-profile trial classifications, and token counts seen by decision time.
 """
 
 from __future__ import annotations
@@ -19,59 +16,15 @@ TOTAL_TOKENS: Final[int] = 15
 WINNING_TOKENS: Final[int] = 8
 
 
-def _directions(directions: Sequence[int]) -> list[int]:
-    """Validate and copy an in-memory token-direction sequence."""
-    if isinstance(directions, (str, bytes)):
-        raise TypeError("directions must be a sequence of integer target ids")
-    values = list(directions)
-    if any(
-        isinstance(value, bool) or not isinstance(value, Integral)
-        for value in values
-    ):
-        raise TypeError("directions must contain integer target ids")
-    if any(int(value) not in (1, 2) for value in values):
-        raise ValueError("directions must contain only target ids 1 and 2")
-    if len(values) > TOTAL_TOKENS:
-        raise ValueError(
-            f"directions cannot contain more than {TOTAL_TOKENS} tokens"
-        )
-    return [int(value) for value in values]
-
-
 def success_probability(
     target_tokens: int,
     other_tokens: int,
     remaining_tokens: int,
 ) -> float:
-    """Calculate the target's exact probability of winning the trial.
+    """Exact probability that ``target`` finishes with at least 8 of 15 tokens.
 
-    Parameters
-    ----------
-    target_tokens
-        Tokens already at the target of interest.
-    other_tokens
-        Tokens already at the other target.
-    remaining_tokens
-        Tokens that have not yet jumped. Each is assumed independently equally
-        likely to reach either target.
-
-    Returns
-    -------
-    float
-        Probability that the target finishes with at least eight of the 15
-        tokens.
-
-    Raises
-    ------
-    TypeError
-        If any count is not an integer.
-    ValueError
-        If a count is negative or the three counts do not sum to 15.
-
-    Notes
-    -----
-    The result is the upper tail of a binomial distribution with success
-    probability 0.5, matching the Tokens-task success-probability equation.
+    Exact binomial upper tail (Cisek et al. 2009, Eq. 5); kept as integer
+    combinations rather than ``scipy.stats.binom.sf`` to avoid 1-ulp shifts.
     """
     counts = (target_tokens, other_tokens, remaining_tokens)
     if any(
@@ -97,40 +50,29 @@ def success_probability_profile(
     *,
     target: int,
 ) -> list[float]:
-    """Build a target-referenced success-probability profile.
-
-    Parameters
-    ----------
-    directions
-        Integer target identifier for each observed token jump. Serialized
-        strings must be parsed by the schema layer before calling this function.
-    target
-        Target whose eventual success probability is calculated; ``1`` or
-        ``2``.
-
-    Returns
-    -------
-    list of float
-        Success probability immediately after each supplied token jump. The
-        output length equals the input length and excludes the pre-jump prior.
-
-    Raises
-    ------
-    TypeError
-        If directions are serialized text or contain non-integer values.
-    ValueError
-        If ``target`` or a direction is not ``1`` or ``2``, or more than 15
-        directions are supplied.
-    """
+    """Target-referenced success probability after each observed token jump."""
     if target not in (1, 2):
         raise ValueError("target must be 1 or 2")
-    parsed = _directions(directions)
+    if isinstance(directions, (str, bytes)):
+        raise TypeError("directions must be a sequence of integer target ids")
+    values = list(directions)
+    if any(
+        isinstance(value, bool) or not isinstance(value, Integral)
+        for value in values
+    ):
+        raise TypeError("directions must contain integer target ids")
+    if any(int(value) not in (1, 2) for value in values):
+        raise ValueError("directions must contain only target ids 1 and 2")
+    if len(values) > TOTAL_TOKENS:
+        raise ValueError(
+            f"directions cannot contain more than {TOTAL_TOKENS} tokens"
+        )
 
     target_count = 0
     other_count = 0
     profile: list[float] = []
-    for jump, direction in enumerate(parsed, start=1):
-        if direction == target:
+    for jump, direction in enumerate(values, start=1):
+        if int(direction) == target:
             target_count += 1
         else:
             other_count += 1
@@ -149,36 +91,10 @@ def classify_design_profile(
     *,
     atol: float = 1e-6,
 ) -> tuple[int, str]:
-    """Classify one complete correct-target design profile.
+    """Classify a 15-token correct-target design profile into (trial_class, rule).
 
-    Parameters
-    ----------
-    profile
-        Fifteen success probabilities, one after each designed token jump,
-        referenced to the trial's correct target.
-    atol
-        Absolute tolerance used only for the rules requiring equality at 0.5
-        or 1.0.
-
-    Returns
-    -------
-    trial_class
-        ``1`` for easy, ``2`` for ambiguous, ``3`` for misleading, or ``0``
-        when none of the predefined rules matches.
-    rule
-        Stable identifier of the rule that matched, or ``"unclassified"``.
-
-    Raises
-    ------
-    ValueError
-        If the profile does not contain exactly 15 finite probabilities in
-        ``[0, 1]`` or ``atol`` is invalid.
-
-    Notes
-    -----
-    Rules are evaluated in order because the classes are not expressed as a
-    single exhaustive partition. The function reports the matching rule so
-    classification remains auditable.
+    Returns ``1`` (easy), ``2`` (ambiguous), ``3`` (misleading), or ``0``
+    (unclassified), paired with the matching rule identifier.
     """
     values = [float(value) for value in profile]
     if len(values) != TOTAL_TOKENS:
@@ -217,28 +133,7 @@ def tokens_seen_at_decision(
     *,
     decision_time: float,
 ) -> int:
-    """Count the token jumps that had happened when the decision was made.
-
-    Parameters
-    ----------
-    token_times
-        Strictly increasing time of each logged token jump, in the same units
-        and reference frame as ``decision_time``.
-    decision_time
-        Time at which the subject committed to a target.
-
-    Returns
-    -------
-    int
-        Number of jumps at or before ``decision_time``; zero when commitment
-        precedes the first jump. A jump exactly at the decision time counts as
-        seen.
-
-    Raises
-    ------
-    ValueError
-        If a time is not finite or the token times are not strictly increasing.
-    """
+    """Count token jumps at or before ``decision_time``."""
     token_times = [float(value) for value in token_times]
     if not isfinite(float(decision_time)):
         raise ValueError("decision_time must be finite")

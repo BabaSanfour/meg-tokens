@@ -1,10 +1,4 @@
-"""Strict schemas and deserialization rules for behavioral derivatives.
-
-Stage 1 tables contain parsed TDMS trials plus run identity. Trial-feature
-tables contain the analysis-ready, MEG-joinable representation. Validation is
-structural and deterministic: alternate legacy encodings are rejected rather
-than inferred.
-"""
+"""Strict schemas and deserialization rules for behavioral tables."""
 
 from __future__ import annotations
 
@@ -18,25 +12,17 @@ import pandas as pd
 TRIAL_COLUMNS = [
     "nTrialIndex", "sTrialClass", "sTrialClassRaw", "trial_class_source",
     "trial_class_rule", "sp_design_correct", "nInitialTime", "nChoiceMade",
-    "nCorrectChoice", "tGO", "tEnterCenter", "tExitCenter", "tEnterTarget",
-    "tTrialEnd", "sTokenDirs", "nTokenNum", "nTokenDir", "tTime", "nProb",
-    "token_log_rows", "token_log_short", "nOutcome",
+    "nCorrectChoice", "tGO", "tExitCenter", "tEnterTarget", "tTrialEnd",
+    "sTokenDirs", "nTokenDir", "tTime", "token_log_rows", "token_log_short",
+    "nOutcome",
 ]
 
-# Columns produced by meg_tokens.behavior.classification, not by the TDMS
-# parser. They record a judgement (which class a trial recorded as 'x'
-# belongs to) rather than something LabVIEW wrote, so the raw BIDS layer
-# omits them and the derivative stage adds them back.
 CLASSIFICATION_COLUMNS: Final[tuple[str, ...]] = (
     "sTrialClass",
     "trial_class_source",
     "trial_class_rule",
 )
 
-# What a raw behavioral table carries: every transcribed field, and nothing
-# this project inferred. `sTrialClassRaw` (the recorded label) and
-# `sp_design_correct` (the designed profile) both survive here, which is what
-# lets a derivative be regenerated from the raw layer alone.
 RAW_TRIAL_COLUMNS = [
     column for column in TRIAL_COLUMNS if column not in CLASSIFICATION_COLUMNS
 ]
@@ -45,10 +31,8 @@ OUTCOME_NEVER_STARTED: Final[int] = 7003
 
 SEQUENCE_COLUMNS: Final[dict[str, type]] = {
     "sp_design_correct": float,
-    "nTokenNum": int,
     "nTokenDir": int,
     "tTime": float,
-    "nProb": float,
 }
 
 TRIAL_FEATURE_COLUMNS = [
@@ -69,25 +53,7 @@ TRIAL_FEATURE_COLUMNS = [
 
 
 def parse_token_directions(value: object) -> list[int]:
-    """Parse the canonical compact token-direction string.
-
-    Parameters
-    ----------
-    value
-        A non-empty string containing only ``1`` and ``2``, with one character
-        per token jump.
-
-    Returns
-    -------
-    list of int
-        Target identifiers in jump order.
-
-    Raises
-    ------
-    ValueError
-        If ``value`` is not a non-empty canonical direction string or contains
-        a character other than ``1`` or ``2``.
-    """
+    """Parse a non-empty compact direction string of ``1`` and ``2`` characters."""
     if not isinstance(value, str) or not value:
         raise ValueError("Token directions must be a non-empty string")
     if any(character not in {"1", "2"} for character in value):
@@ -96,29 +62,7 @@ def parse_token_directions(value: object) -> list[int]:
 
 
 def token_direction_converter(value: object) -> str:
-    """Validate a serialized token-direction field while preserving text.
-
-    Parameters
-    ----------
-    value
-        Raw TSV cell supplied by pandas.
-
-    Returns
-    -------
-    str
-        The validated compact direction string.
-
-    Raises
-    ------
-    ValueError
-        If the value is not a non-empty string containing only ``1`` and ``2``.
-
-    Notes
-    -----
-    This converter prevents pandas from inferring compact values such as
-    ``121`` as integers when loading TSV files. It returns the original text
-    after applying :func:`parse_token_directions`.
-    """
+    """Validate a serialized token-direction cell while keeping it as text."""
     parse_token_directions(value)
     return str(value)
 
@@ -129,23 +73,7 @@ def validate_boolean_values(
     field: str,
     optional: bool = False,
 ) -> None:
-    """Validate a series of canonical booleans without coercion.
-
-    Parameters
-    ----------
-    values
-        Values to validate.
-    field
-        Field name used in error messages.
-    optional
-        Whether null values are allowed.
-
-    Raises
-    ------
-    ValueError
-        If a required value is null or a non-null value is not ``bool`` or
-        ``numpy.bool_``. Numeric and string stand-ins are not accepted.
-    """
+    """Validate a series of canonical booleans without accepting numeric stand-ins."""
     for value in values:
         if value is pd.NA or value is None or (
             isinstance(value, float) and pd.isna(value)
@@ -164,36 +92,7 @@ def _parse_sequence_cell(
     item_type: type,
     optional: bool = False,
 ) -> list | None:
-    """Deserialize one TSV cell into a typed list.
-
-    Parameters
-    ----------
-    value
-        Native sequence, serialized Python list or tuple, or optional null.
-    field
-        Field name used in errors.
-    item_type
-        Callable type applied to every sequence item.
-    optional
-        Whether null and blank cells return ``None``.
-
-    Returns
-    -------
-    list or None
-        Typed sequence, or ``None`` for an allowed missing value.
-
-    Raises
-    ------
-    ValueError
-        If the cell is required but missing, is not a list or tuple, cannot be
-        parsed safely, or contains an item that cannot be converted.
-
-    Notes
-    -----
-    Only Python list and tuple literals are accepted when the cell is text.
-    Scalar values are rejected, including historical scalar-zero encodings.
-    ``optional=True`` permits a null or blank cell and returns ``None``.
-    """
+    """Deserialize one TSV list/tuple cell into a typed Python list."""
     if value is None or (isinstance(value, float) and pd.isna(value)):
         if optional:
             return None
@@ -223,34 +122,7 @@ def _parse_boolean_cell(
     field: str,
     optional: bool = False,
 ) -> object:
-    """Deserialize one TSV boolean without accepting numeric stand-ins.
-
-    Parameters
-    ----------
-    value
-        Native or serialized boolean value.
-    field
-        Field name used in errors.
-    optional
-        Whether a null or blank value becomes ``pandas.NA``.
-
-    Returns
-    -------
-    bool or pandas.NA
-        Canonical boolean representation.
-
-    Raises
-    ------
-    ValueError
-        If the value is missing when required or is not a supported boolean
-        representation.
-
-    Notes
-    -----
-    Native booleans and the case-insensitive strings ``true`` and ``false``
-    are accepted because TSV storage is textual. Optional blank values become
-    ``pandas.NA``; values such as ``0`` and ``1`` are rejected.
-    """
+    """Deserialize one TSV boolean cell without accepting numeric stand-ins."""
     if value is None or (isinstance(value, float) and pd.isna(value)):
         if optional:
             return pd.NA
@@ -269,15 +141,7 @@ def _parse_boolean_cell(
 
 
 def behavior_table_converters() -> dict[str, object]:
-    """Return strict pandas converters for serialized Stage 1 columns.
-
-    Returns
-    -------
-    dict
-        Column-to-callable mapping for sequence fields, canonical booleans,
-        and compact token directions. The mapping is intended for
-        :func:`pandas.read_csv` through the project table loader.
-    """
+    """Return strict pandas converters for serialized Stage 1 columns."""
     converters = {
         field: (
             lambda value, field=field, item_type=item_type: _parse_sequence_cell(
@@ -303,33 +167,7 @@ def behavior_table_converters() -> dict[str, object]:
 
 
 def validate_behavior_table(table: pd.DataFrame, *, require_classification: bool = True) -> None:
-    """Validate the canonical behavioral contract.
-
-    Parameters
-    ----------
-    table
-        Deserialized table for one behavioral run.
-    require_classification
-        Whether ``CLASSIFICATION_COLUMNS`` must be present. False validates a
-        raw table (``RAW_TRIAL_COLUMNS``), whose trial classes have not been
-        assigned yet; every other rule is identical, since they all concern
-        transcribed fields.
-
-    Raises
-    ------
-    ValueError
-        If required columns are absent; sequence or boolean types are invalid;
-        compact directions are malformed; runtime token arrays and
-        ``token_log_rows`` differ in length; the 14-row flag is inconsistent;
-        trial indices are not positive and consecutive; never-started trials
-        contain a go cue or choice; or chosen-trial events are out of order.
-
-    Notes
-    -----
-    Validation does not repair values, reconstruct missing arrays, or discard
-    trials. ``sp_design_correct`` is the only optional sequence because a
-    correct target may be unavailable in the source trial.
-    """
+    """Validate one Stage 1 or raw behavioral run table (extra columns ignored)."""
     required = TRIAL_COLUMNS if require_classification else RAW_TRIAL_COLUMNS
     missing = [column for column in required if column not in table.columns]
     if missing:
@@ -362,7 +200,7 @@ def validate_behavior_table(table: pd.DataFrame, *, require_classification: bool
                 f"Invalid sTokenDirs at row {row_index}: {error}"
             ) from error
 
-    runtime_fields = ("nTokenNum", "nTokenDir", "tTime", "nProb")
+    runtime_fields = ("nTokenDir", "tTime")
     for row_index, row in table.iterrows():
         lengths = {field: len(row[field]) for field in runtime_fields}
         lengths["token_log_rows"] = int(row["token_log_rows"])
@@ -411,26 +249,7 @@ def validate_behavior_table(table: pd.DataFrame, *, require_classification: bool
 
 
 def validate_trial_features(table: pd.DataFrame) -> None:
-    """Validate the canonical analysis-ready trial-feature table.
-
-    Parameters
-    ----------
-    table
-        Trial-feature derivative produced by ``build_trial_features`` or loaded
-        from disk.
-
-    Raises
-    ------
-    ValueError
-        If a required feature is absent, a boolean or token-direction field is
-        non-canonical, or the MEG join key is duplicated.
-
-    Notes
-    -----
-    The unique join key is ``subject``, ``condition``, ``run``, and
-    ``run_trial_index``. ``isCorrect`` and ``sum_log_lr_saturated`` may be null;
-    all other declared boolean flags must be present on every row.
-    """
+    """Validate required columns, booleans, token directions, and MEG join keys."""
     missing = [
         column for column in TRIAL_FEATURE_COLUMNS if column not in table.columns
     ]

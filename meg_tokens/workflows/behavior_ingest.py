@@ -1,19 +1,4 @@
-"""Stage 1: raw BIDS behavior -> analysis-ready behavioral derivatives.
-
-Reads the raw behavioral layer Stage 0 stages under ``BIDS/sub-*/beh/``,
-not the ``.tdms`` containers, so the derivative is derived from the raw
-BIDS layer in the ordinary BIDS sense rather than from a proprietary
-format sitting outside the dataset. One consequence worth stating: Stage 0
-must have run first. That is a real ordering dependency, accepted because
-the alternative -- two independent readers of the LabVIEW container, and a
-raw layer nothing consumes -- is worse.
-
-What this stage adds on top of the raw log is exactly what makes it a
-derivative rather than a copy: trial classes inferred from the designed
-profile (:mod:`meg_tokens.behavior.classification`), run identity and the
-response fields derived from it (``rawRT``, ``isCorrect``), and validation
-against the full Stage 1 contract.
-"""
+"""Stage 1: staged raw BIDS behavior -> classified behavioral derivatives."""
 
 from __future__ import annotations
 
@@ -29,24 +14,6 @@ from meg_tokens.core import ProjectConfig, WorkflowResult, normalize_subject_id
 from meg_tokens.io import DerivativeLayout, save_table
 
 
-def _run_info(table_path: Path) -> tuple[TdmsRunInfo, str]:
-    """Run identity for one staged table, from the sidecar Stage 0 wrote."""
-    metadata = read_raw_behavior_sidecar(table_path)
-    missing = [key for key in ("subject", "condition", "run") if key not in metadata]
-    if missing:
-        raise ValueError(
-            f"Staged behavior sidecar for {table_path.name} is missing {missing}. "
-            "Re-run `meg-tokens meg apply-raw-staging` to rewrite it."
-        )
-    run_info = TdmsRunInfo(
-        subject=normalize_subject_id(str(metadata["subject"])),
-        condition=str(metadata["condition"]),
-        run=str(metadata["run"]),
-        date=str(metadata.get("acquisition_date", "")),
-    )
-    return run_info, str(metadata.get("source_file", table_path.name))
-
-
 def ingest_subject_behavior(
     subject: str,
     *,
@@ -55,12 +22,7 @@ def ingest_subject_behavior(
     dry_run: bool = False,
     infer_random_classes: bool = True,
 ) -> tuple[dict[str, object], ...]:
-    """Build Stage 1 derivatives for every staged run of one subject.
-
-    Raises ``FileNotFoundError`` when the subject has no staged raw
-    behavior: that is a missing prerequisite, not an empty result, and
-    silently producing nothing would look identical to success.
-    """
+    """Build Stage 1 behavioral derivatives for every staged run of one subject."""
     layout = DerivativeLayout(output_root)
     table_paths = raw_behavior_files(bids_root, subject)
     if not table_paths:
@@ -72,7 +34,20 @@ def ingest_subject_behavior(
 
     records = []
     for table_path in table_paths:
-        run_info, source_file = _run_info(table_path)
+        metadata = read_raw_behavior_sidecar(table_path)
+        missing = [key for key in ("subject", "condition", "run") if key not in metadata]
+        if missing:
+            raise ValueError(
+                f"Staged behavior sidecar for {table_path.name} is missing {missing}. "
+                "Re-run `meg-tokens meg apply-raw-staging` to rewrite it."
+            )
+        run_info = TdmsRunInfo(
+            subject=normalize_subject_id(str(metadata["subject"])),
+            condition=str(metadata["condition"]),
+            run=str(metadata["run"]),
+            date=str(metadata.get("acquisition_date", "")),
+        )
+        source_file = str(metadata.get("source_file", table_path.name))
         output_path = layout.behavior(
             subject=run_info.subject,
             run=run_info.run,

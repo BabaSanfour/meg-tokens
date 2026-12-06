@@ -1,9 +1,8 @@
-"""Parse raw Tokens-task TDMS files into canonical Stage 1 trial fields.
+"""Parse raw Tokens-task TDMS files into canonical raw behavioral tables.
 
-This is the only behavior module that knows the LabVIEW ``Events`` text format
-or TDMS group layout. It preserves recorded trial content, derives designed
-success-probability profiles and auditable class labels, and validates the
-result before it crosses into the table layer.
+Extracts recorded trial fields and the designed success-probability profile
+from LabVIEW ``Events`` blocks, then validates against ``RAW_TRIAL_COLUMNS``.
+Trial classes are assigned downstream by :mod:`meg_tokens.behavior.classification`.
 """
 
 import re
@@ -30,19 +29,7 @@ FILENAME_RE = re.compile(
 
 @dataclass(frozen=True)
 class TdmsRunInfo:
-    """Canonical entities encoded in one behavioral TDMS filename.
-
-    Attributes
-    ----------
-    subject
-        Normalized subject identifier without a ``sub-`` prefix.
-    condition
-        ``Fast``, ``Slow``, or ``RT``.
-    run
-        Run number preserved as filename text.
-    date
-        Six-digit acquisition date preserved as filename text.
-    """
+    """Canonical entities parsed from a behavioral TDMS filename."""
 
     subject: str
     condition: str
@@ -51,29 +38,12 @@ class TdmsRunInfo:
 
 
 def parse_tdms_filename(filename: str) -> TdmsRunInfo:
-    """Parse a project TDMS basename into canonical run entities.
-
-    Parameters
-    ----------
-    filename
-        Basename matching ``H<subject><condition><run>_<YYMMDD>.tdms``. Paths
-        and non-TDMS suffixes are not accepted.
-
-    Returns
-    -------
-    TdmsRunInfo
-        Normalized subject and condition plus the encoded run and date.
-
-    Raises
-    ------
-    ValueError
-        If the basename does not match the project naming convention.
-    """
+    """Parse ``H<subject><condition><run>_<YYMMDD>.tdms`` into canonical entities."""
     match = FILENAME_RE.match(filename)
     if match is None:
         raise ValueError(f"Non-standard TDMS filename: {filename}")
     raw_condition = match.group("condition")
-    # "RT".capitalize() would produce "Rt"; RT is an initialism, not a word.
+    # "RT".capitalize() would produce "Rt".
     return TdmsRunInfo(
         subject=normalize_subject_id(match.group("subject")),
         condition="RT" if raw_condition.upper() == "RT" else raw_condition.capitalize(),
@@ -83,68 +53,20 @@ def parse_tdms_filename(filename: str) -> TdmsRunInfo:
 
 
 def parse_single_trial(events_str: str) -> dict:
-    """Parse the ``Events`` property from one TDMS trial group.
+    """Parse one TDMS trial group's ``Events`` property into ``RAW_TRIAL_COLUMNS``.
 
-    Parameters
-    ----------
-    events_str
-        Raw LabVIEW event block containing scalar trial metadata and an
-        optional ``Tokens.Data`` section.
-
-    Returns
-    -------
-    dict
-        One row of canonical ``RAW_TRIAL_COLUMNS`` values -- every transcribed
-        field and nothing inferred. Runtime token fields are parallel Python
-        lists; timestamps are milliseconds; probabilities are constrained to
-        ``[0, 1]``. Trial classes are assigned separately, by
-        :func:`meg_tokens.behavior.classification.classify_trials`.
-
-    Raises
-    ------
-    ValueError
-        If required structural metadata is missing, the designed sequence or
-        class label is invalid, token-log fields have unequal lengths, or a
-        logged probability lies outside the accepted floating-point tolerance.
-
-    Notes:
-        LabVIEW writes ``nProb`` in whichever notation it pleases: most rows
-        are plain decimals, but values near 0 and 1 are emitted in scientific
-        notation (for example, ``5.46875E-1`` and
-        ``-2.22044604925031E-16``). A digits-and-dots pattern silently drops
-        both the sign and the exponent, turning ``5.46875E-1`` into
-        ``5.46875``—an out-of-range success probability that then corrupts
-        trial classification.
-
-        The parser builds ``nTokenNum``, ``nTokenDir``, ``tTime``, and
-        ``nProb`` independently from the same ``Tokens.Data`` rows. If a row
-        matches only some patterns, the arrays become misaligned and every
-        subsequent index-based criterion is corrupted, so their lengths must
-        match.
-
-        Because ``nProb`` is a probability, values outside ``[0, 1]`` indicate a
-        parsing error rather than a real experimental outcome. Validation uses
-        a small tolerance for LabVIEW's floating-point representation of zero,
-        which it may write as ``-2.22044604925031E-16``.
-
-        The parser does not synthesize missing token rows or event timestamps.
-        Response-dependent scalar timestamps may be absent and are represented
-        as zero, while structural fields are mandatory.
+    Extracts scalar trial metadata, the designed ``sp_design_correct`` profile,
+    and parallel ``nTokenDir`` / ``tTime`` lists from ``Tokens.Data`` (timestamps
+    in ms; response-dependent scalar timestamps default to 0 when absent).
     """
-    # Normalize line endings and split
     lines = [line.strip() for line in events_str.replace('\r\n', '\n').split('\n') if line.strip()]
-    
+
     meta = {}
-    n_token_num_list = []
     n_token_dir_list = []
     t_time_list = []
-    n_prob_list = []
-    
-    # Regular expressions for parsing token steps.
-    token_num_re = re.compile(r'nTokenNum:\s*(\d+)')
+
     token_dir_re = re.compile(r'nTokenDir:\s*(\d+)')
     time_re = re.compile(r'tTime:\s*(\d+)')
-    prob_re = re.compile(r'nProb:\s*(-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)')
 
     in_tokens = False
     for line in lines:
@@ -155,31 +77,17 @@ def parse_single_trial(events_str: str) -> dict:
             if line == ")":
                 in_tokens = False
                 continue
-            # Parse step metrics
-            token_num_match = token_num_re.search(line)
             token_dir_match = token_dir_re.search(line)
             time_match = time_re.search(line)
-            prob_match = prob_re.search(line)
-            if token_num_match:
-                n_token_num_list.append(int(token_num_match.group(1)))
             if token_dir_match:
                 n_token_dir_list.append(int(token_dir_match.group(1)))
             if time_match:
                 t_time_list.append(int(time_match.group(1)))
-            if prob_match:
-                n_prob_list.append(float(prob_match.group(1)))
         else:
             if ":" in line:
                 k, v = line.split(":", 1)
-                # Strip quotes from value
-                val = v.strip().strip("'").strip('"')
-                meta[k.strip()] = val
+                meta[k.strip()] = v.strip().strip("'").strip('"')
 
-    # These fields describe trial structure that exists regardless of
-    # whether the subject responded (trial index, go cue, trial end, the
-    # predetermined correct target, the token sequence). Their absence means
-    # this trial's Events block is truncated or corrupted, not a real
-    # experimental outcome, so it is a hard error rather than a 0 default.
     required_fields = (
         'nTrialIndex', 'nInitialTime', 'nCorrectChoice', 'tGO', 'tTrialEnd',
         'sTokenDirs', 'nOutcome',
@@ -192,7 +100,6 @@ def parse_single_trial(events_str: str) -> dict:
             f"field(s) {missing_fields}"
         )
 
-    # Extract base variables
     n_trial_index = int(meta['nTrialIndex'])
     n_initial_time = int(meta['nInitialTime'])
     n_choice_made = int(meta.get('nChoiceMade', 0))
@@ -200,18 +107,10 @@ def parse_single_trial(events_str: str) -> dict:
 
     n_outcome = int(meta['nOutcome'])
     t_go = int(meta['tGO'])
-    # tEnterTarget only exists once a target has actually been entered, so
-    # it is legitimately absent (not corrupted) on a skipped trial. The same
-    # holds for the center-hold timestamps. tExitCenter is retained because it
-    # is the only field that could carry a movement duration
-    # (tEnterTarget - tExitCenter); see docs/meg.md for what it
-    # actually contains in this dataset.
-    t_enter_center = int(meta.get('tEnterCenter', 0))
+    # Absent on skipped trials; default to 0.
     t_exit_center = int(meta.get('tExitCenter', 0))
     t_enter_target = int(meta.get('tEnterTarget', 0))
     t_trial_end = int(meta['tTrialEnd'])
-
-    # sTokenDirs is a string representation of token directions
     s_token_dirs = meta['sTokenDirs']
 
     if n_correct_choice in (1, 2):
@@ -228,12 +127,6 @@ def parse_single_trial(events_str: str) -> dict:
     else:
         sp_design_correct = None
 
-    # The recorded label is transcribed verbatim; assigning a class from it
-    # -- in particular reading one out of the design profile for a trial
-    # logged 'x' -- is a judgement, and belongs to the derivative stage that
-    # owns that choice (meg_tokens.behavior.classification). The value is
-    # still validated here so a malformed log fails at transcription, where
-    # the source file and trial number are still in hand, rather than later.
     trial_class_raw = meta.get('sTrialClass', 'x')
     if str(trial_class_raw).lower() not in ('x', 'e', 'a', 'm', 'r'):
         try:
@@ -245,34 +138,17 @@ def parse_single_trial(events_str: str) -> dict:
                 "integer)"
             )
 
-    token_log_rows = len(n_prob_list)
-    token_log_short = token_log_rows == 14
-
-    # Preserve every recorded runtime token row, including on no-choice trials.
-    n_token_num = n_token_num_list
-    n_token_dir = n_token_dir_list
-    t_time = t_time_list
-    n_prob = n_prob_list
-
     token_field_lengths = {
-        'nTokenNum': len(n_token_num),
-        'nTokenDir': len(n_token_dir),
-        'tTime': len(t_time),
-        'nProb': len(n_prob),
+        'nTokenDir': len(n_token_dir_list),
+        'tTime': len(t_time_list),
     }
     if len(set(token_field_lengths.values())) != 1:
         raise ValueError(
             f"Trial {n_trial_index}: Tokens.Data field lengths differ: "
             f"{token_field_lengths}"
         )
-    out_of_range = [value for value in n_prob if not -1e-9 <= value <= 1 + 1e-9]
-    if out_of_range:
-        raise ValueError(
-            f"Trial {n_trial_index}: nProb values outside [0, 1]: "
-            f"{out_of_range}"
-        )
-    n_prob = [min(1.0, max(0.0, value)) for value in n_prob]
 
+    token_log_rows = len(t_time_list)
     return {
         'nTrialIndex': n_trial_index,
         'sTrialClassRaw': trial_class_raw,
@@ -281,39 +157,20 @@ def parse_single_trial(events_str: str) -> dict:
         'nChoiceMade': n_choice_made,
         'nCorrectChoice': n_correct_choice,
         'tGO': t_go,
-        'tEnterCenter': t_enter_center,
         'tExitCenter': t_exit_center,
         'tEnterTarget': t_enter_target,
         'tTrialEnd': t_trial_end,
         'sTokenDirs': s_token_dirs,
-        'nTokenNum': n_token_num,
-        'nTokenDir': n_token_dir,
-        'tTime': t_time,
-        'nProb': n_prob,
+        'nTokenDir': n_token_dir_list,
+        'tTime': t_time_list,
         'token_log_rows': token_log_rows,
-        'token_log_short': token_log_short,
+        'token_log_short': token_log_rows == 14,
         'nOutcome': n_outcome,
     }
 
+
 def parse_tdms_file(file_path: str) -> pd.DataFrame:
-    """Parse and validate every trial in one behavioral TDMS file.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Canonical trial rows ordered as encountered in the file and restricted
-        to ``RAW_TRIAL_COLUMNS``. Trial classes are assigned by
-        :func:`meg_tokens.behavior.classification.classify_trials` and run
-        identity by :func:`meg_tokens.behavior.tables.add_run_metadata`, both
-        in the derivative stage.
-
-    Raises
-    ------
-    ValueError
-        If a ``TrialData`` group lacks its ``Events`` property, no trial data
-        exist, an individual event block is invalid, or final Stage 1
-        validation fails. Errors include the source path and trial context.
-    """
+    """Parse and validate every ``TrialData`` group in one behavioral TDMS file."""
     tdms_file = TdmsFile(file_path)
 
     trial_data = []
