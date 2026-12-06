@@ -1,6 +1,8 @@
 """Tests for meg_tokens.behavior.analyses.summary."""
 
+import numpy as np
 import pandas as pd
+import pytest
 
 from meg_tokens.behavior.analyses.summary import summarize_behavior
 
@@ -55,3 +57,37 @@ def test_trial_counts_separate_started_trials_from_usable_decision_times():
     summary = summarize_behavior(_session()).iloc[0]
     assert summary["n_rt_trials"] == 2
     assert summary["n_rt_baseline_trials"] == 2
+
+
+def test_motor_baseline_averages_only_primary_analysis_eligible_trials():
+    """RT, never-started, and no-choice rows stay validated but do not enter
+    the reported motor_baseline_ms."""
+    session = _session()
+    # Assign distinct per-side baselines on eligible trials (5 side-1 at 300 ms,
+    # 3 side-2 at 400 ms -> eligible mean = 337.5 ms), while non-eligible rows
+    # carry a pooled baseline (500 ms with choice_side=NaN) that would pull the
+    # all-rows mean upward if included.
+    session["choice_side"] = [float("nan")] * 2 + [1, 1, 1, 1, 1, 2, 2, 2]
+    session["motor_baseline_ms"] = [500.0] * 2 + [300.0] * 5 + [400.0] * 3
+
+    # Add a never-started row and a started no-choice lapse row with pooled baseline.
+    extra = trial_features(
+        condition=["Fast", "Slow"],
+        run=[2, 3],
+        run_trial_index=[5, 5],
+        is_started=[False, True],
+        has_choice=[False, False],
+        primary_analysis_eligible=[False, False],
+        choice_side=[float("nan"), float("nan")],
+        motor_baseline_ms=[500.0, 500.0],
+        dt_ms=[float("nan"), float("nan")],
+        spd=[float("nan"), float("nan")],
+    )
+    combined = pd.concat([session, extra], ignore_index=True)
+
+    summary = summarize_behavior(combined).iloc[0]
+    assert summary["motor_baseline_ms"] == pytest.approx((5 * 300.0 + 3 * 400.0) / 8)
+
+    # When no rows are primary-analysis eligible, reported baseline is NaN.
+    no_eligible = combined.loc[~combined["primary_analysis_eligible"]].copy()
+    assert np.isnan(summarize_behavior(no_eligible).iloc[0]["motor_baseline_ms"])

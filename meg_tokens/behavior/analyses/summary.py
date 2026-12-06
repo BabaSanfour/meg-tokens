@@ -1,9 +1,4 @@
-"""Assemble the canonical subject-level behavioral summary.
-
-This module contains no independent inferential statistics. It combines the
-declared performance summaries with descriptive SPD fields and exposes
-the stable one-row-per-subject table consumed by group and extended analyses.
-"""
+"""Assemble the canonical subject-level behavioral summary."""
 
 from __future__ import annotations
 
@@ -27,21 +22,7 @@ from meg_tokens.behavior.trials import (
 
 
 def _summarize_spd(features: pd.DataFrame) -> dict:
-    """Build the SPD fields used by the canonical subject summary.
-
-    Parameters
-    ----------
-    features
-        Canonical trial-feature rows for one subject. Only eligible task trials
-        selected by :func:`~meg_tokens.behavior.trials.task_trials` contribute.
-
-    Returns
-    -------
-    dict
-        Finite-trial count and mean success probability of the chosen target
-        at decision (``spd``), overall and for every declared trial class.
-        Empty means are ``NaN``.
-    """
+    """Summarize finite chosen-target SPD overall and by trial class."""
     trials = task_trials(features)
     require_columns(trials, ["trial_class", "spd"])
     values = finite_values(trials["spd"])
@@ -62,50 +43,16 @@ def _summarize_spd(features: pd.DataFrame) -> dict:
 
 
 def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
-    """Assemble the canonical subject-level behavioral summary.
+    """Assemble the canonical one-row-per-subject behavioral summary.
 
-    Parameters
-    ----------
-    features
-        Complete canonical trial-feature table produced by
-        :func:`~meg_tokens.behavior.features.build_trial_features`. It may
-        contain multiple subjects, conditions, and runs, but must contain at
-        least one row and a finite motor baseline, constant within each
-        response side, per subject.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per subject, sorted by subject identifier. Columns report:
-
-        - the motor baseline in milliseconds;
-        - started and eligible trial counts;
-        - Fast/Slow, correct/error, and trial-class decision-time summaries;
-        - accuracy percentages on a 0--100 scale;
-        - SPD summaries overall and by class;
-        - classical post-correct and post-error decision-time summaries.
-
-        Counts use the eligibility rule named by each field. Means are
-        arithmetic means and unavailable values are ``NaN``.
-
-    Raises
-    ------
-    ValueError
-        If the canonical feature schema is invalid, no trials are supplied, a
-        subject identifier is missing, an unknown condition is present, or a
-        subject does not have exactly one finite motor-baseline value.
-
-    Notes
-    -----
-    ``n_fast_trials`` and ``n_slow_trials`` count all started rows in those
-    conditions, including no-response trials. ``n_fast_dt_trials`` and
-    ``n_slow_dt_trials`` count only finite decision times among primary-
-    analysis-eligible trials. Accuracy uses trials with both finite decision
-    time and defined correctness, as documented by
-    :func:`~meg_tokens.behavior.analyses.performance.compare_correct_error`.
-    Negative decision times remain included and are counted separately as
-    anticipations. This function assembles already defined measures; it does
-    not infer conditions, classes, correctness, or SPD.
+    ``motor_baseline_ms`` is validated as finite on every row and constant
+    within each ``choice_side``, and reported as the mean over
+    ``primary_analysis_eligible`` trials (``NaN`` if none). ``n_fast_trials``
+    and ``n_slow_trials`` count all started rows in those conditions;
+    ``n_fast_dt_trials`` and ``n_slow_dt_trials`` count finite decision times
+    among eligible task trials. Accuracy uses eligible trials with finite
+    decision time and defined correctness. Negative decision times stay
+    included and are counted separately as anticipations.
     """
     validate_trial_features(features)
     if features.empty:
@@ -133,10 +80,8 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
         baseline = pd.to_numeric(
             subject_features["motor_baseline_ms"], errors="raise"
         ).to_numpy(dtype=float)
-        # One baseline per response side, so at most two distinct values per
-        # subject (one if a hand had no RT-run estimate and fell back to the
-        # pooled one). It must still be constant *within* a side: anything
-        # else means the correction was applied inconsistently.
+        # Motor baseline is per response side and must be finite on every row
+        # and constant within each side.
         if not np.isfinite(baseline).all():
             raise ValueError(
                 f"subject {subject!r} must have a finite motor baseline on every trial"
@@ -148,9 +93,12 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
                     f"subject {subject!r} has more than one motor baseline for "
                     f"response side {int(side)!r}"
                 )
-        # Reported as the mean over trials, which is the effective latency
-        # removed from this subject's decision times.
-        reported_baseline = float(np.mean(baseline))
+        # Mean over eligible task trials: the effective latency removed from
+        # this subject's decision times.
+        eligible = subject_features["primary_analysis_eligible"].astype(bool).to_numpy()
+        reported_baseline = (
+            float(np.mean(baseline[eligible])) if eligible.any() else float("nan")
+        )
 
         speed = compare_fast_slow(subject_features)
         accuracy = compare_correct_error(subject_features)

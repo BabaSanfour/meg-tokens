@@ -10,29 +10,18 @@ import pandas as pd
 import pytest
 
 from meg_tokens.behavior.analyses.design_effects import (
+    choice_side_statistics,
+    choice_side_summary,
     condition_class_contrasts,
     condition_class_statistics,
-    time_on_task,
+    condition_order_effects,
+    condition_order_statistics,
+    lapse_summary,
     within_block_decile_profile,
 )
 from meg_tokens.behavior.trials import CLASS_NAMES
 
 from tests.behavior.factories import trial_features
-
-
-def _interleaved_session(subject="H01", drift=0.0):
-    """Fast and Slow blocks alternating on the session clock."""
-    return trial_features(
-        subject=[subject] * 8,
-        condition=["Fast"] * 2 + ["Slow"] * 2 + ["Fast"] * 2 + ["Slow"] * 2,
-        run=[1, 1, 1, 1, 2, 2, 2, 2],
-        run_trial_index=[1, 2, 1, 2, 1, 2, 1, 2],
-        initial_time_ms=[100, 200, 300, 400, 500, 600, 700, 800],
-        dt_ms=[
-            1000.0, 1010.0, 1200.0, 1210.0,
-            1000.0 + drift, 1010.0 + drift, 1200.0 + drift, 1210.0 + drift,
-        ],
-    )
 
 
 # --- condition by class -------------------------------------------------------
@@ -70,13 +59,21 @@ def test_a_purely_multiplicative_condition_effect_interacts_on_ms_but_not_on_log
         for code, class_name in CLASS_NAMES.items()
     ]
 
-    interaction = condition_class_statistics(pd.DataFrame(rows))
-    interaction = interaction.loc[
-        interaction["effect"] == "condition_x_trial_class"
+    anova = condition_class_statistics(pd.DataFrame(rows))
+    assert {"gg_epsilon", "p_gg"}.issubset(anova.columns)
+    condition_rows = anova.loc[anova["effect"] == "condition"]
+    assert condition_rows["gg_epsilon"].to_numpy() == pytest.approx(1.0)
+    assert condition_rows["p_gg"].to_numpy() == pytest.approx(condition_rows["p"].to_numpy())
+
+    interaction = anova.loc[
+        anova["effect"] == "condition_x_trial_class"
     ].set_index("measure")
 
     assert interaction.loc["mean_dt_ms", "p"] < 0.05
+    assert interaction.loc["mean_dt_ms", "p_gg"] < 0.05
+    assert 0.5 <= interaction.loc["mean_dt_ms", "gg_epsilon"] <= 1.0
     assert interaction.loc["log_mean_dt_ms", "p"] > 0.05
+    assert interaction.loc["log_mean_dt_ms", "p_gg"] > 0.05
     assert (
         interaction.loc["log_mean_dt_ms", "partial_eta_squared"]
         < interaction.loc["mean_dt_ms", "partial_eta_squared"] / 3
@@ -145,33 +142,141 @@ def test_accuracy_is_contrasted_like_decision_time():
     assert pairs["p"].between(0, 1).all()
 
 
-# --- time on task -------------------------------------------------------------
+# --- choice side --------------------------------------------------------------
 
 
-def test_block_order_comes_from_the_session_clock_not_the_run_number():
-    """Fast run 2 was recorded after Slow run 1, so DT drift must be measured
-    against the chronological block, not the per-condition run counter."""
-    drift = time_on_task(_interleaved_session(drift=-100.0))
-    assert set(drift["condition"]) == {"all", "fast", "slow"}
-    fast = drift.loc[drift["condition"] == "fast"].iloc[0]
-    assert fast["n_blocks"] == 2
-    assert fast["converged"]
-    assert fast["dt_per_block_ms"] < 0
-
-    flat = time_on_task(_interleaved_session(drift=0.0))
-    assert flat.loc[flat["condition"] == "fast", "dt_per_block_ms"].iloc[0] == pytest.approx(
-        0.0, abs=1e-9
-    )
-
-    # A single block cannot estimate a block slope, and says so.
-    unestimable = time_on_task(
-        trial_features(
-            condition=["Fast"] * 2, run=[1, 1], run_trial_index=[1, 2],
-            initial_time_ms=[100, 200], dt_ms=[1000.0, 1100.0],
+def test_choice_side_contrasts_left_minus_right_and_excludes_missing_outcomes():
+    """Side 1 is right, side 2 is left; paired tests compare left minus right,
+    and missing correctness leaves accuracy denominators without dropping choices."""
+    sessions = []
+    for index in range(8):
+        offset = 10.0 * index
+        # 6 left (side 2) vs 4 right (side 1) per condition; left is faster and
+        # more accurate; one left trial has missing correctness.
+        sides = [2, 2, 2, 2, 2, 2, 1, 1, 1, 1]
+        correct = pd.array(
+            [True, True, True, True, True, None, True, True, False, False],
+            dtype="boolean",
         )
+        dts = [900.0 + offset] * 6 + [1020.0 + offset] * 4
+        for run, cond in ((1, "Fast"), (2, "Slow")):
+            sessions.append(
+                trial_features(
+                    subject=[f"H{index + 1:02d}"] * 10,
+                    condition=[cond] * 10,
+                    run=[run] * 10,
+                    run_trial_index=list(range(1, 11)),
+                    choice_side=sides,
+                    correct_side=[1] * 5 + [2] * 5,
+                    dt_ms=[d + (100.0 if cond == "Slow" else 0.0) + (index % 3) * (5.0 if s == 2 else 0.0) for d, s in zip(dts, sides)],
+                    isCorrect=correct,
+                )
+            )
+    features = pd.concat(sessions, ignore_index=True)
+
+    summary = choice_side_summary(features)
+    h01_fast = summary.loc[(summary["subject"] == "H01") & (summary["condition"] == "fast")].iloc[0]
+    assert h01_fast["proportion_left_choices"] == pytest.approx(0.6)
+    assert h01_fast["proportion_right_choices"] == pytest.approx(0.4)
+    # 5 of 5 defined left choices correct (missing row excluded); 2 of 4 right correct.
+    assert h01_fast["accuracy_left"] == pytest.approx(1.0)
+    assert h01_fast["accuracy_right"] == pytest.approx(0.5)
+
+    stats_table = choice_side_statistics(summary)
+    pooled = stats_table.loc[stats_table["condition"] == "all"].set_index("measure")
+    assert (pooled["label_a"] == "left").all() and (pooled["label_b"] == "right").all()
+    assert pooled.loc["choice_proportion", "mean_difference"] == pytest.approx(0.2)
+    assert pooled.loc["decision_time", "mean_difference"] < -100.0
+    assert pooled.loc["decision_time", "p"] < 0.001
+    assert pooled.loc["accuracy", "mean_difference"] == pytest.approx(0.5)
+
+
+# --- condition order ----------------------------------------------------------
+
+
+def test_condition_order_uses_session_clock_and_tests_between_and_within_groups():
+    """First condition comes from initial_time_ms (not row order), and stats
+    report Welch group contrasts, a 90% Welch bound, and within-group tests."""
+    sessions = []
+    # 6 Fast-first subjects (Slow - Fast ~ 200 ms) and 6 Slow-first subjects
+    # (Slow - Fast ~ 300 ms); rows are always listed Fast before Slow so row
+    # order contradicts chronological order for Slow-first subjects.
+    for index in range(12):
+        slow_first = index >= 6
+        jitter = (index % 3 - 1) * 15.0
+        fast_dt = 900.0 + 10.0 * index
+        slow_dt = fast_dt + (300.0 if slow_first else 200.0) + jitter
+        fast_t0 = 200_000 if slow_first else 100_000
+        slow_t0 = 100_000 if slow_first else 200_000
+        sessions.append(
+            trial_features(
+                subject=[f"H{index + 1:02d}"] * 4,
+                condition=["Fast", "Fast", "Slow", "Slow"],
+                run=[1, 1, 1, 1],
+                run_trial_index=[1, 2, 1, 2],
+                initial_time_ms=[fast_t0, fast_t0 + 100, slow_t0, slow_t0 + 100],
+                dt_ms=[fast_dt, fast_dt, slow_dt, slow_dt],
+            )
+        )
+    order = condition_order_effects(pd.concat(sessions, ignore_index=True))
+    assert order.loc[order["subject"] == "H01", "first_condition"].iloc[0] == "fast"
+    assert order.loc[order["subject"] == "H07", "first_condition"].iloc[0] == "slow"
+
+    stats_table = condition_order_statistics(order)
+    welch = stats_table.loc[
+        (stats_table["measure"] == "slow_minus_fast_dt_ms")
+        & (stats_table["test"] == "welch_t_test")
+    ].iloc[0]
+    assert (welch["label_a"], welch["label_b"]) == ("first_fast", "first_slow")
+    assert welch["mean_difference"] == pytest.approx(-100.0)
+    assert welch["p"] < 0.001
+
+    bound = stats_table.loc[stats_table["test"] == "welch_bound"].iloc[0]
+    assert bound["coverage"] == pytest.approx(0.90)
+    assert bound["ci_low"] < bound["mean_difference"] < bound["ci_high"]
+
+    within = stats_table.loc[stats_table["test"] == "one_sample_vs_zero"].set_index("label_a")
+    assert within.loc["first_fast", "mean"] == pytest.approx(200.0)
+    assert within.loc["first_slow", "mean"] == pytest.approx(300.0)
+    assert (within["n_positive"] == 6).all()
+    assert (within["p"] < 0.001).all()
+
+
+# --- lapses -------------------------------------------------------------------
+
+
+def test_lapse_summary_counts_started_no_choice_trials_by_outcome_code():
+    """Never-started and RT rows leave the denominator; known and other lapse
+    outcome codes partition n_lapse_trials exactly."""
+    features = trial_features(
+        condition=["RT", "Fast", "Fast", "Fast", "Fast", "Fast", "Slow", "Slow", "Slow"],
+        run=[1, 2, 2, 2, 2, 2, 3, 3, 3],
+        run_trial_index=[1, 1, 2, 3, 4, 5, 1, 2, 3],
+        is_started=[True, True, True, True, True, False, True, True, True],
+        has_choice=[True, True, True, False, False, False, True, False, False],
+        primary_analysis_eligible=[False, True, True, False, False, False, True, False, False],
+        nOutcome=[0, 0, 0, 7006, 7011, 7003, 0, 7006, 7004],
     )
-    assert not unestimable["converged"].any()
-    assert unestimable["dt_per_block_ms"].isna().all()
+
+    lapses = lapse_summary(features).set_index("condition")
+    # Fast has 4 started trials (the never-started 7003 row is excluded) and 2 lapses.
+    assert lapses.loc["fast", "n_started_trials"] == 4
+    assert lapses.loc["fast", "n_lapse_trials"] == 2
+    assert lapses.loc["fast", "lapse_rate"] == pytest.approx(0.5)
+    assert lapses.loc["fast", "n_outcome_7006_reaction_time_too_long"] == 1
+    assert lapses.loc["fast", "n_outcome_7011_delay_1_error"] == 1
+    assert lapses.loc["fast", "n_lapse_other_outcomes"] == 0
+
+    # Slow has 3 started trials, 1 timeout (7006), and 1 other lapse (7004).
+    assert lapses.loc["slow", "n_started_trials"] == 3
+    assert lapses.loc["slow", "n_lapse_trials"] == 2
+    assert lapses.loc["slow", "n_outcome_7006_reaction_time_too_long"] == 1
+    assert lapses.loc["slow", "n_lapse_other_outcomes"] == 1
+
+    # Pooled counts exclude the RT row and match Fast + Slow.
+    assert lapses.loc["all", "n_started_trials"] == 7
+    assert lapses.loc["all", "n_lapse_trials"] == 4
+    assert lapses.loc["all", "lapse_rate"] == pytest.approx(4 / 7)
 
 
 # --- within-block deciles -----------------------------------------------------

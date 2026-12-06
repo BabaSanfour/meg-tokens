@@ -5,9 +5,10 @@ import pandas as pd
 import pytest
 
 from meg_tokens.behavior.analyses.distributions import (
+    decision_time_distributions,
     decision_time_geometry,
     decision_time_geometry_statistics,
-    decision_time_distributions,
+    spd_cumulative_distributions,
 )
 
 from tests.behavior.factories import trial_features
@@ -126,3 +127,46 @@ def test_the_ks_ladder_removes_the_transform_that_generated_the_difference():
     assert ladder.loc["median_divided", "estimate"] <= ladder.loc["median_subtracted", "estimate"]
     # A count is only readable against what chance produces.
     assert ladder.loc["raw", "n_expected_by_chance"] == pytest.approx(0.05 * 8)
+
+
+# --- SPD cumulative distributions ---------------------------------------------
+
+
+def test_spd_cumulative_separates_pooled_and_equal_subject_weights_by_class():
+    """Unbalanced subjects give different pooled vs. subject-mean CDFs, and
+    unclassified or non-finite rows are excluded."""
+    features = pd.concat(
+        [
+            trial_features(
+                subject=["H01"] * 11,
+                run_trial_index=list(range(1, 12)),
+                trial_class=[1] * 10 + [0],
+                trial_class_name=["easy"] * 10 + ["unclassified"],
+                spd=[0.9] * 10 + [0.5],
+            ),
+            trial_features(
+                subject=["H02"] * 3,
+                run_trial_index=[1, 2, 3],
+                trial_class=[1, 1, 1],
+                trial_class_name=["easy"] * 3,
+                spd=[0.6, 0.6, float("nan")],
+            ),
+        ],
+        ignore_index=True,
+    )
+
+    cdf = spd_cumulative_distributions(features, thresholds=(0.5, 0.7, 1.0))
+    easy = cdf.loc[cdf["trial_class_name"] == "easy"].set_index("threshold")
+
+    assert set(cdf["trial_class_name"]) == {"easy", "ambiguous", "misleading"}
+    assert easy.loc[0.7, "n_trials"] == 12
+    assert easy.loc[0.7, "n_subjects"] == 2
+    # Trial-weighted: 2 of 12 finite trials <= 0.7.
+    assert easy.loc[0.7, "pooled_proportion"] == pytest.approx(2.0 / 12.0)
+    # Subject-weighted: mean of (0.0, 1.0) = 0.5 with SEM = sd([0, 1]) / sqrt(2) = 0.5.
+    assert easy.loc[0.7, "mean_subject_proportion"] == pytest.approx(0.5)
+    assert easy.loc[0.7, "sem_subject_proportion"] == pytest.approx(0.5)
+    # Cumulative probabilities span [0, 1] monotonically.
+    assert easy.loc[0.5, "pooled_proportion"] == 0.0
+    assert easy.loc[1.0, "pooled_proportion"] == 1.0
+    assert easy.loc[1.0, "mean_subject_proportion"] == 1.0

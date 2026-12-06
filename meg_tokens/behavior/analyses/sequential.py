@@ -1,14 +1,4 @@
-"""Trial-to-trial history analyses.
-
-The summary post-error measure compares every post-error trial with every
-post-correct trial, which confounds the effect with slow stretches of a
-session. The robust comparison instead pairs each post-error trial with the trial
-immediately *preceding* its error, so both sides of the contrast come from the
-same moment in the session. The same adjacency also supports choice-history
-effects: win-stay/lose-shift and side autocorrelation. The previous trial's
-*outcome* effect on decision time lives with the post-error measures above,
-which own that contrast and report it decomposed.
-"""
+"""Trial-to-trial post-error slowing and choice-history analyses."""
 
 from __future__ import annotations
 
@@ -27,41 +17,10 @@ from meg_tokens.behavior.trials import (
 
 
 def _ordered_task_runs(features: pd.DataFrame) -> pd.DataFrame:
-    """Attach immediately adjacent trials within each ordered task run.
+    """Attach adjacent previous/next trial values within contiguous task runs.
 
-    Adjacency is defined on ``run_trial_index`` within one run, and a pair is
-    kept only when the two indices are genuinely consecutive, so a never-started
-    row between them breaks the chain instead of silently joining trials that
-    were minutes apart.
-
-    Parameters
-    ----------
-    features
-        Canonical trial-feature table containing subject, condition, run,
-        within-run order, decision time, correctness, choice side, trial class,
-        and started status.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Started Fast/Slow rows sorted by subject, condition, run, and
-        ``run_trial_index``. Canonical analysis columns ``dt``, ``is_correct``,
-        and ``side`` are accompanied by previous- and next-trial values when
-        the neighbour's index differs by exactly one.
-
-    Raises
-    ------
-    ValueError
-        If Boolean fields, choice sides, run indices, or within-run uniqueness
-        violate the canonical schema.
-
-    Notes
-    -----
-    Decision times are converted to numeric and non-finite values become
-    missing. Choice sides must be 1, 2, or missing; they are never inferred
-    from truthiness. Missing correctness is allowed because lapse rows may
-    interrupt a sequence. This helper defines adjacency only and performs no
-    behavioral or statistical comparison.
+    Neighbours are linked only when ``run_trial_index`` differs by 1 within
+    started Fast/Slow trials of the same subject, condition, and run.
     """
     require_columns(
         features,
@@ -125,47 +84,12 @@ def _ordered_task_runs(features: pd.DataFrame) -> pd.DataFrame:
 def robust_post_error_slowing(features: pd.DataFrame) -> pd.DataFrame:
     """Compute local-pair and classical post-error slowing by subject.
 
-    ``robust_pes_ms`` is ``DT(error + 1) - DT(error - 1)``. The classical
-    contrast (mean post-error minus mean post-correct DT) is reported beside it
-    from the same trials so the two definitions can be compared directly.
-
-    The local pair is also decomposed against the subject's own baseline,
-    because ``DT(error + 1) - DT(error - 1)`` is post-error slowing *only if
-    pre-error trials are typical*. ``pre_error_minus_baseline_ms`` and
-    ``post_error_minus_baseline_ms`` split it into the two effects it actually
-    contains, and they sum to ``robust_pes_ms`` by construction.
-
-    Parameters
-    ----------
-    features
-        Canonical trial-feature table accepted by :func:`_ordered_task_runs`.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per subject for pooled, Fast, and Slow trials. It reports the
-        number of complete local error pairs, their mean pre-error and
-        post-error decision times, ``robust_pes_ms``, the numbers of finite
-        post-error and post-correct trials, and ``classical_pes_ms``. All times
-        and differences are in milliseconds; unavailable estimates are
-        ``NaN``.
-
-    Notes
-    -----
-    A robust pair requires finite decision times immediately before and after
-    the error, with all three trial indices contiguous in the same run. The
-    error trial's own decision time is not part of that difference. The
-    classical contrast uses every current trial whose immediately preceding
-    contiguous trial has known correctness, then subtracts mean post-correct
-    DT from mean post-error DT. No trimming, imputation, or outlier threshold
-    is applied. ``robust`` refers to local temporal matching, not a robust
-    estimator such as a median or M-estimator.
-
-    The baseline is the subject's mean decision time over every finite-DT trial
-    in the same selection, so the decomposition is against that subject's own
-    typical trial rather than a group value. Pre-error speeding is a real and
-    separately reported effect here, not a nuisance term: reporting only their
-    difference attributes both to post-error slowing.
+    ``robust_pes_ms`` is ``DT(error + 1) - DT(error - 1)`` over contiguous
+    triplets, decomposed against each subject's selection mean into
+    ``pre_error_minus_baseline_ms`` and ``post_error_minus_baseline_ms``.
+    ``classical_pes_ms`` is mean post-error minus mean post-correct DT over
+    trials whose immediately preceding contiguous trial has a finite DT and
+    known correctness.
     """
     trials = _ordered_task_runs(features)
     is_error = trials["is_correct"] == False  # noqa: E712 - keeps NaN out of the mask
@@ -227,31 +151,7 @@ def robust_post_error_slowing(features: pd.DataFrame) -> pd.DataFrame:
 
 
 def post_error_statistics(subject_table: pd.DataFrame) -> pd.DataFrame:
-    """Test subject-level post-error slowing at the group level.
-
-    Parameters
-    ----------
-    subject_table
-        Output of :func:`robust_post_error_slowing`, with unique
-        subject-condition rows.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One-sample tests against zero for robust and classical post-error
-        slowing in every available condition, subject-paired Fast-minus-Slow
-        contrasts when both condition columns exist, and a descriptive
-        ``robust_vs_classical_agreement`` row per condition carrying the
-        correlation between the two measures and how many subjects each puts
-        above zero.
-
-    Notes
-    -----
-    Non-finite estimates and incomplete Fast/Slow pairs are excluded by the
-    shared inference helpers. No multiplicity correction is applied. Duplicate
-    subject-condition rows cause the paired pivot to raise rather than being
-    silently aggregated.
-    """
+    """Run group tests on post-error slowing measures and robust/classical agreement."""
     require_columns(
         subject_table,
         ["subject", "condition", "robust_pes_ms", "classical_pes_ms"],
@@ -289,12 +189,7 @@ def post_error_statistics(subject_table: pd.DataFrame) -> pd.DataFrame:
                 }
             )
 
-    # How far the two conventional measures agree. The write-up argues from
-    # these -- "r = 0.82 but not interchangeable, positive in 32 of 32 against
-    # 29" -- so they are registered here rather than recomputed by whoever
-    # needs them. They are descriptive: the correlation carries no test,
-    # because the claim is that the two measures track each other while
-    # disagreeing on individual subjects, not that r differs from zero.
+    # Descriptive agreement between robust and classical post-error slowing.
     for condition, group in subject_table.groupby("condition", sort=True):
         robust = pd.to_numeric(group["robust_pes_ms"], errors="coerce")
         classical = pd.to_numeric(group["classical_pes_ms"], errors="coerce")
@@ -322,33 +217,12 @@ def post_error_statistics(subject_table: pd.DataFrame) -> pd.DataFrame:
 
 
 def choice_history(features: pd.DataFrame) -> pd.DataFrame:
-    """Summarize first-order choice and decision-time history by subject.
+    """Summarize win-stay, lose-stay/shift, and lag-1 side autocorrelation.
 
-    Parameters
-    ----------
-    features
-        Canonical trial-feature table accepted by :func:`_ordered_task_runs`.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per subject and nonempty pooled, Fast, or Slow subset.
-        Proportion fields report win-stay, lose-stay, and its complement
-        lose-shift. ``side_autocorrelation_lag1`` is the Pearson correlation
-        between consecutive sides encoded as target 1 = ``+1`` and target 2 =
-        ``-1``. Remaining fields are mean current-trial decision times after
-        each previous outcome and declared trial class.
-
-    Notes
-    -----
-    A linked trial requires valid current and immediately previous choice sides
-    at consecutive indices within the same run. Win/lose proportions further
-    require known previous correctness, so their denominators may be smaller
-    than ``n_linked_trials``. Decision-time means exclude non-finite current
-    times. The side correlation requires at least three linked trials and
-    variation in both lagged-side vectors; this minimum is an explicit
-    stability policy, not inferred from the data. No history state is carried
-    across runs, conditions, missing indices, or never-started trials.
+    Uses contiguous started trials with valid current and previous choice sides
+    within the same subject, condition, and run. Side autocorrelation encodes
+    target 1 as ``+1`` and target 2 as ``-1`` and requires at least three
+    linked trials with variation in both vectors.
     """
     trials = _ordered_task_runs(features)
     rows = []
@@ -391,32 +265,16 @@ def choice_history(features: pd.DataFrame) -> pd.DataFrame:
             row["lose_shift"] = (
                 1.0 - row["lose_stay"] if np.isfinite(row["lose_stay"]) else float("nan")
             )
-            # Decision time after an error belongs to `robust_post_error_slowing`,
-            # which owns the post-error contrast and reports it decomposed
-            # against each subject's baseline. Computing it here too produced
-            # the same per-subject value to 4.5e-13 under a second name, and two
-            # figures drew it.
             rows.append(row)
     return pd.DataFrame(rows)
 
 
 def choice_history_statistics(subject_table: pd.DataFrame) -> pd.DataFrame:
-    """Run fixed group contrasts on subject-level choice-history measures.
+    """Run group tests on win-stay vs. lose-stay and lag-1 side autocorrelation.
 
-    Returns
-    -------
-    pandas.DataFrame
-        For every available condition: a paired win-stay versus lose-stay
-        contrast, a one-sample lag-one side-correlation test against zero, a
-        paired decision-time-after-error versus after-correct contrast, and the
-        three pairwise previous-class decision-time contrasts.
-
-    Notes
-    -----
-    All comparisons pair summary values within subject. Non-finite values and
-    incomplete pairs are excluded by the shared inference functions. Tests are
-    fixed rather than selected from observed results, and no multiplicity
-    correction or Fast-versus-Slow contrast is applied.
+    For each available condition, returns a paired ``win_stay`` versus
+    ``lose_stay`` test and a one-sample test of ``side_autocorrelation_lag1``
+    against zero.
     """
     require_columns(
         subject_table,
