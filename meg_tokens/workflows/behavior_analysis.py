@@ -123,7 +123,6 @@ def analyze_behavior(
     )
     return WorkflowResult(
         stage="behavior_analysis",
-        inputs=tuple(paths),
         outputs=(output_path, group_path, trial_features_path),
         settings={
             "subjects": sorted(by_subject),

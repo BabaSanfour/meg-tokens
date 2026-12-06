@@ -19,10 +19,21 @@ from meg_tokens.analysis.bands import (
     peak_shares,
     resampled_bands,
 )
-from meg_tokens.core import BandChoiceConfig, ProjectConfig, SpectralConfig, WorkflowResult
+from meg_tokens.core import BandChoiceConfig, ProjectConfig, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.band_power import BANDS
 from meg_tokens.meg.meg_bids import epoched_meg_runs, staged_subjects
+
+SPECTRAL_FMIN = 1.0
+SPECTRAL_FMAX = 90.0
+SPECTRAL_N_FFT = 1200
+SPECTRAL_N_OVERLAP = 600
+
+BAND_CHOICE_FMIN = 1.0
+BAND_CHOICE_FMAX = 35.0
+BAND_CHOICE_BIN_HZ = 1.0
+BAND_CHOICE_N_RESAMPLES = 2000
+BAND_CHOICE_MIN_R2 = 0.9
 
 # The lines of the sweep, in multiples of the histogram's mean bin.
 SWEEP_LINES = np.linspace(0.5, 2.0, 61)
@@ -33,7 +44,7 @@ def sensor_spectra(
     subject: str,
     *,
     stream: str,
-    settings: SpectralConfig,
+    lock: str = "enter",
     output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """One subject's magnetometer spectra around one lock, trial-averaged over every Fast and Slow run.
@@ -45,16 +56,16 @@ def sensor_spectra(
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     total, count, freqs, channels, inputs = 0.0, 0, None, None, []
-    for _, path in epoched_meg_runs(layout, subject, alignment=settings.lock, stream=stream):
+    for _, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream):
         epochs = mne.read_epochs(path, preload=True, verbose=False)
         if not len(epochs):
             continue
         spectrum = epochs.compute_psd(
             method="welch",
-            fmin=settings.fmin,
-            fmax=settings.fmax,
-            n_fft=settings.n_fft,
-            n_overlap=settings.n_overlap,
+            fmin=SPECTRAL_FMIN,
+            fmax=SPECTRAL_FMAX,
+            n_fft=SPECTRAL_N_FFT,
+            n_overlap=SPECTRAL_N_OVERLAP,
             picks="mag",
             verbose=False,
         )
@@ -64,9 +75,9 @@ def sensor_spectra(
         total, count, channels = total + psd.sum(axis=0), count + psd.shape[0], spectrum.ch_names
         inputs.append(path)
     if not count:
-        raise FileNotFoundError(f"{subject} {stream}: no kept {settings.lock} epochs")
+        raise FileNotFoundError(f"{subject} {stream}: no kept {lock} epochs")
 
-    path = destination.sensor_spectra(subject=subject, stream=stream, lock=settings.lock)
+    path = destination.sensor_spectra(subject=subject, stream=stream, lock=lock)
     path.parent.mkdir(parents=True, exist_ok=True)
     with h5py.File(path, "w") as handle:
         handle.create_dataset("psd", data=total / count)
@@ -74,23 +85,32 @@ def sensor_spectra(
         handle.create_dataset("channels", data=np.array(channels, dtype="S"))
         handle.create_dataset("n_epochs", data=count)
     save_sidecar(path, {
-        "stage": "sensor_spectra", "subject": subject, "stream": stream, "lock": settings.lock,
-        "method": "welch", "fmin_hz": settings.fmin, "fmax_hz": settings.fmax, "n_fft": settings.n_fft,
-        "n_overlap": settings.n_overlap, "resolution_hz": float(freqs[1] - freqs[0]), "n_epochs": count,
+        "stage": "sensor_spectra", "subject": subject, "stream": stream, "lock": lock,
+        "method": "welch", "fmin_hz": SPECTRAL_FMIN, "fmax_hz": SPECTRAL_FMAX, "n_fft": SPECTRAL_N_FFT,
+        "n_overlap": SPECTRAL_N_OVERLAP, "resolution_hz": float(freqs[1] - freqs[0]), "n_epochs": count,
         "n_runs": len(inputs), "inputs": [str(p) for p in inputs],
     })
-    return WorkflowResult(stage="sensor_spectra", inputs=tuple(inputs), outputs=(path,),
-                          settings={"subject": subject, "stream": stream, **settings.__dict__})
+    return WorkflowResult(
+        stage="sensor_spectra",
+        outputs=(path,),
+        settings={
+            "subject": subject, "stream": stream, "lock": lock,
+            "fmin": SPECTRAL_FMIN, "fmax": SPECTRAL_FMAX,
+            "n_fft": SPECTRAL_N_FFT, "n_overlap": SPECTRAL_N_OVERLAP,
+        },
+    )
 
 
 def band_choice(
     project: ProjectConfig,
     *,
     stream: str,
-    settings: BandChoiceConfig,
+    settings: BandChoiceConfig = BandChoiceConfig(),
     subjects: Optional[Sequence[str]] = None,
     output_root: Optional[str | Path] = None,
     ensure_spectra: bool = False,
+    n_resamples: int = BAND_CHOICE_N_RESAMPLES,
+    min_r2: float = BAND_CHOICE_MIN_R2,
 ) -> WorkflowResult:
     """The preprint's band choice (its Fig S1) on the cohort's sensor spectra, and the checks of it.
 
@@ -119,7 +139,7 @@ def band_choice(
                 project,
                 subject,
                 stream=stream,
-                settings=SpectralConfig(lock=settings.lock),
+                lock=settings.lock,
                 output_root=output_root,
             )
             candidate = destination.sensor_spectra(subject=subject, stream=stream, lock=settings.lock)
@@ -135,7 +155,7 @@ def band_choice(
     spectra, owner = np.concatenate(spectra), np.concatenate(owner)
 
     model = SpectralGroupModel(aperiodic_mode=settings.aperiodic, verbose=False, **FOOOF_SETTINGS)
-    model.fit(freqs, spectra, [settings.fmin, settings.fmax])
+    model.fit(freqs, spectra, [BAND_CHOICE_FMIN, BAND_CHOICE_FMAX])
     peaks = model.results.get_params("peak")  # centre frequency, power, bandwidth, spectrum
     centre, peak_owner = peaks[:, 0], owner[peaks[:, 3].astype(int)]
     aperiodic = model.get_params("aperiodic")
@@ -146,10 +166,10 @@ def band_choice(
         [gen_aperiodic(model.data.freqs, settings.aperiodic, params) for params in aperiodic]
     )
     periodic = np.stack([periodic[owner == s].mean(axis=0) for s in range(n)])
-    edges = np.arange(settings.fmin, settings.fmax + settings.bin_hz / 2, settings.bin_hz)
+    edges = np.arange(BAND_CHOICE_FMIN, BAND_CHOICE_FMAX + BAND_CHOICE_BIN_HZ / 2, BAND_CHOICE_BIN_HZ)
     shares = peak_shares(centre, peak_owner, n, edges)
-    preprint = {name: band for name, band in BANDS.items() if band[1] <= settings.fmax}
-    resamples = np.random.default_rng(0).integers(0, n, (settings.n_resamples, n))
+    preprint = {name: band for name, band in BANDS.items() if band[1] <= BAND_CHOICE_FMAX}
+    resamples = np.random.default_rng(0).integers(0, n, (n_resamples, n))
     resampled_shares, resampled = resampled_bands(shares, edges, preprint, resamples)
     found = bands_above(shares.mean(axis=0), edges, shares.mean())
     chosen = np.array([band_at(found, band) or (np.nan, np.nan) for band in preprint.values()])
@@ -181,15 +201,24 @@ def band_choice(
         handle.create_dataset("band_names", data=np.array(list(preprint), dtype="S"))
         handle.create_dataset("subjects", data=np.array(selected, dtype="S"))
 
+    resolved = {
+        "lock": settings.lock,
+        "fmin": BAND_CHOICE_FMIN,
+        "fmax": BAND_CHOICE_FMAX,
+        "aperiodic": settings.aperiodic,
+        "bin_hz": BAND_CHOICE_BIN_HZ,
+        "n_resamples": n_resamples,
+        "min_r2": min_r2,
+    }
     save_sidecar(path, {
-        "stage": "band_choice", "stream": stream, **settings.__dict__, "specparam": {
+        "stage": "band_choice", "stream": stream, **resolved, "specparam": {
             **{k: (str(v) if k == "max_n_peaks" else v) for k, v in FOOOF_SETTINGS.items()},
             "aperiodic_mode": settings.aperiodic},
         "subjects": selected, "n_spectra": int(spectra.shape[0]), "n_peaks": int(centre.size),
         "peaks_per_spectrum": round(centre.size / spectra.shape[0], 2),
         "exponent_range": [round(float(aperiodic[:, -1].min()), 3), round(float(aperiodic[:, -1].max()), 3)],
         "r2_range": [round(float(r2.min()), 3), round(float(r2.max()), 3)],
-        "spectra_below_min_r2": int((r2 < settings.min_r2).sum()),
+        "spectra_below_min_r2": int((r2 < min_r2).sum()),
         "bands_above_mean_bin": [list(band) for band in found],
         "bands": {name: {"preprint": list(band), "here": None if np.isnan(edge[0]) else edge.tolist(),
                          "lower_edge_95": None if np.isnan(ci[0, 0]) else ci[0].round(1).tolist(),
@@ -200,5 +229,8 @@ def band_choice(
         if {"theta", "alpha"} <= set(resampled) else None,
         "model": str(model_path), "inputs": [str(p) for p in inputs],
     })
-    return WorkflowResult(stage="band_choice", inputs=tuple(inputs), outputs=(model_path, path),
-                          settings={"stream": stream, "subjects": selected, **settings.__dict__})
+    return WorkflowResult(
+        stage="band_choice",
+        outputs=(model_path, path),
+        settings={"stream": stream, "subjects": selected, **resolved},
+    )

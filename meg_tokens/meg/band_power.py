@@ -22,7 +22,7 @@ import mne
 import numpy as np
 from scipy import sparse
 
-from meg_tokens.meg.epoching import WINDOWS
+from meg_tokens.core import EPOCH_LOCKS, WINDOWS
 from meg_tokens.meg.sources import SPACING, VOLUME_LABELS
 
 BANDS = {
@@ -44,7 +44,7 @@ TRANSITIONS = {
     "gamma": (4.0, 2.0),
     "highgamma": (2.0, 5.0),
 }
-LOCKS = tuple(WINDOWS)
+LOCKS = EPOCH_LOCKS
 PARCELLATION = "HCPMMP1"
 # Steps the filter spreads into the samples around them; the trunk repairs
 # flux jumps, but what is left of one is still a step.

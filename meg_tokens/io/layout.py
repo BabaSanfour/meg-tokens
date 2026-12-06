@@ -235,6 +235,24 @@ class DerivativeLayout:
             extension=".fif",
         )
 
+    def artifact_raw(
+        self,
+        *,
+        subject: str,
+        run: str,
+        condition: Optional[str] = None,
+        processing: str = "clean",
+    ) -> Path:
+        run_number, inferred = parse_run_label(run)
+        return self.path(
+            subject=subject,
+            run=run_number,
+            processing=processing,
+            description=_description(_condition(condition or inferred), "artifact"),
+            suffix="raw",
+            extension=".fif",
+        )
+
     def epochs(
         self,
         *,
@@ -418,7 +436,7 @@ class DerivativeLayout:
         )
 
     def checks(self, *, subject: str, check: str, stream: Optional[str] = None, extension: str = ".h5") -> Path:
-        """One subject's measurements for one of the report's checks (``cleaning``, ``flicker``),
+        """One subject's measurements for one of the report's checks (``cleaning``),
         or with subject ``group`` the cohort's; a check made per stream names it."""
         return self.path(subject=subject, processing=stream, description=check, suffix="checks", extension=extension)
 

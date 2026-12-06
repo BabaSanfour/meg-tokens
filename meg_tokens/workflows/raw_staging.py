@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import shutil
-from dataclasses import asdict, fields
+from dataclasses import fields
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -18,11 +18,20 @@ import pandas as pd
 
 from meg_tokens.behavior.tdms import FILENAME_RE, parse_tdms_filename
 from meg_tokens.behavior.tdms_bids import write_beh_bids
-from meg_tokens.core import ProjectConfig, RawStagingConfig, WorkflowResult
+from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import DerivativeLayout, ensure_dir, save_table
 from meg_tokens.meg.anat_bids import write_anat_bids
 from meg_tokens.meg.meg_bids import headshape_path, write_emptyroom_bids, write_meg_bids
-from meg_tokens.meg.raw_staging import MatchResult, match_raw_to_behavior
+from meg_tokens.meg.raw_staging import (
+    COUNT_TOLERANCE,
+    DURATION_TOLERANCE,
+    FINGERPRINT_MAX_ERROR_MS,
+    FINGERPRINT_MIN_SEPARATION,
+    RT_NOMINAL_DURATION,
+    SLOWFAST_NOMINAL_DURATION,
+    MatchResult,
+    match_raw_to_behavior,
+)
 
 # The manifest's columns are MatchResult's fields, in its field order --
 # declared once, in the dataclass, rather than repeated here.
@@ -72,7 +81,6 @@ def plan_raw_staging(
     project: ProjectConfig,
     *,
     subjects: Sequence[str],
-    settings: RawStagingConfig = RawStagingConfig(),
 ) -> WorkflowResult:
     """Match raw acquisition sessions to behavior runs and write a reviewable manifest.
 
@@ -93,7 +101,6 @@ def plan_raw_staging(
             project.behavior_root,
             subject,
             subjects_dir=project.subjects_dir,
-            settings=settings,
         )
         for result in results:
             message = _notable_message(result)
@@ -107,13 +114,16 @@ def plan_raw_staging(
     save_table(
         manifest_path,
         table,
-        # asdict, not a hand-listed copy: every RawStagingConfig knob that
-        # influenced this plan is recorded, including ones added later.
         metadata={
             "stage": "raw_staging_plan",
             "raw_root": str(root),
             "subjects": list(subjects),
-            **asdict(settings),
+            "slowfast_nominal_duration": SLOWFAST_NOMINAL_DURATION,
+            "rt_nominal_duration": RT_NOMINAL_DURATION,
+            "duration_tolerance": DURATION_TOLERANCE,
+            "count_tolerance": COUNT_TOLERANCE,
+            "fingerprint_max_error_ms": FINGERPRINT_MAX_ERROR_MS,
+            "fingerprint_min_separation": FINGERPRINT_MIN_SEPARATION,
         },
     )
 
@@ -131,7 +141,6 @@ def plan_raw_staging(
 
     return WorkflowResult(
         stage="raw_staging_plan",
-        inputs=(root,),
         outputs=(manifest_path,),
         settings={
             "summary_by_subject": summary_by_subject,
@@ -230,18 +239,15 @@ def apply_raw_staging(
     if subject_filter is not None:
         staged = staged[staged["subject"].isin(subject_filter)]
 
-    inputs = [path]
     outputs: list[Path] = []
     empty_room_by_subject: dict = {}
 
     for _, row in staged[staged["kind"] == "noise"].iterrows():
-        source_path = Path(row["source_path"])
         bids_path = write_emptyroom_bids(
-            source_path, date=str(row["date"]), bids_root=project.bids_root
+            Path(row["source_path"]), date=str(row["date"]), bids_root=project.bids_root
         )
         empty_room_by_subject[row["subject"]] = bids_path
         outputs.append(bids_path.fpath)
-        inputs.append(source_path)
 
     for _, row in staged[staged["kind"] == "run"].iterrows():
         subject = row["subject"]
@@ -255,12 +261,10 @@ def apply_raw_staging(
             empty_room_bids_path=empty_room_by_subject.get(subject),
         )
         outputs.append(bids_path.fpath)
-        inputs.append(Path(row["source_path"]))
 
     for _, row in staged[staged["kind"] == "headshape"].iterrows():
         pos_path = _write_headshape(project, row["subject"], Path(row["source_path"]))
         outputs.append(pos_path)
-        inputs.append(Path(row["source_path"]))
 
     for _, row in staged[staged["kind"] == "anat"].iterrows():
         anat_path = write_anat_bids(
@@ -269,17 +273,14 @@ def apply_raw_staging(
             bids_root=project.bids_root,
         )
         outputs.append(anat_path.fpath)
-        inputs.append(Path(row["source_path"]))
 
     staged_subjects = sorted(set(staged["subject"])) if subject_filter is None else sorted(subject_filter)
     for subject in staged_subjects:
         for tdms_path in _matching_tdms_files(project, subject):
             beh_path = write_beh_bids(tdms_path, bids_root=project.bids_root, task=project.task)
             outputs.append(beh_path)
-            inputs.append(tdms_path)
 
     return WorkflowResult(
         stage="raw_staging_apply",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
     )

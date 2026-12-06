@@ -12,13 +12,12 @@ how many cortical test sources peak inside it (``sources.leakage_from_resolution
 ``summary`` takes the median of every quantity over the files of a directory.
 Specification: ``docs/meg.md``.
 
-    python -m meg_tokens.workflows.leakage --config tokens.toml --subject H01 --out DIR [--bands beta] [--per-run]
-    python -m meg_tokens.workflows.leakage --summary DIR --out summary.json
+    meg-tokens --config tokens.toml meg leakage --subjects H01 --out DIR [--bands beta] [--per-run]
+    meg-tokens --config tokens.toml meg leakage --summary DIR --out summary.json
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 from pathlib import Path
 from typing import Optional, Sequence
@@ -139,27 +138,3 @@ def summary(directory: Path) -> dict:
             for key, by_structure in collected.items()
         },
     }
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config")
-    parser.add_argument("--subject")
-    parser.add_argument("--summary", help="a directory of leakage_*.json files to summarise into --out")
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--source-root", help="where source models, forwards and inverses are; defaults to bids_root")
-    parser.add_argument("--streams", nargs="+", default=list(STREAMS))
-    parser.add_argument("--bands", nargs="+", default=["beta"])
-    parser.add_argument("--per-run", action="store_true", help="also filters from each run's own band covariance")
-    args = parser.parse_args(argv)
-    if args.summary:
-        save_sidecar(args.out, summary(Path(args.summary)))
-        return
-    if not (args.config and args.subject):
-        parser.error("--config and --subject are required unless --summary is given")
-    subject(ProjectConfig.from_toml(args.config), args.subject, Path(args.out), streams=args.streams,
-            bands=args.bands, per_run=args.per_run, source_root=args.source_root)
-
-
-if __name__ == "__main__":
-    main()

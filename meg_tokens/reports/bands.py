@@ -25,9 +25,10 @@ from meg_tokens.reports import style
 
 BAND_SHADE = "#f0efec"
 FORMATS = (".pdf", ".png")
+DEFAULT_MIN_R2 = 0.9
 
 
-def plot_band_choice(path: str | Path, *, min_r2: float = BandChoiceConfig.min_r2) -> Figure:
+def plot_band_choice(path: str | Path, *, min_r2: float = DEFAULT_MIN_R2) -> Figure:
     """One stream's band choice: A the power above the aperiodic fit, with the bands above the mean bin and
     their edges' 95 % intervals beneath it; B each subject's peaks per bin and the mean bin; C the bands as
     the line moves from 0.5 to 2 times the mean bin; D the aperiodic exponents and E the fits' R2."""
@@ -117,13 +118,14 @@ def render_band_choice(
     project: ProjectConfig,
     *,
     streams: Sequence[str],
-    settings: BandChoiceConfig,
+    settings: BandChoiceConfig = BandChoiceConfig(),
     output_root: Optional[str | Path] = None,
+    min_r2: float = DEFAULT_MIN_R2,
 ) -> WorkflowResult:
     """For each stream, specparam's group report of the model and the band-choice figure, under ``fig``."""
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     bids_layout = DerivativeLayout(project.bids_root, task=project.task)
-    inputs, outputs = [], []
+    outputs = []
     for stream in streams:
         entities = dict(stream=stream, lock=settings.lock, aperiodic=settings.aperiodic)
 
@@ -141,17 +143,19 @@ def render_band_choice(
         model.load(model_path.name, str(model_path.parent))
         model.save_report(report.name, str(report.parent))
 
-        figure = plot_band_choice(bands, min_r2=settings.min_r2)
+        figure = plot_band_choice(bands, min_r2=min_r2)
         written = []
         for extension in FORMATS:
             target = destination.band_choice(**entities, suffix="bands", extension=extension, datatype="fig")
             figure.savefig(target, dpi=style.SAVEFIG_DPI)
             written.append(target)
         save_sidecar(written[0], {
-            "stage": "band_choice_report", "stream": stream, **settings.__dict__, "formats": list(FORMATS),
-            "inputs": [str(bands), str(model_path)], "specparam_report": str(report),
+            "stage": "band_choice_report", "stream": stream, **settings.__dict__, "min_r2": min_r2,
+            "formats": list(FORMATS), "inputs": [str(bands), str(model_path)], "specparam_report": str(report),
         })
-        inputs += [bands, model_path]
         outputs += [report, *written]
-    return WorkflowResult(stage="band_choice_report", inputs=tuple(inputs), outputs=tuple(outputs),
-                          settings={"streams": list(streams), **settings.__dict__})
+    return WorkflowResult(
+        stage="band_choice_report",
+        outputs=tuple(outputs),
+        settings={"streams": list(streams), **settings.__dict__, "min_r2": min_r2},
+    )

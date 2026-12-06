@@ -96,7 +96,6 @@ def compute_state_space_geometry(
     dropped_counts_by_band = [
         np.zeros((n_subjects, n_groups), dtype=np.int32) for _ in bands
     ]
-    inputs: list[Path] = [first_pca]
     times: np.ndarray | None = None
 
     for s_idx, subject in enumerate(subjects):
@@ -108,7 +107,6 @@ def compute_state_space_geometry(
             run_layout.pca_single_trials(subject=subject, lock=lock),
             purpose=f"{subject} {lock} single-trial PCA scores",
         )
-        inputs.extend([t_path, st_path])
         trials = pd.read_csv(t_path, sep="\t", low_memory=False)
         raw_groups = build_condition_groups(trials, config.condition_set)
         with h5py.File(st_path, "r") as handle:
@@ -300,7 +298,6 @@ def compute_state_space_geometry(
     outputs.append(prov)
     return WorkflowResult(
         stage="state_space_geometry",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings=config.to_dict(),
     )

@@ -40,7 +40,6 @@ def source_models(
     """Each subject's noise covariance, BEM solution and source space."""
     layout = DerivativeLayout(output_root or project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)
-    inputs: list[Path] = []
     outputs: list[Path] = []
     for subject in subjects:
         paths = layout.source_models(subject=subject)
@@ -79,10 +78,9 @@ def source_models(
             },
         })
 
-        inputs.append(emptyroom)
         outputs.extend(paths.values())
     return WorkflowResult(
-        stage="source_models", inputs=tuple(inputs), outputs=tuple(outputs),
+        stage="source_models", outputs=tuple(outputs),
         settings={"subjects": list(subjects)},
     )
 
@@ -170,7 +168,6 @@ def source_operators(
 
     return WorkflowResult(
         stage="source_operators",
-        inputs=(*models.values(), trans, *(path for paths in recordings.values() for path in paths.values())),
         outputs=tuple(outputs),
         settings={"run": f"{run.subject} {run.condition} {run.run}", "streams": list(streams)},
     )
@@ -191,7 +188,6 @@ def source_operator_subjects(
     ]
     return WorkflowResult(
         stage="source_operators",
-        inputs=tuple(path for result in results for path in result.inputs),
         outputs=tuple(path for result in results for path in result.outputs),
         settings={"subjects": list(subjects), "streams": list(streams)},
     )

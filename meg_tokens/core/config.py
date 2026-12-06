@@ -5,16 +5,9 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Mapping, Optional
 
 from .entities import normalize_subject_id
-
-
-def _optional_path(value: object, *, base_dir: Path) -> Optional[Path]:
-    if value is None:
-        return None
-    path = Path(str(value)).expanduser()
-    return path if path.is_absolute() else base_dir / path
 
 
 @dataclass(frozen=True)
@@ -43,10 +36,8 @@ class ProjectConfig:
         )
         if self.subjects_dir is None:
             object.__setattr__(self, "subjects_dir", self.data_root / "IRM")
-        for field_name in ("subjects_dir",):
-            value = getattr(self, field_name)
-            if value is not None:
-                object.__setattr__(self, field_name, Path(value).expanduser())
+        else:
+            object.__setattr__(self, "subjects_dir", Path(self.subjects_dir).expanduser())
         if not self.task.strip():
             raise ValueError("task must not be empty")
 
@@ -63,13 +54,14 @@ class ProjectConfig:
         return self.data_root / "BIDS"
 
     @classmethod
-    def from_mapping(
-        cls,
-        values: Mapping[str, Any],
-        *,
-        base_dir: str | Path = ".",
-    ) -> "ProjectConfig":
-        """Build configuration from a mapping and resolve relative paths."""
+    def from_toml(cls, path: str | Path) -> "ProjectConfig":
+        """Load a project configuration from TOML."""
+        config_path = Path(path).expanduser()
+        if not config_path.is_file():
+            raise FileNotFoundError(f"Project configuration does not exist: {config_path}")
+        with config_path.open("rb") as stream:
+            values = tomllib.load(stream)
+
         section = values.get("project", values)
         if not isinstance(section, Mapping):
             raise ValueError("Project configuration must be a table")
@@ -81,19 +73,10 @@ class ProjectConfig:
         if "data_root" not in section:
             raise ValueError("Project configuration requires 'data_root'")
 
-        root = Path(base_dir).expanduser()
+        root = config_path.parent
         kwargs = dict(section)
         for name in ("data_root", "subjects_dir"):
-            if name in kwargs:
-                kwargs[name] = _optional_path(kwargs[name], base_dir=root)
+            if name in kwargs and kwargs[name] is not None:
+                resolved = Path(str(kwargs[name])).expanduser()
+                kwargs[name] = resolved if resolved.is_absolute() else root / resolved
         return cls(**kwargs)
-
-    @classmethod
-    def from_toml(cls, path: str | Path) -> "ProjectConfig":
-        """Load a project configuration from TOML."""
-        config_path = Path(path).expanduser()
-        if not config_path.is_file():
-            raise FileNotFoundError(f"Project configuration does not exist: {config_path}")
-        with config_path.open("rb") as stream:
-            values = tomllib.load(stream)
-        return cls.from_mapping(values, base_dir=config_path.parent)

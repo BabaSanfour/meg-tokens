@@ -271,7 +271,6 @@ def _pass1_subject_worker(
         subject=subject, stream=config.stream, lock="go", space=PARCELLATION, variant=variant
     )
     go_trials_path = run_layout.trial_table(subject=subject, lock="go")
-    extra_inputs: list[Path] = []
     run_baselines: dict[tuple[str, str], np.ndarray] | None = None
     run_records: list[dict[str, Any]] = []
     go_base: dict[str, np.ndarray] | None = None
@@ -362,7 +361,6 @@ def _pass1_subject_worker(
             }
             for r_pos, rk in enumerate(unique_runs)
         ]
-        extra_inputs.append(go_path)
 
     power_path = _require_power_path(meg_layout, config, subject=subject, lock=config.fit_lock)
     run_keys = _trial_run_keys(trials) if config.measure == "db_run" else None
@@ -410,7 +408,6 @@ def _pass1_subject_worker(
         "counts": subj_counts,
         "baseline_ref": baseline_ref,
         "run_records": run_records,
-        "inputs": [trials_path, power_path, *extra_inputs],
     }
 
 
@@ -620,7 +617,6 @@ def fit_state_space_pca(
     fit_group_names = p1_results[0]["group_names"]
     fit_means_list: list[np.ndarray] = []
     fit_counts_list: list[np.ndarray] = []
-    inputs: list[Path] = []
     for res in p1_results:
         subj = res["subject"]
         if res["group_names"] != fit_group_names:
@@ -629,7 +625,6 @@ def fit_state_space_pca(
         all_run_records.extend(res["run_records"])
         fit_means_list.append(res["means"])
         fit_counts_list.append(res["counts"])
-        inputs.extend(res["inputs"])
 
     # Shape: (n_bands, n_subjects, n_groups, n_fit_times, n_cortex)
     fit_means_all = np.stack(fit_means_list, axis=1)
@@ -955,7 +950,6 @@ def fit_state_space_pca(
     outputs.append(prov)
     return WorkflowResult(
         stage="state_space_pca",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings=config.to_dict(),
     )

@@ -37,5 +37,5 @@ MAN="${MAN:-/home/hamza97/meg-scratch/cohort_rebuild/manifests}"
 
 read -r SUB STREAM BAND <<< "$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/tasks_sub_stream_band.txt")"
 echo "[$(date -Is)] rb-lcmv task=${SLURM_ARRAY_TASK_ID} ${SUB} ${STREAM} ${BAND} commit=$(git -C "$REPO" rev-parse --short HEAD)"
-"$PY" -m meg_tokens.workflows.beamformer_power --config "$CFG" --subject "$SUB" --stream "$STREAM" --band "$BAND" --locks go decision enter feedback --n-jobs 1
+"$PY" -m meg_tokens.cli.main --config "$CFG" meg beamformer-power --subjects "$SUB" --stream "$STREAM" --band "$BAND" --locks go decision enter feedback --n-jobs 1
 echo "[$(date -Is)] DONE rb-lcmv ${SUB} ${STREAM} ${BAND}"

@@ -132,7 +132,7 @@ def render_checks(
     """The report's MEG figures from the cohort's checks, under ``sub-group/fig`` beside the behavioural ones."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
-    inputs, outputs, loaded = [], [], {}
+    outputs, loaded = [], {}
     for view in figures:
         check, plot = FIGURES[view]
         source = require_file(layout.checks(subject="group", check=check, extension=".h5"),
@@ -150,7 +150,6 @@ def render_checks(
         plt.close(figure)
         save_sidecar(written[0], {"stage": "checks_report", "figure": view, "source": str(source),
                                   "formats": list(FORMATS), "dpi": style.SAVEFIG_DPI})
-        inputs.append(source)
         outputs.extend(written)
-    return WorkflowResult(stage="checks_report", inputs=tuple(dict.fromkeys(inputs)), outputs=tuple(outputs),
+    return WorkflowResult(stage="checks_report", outputs=tuple(outputs),
                           settings={"figures": list(figures)})

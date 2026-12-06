@@ -84,13 +84,11 @@ def band_power_run(
             if len(epochs):
                 kept[lock] = epochs
 
-    inputs: list[Path] = []
     if raw is None:
         raw_path = require_file(
             stream_paths(layout, run.subject, run.condition, run.run, stream)["cleaned"],
             purpose=f"{run.subject} {run.condition} {run.run} {stream} cleaned run",
         )
-        inputs.append(raw_path)
         raw = mne.io.read_raw_fif(raw_path, preload=True, verbose=False)
         if variant == "induced":
             go, paired = paired_trials(project, run)
@@ -101,7 +99,6 @@ def band_power_run(
             sources_layout.inverse(**entities),
             purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
         )
-        inputs.append(inv_path)
         inv = mne.minimum_norm.read_inverse_operator(inv_path, verbose=False)
         src = inv["src"]
         names, kernel, n_cortex, n_vol = inverse_matrix(raw.info, inv)
@@ -197,7 +194,6 @@ def band_power_run(
 
     return WorkflowResult(
         stage="band_power_run",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={"run": f"{run.subject} {run.condition} {run.run}", "stream": stream,
                   "bands": list(bands), "locks": list(kept)},
@@ -225,7 +221,7 @@ def band_power_merge(
     variant = variant or ("induced" if induced else None)
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
-    inputs, outputs = [], []
+    outputs = []
     merged_parts: set[Path] = set()
     for lock in locks:
         epochs = {
@@ -244,7 +240,6 @@ def band_power_merge(
             )
             for run in epochs for band in BANDS
         }
-        inputs.extend(parts.values())
         merged_parts.update(parts.values())
         with h5py.File(next(iter(parts.values())), "r") as first:
             sources, counts, times = first["sources"][:], first["n_sources"][:], first[f"{lock}/times"][:]
@@ -299,7 +294,6 @@ def band_power_merge(
             sc.unlink()
     return WorkflowResult(
         stage="band_power_merge",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={"subject": subject, "stream": stream, "locks": list(locks)},
     )
@@ -386,14 +380,13 @@ def band_power_means(
             for start in range(0, power.shape[0], BLOCK)
         ])
     go_keys = _trial_keys(go_trials)
-    inputs, outputs = [], []
+    outputs = []
     for lock in locks:
         power_path = require_file(
             destination.band_power(subject=subject, stream=stream, lock=lock, space=PARCELLATION, variant=variant),
             purpose=f"{subject} {stream} {lock} band power; run `meg band-power-merge` first",
         )
         trials = pd.read_csv(destination.band_power_trials(subject=subject, stream=stream, lock=lock), sep="\t")
-        inputs.append(power_path)
         groups, quantiles = _groups(trials)
         position = go_keys.get_indexer(_trial_keys(trials))
         has_baseline = position >= 0
@@ -447,7 +440,6 @@ def band_power_means(
         outputs.append(path)
     return WorkflowResult(
         stage="band_power_means",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={"subject": subject, "stream": stream, "locks": list(locks)},
     )
@@ -508,9 +500,8 @@ def band_power_means_fsaverage(
                 yield rows[start:start + PART_BLOCK], power[start:start + PART_BLOCK]
 
     go = tables["go"]
-    baseline, inputs = None, []
+    baseline = None
     for path, rows in runs(go):
-        inputs.append(path)
         with h5py.File(path, "r") as part:
             times = part["go/times"][:]
             if baseline is None:
@@ -591,7 +582,6 @@ def band_power_means_fsaverage(
         outputs.append(path)
     return WorkflowResult(
         stage="band_power_means_fsaverage",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={"subject": subject, "stream": stream, "band": band, "locks": list(locks)},
     )
