@@ -13,19 +13,15 @@ Analysis library for decision-making dynamics on the **Tokens Task** with MEG. `
     *   `reports/`: behavioral, MEG-check, and band-choice figures.
     *   `cli/`: the `meg-tokens` command.
     *   `io/`: BIDS derivative layout (`DerivativeLayout`) and state-space run layout (`StateSpaceLayout`).
-    *   `validation/`: golden-reference comparisons (`meg-tokens validate golden`).
-*   **`workflow/`**: Snakemake DAG, local/Slurm profiles.
 *   **`tests/`**: unit tests.
 *   **`docs/`**: [`behavior.md`](docs/behavior.md) (behavioral results, figures and their conventions), [`meg.md`](docs/meg.md) (MEG pipeline specification, deviations from the paper, open decisions, alignment QC and subject exclusion), [`data_contract.md`](docs/data_contract.md) (persisted data and metadata).
 *   **`pyproject.toml`**: package metadata/deps.
 *   **`archive/`**: raw scripts copied from the external drives -- `DDM_scripts/` (`scripts_new/` Python/Jupyter + `matlab_scripts/`), `DDM_analysis_scripts/` (Jupyter, from `DDM/scripts/`).
 
 Dependencies point down this list and never back up: `core` → `io` → domain
-packages (`behavior`, `meg`, `analysis`, `reports`) → `workflows` →
-`cli` → `workflow/`. The CLI holds no scientific calculation or derivative
-naming; domain modules never import workflows or the CLI; the Snakefile invokes
-only `meg-tokens` commands, and its profiles change resources, never scientific
-parameters. There are no `utils` modules. The boundary test enforces this.
+packages (`behavior`, `meg`, `analysis`, `reports`) → `workflows` → `cli`.
+The CLI holds no scientific calculation or derivative naming; domain modules
+never import workflows or the CLI. There are no `utils` modules.
 
 ## Pipeline Execution Flow & Module Map
 
@@ -43,7 +39,6 @@ Module map, in pipeline order. Stage numbers live only under [Running the Pipeli
 | **Neural Source Localization** | [`sources.py`](meg_tokens/meg/sources.py) | Computes noise covariance, BEM models, sets up source spaces, and applies minimum-norm inverses. |
 | **Source-Space Time-Frequency Power** | [`band_power.py`](meg_tokens/meg/band_power.py), [`workflows/band_power.py`](meg_tokens/workflows/band_power.py) | Extracts Hilbert band-power envelopes in HCP-MMP1 regions and fsaverage surface space. |
 | **State-Space Group Analyses** | [`analysis/`](meg_tokens/analysis), [`workflows/trial_tables.py`](meg_tokens/workflows/trial_tables.py), [`workflows/state_space.py`](meg_tokens/workflows/state_space.py), [`workflows/geometry.py`](meg_tokens/workflows/geometry.py) | Joins trial tables with locked behavioral model signals, fits shared-basis PCA, and computes per-participant trajectory geometry via `coco-pipe`. |
-| **Workflow Orchestration** | [`Snakefile`](workflow/Snakefile) | Schedules subjects, runs, shared source models, features, analyses, and reports. |
 
 ## 💾 Data Locations
 
@@ -72,7 +67,8 @@ real failures. Read this before running anything on the cluster.
 
 ### `fir` (Alliance cluster)
 
-Checkout `~/meg-tokens`, data root `/scratch/hamza97/meg-tokens`. The venv is a
+Checkout `~/meg-tokens`, data root `/scratch/hamza97/meg-tokens` (fsaverage
+means live under `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`). The venv is a
 **real directory** at `~/meg-tokens/.venv` — not a symlink; it was rebuilt on
 2026-08-22 after the previous one turned out to be a dangling symlink into a
 deleted `/project/.../meg-tokens-venv`:
@@ -83,9 +79,8 @@ python -m venv .venv
 ./.venv/bin/pip install -e '.[modeling,dev]'
 ```
 
-Python 3.11 is the floor (`mne-denoise` 0.0.3 requires it) and 3.13 is what
-the desktop runs; add `workflow` to the extras to get Snakemake 9 and its Slurm
-executor plugin.
+Python 3.12 is the floor (`coco-pipe` requires >=3.12) and 3.13 is what the
+desktop and `fir` run.
 
 Two traps worth stating plainly:
 
@@ -209,14 +204,8 @@ meg-tokens --config tokens.toml behavior characterization
 ### Stage 3: MEG Preprocessing
 Builds one shared trunk per staged CTF recording (compensation, ZapLine,
 0.5–150 Hz, bad channels and segments), then cleans it with DSS and with ICA
-and writes one `proc-<stream>` derivative per cleaner. The specification is
-`docs/meg.md`. Defaults to every staged subject and both
-streams (`--streams` narrows):
-```bash
-meg-tokens --config tokens.toml meg preprocess
-meg-tokens --config tokens.toml meg preprocess --subjects H01 H02
-```
-`--run` narrows to a single recording, for one subject:
+and writes both `proc-<stream>` derivatives for one subject and run. The
+specification is `docs/meg.md`:
 ```bash
 meg-tokens --config tokens.toml meg preprocess --subjects H01 --run Slow1
 ```
@@ -241,16 +230,17 @@ meg-tokens --config tokens.toml report behavior --figures all
 results and figures (preprint Fig S1 and checks) in one command (`scripts/band_choice.sh`).
 
 `meg checks`, `analyze checks` and `report checks` measure what the cleaning
-does (line noise, clean spectra, artifact-locked averages, the token flicker)
-and draw the report's MEG figures beside the behavioural ones (`docs/meg.md`,
-Checks); on `fir` through `scripts/checks_array.sh` and `scripts/checks.sh`.
+does (line noise, clean spectra, artifact-locked averages) and draw the report's
+MEG figures beside the behavioural ones (`docs/meg.md`, Checks); on `fir`
+through `scripts/checks_array.sh` and `scripts/checks.sh`.
 
 ## From the rebuilt derivatives to results
 
 One TOML file specifies a state-space analysis run ([`config/state_space.toml.template`](config/state_space.toml.template)).
 Every step reads the previous step's outputs and writes only under `output_root`,
 alongside a copy of the config and a `*_provenance.json` record (git commits,
-package versions, timings, and run-health checks). The rebuilt MEG derivatives
+package versions, timings, and run-health checks). The rebuilt MEG derivatives (`/scratch/hamza97/meg-tokens/BIDS/derivatives`,
+with fsaverage means under `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`)
 and locked behavioral derivatives are read-only.
 
 ### Main specification (DSS × total sLORETA, 4 groups, `db_run`, HCP-MMP1 regions)
@@ -260,7 +250,7 @@ main specification):
 
 ```toml
 [paths]
-bids_root = "/scratch/hamza97/meg-rebuild/BIDS"
+bids_root = "/scratch/hamza97/meg-tokens/BIDS"
 behavior_root = "/scratch/hamza97/meg-tokens-recheck3/BIDS"
 output_root = "/scratch/hamza97/state-space/main_dss_sloreta"
 ```
@@ -286,7 +276,7 @@ Override only the settings that change and point `output_root` to a new run fold
 
 ```toml
 [paths]
-bids_root = "/scratch/hamza97/meg-rebuild/BIDS"
+bids_root = "/scratch/hamza97/meg-tokens/BIDS"
 behavior_root = "/scratch/hamza97/meg-tokens-recheck3/BIDS"
 output_root = "/scratch/hamza97/state-space/check_ica_12classes"
 
