@@ -197,8 +197,9 @@ def _band(fig: Figure, n: int, top_mm: float, bottom_mm: float, left: float, rig
     return fig.add_gridspec(1, n, top=top_mm / height, bottom=bottom_mm / height, left=left, right=right, **kw)
 
 
-def _seconds(value: float, _position: int) -> str:
-    return f"{value / 1000:g}"
+def _seconds(value: float, _position: int = 0) -> str:
+    label = f"{value / 1000:.1f}"
+    return "0.0" if label == "-0.0" else label.replace("-", "−")
 
 
 # --- Figure S1: behaviour -------------------------------------------------------
