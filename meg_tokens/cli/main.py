@@ -108,22 +108,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    behavior_commands.add_parser(
-        "ssm-predict",
-        help=(
-            "Rewrite the per-subject time-course, trial-prediction and "
-            "distribution-check tables from the saved ssm-fit tables, without "
-            "refitting."
-        ),
-    ).add_argument("--subjects", nargs="+")
-
     ssm_evaluate = behavior_commands.add_parser(
         "ssm-evaluate",
         help="Evaluate complete Thura et al. mechanistic fits (held-out, matching, diagnostics).",
     )
     ssm_evaluate.add_argument("--subjects", nargs="+")
     ssm_evaluate.add_argument("--folds", type=int, default=3)
-    ssm_evaluate.add_argument("--n-starts", dest="n_starts", type=int, default=1)
     ssm_evaluate.add_argument(
         "--n-jobs", dest="n_jobs", type=int, default=1,
         help="Worker processes for the training-fold fits. Negative uses every CPU.",
@@ -142,9 +132,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run parameter/model recovery simulations for the mechanistic model set.",
     )
     ssm_recovery.add_argument("--repetitions", type=int, default=12)
-    # Three, to match the production fit's estimator; recovery is cited as
-    # evidence about those fits.
-    ssm_recovery.add_argument("--n-starts", dest="n_starts", type=int, default=3)
     ssm_recovery.add_argument(
         "--n-jobs", dest="n_jobs", type=int, default=1,
         help="Worker processes for the recovery fits. Negative uses every CPU.",
@@ -162,19 +149,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run the prespecified solver and parameter-bound robustness grid.",
     )
     ssm_robustness.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
-    ssm_robustness.add_argument("--n-starts", dest="n_starts", type=int, default=1)
     ssm_robustness.add_argument("--subjects", nargs="+")
     ssm_robustness.add_argument("--configuration")
     behavior_commands.add_parser(
         "ssm-robustness-aggregate",
         help="Validate and merge subject-by-configuration robustness outputs.",
-    )
-    ssm_fit.add_argument(
-        "--n-starts",
-        dest="n_starts",
-        type=int,
-        default=3,
-        help="Independent seeded optimizer starts per model/cell (three for the pooled analysis).",
     )
 
     behavior_commands.add_parser(
@@ -553,41 +532,6 @@ def build_parser() -> argparse.ArgumentParser:
     report = domains.add_parser("report", help="Generate figures and summary tables.")
     report_commands = report.add_subparsers(dest="report_command", required=True)
 
-    behavior_report = report_commands.add_parser(
-        "behavior", help="Render the behavioral figure battery."
-    )
-    behavior_report.add_argument("--subjects", nargs="+")
-    behavior_report.add_argument("--behavior-root")
-    behavior_report.add_argument("--output-root")
-    behavior_report.add_argument(
-        "--figures",
-        nargs="+",
-        default=["all"],
-        help=(
-            "Figure keys and/or group names to render (default: all). "
-            "Groups: headline, core, distributions, design, evidence, sequential, "
-            "modeling, individual, qc. Use --list-figures to see every key."
-        ),
-    )
-    behavior_report.add_argument(
-        "--formats",
-        nargs="+",
-        default=[".pdf", ".png"],
-        choices=[".pdf", ".png", ".svg"],
-    )
-    behavior_report.add_argument(
-        "--list-figures",
-        dest="list_figures",
-        action="store_true",
-        help="Print the figure registry (key, source derivatives, title) and exit.",
-    )
-    behavior_report.add_argument(
-        "--skip-missing",
-        dest="skip_missing",
-        action="store_true",
-        help="Skip figures whose source derivative is absent instead of raising.",
-    )
-
     band_choice_report = report_commands.add_parser(
         "band-choice", help="specparam's group report and the band-choice figure, per stream."
     )
@@ -726,15 +670,8 @@ def _behavior_ssm_fit(project: ProjectConfig, args: argparse.Namespace) -> objec
         subjects=args.subjects,
         n_jobs=args.n_jobs,
         models=MECHANISTIC_MODELS,
-        n_starts=args.n_starts,
         conditions=args.conditions,
     )
-
-
-def _behavior_ssm_predict(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.workflows.sequential_sampling import predict_subject_sequential_sampling
-
-    return predict_subject_sequential_sampling(project, subjects=args.subjects)
 
 
 def _behavior_ssm_evaluate(project: ProjectConfig, args: argparse.Namespace) -> object:
@@ -744,7 +681,6 @@ def _behavior_ssm_evaluate(project: ProjectConfig, args: argparse.Namespace) -> 
         project,
         subjects=args.subjects,
         folds=args.folds,
-        n_starts=args.n_starts,
         n_jobs=args.n_jobs,
     )
 
@@ -767,7 +703,6 @@ def _behavior_ssm_recovery(project: ProjectConfig, args: argparse.Namespace) -> 
     return run_recovery_stage(
         project,
         repetitions=args.repetitions,
-        n_starts=args.n_starts,
         repetition_index=args.repetition_index,
         n_jobs=args.n_jobs,
     )
@@ -787,7 +722,6 @@ def _behavior_ssm_robustness(project: ProjectConfig, args: argparse.Namespace) -
         subject=args.subjects[0] if args.subjects else None,
         configuration=args.configuration,
         n_jobs=args.n_jobs,
-        n_starts=args.n_starts,
     )
 
 
@@ -1271,30 +1205,6 @@ def _analyze_spatial_decoding(project: ProjectConfig, args: argparse.Namespace) 
     )
 
 
-def _report_behavior(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.reports.behavior_battery import (
-        list_behavior_figures,
-        run_behavior_plotting,
-    )
-
-    if args.list_figures:
-        result = [
-            f"{spec.key}  [{', '.join(spec.groups)}]  "
-            f"requires: {', '.join(spec.requires)}  -- {spec.title}"
-            for spec in list_behavior_figures()
-        ]
-    else:
-        result = run_behavior_plotting(
-            str(args.behavior_root or project.bids_root),
-            str(args.output_root or project.bids_root),
-            subjects_list=args.subjects,
-            figures=tuple(args.figures),
-            formats=tuple(args.formats),
-            skip_missing=args.skip_missing,
-        )
-    return result
-
-
 def _report_band_choice(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.reports.bands import render_band_choice
 
@@ -1407,7 +1317,6 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("behavior", "analyze"): _behavior_analyze,
     ("behavior", "characterization"): _behavior_characterization,
     ("behavior", "ssm-fit"): _behavior_ssm_fit,
-    ("behavior", "ssm-predict"): _behavior_ssm_predict,
     ("behavior", "ssm-evaluate"): _behavior_ssm_evaluate,
     ("behavior", "ssm-evaluate-aggregate"): _behavior_ssm_evaluate_aggregate,
     ("behavior", "ssm-aggregate"): _behavior_ssm_aggregate,
@@ -1445,7 +1354,6 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("analyze", "band-choice"): _analyze_band_choice,
     ("analyze", "checks"): _analyze_checks,
     ("analyze", "spatial-decoding"): _analyze_spatial_decoding,
-    ("report", "behavior"): _report_behavior,
     ("report", "band-choice"): _report_band_choice,
     ("report", "checks"): _report_checks,
     ("report", "coreg"): _report_coreg,
