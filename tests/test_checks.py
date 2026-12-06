@@ -1,16 +1,37 @@
+import json
+from types import SimpleNamespace
+
 import mne
 import numpy as np
-import pandas as pd
 import pytest
 
 from meg_tokens.meg.checks import (
-    LOCKED_WINDOW, artifact_locked, clean_spectra, line_noise, random_times, rim_index, token_windows, window_spectra,
+    LOCKED_WINDOW,
+    artifact_locked,
+    clean_spectra,
+    line_noise,
+    random_times,
+    rim_index,
+    tonic_muscle_mask,
 )
 
 
 def _raw(data: np.ndarray, sfreq: float, names=None) -> mne.io.RawArray:
     names = names or [f"MLC{i:02d}" for i in range(data.shape[0])]
     return mne.io.RawArray(data, mne.create_info(names, sfreq, "mag"), verbose=False)
+
+
+def _marked(data: np.ndarray, sfreq: float, onset: float) -> mne.io.RawArray:
+    raw = _raw(data, sfreq)
+    raw.set_annotations(mne.Annotations(onset, 4.0, "BAD_muscle"))
+    return raw
+
+
+def _strict_json(path):
+    def refuse(constant):
+        raise ValueError(f"{path.name} holds {constant}, which JSON does not allow")
+
+    return json.loads(path.read_text(), parse_constant=refuse)
 
 
 def test_zapline_leaves_the_line_near_the_floor_where_a_notch_cuts_a_hole():
@@ -38,19 +59,6 @@ def test_clean_spectra_leave_out_what_the_marks_cover():
     np.testing.assert_allclose(np.median(spectra["marked"]), np.median(spectra["clean"]), rtol=0.2)
 
 
-def test_a_sensor_marked_bad_keeps_its_row_in_every_measure():
-    sfreq, rng = 600.0, np.random.default_rng(7)
-    data = 1e-13 * rng.normal(size=(4, int(30 * sfreq)))
-    marked, unmarked = _raw(data, sfreq), _raw(data, sfreq)
-    marked.info["bads"] = ["MLC01"]
-    events = {"beat": np.arange(int(2 * sfreq), int(25 * sfreq), int(sfreq))}
-    for measure in (lambda raw: clean_spectra({"v": raw})[1]["v"],
-                    lambda raw: artifact_locked({"v": raw}, events)[1]["beat/v"],
-                    lambda raw: window_spectra(raw, np.array([2.0, 5.0]))[1]):
-        np.testing.assert_array_equal(measure(marked), measure(unmarked))
-    assert clean_spectra({"v": marked})[1]["v"].shape[0] == 4
-
-
 def test_random_times_are_distinct_and_leave_room_for_the_window():
     times = random_times(6000, 600.0, 500, seed=3)
     assert len(np.unique(times)) == 500 and np.all(np.diff(times) > 0)
@@ -64,31 +72,27 @@ def test_an_average_locked_to_an_artifact_stands_above_one_locked_to_random_time
     for sample in events:
         data[:, sample:sample + 30] += 2e-12 * np.hanning(30)
     raw = _raw(data, sfreq)
-    times, courses, kept = artifact_locked({"trunk": raw}, {"beat": events, "random": random_times(raw.n_times, sfreq, events.size, 0)})
+    times, courses, kept = artifact_locked(
+        {"trunk": raw}, {"beat": events, "random": random_times(raw.n_times, sfreq, events.size, 0)},
+    )
     assert kept == {"beat/trunk": events.size, "random/trunk": events.size}
     peak = np.argmin(np.abs(times - 0.025))
     assert courses["beat/trunk"][peak] > 10 * courses["random/trunk"][peak]
-
-
-def test_token_windows_take_the_second_before_the_first_token_and_before_a_press_amid_tokens():
-    metadata = pd.DataFrame({"nTrialIndex": [1, 2], "go_onset_s": [10.0, 20.0], "tGO": [500.0, 500.0],
-                             "tEnterTarget": [2214.0 + 500, 900.0]})
-    tokens = {1: 714.0 + 200 * np.arange(15), 2: 714.0 + 200 * np.arange(15)}
-    windows = token_windows(metadata, tokens)
-    # trial start is the go cue minus tGO; the first token 714 ms into the trial
-    np.testing.assert_allclose(windows["no_tokens"], [10.0 - 0.5 + 0.714 - 1.0, 20.0 - 0.5 + 0.714 - 1.0])
-    # only the first trial pressed a full second after its first token, amid 200 ms tokens
-    np.testing.assert_allclose(windows["tokens"], [10.0 - 0.5 + 2.714 - 1.0])
 
 
 def test_rim_sensors_are_found_by_their_name_whatever_the_suffix():
     assert rim_index(["MLC11-4408", "MLO41-4408", "MZO02-4408", "MRO53-4408"]).tolist() == [1, 2, 3]
 
 
-def _marked(data: np.ndarray, sfreq: float, onset: float) -> mne.io.RawArray:
-    raw = _raw(data, sfreq)
-    raw.set_annotations(mne.Annotations(onset, 4.0, "BAD_muscle"))
-    return raw
+def test_tonic_muscle_mask_separates_subjects_above_5_db_in_40_to_100_hz():
+    freqs = np.arange(1.0, 150.0, 1.0)
+    median = np.zeros((3, freqs.size))
+    rim = np.zeros((3, freqs.size))
+    in_band = (freqs >= 40.0) & (freqs <= 100.0)
+    rim[0, in_band] = 0.56  # +5.6 dB in 40-100 Hz -> tonic muscle
+    rim[1, in_band] = 0.50  # exactly +5.0 dB -> not strictly above threshold
+    rim[2, ~in_band] = 2.0  # +20 dB outside 40-100 Hz -> ignored
+    assert tonic_muscle_mask(freqs, rim, median).tolist() == [True, False, False]
 
 
 def test_locked_counts_are_kept_per_version_and_match_once_the_versions_share_their_marks():
@@ -120,8 +124,6 @@ def test_locked_times_are_the_window_even_when_no_epoch_survives():
 
 def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_marks(tmp_path, monkeypatch):
     h5py = pytest.importorskip("h5py")
-    from types import SimpleNamespace
-
     from meg_tokens.core import ProjectConfig
     from meg_tokens.workflows import checks as workflow
 
@@ -136,7 +138,7 @@ def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_mar
             raw.save(files[stream][kind], verbose=False)
     beats = np.arange(int(2 * sfreq), int(55 * sfreq), int(1.0 * sfreq))
     monkeypatch.setattr(workflow, "raw_meg_sessions", lambda *a, **k: [(SimpleNamespace(condition="Fast", run=1), None)])
-    monkeypatch.setattr(workflow, "raw_meg_path", lambda *a, **k: tmp_path / "staged.ds")
+    monkeypatch.setattr(workflow, "raw_meg_path", lambda *a, **k: SimpleNamespace(fpath=tmp_path / "staged.ds"))
     monkeypatch.setattr(workflow, "read_staged_raw", lambda path: (_raw(data.copy(), sfreq), 3))
     monkeypatch.setattr(workflow, "line_noise", lambda raw: (np.arange(2.0), {k: np.ones((3, 2)) for k in ("raw", "zapline", "notch")}))
     monkeypatch.setattr(workflow, "line_noise_qa", lambda freqs, spectra: {})
@@ -155,91 +157,20 @@ def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_mar
         assert group.attrs["kept_random_dss"] == group.attrs["kept_random_ica"]
 
 
-def cohort_checks(tmp_path):
-    """Two subjects' check files, neither of the nine with tonic muscle: five R peaks each (fewer than a curve
-    needs) and no crossfit windows for H05. Returns the project and its layout."""
-    h5py = pytest.importorskip("h5py")
-    from meg_tokens.core import ProjectConfig
-    from meg_tokens.io import DerivativeLayout
-    from meg_tokens.workflows.checks import FLICKER_VERSIONS, LOCKED_KINDS
-
-    project = ProjectConfig(data_root=tmp_path)
-    layout = DerivativeLayout(project.bids_root, task=project.task)
-    line_freqs, freqs, times = np.arange(50.0, 130.0, 0.1), np.arange(1.0, 150.0, 0.5), np.linspace(-0.5, 0.8, 27)
-    flicker_freqs = np.arange(1.0, 45.0, 0.5)
-    for subject in ("H05", "H06"):
-        path = layout.checks(subject=subject, check="cleaning")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with h5py.File(path, "w") as handle:
-            group = handle.create_group("Fast1")
-            for name, values in {"line_freqs": line_freqs, "freqs": freqs, "locked_times": times, "rim": np.array([0]),
-                                 **{f"line_{v}": np.ones((3, line_freqs.size)) for v in ("raw", "zapline", "notch")},
-                                 **{f"spectrum_{v}": np.ones((3, freqs.size)) for v in ("raw", "trunk", "dss", "ica")},
-                                 **{f"locked/{k}/{v}": np.ones(times.size) for k in LOCKED_KINDS for v in ("trunk", "dss", "ica")},
-                                 }.items():
-                group[name] = values
-            group.attrs.update({f"kept_{k}_{v}": 5 if k == "ecg" else 20 for k in LOCKED_KINDS
-                                for v in ("trunk", "dss", "ica")})
-        for stream in ("dss", "ica"):
-            with h5py.File(layout.checks(subject=subject, check="flicker", stream=stream), "w") as handle:
-                handle["freqs"] = flicker_freqs
-                for version in FLICKER_VERSIONS:
-                    if subject == "H05" and version == "crossfit":
-                        continue  # no window survived
-                    handle[f"{version}/tokens"] = np.full((3, flicker_freqs.size), 2.0)
-                    handle[f"{version}/no_tokens"] = np.ones((3, flicker_freqs.size))
-    return project, layout
-
-
-def _strict_json(path):
-    import json
-
-    def refuse(constant):
-        raise ValueError(f"{path.name} holds {constant}, which JSON does not allow")
-
-    return json.loads(path.read_text(), parse_constant=refuse)
-
-
-def test_the_cohort_summary_survives_a_kind_no_subject_has_and_a_missing_flicker_version(tmp_path):
-    project, layout = cohort_checks(tmp_path)  # skips without h5py
+def test_the_cohort_summary_survives_a_kind_no_subject_has(cohort_checks):
+    project, layout = cohort_checks
     from meg_tokens.io.contract import sidecar_path
     from meg_tokens.workflows.checks import checks_group
 
     checks_group(project, subjects=["H05", "H06"])
 
-    sidecars = {check: _strict_json(sidecar_path(layout.checks(subject="group", check=check, extension=extension)))
-                for check, extension in (("cleaning", ".h5"), ("flicker", ".h5"))}
-    numbers = sidecars["cleaning"]["numbers"]
+    sidecar = _strict_json(sidecar_path(layout.checks(subject="group", check="cleaning", extension=".h5")))
+    numbers = sidecar["numbers"]
+    assert sidecar["tonic_muscle_subjects"] == []
+    assert "line" not in numbers
     assert numbers["artifact_peak_db"]["ecg"] is None
     assert numbers["artifact_peak_db"]["blink"]["dss"] == 0.0
     assert numbers["stream_change_db"]["median_dss_alpha"] == {"the_23": 0.0, "the_nine": None}
-    flicker = sidecars["flicker"]["excess_over_neighbours"]
-    assert flicker["crossfit_dss_5hz"]["n"] == 1 and flicker["crossfit_dss_5hz"]["t"] is None
-    assert flicker["original_dss_5hz"]["n"] == 2
-
-
-def test_window_spectra_sum_the_windows_the_marks_leave():
-    from meg_tokens.meg.checks import FLICKER_RANGE, window_spectra
-
-    sfreq = 600.0
-    times = np.arange(int(30 * sfreq)) / sfreq
-    raw = _marked(1e-12 * np.tile(np.sin(2 * np.pi * 10 * times), (2, 1)), sfreq, 20.0)
-    freqs, total, n = window_spectra(raw, np.array([2.0, 5.0, 20.5]))  # the last inside the mark
-    assert n == 2 and total.shape == (2, freqs.size)
-    assert FLICKER_RANGE[0] <= freqs[0] and freqs[-1] <= FLICKER_RANGE[1]
-    assert abs(freqs[total.mean(axis=0).argmax()] - 10.0) <= 1.0
-    empty = window_spectra(raw, np.array([]))
-    assert empty[0].size == 0 and empty[2] == 0
-
-
-def test_token_times_are_read_per_logged_trial():
-    from meg_tokens.meg.checks import parse_token_times
-
-    behavior = pd.DataFrame({"nTrialIndex": [3, 4, 5], "tTime": ["[714, 914.5]", np.nan, "[]"]})
-    parsed = parse_token_times(behavior)
-    assert list(parsed) == [3, 5]
-    np.testing.assert_array_equal(parsed[3], [714.0, 914.5])
-    assert parsed[5].size == 0
 
 
 def test_line_noise_qa_reports_a_removed_peak_as_attenuation_and_leaves_other_frequencies():
@@ -255,12 +186,12 @@ def test_line_noise_qa_reports_a_removed_peak_as_attenuation_and_leaves_other_fr
     assert record["qa_zapline_peak_attenuation_db_60"] > 19 and record["qa_zapline_distortion_db"] < 1e-9
 
 
-def test_checks_group_summarizes_line_qa_across_subjects_and_skips_missing_subjects(tmp_path):
+def test_checks_group_summarizes_line_qa_across_subjects_and_skips_missing_subjects(cohort_checks):
     h5py = pytest.importorskip("h5py")
     from meg_tokens.io.contract import sidecar_path
     from meg_tokens.workflows.checks import checks_group
 
-    project, layout = cohort_checks(tmp_path)
+    project, layout = cohort_checks
     # Add a second run to H05 and populate qa_* attrs on H05 (two runs, mean 20.0) and H06 (one run, 26.0),
     # plus a third subject H07 without any qa_* attrs to verify it is excluded from the median and n_subjects.
     h05_path = layout.checks(subject="H05", check="cleaning")
@@ -281,10 +212,6 @@ def test_checks_group_summarizes_line_qa_across_subjects_and_skips_missing_subje
         for key in list(dst["Fast1"].attrs):
             if key.startswith("qa_"):
                 del dst["Fast1"].attrs[key]
-    for stream in ("dss", "ica"):
-        src_fl = layout.checks(subject="H06", check="flicker", stream=stream)
-        dst_fl = layout.checks(subject="H07", check="flicker", stream=stream)
-        dst_fl.write_bytes(src_fl.read_bytes())
 
     checks_group(project, subjects=["H05", "H06", "H07"])
 

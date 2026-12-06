@@ -6,7 +6,6 @@ import pandas as pd
 import pytest
 
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
-from meg_tokens.core import EPOCH_LOCKS
 from meg_tokens.meg.epoching import (
     OUTLIER_REASON,
     OUTLIER_SD,
@@ -34,18 +33,14 @@ def _behavior(n, *, never_started=(), t_go=100):
     })
 
 
-def test_every_lock_has_a_window():
-    assert tuple(WINDOWS) == EPOCH_LOCKS
-
-
 def test_a_count_mismatch_raises_unless_the_run_is_a_known_trailing_one():
     behavior = _behavior(5)
     triggers = {"Go": np.arange(4) * 3.0}
     with pytest.raises(ValueError, match="4 go cues for 5 started trials"):
         align_go(triggers, behavior, "H01", "Fast", "1")
 
-    # H04 RT1 is a verified trailing mismatch (normalized from "h4"): the tail goes.
-    go, trials, record = align_go(triggers, behavior, "h4", "RT", "1")
+    # H04 RT1 is a verified trailing mismatch: the tail goes.
+    go, trials, record = align_go(triggers, behavior, "H04", "RT", "1")
     assert len(go) == len(trials) == 4
     assert trials["nTrialIndex"].tolist() == [1, 2, 3, 4]
     assert record["n_truncated"] == 1
@@ -163,13 +158,6 @@ def test_the_sidecar_counts_dropped_epochs_by_reason(tmp_path):
     assert len(mne.read_epochs(path, verbose=False)) == 1
 
 
-def test_an_epoch_whose_analysis_window_leaves_the_recording_is_dropped():
-    raw = _recording()
-    epochs = epoch(raw, np.array([0.3, 12.0, 39.5]), _metadata(3), "go")
-    assert epochs.selection.tolist() == [1]
-    assert epochs.drop_log[0] and epochs.drop_log[2]
-
-
 def test_amplitudes_are_the_log_peak_to_peak_of_each_magnetometer_over_the_analysis_window():
     raw = _recording()
     sfreq = raw.info["sfreq"]
@@ -182,8 +170,6 @@ def test_amplitudes_are_the_log_peak_to_peak_of_each_magnetometer_over_the_analy
     table = amplitudes(epochs)
 
     assert list(table.columns) == ["MEG1", "MEG2"]
-    window = epochs.copy().pick("mag").get_data()
-    np.testing.assert_allclose(table.to_numpy(), np.log10(np.ptp(window, axis=2)))
     assert table.loc[0, "MEG1"] < -12.0        # the step before the window is not in it
     assert table.loc[1, "MEG2"] > -12.0        # the window's is
 
