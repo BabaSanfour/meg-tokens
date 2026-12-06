@@ -1,21 +1,14 @@
 """Step 3: per-participant trajectory geometry via ``coco-pipe``.
 
-Implements the locked geometry specification in ``PCA_DECISIONS.md``:
-- Trials with any non-finite projection inside the analysis window are left out
-  once on load so every geometry measure uses the exact same finite trials at
-  every time point; condition means use ``np.mean`` and any remaining NaN raises.
 - Zero-phase Gaussian smoothing (default sigma = 25 ms; checks 10 and 50 ms)
   before speed, turn time, and exploratory curvature/turning angle/tortuosity.
-- Unsmoothed trajectories for condition separation (centroid main; Mahalanobis
-  via ``coco-pipe`` ``trajectory_separation(..., method="mahalanobis")``).
-- Noise control via equalized trial counts (mean over 50 fixed-seed stratified
-  subsamples down to the smaller condition's count) plus a cross-validated
-  split-half check.
+- Unsmoothed trajectories for condition separation (equalized-N centroid main;
+  Mahalanobis via ``coco-pipe`` ``trajectory_separation(..., method="mahalanobis")``),
+  plus a cross-validated split-half check for squared speed and separation.
 - Turn time via two-segment continuous piecewise-linear hinge fit over
-  [-1.0, +0.13] s around the press (break point searched from -0.9 to +0.03 s
-  at 10 ms steps), with checks on [-1.0, +0.30] s and speed-masked angular speed.
-- Exploratory metrics only: curvature, turning angle, tortuosity. Distance from
-  the centre is never computed.
+  ``turn_window_s`` (with checks on ``turn_wide_window_s`` and speed-masked
+  angular speed).
+- Exploratory metrics: curvature, turning angle, tortuosity.
 """
 
 from __future__ import annotations
@@ -32,9 +25,10 @@ from coco_pipe.dim_reduction import (
     trajectory_turn_time,
     trajectory_turning_angle,
 )
-from coco_pipe.dim_reduction.evaluation import TrajectoryResult
 
 from meg_tokens.analysis.pca import window_mask
+
+CV_SPLIT_HALVES: int = 20
 
 
 DEFAULT_PAIR_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
@@ -47,13 +41,8 @@ DEFAULT_PAIR_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
 )
 
 
-def _select_trials(
-    groups: Mapping[str, np.ndarray], names: Sequence[str]
-) -> np.ndarray:
-    parts = [np.asarray(groups[name], dtype=int) for name in names if name in groups and len(groups[name]) > 0]
-    if not parts:
-        return np.array([], dtype=int)
-    return np.sort(np.concatenate(parts))
+def _select_trials(groups: Mapping[str, np.ndarray], names: Sequence[str]) -> np.ndarray:
+    return np.sort(np.concatenate([np.asarray(groups[name], dtype=int) for name in names]))
 
 
 def _summarize_curve(
@@ -121,112 +110,6 @@ def _angular_speed_turn_time(
     return turn_time.reshape(lead_shape), peak_omega.reshape(lead_shape)
 
 
-def _equalized_pair_metrics(
-    scores_a: np.ndarray,
-    scores_b: np.ndarray,
-    times: np.ndarray,
-    *,
-    smooth_sigma_s: float,
-    equalize_trials: bool,
-    n_draws: int,
-    rng: np.random.Generator,
-    n_split_halves: int = 20,
-) -> dict[str, np.ndarray | int]:
-    """Compute equal-N speed (smoothed), equal-N centroid separation (unsmoothed),
-    and cross-validated split-half squared speed and separation for one pair."""
-    if not np.all(np.isfinite(scores_a)) or not np.all(np.isfinite(scores_b)):
-        raise ValueError("Non-finite projection in pair scores after trial filtering")
-    n_a, n_b = scores_a.shape[0], scores_b.shape[0]
-    n_times = times.size
-    m = min(n_a, n_b)
-    out: dict[str, np.ndarray | int] = {"n_a": n_a, "n_b": n_b, "n_matched": m}
-
-    if m < 1:
-        nan_t = np.full(n_times, np.nan, dtype=np.float64)
-        nan_s = np.full(n_times - 1, np.nan, dtype=np.float64)
-        out.update(
-            {
-                "speed_a": nan_s,
-                "speed_b": nan_s.copy(),
-                "centroid_separation": nan_t,
-                "cv_speed_sq_a": nan_s.copy(),
-                "cv_speed_sq_b": nan_s.copy(),
-                "cv_separation_sq": nan_t.copy(),
-            }
-        )
-        return out
-
-    if equalize_trials and (n_a != n_b):
-        draws = n_draws
-        means_a = np.empty((draws, n_times, scores_a.shape[-1]), dtype=np.float64)
-        means_b = np.empty((draws, n_times, scores_b.shape[-1]), dtype=np.float64)
-        for d in range(draws):
-            idx_a = rng.choice(n_a, size=m, replace=False) if n_a > m else np.arange(n_a)
-            idx_b = rng.choice(n_b, size=m, replace=False) if n_b > m else np.arange(n_b)
-            means_a[d] = np.mean(scores_a[idx_a], axis=0)
-            means_b[d] = np.mean(scores_b[idx_b], axis=0)
-    else:
-        means_a = np.mean(scores_a, axis=0, dtype=np.float64)[None]
-        means_b = np.mean(scores_b, axis=0, dtype=np.float64)[None]
-
-    # Separation on UNSMOOTHED means (PCA_DECISIONS.md).
-    sep_draws = np.linalg.norm(means_a - means_b, axis=-1)  # (draws, n_times)
-    centroid_sep = np.mean(sep_draws, axis=0)
-
-    # Speed on SMOOTHED means.
-    sm_a = smooth_trajectory(means_a, sigma=smooth_sigma_s, time=times)
-    sm_b = smooth_trajectory(means_b, sigma=smooth_sigma_s, time=times)
-    speed_a = np.mean(trajectory_speed(sm_a, time=times), axis=0)
-    speed_b = np.mean(trajectory_speed(sm_b, time=times), axis=0)
-
-    # Split-half cross-validated squared separation (unsmoothed) & squared speed (smoothed).
-    dt_arr = np.diff(times)
-    if n_a >= 2 and n_b >= 2:
-        ha_len, hb_len = n_a // 2, n_b // 2
-        d_dim = scores_a.shape[-1]
-        ma1_all = np.empty((n_split_halves, n_times, d_dim), dtype=np.float64)
-        ma2_all = np.empty((n_split_halves, n_times, d_dim), dtype=np.float64)
-        mb1_all = np.empty((n_split_halves, n_times, d_dim), dtype=np.float64)
-        mb2_all = np.empty((n_split_halves, n_times, d_dim), dtype=np.float64)
-        for h_idx in range(n_split_halves):
-            pa = rng.permutation(n_a)
-            pb = rng.permutation(n_b)
-            ma1_all[h_idx] = np.mean(scores_a[pa[:ha_len]], axis=0, dtype=np.float64)
-            ma2_all[h_idx] = np.mean(scores_a[pa[ha_len:]], axis=0, dtype=np.float64)
-            mb1_all[h_idx] = np.mean(scores_b[pb[:hb_len]], axis=0, dtype=np.float64)
-            mb2_all[h_idx] = np.mean(scores_b[pb[hb_len:]], axis=0, dtype=np.float64)
-        cv_sep_sq = np.mean(
-            np.sum((ma1_all - mb1_all) * (ma2_all - mb2_all), axis=-1), axis=0
-        )
-
-        sa1 = smooth_trajectory(ma1_all, sigma=smooth_sigma_s, time=times)
-        sa2 = smooth_trajectory(ma2_all, sigma=smooth_sigma_s, time=times)
-        sb1 = smooth_trajectory(mb1_all, sigma=smooth_sigma_s, time=times)
-        sb2 = smooth_trajectory(mb2_all, sigma=smooth_sigma_s, time=times)
-        va1 = np.diff(sa1, axis=-2) / dt_arr[None, :, None]
-        va2 = np.diff(sa2, axis=-2) / dt_arr[None, :, None]
-        vb1 = np.diff(sb1, axis=-2) / dt_arr[None, :, None]
-        vb2 = np.diff(sb2, axis=-2) / dt_arr[None, :, None]
-        cv_speed_sq_a = np.mean(np.sum(va1 * va2, axis=-1), axis=0)
-        cv_speed_sq_b = np.mean(np.sum(vb1 * vb2, axis=-1), axis=0)
-    else:
-        cv_sep_sq = np.full(n_times, np.nan, dtype=np.float64)
-        cv_speed_sq_a = np.full(n_times - 1, np.nan, dtype=np.float64)
-        cv_speed_sq_b = np.full(n_times - 1, np.nan, dtype=np.float64)
-
-    out.update(
-        {
-            "speed_a": speed_a,
-            "speed_b": speed_b,
-            "centroid_separation": centroid_sep,
-            "cv_speed_sq_a": cv_speed_sq_a,
-            "cv_speed_sq_b": cv_speed_sq_b,
-            "cv_separation_sq": cv_sep_sq,
-        }
-    )
-    return out
-
-
 def compute_band_geometry(
     single_trial_scores: Sequence[np.ndarray],
     trial_groups: Sequence[Mapping[str, np.ndarray]],
@@ -246,7 +129,6 @@ def compute_band_geometry(
     turn_wide_window_s: tuple[float, float] = (-1.0, 0.30),
     angular_min_speed_fraction: float = 0.25,
     top_k: int = 4,
-    pair_specs: Sequence[tuple[str, tuple[str, ...], tuple[str, ...]]] | None = None,
 ) -> dict[str, object]:
     """Compute per-participant trajectory geometry for one frequency band.
 
@@ -283,34 +165,22 @@ def compute_band_geometry(
 
     # Resolve pairwise contrasts applicable to the current group_names.
     group_set = set(group_names)
-    if pair_specs is None:
-        active_pairs = [
-            (name, a, b)
-            for name, a, b in DEFAULT_PAIR_SPECS
-            if all(g in group_set for g in a) and all(g in group_set for g in b)
-        ]
-        if not active_pairs:
-            raise ValueError(
-                f"None of DEFAULT_PAIR_SPECS match group_names={list(group_names)!r}; "
-                "pass explicit pair_specs."
-            )
-    else:
-        active_pairs = list(pair_specs)
-        for pair_name, a, b in active_pairs:
-            if not a or not b:
-                raise ValueError(f"Pair spec {pair_name!r} must have non-empty group lists")
-            unknown = sorted((set(a) | set(b)) - group_set)
-            if unknown:
-                raise ValueError(
-                    f"Unknown group name(s) {unknown} in pair spec {pair_name!r}; "
-                    f"available groups: {list(group_names)!r}"
-                )
+    active_pairs = [
+        (name, a, b)
+        for name, a, b in DEFAULT_PAIR_SPECS
+        if all(g in group_set for g in a) and all(g in group_set for g in b)
+    ]
+    if not active_pairs:
+        raise ValueError(
+            f"None of DEFAULT_PAIR_SPECS match group_names={list(group_names)!r}"
+        )
 
     # Full-trial per-participant condition means in top-k space: (n_sub, n_groups, n_times, k_dims)
+    scores_64 = [np.asarray(arr[..., :k_dims], dtype=np.float64) for arr in single_trial_scores]
     cond_means = np.empty((n_subjects, n_groups, n_times, k_dims), dtype=np.float64)
     cond_counts = np.zeros((n_subjects, n_groups), dtype=np.int32)
     for s_idx in range(n_subjects):
-        scores_sub = np.asarray(single_trial_scores[s_idx][..., :k_dims], dtype=np.float64)
+        scores_sub = scores_64[s_idx]
         for g_idx, g_name in enumerate(group_names):
             rows = np.asarray(trial_groups[s_idx].get(g_name, ()), dtype=int)
             cond_counts[s_idx, g_idx] = rows.size
@@ -326,8 +196,6 @@ def compute_band_geometry(
                     f"{subjects[s_idx]!r}, group {g_name!r}"
                 )
             cond_means[s_idx, g_idx] = np.mean(selected, axis=0)
-    if not np.all(np.isfinite(cond_means)):
-        raise ValueError("Non-finite condition mean computed in geometry")
 
     # 1. Per-condition smoothed speed & turn time across all spaces and smoothing sigmas.
     condition_metrics: dict[str, dict[str, np.ndarray]] = {}
@@ -400,27 +268,29 @@ def compute_band_geometry(
                     space_out["turn_time_angular_speed"] = tau_ang
                     space_out["peak_angular_speed"] = peak_ang
 
-                    # Exploratory-only metrics on smoothed 4D trajectories (NO distance_from_center).
-                    tr_res = TrajectoryResult.from_grid(
-                        sm_grid, times_arr, list(subjects), list(group_names)
-                    ).slice_time(summary_window_s[0], summary_window_s[1])
-                    curv = trajectory_curvature(tr_res.trajectories, method="cosine")
-                    tang = trajectory_turning_angle(tr_res.trajectories)
-                    tort = trajectory_tortuosity(tr_res.trajectories)
-                    space_out["exploratory_mean_curvature"] = np.mean(curv, axis=-1).reshape(
-                        n_subjects, n_groups
+                    # Exploratory metrics on smoothed multidimensional trajectories.
+                    # Strict bounds match TrajectoryResult.slice_time (kept for v2 identity).
+                    exp_mask = (times_arr >= summary_window_s[0]) & (times_arr <= summary_window_s[1])
+                    if not np.any(exp_mask):
+                        raise ValueError(
+                            f"No timepoints found in window [{summary_window_s[0]}, {summary_window_s[1]}]."
+                        )
+                    exp_traj = sm_grid[..., exp_mask, :]
+                    space_out["exploratory_mean_curvature"] = np.mean(
+                        trajectory_curvature(exp_traj, method="cosine"), axis=-1
                     )
-                    space_out["exploratory_mean_turning_angle"] = np.mean(tang, axis=-1).reshape(
-                        n_subjects, n_groups
+                    space_out["exploratory_mean_turning_angle"] = np.mean(
+                        trajectory_turning_angle(exp_traj), axis=-1
                     )
-                    space_out["exploratory_tortuosity"] = tort.reshape(n_subjects, n_groups)
+                    space_out["exploratory_tortuosity"] = trajectory_tortuosity(exp_traj)
 
         condition_metrics[space_name] = space_out
 
-    # 2. Equalized trial-count pairwise speed & separation (centroid main, Mahalanobis check,
-    #    plus cross-validated split-half check).
+    # 2. Equalized-N pairwise speed & separation (local: coco-pipe has no equalized-subsampling
+    #    or cross-validated split-half velocity/separation helpers), plus Mahalanobis via coco-pipe.
     pair_metrics: dict[str, dict[str, dict[str, np.ndarray]]] = {}
     main_sigma_s = float(smooth_sigma_ms) / 1000.0
+    dt_arr = np.diff(times_arr)
     for space_name, slc in spaces:
         pair_metrics[space_name] = {}
         for p_idx, (pair_name, groups_a, groups_b) in enumerate(active_pairs):
@@ -445,63 +315,86 @@ def compute_band_geometry(
                 rng = np.random.default_rng(equalize_seed + 1009 * p_idx + 37 * s_idx)
                 rows_a = _select_trials(trial_groups[s_idx], groups_a)
                 rows_b = _select_trials(trial_groups[s_idx], groups_b)
-                scores_sub = np.asarray(single_trial_scores[s_idx][..., slc], dtype=np.float64)
+                scores_sub = scores_64[s_idx][..., slc]
                 sa = scores_sub[rows_a]
                 sb = scores_sub[rows_b]
+                n_a, n_b = sa.shape[0], sb.shape[0]
+                m = min(n_a, n_b)
+                n_a_all[s_idx] = n_a
+                n_b_all[s_idx] = n_b
+                n_matched_all[s_idx] = m
 
-                eq = _equalized_pair_metrics(
-                    sa,
-                    sb,
-                    times_arr,
-                    smooth_sigma_s=main_sigma_s,
-                    equalize_trials=equalize_trials,
-                    n_draws=equalize_draws,
-                    rng=rng,
-                )
-                n_a_all[s_idx] = int(eq["n_a"])
-                n_b_all[s_idx] = int(eq["n_b"])
-                n_matched_all[s_idx] = int(eq["n_matched"])
-                speed_a_all[s_idx] = eq["speed_a"]
-                speed_b_all[s_idx] = eq["speed_b"]
-                centroid_all[s_idx] = eq["centroid_separation"]
-                cv_sep_all[s_idx] = eq["cv_separation_sq"]
-                cv_va_all[s_idx] = eq["cv_speed_sq_a"]
-                cv_vb_all[s_idx] = eq["cv_speed_sq_b"]
+                if equalize_trials and (n_a != n_b):
+                    means_a = np.empty((equalize_draws, n_times, sa.shape[-1]), dtype=np.float64)
+                    means_b = np.empty((equalize_draws, n_times, sb.shape[-1]), dtype=np.float64)
+                    for d in range(equalize_draws):
+                        idx_a = rng.choice(n_a, size=m, replace=False) if n_a > m else np.arange(n_a)
+                        idx_b = rng.choice(n_b, size=m, replace=False) if n_b > m else np.arange(n_b)
+                        means_a[d] = np.mean(sa[idx_a], axis=0)
+                        means_b[d] = np.mean(sb[idx_b], axis=0)
+                else:
+                    means_a = np.mean(sa, axis=0, dtype=np.float64)[None]
+                    means_b = np.mean(sb, axis=0, dtype=np.float64)[None]
+
+                # Centroid separation on unsmoothed means; speed on smoothed means.
+                centroid_all[s_idx] = np.mean(np.linalg.norm(means_a - means_b, axis=-1), axis=0)
+                sm_a = smooth_trajectory(means_a, sigma=main_sigma_s, time=times_arr)
+                sm_b = smooth_trajectory(means_b, sigma=main_sigma_s, time=times_arr)
+                speed_a_all[s_idx] = np.mean(trajectory_speed(sm_a, time=times_arr), axis=0)
+                speed_b_all[s_idx] = np.mean(trajectory_speed(sm_b, time=times_arr), axis=0)
 
                 if not np.all(np.isfinite(centroid_all[s_idx])):
                     raise ValueError(
                         f"Non-finite centroid separation in space={space_name!r}, "
                         f"pair={pair_name!r}, subject={subjects[s_idx]!r}"
                     )
-                _, c_pk, c_pt, c_auc = _summarize_curve(
-                    centroid_all[s_idx], times_arr, summary_window_s
-                )
-                centroid_peak[s_idx], centroid_peak_t[s_idx], centroid_auc[s_idx] = (
-                    c_pk,
-                    c_pt,
-                    c_auc,
+                _, centroid_peak[s_idx], centroid_peak_t[s_idx], centroid_auc[s_idx] = (
+                    _summarize_curve(centroid_all[s_idx], times_arr, summary_window_s)
                 )
 
-                # Mahalanobis check on UNSMOOTHED single-trial projections via coco-pipe directly.
-                if sa.shape[0] >= 2 and sb.shape[0] >= 2:
+                if n_a >= 2 and n_b >= 2:
+                    # Split-half cross-validated squared separation (unsmoothed) & speed (smoothed).
+                    ha_len, hb_len = n_a // 2, n_b // 2
+                    d_dim = sa.shape[-1]
+                    ma1_all = np.empty((CV_SPLIT_HALVES, n_times, d_dim), dtype=np.float64)
+                    ma2_all = np.empty((CV_SPLIT_HALVES, n_times, d_dim), dtype=np.float64)
+                    mb1_all = np.empty((CV_SPLIT_HALVES, n_times, d_dim), dtype=np.float64)
+                    mb2_all = np.empty((CV_SPLIT_HALVES, n_times, d_dim), dtype=np.float64)
+                    for h_idx in range(CV_SPLIT_HALVES):
+                        pa = rng.permutation(n_a)
+                        pb = rng.permutation(n_b)
+                        ma1_all[h_idx] = np.mean(sa[pa[:ha_len]], axis=0, dtype=np.float64)
+                        ma2_all[h_idx] = np.mean(sa[pa[ha_len:]], axis=0, dtype=np.float64)
+                        mb1_all[h_idx] = np.mean(sb[pb[:hb_len]], axis=0, dtype=np.float64)
+                        mb2_all[h_idx] = np.mean(sb[pb[hb_len:]], axis=0, dtype=np.float64)
+                    cv_sep_all[s_idx] = np.mean(
+                        np.sum((ma1_all - mb1_all) * (ma2_all - mb2_all), axis=-1), axis=0
+                    )
+                    sa1 = smooth_trajectory(ma1_all, sigma=main_sigma_s, time=times_arr)
+                    sa2 = smooth_trajectory(ma2_all, sigma=main_sigma_s, time=times_arr)
+                    sb1 = smooth_trajectory(mb1_all, sigma=main_sigma_s, time=times_arr)
+                    sb2 = smooth_trajectory(mb2_all, sigma=main_sigma_s, time=times_arr)
+                    va1 = np.diff(sa1, axis=-2) / dt_arr[None, :, None]
+                    va2 = np.diff(sa2, axis=-2) / dt_arr[None, :, None]
+                    vb1 = np.diff(sb1, axis=-2) / dt_arr[None, :, None]
+                    vb2 = np.diff(sb2, axis=-2) / dt_arr[None, :, None]
+                    cv_va_all[s_idx] = np.mean(np.sum(va1 * va2, axis=-1), axis=0)
+                    cv_vb_all[s_idx] = np.mean(np.sum(vb1 * vb2, axis=-1), axis=0)
+
+                    # Mahalanobis check on unsmoothed single-trial projections via coco-pipe.
                     stacked = np.concatenate([sa, sb], axis=0)
-                    labels = np.array(["A"] * sa.shape[0] + ["B"] * sb.shape[0])
-                    m_curve = trajectory_separation(
-                        stacked, labels, method="mahalanobis"
-                    )[("A", "B")]
+                    labels = np.array(["A"] * n_a + ["B"] * n_b)
+                    m_curve = trajectory_separation(stacked, labels, method="mahalanobis")[
+                        ("A", "B")
+                    ]
                     if not np.all(np.isfinite(m_curve)):
                         raise ValueError(
                             f"Non-finite Mahalanobis separation in space={space_name!r}, "
                             f"pair={pair_name!r}, subject={subjects[s_idx]!r}"
                         )
                     mahal_all[s_idx] = m_curve
-                    _, m_pk, m_pt, m_auc = _summarize_curve(
-                        m_curve, times_arr, summary_window_s
-                    )
-                    mahal_peak[s_idx], mahal_peak_t[s_idx], mahal_auc[s_idx] = (
-                        m_pk,
-                        m_pt,
-                        m_auc,
+                    _, mahal_peak[s_idx], mahal_peak_t[s_idx], mahal_auc[s_idx] = (
+                        _summarize_curve(m_curve, times_arr, summary_window_s)
                     )
 
             pair_metrics[space_name][pair_name] = {
