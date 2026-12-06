@@ -285,7 +285,17 @@ permutes labels within subject, and Fast/Slow by run within subject.
 **Storage → no single-trial source estimates.** An inverse operator is one
 matrix per run and stream (512 files); each analysis applies it to the data,
 which takes seconds. Stored single-trial estimates with their 1 s margins would
-be about 11 TB in 350,000 files; band power is stored instead.
+be about 11 TB in 350,000 files; band power is stored instead. On `fir`, all
+rebuilt derivatives live under unified roots:
+`/scratch/hamza97/meg-tokens/BIDS/derivatives` holds preprocessing, epochs,
+source models/forwards/inverses, ERPs, and region single-trial band power and
+means (total, induced, and band LCMV);
+`/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives` holds the 2,560
+`fsaverage` band-power means (`*_space-fsaverage_*_powermeans.h5`, total and
+induced; per-run `fsaverage` single-trial parts were removed after verifying
+the means), with provenance and launch archives under
+`/project/rrg-kjerbi/hamza97/meg-tokens/archive`; and cold archives live under
+`/nearline/rrg-kjerbi/hamza97/meg-tokens/`.
 
 ---
 

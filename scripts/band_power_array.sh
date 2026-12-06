@@ -29,16 +29,9 @@ CONFIG="${1:?usage: sbatch --array=0-N scripts/band_power_array.sh <config.toml>
 FSAVERAGE_ROOT="${2:-}"
 shift $(($# >= 2 ? 2 : $#))
 BIDS_ROOT="$(./.venv/bin/python -c "from meg_tokens.core import ProjectConfig; print(ProjectConfig.from_toml('$CONFIG').bids_root)")"
-# Operators live under --source-root (defaults to bids_root so they are never looked up on $LOCAL_REGIONS).
-SOURCE_ROOT="$BIDS_ROOT"
-EXTRA=()
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --source-root) SOURCE_ROOT="${2:?--source-root requires a path}"; shift 2 ;;
-        --source-root=*) SOURCE_ROOT="${1#--source-root=}"; shift ;;
-        *) EXTRA+=("$1"); shift ;;
-    esac
-done
+# Source operators default to bids_root in band_power_run (never looked up on $LOCAL_REGIONS);
+# pass --source-root <dir> or --induced in extra arguments if overriding.
+EXTRA=("$@")
 
 mapfile -t TASKS < <(./.venv/bin/meg-tokens --config "$CONFIG" meg band-power-tasks)
 if [ "${SLURM_ARRAY_TASK_ID}" -ge "${#TASKS[@]}" ]; then
@@ -64,7 +57,6 @@ echo "commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';')
     --stream "$STREAM" \
     --band "$BAND" \
     --n-jobs "${SLURM_CPUS_PER_TASK}" \
-    --source-root "$SOURCE_ROOT" \
     --output-root "$LOCAL_REGIONS" \
     --fsaverage-root "$LOCAL_FSAVERAGE" \
     ${EXTRA[@]+"${EXTRA[@]}"}

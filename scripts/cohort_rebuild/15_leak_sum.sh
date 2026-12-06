@@ -14,7 +14,7 @@
 #SBATCH --error=logs/rb-leak-sum_%A_%a.err
 
 set -euo pipefail
-REPO="${REPO:-$(pwd)}"
+REPO="${REPO:-/home/hamza97/meg-tokens}"
 if [ -n "${EXPECTED_COMMIT:-}" ]; then
   ACTUAL=$(git -C "$REPO" rev-parse --short HEAD)
   if [ "$ACTUAL" != "$EXPECTED_COMMIT" ]; then
@@ -32,7 +32,7 @@ export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export NUMEXPR_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 PY="${PY:-/home/hamza97/meg-tokens/.venv/bin/python}"
-NEW_LEAK="${NEW_LEAK:-/scratch/hamza97/meg-rebuild-leakage}"
+NEW_LEAK="${NEW_LEAK:-/scratch/hamza97/meg-tokens/leakage}"
 
 echo "[$(date -Is)] rb-leak-sum commit=$(git -C "$REPO" rev-parse --short HEAD)"
 "$PY" -m meg_tokens.workflows.leakage --summary "$NEW_LEAK" --out "$NEW_LEAK/summary.json"

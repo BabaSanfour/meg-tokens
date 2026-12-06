@@ -14,7 +14,7 @@
 #SBATCH --error=logs/rb-models_%A_%a.err
 
 set -euo pipefail
-REPO="${REPO:-$(pwd)}"
+REPO="${REPO:-/home/hamza97/meg-tokens}"
 if [ -n "${EXPECTED_COMMIT:-}" ]; then
   ACTUAL=$(git -C "$REPO" rev-parse --short HEAD)
   if [ "$ACTUAL" != "$EXPECTED_COMMIT" ]; then
@@ -33,10 +33,9 @@ export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export NUMEXPR_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 PY="${PY:-/home/hamza97/meg-tokens/.venv/bin/python}"
 CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
-NEW_SCRATCH="${NEW_SCRATCH:-/scratch/hamza97/meg-rebuild/BIDS}"
 MAN="${MAN:-/home/hamza97/meg-scratch/cohort_rebuild/manifests}"
 
 SUB=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/subjects.txt")
 echo "[$(date -Is)] rb-models task=${SLURM_ARRAY_TASK_ID} subject=${SUB} commit=$(git -C "$REPO" rev-parse --short HEAD)"
-"$PY" -m meg_tokens.cli.main --config "$CFG" meg source-models --subjects "$SUB" --output-root "$NEW_SCRATCH"
+"$PY" -m meg_tokens.cli.main --config "$CFG" meg source-models --subjects "$SUB"
 echo "[$(date -Is)] DONE rb-models ${SUB}"

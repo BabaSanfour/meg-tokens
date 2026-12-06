@@ -14,7 +14,7 @@
 #SBATCH --error=logs/rb-bp-fs_%A_%a.err
 
 set -euo pipefail
-REPO="${REPO:-$(pwd)}"
+REPO="${REPO:-/home/hamza97/meg-tokens}"
 if [ -n "${EXPECTED_COMMIT:-}" ]; then
   ACTUAL=$(git -C "$REPO" rev-parse --short HEAD)
   if [ "$ACTUAL" != "$EXPECTED_COMMIT" ]; then
@@ -33,7 +33,7 @@ export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export NUMEXPR_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 PY="${PY:-/home/hamza97/meg-tokens/.venv/bin/python}"
 CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
-NEW_PROJ="${NEW_PROJ:-/home/hamza97/projects/rrg-kjerbi/hamza97/meg-rebuild/BIDS}"
+NEW_PROJ="${NEW_PROJ:-/home/hamza97/projects/rrg-kjerbi/hamza97/meg-tokens/BIDS}"
 MAN="${MAN:-/home/hamza97/meg-scratch/cohort_rebuild/manifests}"
 
 read -r SUB STREAM BAND <<< "$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/tasks_sub_stream_band.txt")"

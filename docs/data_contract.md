@@ -53,6 +53,14 @@ path = derivative_path(
 
 `datatype` defaults to `"meg"`.
 
+On `fir`, the unified roots are:
+
+| Root | Holds |
+| :--- | :--- |
+| `/scratch/hamza97/meg-tokens/BIDS/derivatives` | all subject/group derivatives (preprocessing, epochs, source models/forwards/inverses, ERPs, region single-trial band power and means for total, induced, and band LCMV) |
+| `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives` | `fsaverage` band-power means (`*_space-fsaverage_*_powermeans.h5`, total and induced, 2,560 files; provenance and launch archives under `/project/rrg-kjerbi/hamza97/meg-tokens/archive`) |
+| `/nearline/rrg-kjerbi/hamza97/meg-tokens/` | cold archives (pre-rebuild/raw archives, leakage JSONs, checkpoint archives) |
+
 ## Preprocessing derivatives
 
 Two cleaned recordings per staged run, one per cleaner, on a shared trunk.
@@ -198,10 +206,15 @@ without a kept go epoch is left out of the dB means). `*_n` counts the trials,
 log10 power over every trial and time of the lock; `quantile_dt_ms` the
 quantiles' mean decision times.
 
-The `fsaverage` power, about 24 TB for the cohort, stays one file per run,
-stream and band under its own BIDS-like root (`band_power.fsaverage_root`):
-per lock, `<lock>/power`, trials x 8,196 `oct6` sources (left then right) x
-times, and `<lock>/times`, in the order of the lock's epoch file.
+The `fsaverage` power is written one file per run, stream and band under its
+own BIDS-like root (`band_power.fsaverage_root`, on `fir`
+`/project/rrg-kjerbi/hamza97/meg-tokens/BIDS`, derivatives under
+`/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`): per lock,
+`<lock>/power`, trials x 8,196 `oct6` sources (left then right) x times, and
+`<lock>/times`, in the order of the lock's epoch file. On `fir`, the per-run
+`fsaverage` single-trial parts are removed once the 2,560 `fsaverage`
+condition/quintile means (`*_space-fsaverage_*_powermeans.h5`, total and
+induced) are computed and verified.
 
 **The induced copy.** `--induced` on `meg band-power`, `band-power-merge`,
 `band-power-means`, `band-power-means-fsaverage` and `analyze trajectories`
