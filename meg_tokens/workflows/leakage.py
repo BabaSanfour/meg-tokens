@@ -27,7 +27,7 @@ import mne
 import numpy as np
 
 from meg_tokens.core import STREAMS, ProjectConfig, RunSpec
-from meg_tokens.io import DerivativeLayout, save_sidecar
+from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.meg_bids import task_meg_sessions
 from meg_tokens.meg.sources import (
     beamformer,
@@ -35,7 +35,6 @@ from meg_tokens.meg.sources import (
     empirical_band_covariance,
     leakage_from_resolution,
     provenance_metadata,
-    require_rebuilt_operator,
     resolution_matrix,
 )
 from meg_tokens.workflows.beamformer_power import pooled_covariances
@@ -46,17 +45,17 @@ SHARES = ("own", "cortex", "other_deep", "unassigned_volume", "found", "found_in
 
 def recording(
     project: ProjectConfig, run: RunSpec, stream: str, *, bands: Sequence[str], pooled: dict[str, mne.Covariance],
-    per_run: bool = False, source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
+    per_run: bool = False, source_root: Optional[str | Path] = None,
 ) -> dict:
     """One run and stream: sLORETA leakage, and band LCMV leakage per band (pooled, and per-run if asked)."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition)
     raw, operator, rank, _ = load_cleaning_map(layout, run, stream)
-    fwd = mne.read_forward_solution(require_rebuilt_operator(sources_layout.forward(**entities), purpose="forward"), verbose=False)
+    fwd = mne.read_forward_solution(require_file(sources_layout.forward(**entities), purpose="forward"), verbose=False)
     inv = mne.minimum_norm.read_inverse_operator(
-        require_rebuilt_operator(sources_layout.inverse(**entities, stream=stream), purpose="inverse"), verbose=False,
+        require_file(sources_layout.inverse(**entities, stream=stream), purpose="inverse"), verbose=False,
     )
     structures = deep_structures(fwd["src"], subjects_dir)
     assigned = np.zeros(fwd["src"][-1]["nuse"], dtype=bool)
@@ -76,9 +75,9 @@ def recording(
         "lcmv": {},
     }
     for band in bands:
-        noise = mne.read_cov(require_rebuilt_operator(
+        noise = mne.read_cov(require_file(
             sources_layout.band_noise_cov(subject=run.subject, band=band),
-            purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first", require_gain_fix=False,
+            purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first",
         ), verbose=False)
         covariances = {"pooled": pooled[band]}
         if per_run:
@@ -93,7 +92,7 @@ def recording(
 def subject(
     project: ProjectConfig, subject_id: str, out: Path, *, streams: Sequence[str] = STREAMS,
     bands: Sequence[str] = ("beta",), per_run: bool = False,
-    source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
+    source_root: Optional[str | Path] = None,
 ) -> list[Path]:
     """Every Fast and Slow run of one participant, both streams; a file already written is kept."""
     out.mkdir(parents=True, exist_ok=True)
@@ -105,7 +104,7 @@ def subject(
         pooled = pooled_covariances(project, runs, stream, bands) if todo else {}
         for run in todo:
             record = recording(project, run, stream, bands=bands, pooled=pooled, per_run=per_run,
-                               source_root=source_root, output_root=output_root)
+                               source_root=source_root)
             save_sidecar(targets[run], record)
             print("wrote", targets[run], flush=True)
         written.extend(targets.values())
@@ -148,8 +147,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--subject")
     parser.add_argument("--summary", help="a directory of leakage_*.json files to summarise into --out")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--source-root", help="where the rebuilt source models, forwards and inverses are")
-    parser.add_argument("--output-root", help="used for the source operators when --source-root is not given")
+    parser.add_argument("--source-root", help="where source models, forwards and inverses are; defaults to bids_root")
     parser.add_argument("--streams", nargs="+", default=list(STREAMS))
     parser.add_argument("--bands", nargs="+", default=["beta"])
     parser.add_argument("--per-run", action="store_true", help="also filters from each run's own band covariance")
@@ -160,7 +158,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if not (args.config and args.subject):
         parser.error("--config and --subject are required unless --summary is given")
     subject(ProjectConfig.from_toml(args.config), args.subject, Path(args.out), streams=args.streams,
-            bands=args.bands, per_run=args.per_run, source_root=args.source_root, output_root=args.output_root)
+            bands=args.bands, per_run=args.per_run, source_root=args.source_root)
 
 
 if __name__ == "__main__":

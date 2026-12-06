@@ -13,7 +13,6 @@ by whichever analysis needs it.
 from __future__ import annotations
 
 from collections.abc import Sequence
-import json
 from pathlib import Path
 import subprocess
 
@@ -82,50 +81,6 @@ def provenance_metadata(*, hdf5: bool = False) -> dict[str, str | bool | None]:
     if dirty is not None:
         record["git_dirty"] = bool(dirty)
     return record
-
-
-def rebuild_metadata() -> dict[str, object]:
-    """Provenance tags written into rebuilt source-model and operator sidecars."""
-    return {
-        "gain_fix": True,
-        "bem_layers": len(BEM_CONDUCTIVITY),
-        **provenance_metadata(),
-    }
-
-
-def require_rebuilt_operator(
-    path: str | Path,
-    *,
-    purpose: str,
-    require_gain_fix: bool = True,
-) -> Path:
-    """Validate that a source model or operator exists and was written by the rebuilt pipeline.
-
-    Refuses operators from the pre-rebuild root (whose sidecars lack
-    ``gain_fix: true`` and ``bem_layers: 1``, or have no sidecar at all), so a
-    missing ``--source-root`` flag can never silently read pre-rebuild files.
-    """
-    from meg_tokens.io.contract import require_file, sidecar_path
-
-    resolved = require_file(path, purpose=purpose)
-    sc = sidecar_path(resolved)
-    if not sc.is_file():
-        raise ValueError(
-            f"{purpose}: missing rebuild sidecar {sc} for {resolved}; "
-            "refusing pre-rebuild operator (pass --source-root pointing to the rebuilt root)"
-        )
-    meta = json.loads(sc.read_text(encoding="utf-8"))
-    if meta.get("bem_layers") != len(BEM_CONDUCTIVITY):
-        raise ValueError(
-            f"{purpose}: {resolved} has bem_layers={meta.get('bem_layers')!r} (expected {len(BEM_CONDUCTIVITY)}); "
-            "refusing pre-rebuild operator (pass --source-root pointing to the rebuilt root)"
-        )
-    if require_gain_fix and meta.get("gain_fix") is not True:
-        raise ValueError(
-            f"{purpose}: {resolved} has gain_fix={meta.get('gain_fix')!r} (expected True); "
-            "refusing pre-rebuild operator (pass --source-root pointing to the rebuilt root)"
-        )
-    return resolved
 
 
 def preprocess_emptyroom(path: str | Path) -> tuple[mne.io.BaseRaw, dict]:

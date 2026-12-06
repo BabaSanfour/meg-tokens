@@ -12,14 +12,14 @@ import mne
 import numpy as np
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
-from meg_tokens.io import DerivativeLayout, save_sidecar
+from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.band_power import LOCKS, PARCELLATION, fsaverage_morph, hcp_labels, morph_map
 from meg_tokens.meg.epoching import WINDOWS
 from meg_tokens.meg.evoked import CONDITIONS, condition_masks, source_time_courses
 from meg_tokens.meg.meg_bids import epoched_meg_runs
 from meg_tokens.meg.preprocessing import HIGH_PASS, LOW_PASS
 from meg_tokens.meg.sources import (
-    LAMBDA2, METHOD, VOLUME_LABELS, aseg_path, provenance_metadata, require_rebuilt_operator,
+    LAMBDA2, METHOD, VOLUME_LABELS, aseg_path, provenance_metadata,
 )
 
 
@@ -44,13 +44,13 @@ def evoked_subject(
     space and absent from the sensors.
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     inputs, outputs, labels, deep, morph = [], [], None, None, None
     for lock in locks:
         totals, counts, times = {}, dict.fromkeys(CONDITIONS, 0), None
         for run, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream):
-            inv_path = require_rebuilt_operator(
+            inv_path = require_file(
                 sources_layout.inverse(subject=run.subject, run=run.run, condition=run.condition, stream=stream),
                 purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
             )

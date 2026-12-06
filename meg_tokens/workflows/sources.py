@@ -27,8 +27,7 @@ from meg_tokens.meg.sources import (
     head_model,
     inverse,
     preprocess_emptyroom,
-    rebuild_metadata,
-    require_rebuilt_operator,
+    provenance_metadata,
 )
 
 
@@ -49,7 +48,7 @@ def source_models(
 
         emptyroom, hours = nearest_emptyroom(project.bids_root, subject)
         er_raw, er_record = preprocess_emptyroom(emptyroom)
-        meta = rebuild_metadata()
+        meta = provenance_metadata()
         cov = mne.compute_raw_covariance(er_raw, picks="mag", method=COVARIANCE_METHOD, verbose=False)
         cov.save(paths["cov"], overwrite=True, verbose=False)
         save_sidecar(paths["cov"], {
@@ -120,8 +119,8 @@ def source_operators(
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     models = {
-        kind: require_rebuilt_operator(
-            path, purpose=f"{run.subject} {kind}; run `meg source-models` first", require_gain_fix=False,
+        kind: require_file(
+            path, purpose=f"{run.subject} {kind}; run `meg source-models` first",
         )
         for kind, path in destination.source_models(subject=run.subject).items()
     }
@@ -148,7 +147,7 @@ def source_operators(
         bem=mne.read_bem_solution(models["bem"], verbose=False),
         meg=True, eeg=False, mindist=MINDIST_MM, verbose=False,
     )
-    meta = rebuild_metadata()
+    meta = provenance_metadata()
     fwd_path = destination.forward(**entities)
     fwd_path.parent.mkdir(parents=True, exist_ok=True)
     mne.write_forward_solution(fwd_path, fwd, overwrite=True, verbose=False)

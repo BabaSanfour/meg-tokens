@@ -38,7 +38,6 @@ from meg_tokens.meg.sources import (
     beamformer,
     beamformer_matrix,
     empirical_band_covariance,
-    require_rebuilt_operator,
 )
 from meg_tokens.workflows.band_power import band_power_run
 from meg_tokens.workflows.sources import load_cleaning_map
@@ -90,7 +89,7 @@ def run_part(
 ) -> Path | None:
     """One run's LCMV band power in one band, every lock with kept epochs; returns the part's path."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or project.bids_root, task=project.task)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition)
     has_epochs = any(
         (path := layout.epochs(**entities, alignment=lock, stream=stream)).is_file()
@@ -102,15 +101,14 @@ def run_part(
 
     raw, operator, rank, _ = load_cleaning_map(layout, run, stream)
     cov = mne.read_cov(
-        require_rebuilt_operator(
+        require_file(
             sources_layout.band_noise_cov(subject=run.subject, band=band),
             purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first",
-            require_gain_fix=False,
         ),
         verbose=False,
     )
     fwd = mne.read_forward_solution(
-        require_rebuilt_operator(sources_layout.forward(**entities), purpose="forward"), verbose=False,
+        require_file(sources_layout.forward(**entities), purpose="forward"), verbose=False,
     )
     filters = beamformer(raw.info, fwd, cov, shared, operator, rank)
     names = list(filters["ch_names"])
@@ -170,7 +168,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--subject", required=True)
     parser.add_argument("--stream", required=True)
     parser.add_argument("--band", required=True, choices=list(BANDS))
-    parser.add_argument("--source-root", help="where source models and forwards are; defaults to --output-root or bids_root")
+    parser.add_argument("--source-root", help="where source models and forwards are; defaults to bids_root")
     parser.add_argument("--output-root")
     parser.add_argument("--n-jobs", type=int, default=1)
     parser.add_argument("--overwrite", action="store_true")

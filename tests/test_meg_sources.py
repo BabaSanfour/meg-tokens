@@ -14,8 +14,6 @@ from meg_tokens.meg.sources import (
     empirical_band_covariance,
     inverse,
     leakage_from_resolution,
-    rebuild_metadata,
-    require_rebuilt_operator,
     resolution_matrix,
     valid_sample_mask,
 )
@@ -218,21 +216,3 @@ def test_leakage_from_resolution_handles_mixed_space_signed_lcmv_unassigned_and_
     bad_filters = {"ch_names": ["M1", "M2"], "noise_cov": {"names": ["M2", "M1"], "bads": []}}
     with pytest.raises(ValueError, match="channel order"):
         resolution_matrix(mne.create_info(["M1", "M2"], 600.0, "mag"), bad_filters, None, np.eye(2))
-
-
-def test_require_rebuilt_operator_refuses_pre_rebuild_files(tmp_path):
-    from meg_tokens.io import save_sidecar
-
-    op = tmp_path / "sub-H01_task-tokens_run-1_proc-dss_desc-fast_inv.fif"
-    op.write_bytes(b"stub")
-    with pytest.raises(ValueError, match="missing rebuild sidecar"):
-        require_rebuilt_operator(op, purpose="inverse")
-    save_sidecar(op, {"bem_layers": 3})
-    with pytest.raises(ValueError, match="bem_layers"):
-        require_rebuilt_operator(op, purpose="inverse")
-    save_sidecar(op, {"bem_layers": 1})
-    with pytest.raises(ValueError, match="gain_fix"):
-        require_rebuilt_operator(op, purpose="inverse")
-    assert require_rebuilt_operator(op, purpose="bem", require_gain_fix=False) == op
-    save_sidecar(op, rebuild_metadata())
-    assert require_rebuilt_operator(op, purpose="inverse") == op

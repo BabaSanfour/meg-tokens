@@ -38,7 +38,7 @@ from meg_tokens.meg.epoching import WINDOWS, paired_trials, task_events
 from meg_tokens.meg.meg_bids import epoched_meg_runs
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
-    LAMBDA2, METHOD, VOLUME_LABELS, deep_structures, inverse_matrix, provenance_metadata, require_rebuilt_operator,
+    LAMBDA2, METHOD, VOLUME_LABELS, deep_structures, inverse_matrix, provenance_metadata,
 )
 
 
@@ -71,7 +71,7 @@ def band_power_run(
     """
     variant = variant or ("induced" if induced else None)
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition, stream=stream)
@@ -97,7 +97,7 @@ def band_power_run(
             raw, _ = remove_event_responses(raw, partial(task_events, go, paired, run.condition))
 
     if operator is None:
-        inv_path = require_rebuilt_operator(
+        inv_path = require_file(
             sources_layout.inverse(**entities),
             purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
         )

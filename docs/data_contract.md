@@ -143,12 +143,9 @@ the conductivity, `ico` and number of layers; the source-space sidecar the
 cortical spacing, the volume grid (`volume_spacing_mm`), `n_sources`,
 `n_cortical_sources` and `n_deep_sources` per `aseg` structure; the inverse
 sidecar the stream, `rank`, `operator_residual`, `operator_rank_gap`, `loose`
-(cortex and volume) and `depth`. Every source-model, forward and inverse
-sidecar also holds `gain_fix`, `bem_layers`, `mne_version`, 40-character
-`git_commit`, and `git_dirty` (`sources.rebuild_metadata`), which workflows
-check before reading an operator (`sources.require_rebuilt_operator`). Every
-power, merged-power, means, evoked, and leakage output also records
-`mne_version`, `git_commit`, and `git_dirty` (`sources.provenance_metadata`).
+(cortex and volume) and `depth`. Every source-model, forward, inverse, power,
+merged-power, means, evoked, and leakage output records `mne_version`,
+40-character `git_commit`, and `git_dirty` (`sources.provenance_metadata`).
 
 Deep leakage (`python -m meg_tokens.workflows.leakage`) writes one JSON file per
 run and stream into the directory it is given

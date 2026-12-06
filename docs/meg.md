@@ -808,13 +808,10 @@ reference sensors recovers under one percentage point more.
 No source estimate is stored (§2). Method, λ², orientation, morphing to
 `fsaverage` and parcels are chosen where the operator is applied.
 
-**Provenance and valid-sample mask.** Every source model, forward, and inverse
-writes a JSON sidecar carrying `gain_fix: true`, `bem_layers: 1`, `mne_version`,
-the 40-character `git_commit`, and `git_dirty` (`rebuild_metadata`). Every
+**Provenance and valid-sample mask.** Every source model, forward, inverse,
 power, merged-power, means, evoked, and leakage output stores `mne_version`,
-`git_commit`, and `git_dirty` (`provenance_metadata`). Workflows check operator
-sidecars through `require_rebuilt_operator` before reading any operator or band
-noise covariance. `valid_sample_mask` excludes all `BAD_*` annotated segments
+the 40-character `git_commit`, and `git_dirty` (`provenance_metadata`).
+`valid_sample_mask` excludes all `BAD_*` annotated segments
 and adds the band-pass FIR half-length margin around `BAD_jump` annotations and
 recording ends (matching `invalid_samples`). On H01, pooling the empirical band
 covariance across each run's distinct cleaning map `M_r` adds `-3.3%` to `+4.3%`

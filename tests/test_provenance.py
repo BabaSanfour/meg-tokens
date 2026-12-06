@@ -9,7 +9,7 @@ import mne
 import numpy as np
 
 from meg_tokens.meg import sources as sources_domain
-from meg_tokens.meg.sources import provenance_metadata, rebuild_metadata
+from meg_tokens.meg.sources import provenance_metadata
 
 
 def test_provenance_metadata_git_states(tmp_path, monkeypatch):
@@ -33,9 +33,6 @@ def test_provenance_metadata_git_states(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sources_domain, "_GIT_DIR", repo)
     assert provenance_metadata() == {"git_commit": sha, "git_dirty": False, "mne_version": mne.__version__}
-    assert rebuild_metadata() == {
-        "gain_fix": True, "bem_layers": 1, "git_commit": sha, "git_dirty": False, "mne_version": mne.__version__,
-    }
 
     (repo / "untracked.txt").write_text("ignored\n", encoding="utf-8")
     assert provenance_metadata()["git_dirty"] is False
