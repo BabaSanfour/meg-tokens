@@ -44,9 +44,8 @@ def build_trial_tables(
         purpose="locked v3 group trial-feature table",
     )
     all_features = pd.read_csv(features_path, sep="\t", low_memory=False)
-    locks = sorted(set(config.project_locks) | {config.fit_lock})
+    locks = list(dict.fromkeys([*config.project_locks, config.fit_lock]))
 
-    inputs: list[Path] = [features_path]
     outputs: list[Path] = []
     summary_rows: list[dict[str, Any]] = []
 
@@ -73,7 +72,6 @@ def build_trial_tables(
                 meg_layout.band_power_trials(subject=subject, stream=config.stream, lock=lock),
                 purpose=f"{subject} {config.stream} {lock} trial table",
             )
-            inputs.append(meg_trials_path)
             meg_trials = pd.read_csv(meg_trials_path, sep="\t", low_memory=False)
             joined, audit = join_trial_table(meg_trials, subj_features, pred_by_model)
             latents = trial_latent_time_courses(joined, ssm_fits, models=LATENT_MODELS)
@@ -132,7 +130,6 @@ def build_trial_tables(
     outputs.append(prov)
     return WorkflowResult(
         stage="trial_tables",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings=config.to_dict(),
     )
