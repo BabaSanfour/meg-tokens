@@ -17,6 +17,7 @@ import matplotlib.ticker
 import numpy as np
 from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
+from specparam import SpectralGroupModel
 
 from meg_tokens.core import BandChoiceConfig, ProjectConfig, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
@@ -26,7 +27,7 @@ BAND_SHADE = "#f0efec"
 FORMATS = (".pdf", ".png")
 
 
-def plot_band_choice(path: str | Path) -> Figure:
+def plot_band_choice(path: str | Path, *, min_r2: float = BandChoiceConfig.min_r2) -> Figure:
     """One stream's band choice: A the power above the aperiodic fit, with the bands above the mean bin and
     their edges' 95 % intervals beneath it; B each subject's peaks per bin and the mean bin; C the bands as
     the line moves from 0.5 to 2 times the mean bin; D the aperiodic exponents and E the fits' R2."""
@@ -57,12 +58,11 @@ def plot_band_choice(path: str | Path) -> Figure:
         top.tick_params(length=0)
         top.spines["top"].set_visible(False)
 
-        for name, (lo, hi), resampled in zip(names, data["bands"], data["bands_resampled"]):
+        for (lo, hi), edge_ci in zip(data["bands"], data["bands_interval"]):
             if np.isnan(lo):
                 continue
             ax_bars.plot([lo, hi], [0.5, 0.5], color=style.INK, lw=3.5, solid_capstyle="butt")
-            for column in (0, 1):
-                a, b = np.nanpercentile(resampled[:, column], [2.5, 97.5])
+            for a, b in edge_ci:
                 ax_bars.plot([a, b], [0.5, 0.5], color=style.INK, lw=0.9)
                 ax_bars.plot([a, a, np.nan, b, b], [0.3, 0.7, np.nan, 0.3, 0.7], color=style.INK, lw=0.9)
         ax_bars.set_ylim(0, 1)
@@ -93,7 +93,7 @@ def plot_band_choice(path: str | Path) -> Figure:
             ax.tick_params(labelbottom=False)
 
         for ax, values, mark, label in ((ax_d, data["exponent"], 0.0, "Exponent"),
-                                        (ax_e, data["r2"], 0.9, "R$^2$ of the fit")):
+                                        (ax_e, data["r2"], min_r2, "R$^2$ of the fit")):
             ordered = np.sort(values)
             ax.step(ordered, np.arange(1, ordered.size + 1) / ordered.size * 100, where="post", color=style.INK)
             ax.axvline(mark, color=style.INK_SECONDARY, lw=0.8, ls=":")
@@ -102,7 +102,7 @@ def plot_band_choice(path: str | Path) -> Figure:
             ax.set_ylim(0, 102)
             ax.set_yticks([0, 50, 100])
         ax_d.set_xlim(min(-0.05, float(data["exponent"].min())), max(1.7, float(data["exponent"].max())))
-        ax_e.set_xlim(min(0.7, float(data["r2"].min())), 1.0)
+        ax_e.set_xlim(min(0.7, min_r2, float(data["r2"].min())), 1.0)
 
         for ax, letter in ((ax_a, "A"), (ax_b, "B")):
             style.panel_label(ax, letter)
@@ -121,29 +121,27 @@ def render_band_choice(
     output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """For each stream, specparam's group report of the model and the band-choice figure, under ``fig``."""
-    from specparam import SpectralGroupModel
-
-    layout = DerivativeLayout(output_root or project.bids_root, task=project.task)
-    fallback_layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
+    bids_layout = DerivativeLayout(project.bids_root, task=project.task)
     inputs, outputs = [], []
     for stream in streams:
         entities = dict(stream=stream, lock=settings.lock, aperiodic=settings.aperiodic)
-        bands_path = layout.band_choice(**entities, suffix="bands", extension=".h5")
-        if not bands_path.is_file():
-            bands_path = fallback_layout.band_choice(**entities, suffix="bands", extension=".h5")
-        bands = require_file(bands_path, purpose=f"{stream} band choice; run `report band-choice`")
-        model_candidate = layout.band_choice(**entities, suffix="specparam", extension=".json")
-        if not model_candidate.is_file():
-            model_candidate = fallback_layout.band_choice(**entities, suffix="specparam", extension=".json")
-        model_path = require_file(model_candidate, purpose=f"{stream} specparam model; run `report band-choice`")
+
+        def _locate(suffix: str, extension: str, label: str) -> Path:
+            candidate = destination.band_choice(**entities, suffix=suffix, extension=extension)
+            if not candidate.is_file():
+                candidate = bids_layout.band_choice(**entities, suffix=suffix, extension=extension)
+            return require_file(candidate, purpose=f"{stream} {label}; run `report band-choice`")
+
+        bands = _locate("bands", ".h5", "band choice")
+        model_path = _locate("specparam", ".json", "specparam model")
         report = destination.band_choice(**entities, suffix="specparam", extension=".pdf", datatype="fig")
         report.parent.mkdir(parents=True, exist_ok=True)
         model = SpectralGroupModel()
         model.load(model_path.name, str(model_path.parent))
         model.save_report(report.name, str(report.parent))
 
-        figure = plot_band_choice(bands)
+        figure = plot_band_choice(bands, min_r2=settings.min_r2)
         written = []
         for extension in FORMATS:
             target = destination.band_choice(**entities, suffix="bands", extension=extension, datatype="fig")
@@ -157,6 +155,3 @@ def render_band_choice(
         outputs += [report, *written]
     return WorkflowResult(stage="band_choice_report", inputs=tuple(inputs), outputs=tuple(outputs),
                           settings={"streams": list(streams), **settings.__dict__})
-
-
-__all__ = ["plot_band_choice", "render_band_choice"]

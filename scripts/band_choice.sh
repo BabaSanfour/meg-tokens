@@ -1,8 +1,7 @@
 #!/bin/bash
 # The cohort's band choice from spectral peaks (the preprint's Fig S1, and its
-# checks), both streams, then its figures. One job, after every subject's
-# spectra (scripts/sensor_spectra_array.sh). Never run this command directly
-# on a login node.
+# checks), both streams, then its figures (computes missing sensor spectra on
+# demand). Never run this command directly on a login node.
 #
 #   sbatch scripts/band_choice.sh tokens.toml               # fixed aperiodic, the preprint's
 #   sbatch scripts/band_choice.sh tokens.toml --aperiodic knee
