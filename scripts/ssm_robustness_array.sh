@@ -1,6 +1,6 @@
 #!/bin/bash
 # Restartable subject × configuration robustness array (3 starts per cell).
-# Four configurations and one task per selected subject make failed cells
+# Three configurations and one task per selected subject make failed cells
 # independently resubmittable; 12 hours leaves margin above the ~8.4 h
 # slowest-task estimate at 8 CPUs.
 
@@ -12,9 +12,9 @@
 #SBATCH --output=logs/thura12-robust-%A_%a.out
 
 set -euo pipefail
-CONFIG="${1:?usage: sbatch --array=0-127%8 scripts/ssm_robustness_array.sh <config.toml>}"
+CONFIG="${1:?usage: sbatch --array=0-95%8 scripts/ssm_robustness_array.sh <config.toml>}"
 mapfile -t SUBJECTS < <(./.venv/bin/meg-tokens --config "$CONFIG" behavior subjects)
-CONFIGURATIONS=(baseline solver_20ms expanded_bounds nondecision_below_zero)
+CONFIGURATIONS=(solver_20ms expanded_bounds nondecision_below_zero)
 SUBJECT_INDEX=$((SLURM_ARRAY_TASK_ID / ${#CONFIGURATIONS[@]}))
 CONFIG_INDEX=$((SLURM_ARRAY_TASK_ID % ${#CONFIGURATIONS[@]}))
 if [ "$SUBJECT_INDEX" -ge "${#SUBJECTS[@]}" ]; then exit 0; fi

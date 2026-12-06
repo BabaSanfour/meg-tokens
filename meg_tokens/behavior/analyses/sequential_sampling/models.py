@@ -213,7 +213,6 @@ DEFAULT_SETTINGS: Final[FitSettings] = FitSettings()
 # cluster workflow runs one subject x one configuration per array task, so the
 # robustness grid is restartable task by task.
 ROBUSTNESS_CONFIGURATIONS: Final[tuple[str, ...]] = (
-    "baseline",
     "solver_20ms",
     "expanded_bounds",
     "nondecision_below_zero",

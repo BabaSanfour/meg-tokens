@@ -64,7 +64,6 @@ from preprint_main_figures import (
 URGENCY_SCALE = "urgency_scale"
 
 _REFIT_LABELS = {
-    "baseline": "Same settings",
     "solver_20ms": "Solver 20 ms",
     "nondecision_below_zero": "Delay to −0.3 s",
     "expanded_bounds": "Limits doubled",

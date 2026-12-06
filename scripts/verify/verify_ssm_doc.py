@@ -4,7 +4,10 @@ from scripts.verify._root import group_beh
 
 import pandas as pd
 
-from meg_tokens.behavior.analyses.sequential_sampling import MECHANISTIC_MODELS
+from meg_tokens.behavior.analyses.sequential_sampling import (
+    MECHANISTIC_MODELS,
+    ROBUSTNESS_CONFIGURATIONS,
+)
 
 
 R = group_beh()
@@ -281,9 +284,13 @@ check("collapsing nondecision max", cells.max()["collapsing"], 0.54, 5e-3)
 
 # --- robustness -------------------------------------------------------------
 rb = table("ssmrobustnessstats")
-summary = rb.loc[(rb["analysis"] == "ssm_robustness_summary") & (rb["condition"] == "all")
-                 & (rb["criterion"] == "delta_bic")]
-check("robustness configurations", summary["configuration"].nunique(), 4, 0)
+summary = rb.loc[
+    (rb["analysis"] == "ssm_robustness_summary")
+    & (rb["condition"] == "all")
+    & (rb["criterion"] == "delta_bic")
+    & rb["configuration"].isin(ROBUSTNESS_CONFIGURATIONS)
+]
+check("robustness configurations", summary["configuration"].nunique(), len(ROBUSTNESS_CONFIGURATIONS), 0)
 for configuration, rows in summary.groupby("configuration"):
     rows = rows.set_index("model")["mean"]
     if rows.idxmin() != "urgency_free_tau":
@@ -295,41 +302,37 @@ free = summary.loc[summary["model"] == "urgency_free_tau", "mean"]
 check("free_tau deltaBIC least negative", free.max(), -251.4, 0.05)
 check("free_tau deltaBIC most negative", free.min(), -273.8, 0.05)
 
-robust = table("ssmrobustness")
-robust = robust.loc[(robust["condition"] == "all") & (robust["configuration"] == "baseline")]
-best = robust.loc[robust.groupby("subject")["bic"].idxmin(), "model"].value_counts()
-for model, n in (("urgency_free_tau", 17), ("urgency", 9), ("collapsing", 3),
-                 ("additive_urgency", 2), ("filtered_fixed", 1)):
-    check(f"baseline best {model}", best.get(model, 0), n, 0)
+nd_summary = summary.loc[summary["configuration"] == "nondecision_below_zero"].set_index("model")
+for model, dbic, favouring in (
+    ("urgency_free_tau", -273.8, 30),
+    ("urgency", -271.8, 30),
+    ("urgency_variability", -260.1, 30),
+    ("additive_urgency", -257.3, 30),
+    ("collapsing", -193.5, 31),
+):
+    check(f"ndt below zero {model} deltaBIC", nd_summary.loc[model, "mean"], dbic, 0.05)
+    check(f"ndt below zero {model} favouring", nd_summary.loc[model, "n_subjects_favoring_candidate"], favouring, 0)
 
-change = rb.loc[(rb["condition"] == "all") & (rb["criterion"] == "delta_bic_change_vs_baseline")
-                & (rb["configuration"] == "nondecision_below_zero")].set_index("model")
-gains = -change.loc[["urgency", "urgency_free_tau", "urgency_variability",
-                     "additive_urgency", "collapsing"], "mean"]
-check("ndt below zero gain min", gains.min(), 21, 0.5)
-check("ndt below zero gain max", gains.max(), 33, 0.5)
-for model in ("urgency", "urgency_variability"):
-    check(f"{model} gain subjects", change.loc[model, "n_subjects_change_negative"], 32, 0)
 nd_robust = table("ssmrobustness")
 nd_robust = nd_robust.loc[(nd_robust["condition"] == "all")
                           & (nd_robust["configuration"] == "nondecision_below_zero")]
 medians = nd_robust.groupby("model")["nondecision_s"].median()
 check("ndt below zero median max", medians.max(), -0.07, 5e-3)
-check("ndt below zero median min", medians.min(), -0.17, 5e-3)
+check("ndt below zero median min (other 13)", medians.drop("urgency_variability").min(), -0.13, 5e-3)
+check("ndt below zero median urgency_variability", medians["urgency_variability"], -0.17, 5e-3)
 
-contrast = rb.loc[(rb["analysis"] == "ssm_robustness_parameter_contrast")
-                  & (rb["parameter"] == "urgency_scale")].set_index("configuration")
-for configuration, difference, t_value, p_value in (
-    ("baseline", -0.093, -2.18, 0.037),
-    ("expanded_bounds", -0.195, -2.77, 0.0095),
-):
-    row = contrast.loc[configuration]
-    check(f"{configuration} urgency_scale contrast", row["mean_difference"], difference, 5e-4)
-    check(f"{configuration} urgency_scale t", row["t"], t_value, 5e-3)
-    check(f"{configuration} urgency_scale p", row["p"], p_value, 5e-4)
-check("expanded_bounds censored", contrast.loc["expanded_bounds", "n_cells_near_upper_bound"], 0, 0)
+contrast = rb.loc[
+    (rb["analysis"] == "ssm_robustness_parameter_contrast")
+    & (rb["parameter"] == "urgency_scale")
+    & rb["configuration"].isin(ROBUSTNESS_CONFIGURATIONS)
+].set_index("configuration")
+row = contrast.loc["expanded_bounds"]
+check("expanded_bounds urgency_scale contrast", row["mean_difference"], -0.195, 5e-4)
+check("expanded_bounds urgency_scale t", row["t"], -2.77, 5e-3)
+check("expanded_bounds urgency_scale p", row["p"], 0.0095, 5e-4)
+check("expanded_bounds censored", row["n_cells_near_upper_bound"], 0, 0)
 assert (
-    abs(contrast.loc["expanded_bounds", "mean_difference"]) == contrast["mean_difference"].abs().max()
+    abs(row["mean_difference"]) == contrast["mean_difference"].abs().max()
 ), "the uncensored refit is no longer the largest contrast"
 
 # --- absolute fit -----------------------------------------------------------

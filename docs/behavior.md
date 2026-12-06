@@ -1208,20 +1208,16 @@ the quantity tested.
   (`nondecision_s`, the variability parameters, `boundary_rate`) are under
   "What is identified, and what is not," below.
 - **Robustness refits: the ranking does not change** (`ssmrobustness`,
-  `ssmrobustnessstats`). The configurations are the baseline refit, a 20 ms
-  solver grid (`solver_20ms`), doubled upper limits for urgency scale, urgency
-  onset, collapse rate, starting threshold (`bound`), drift scale and leak
-  gain (`expanded_bounds`), and
-  an extra delay allowed down to −0.3 s (`nondecision_below_zero`). In every
-  configuration `urgency_free_tau` has the most negative mean ΔBIC (−251.4 to
-  −273.8), the urgency models stay ahead of `collapsing`, and `collapsing`
-  stays ahead of `ddm`; each log-odds model stays behind its token-lead
-  version under urgency. Subject by subject, the baseline refit's lowest BIC
-  among all fourteen is `urgency_free_tau` in 17 subjects, `urgency` in 9,
-  `collapsing` in 3, `additive_urgency` in 2 and `filtered_fixed` in 1; no
-  log-odds model is lowest for any subject. `expanded_bounds` did not
-  change the ranking, although many urgency-scale and onset estimates sat near
-  the original upper limit.
+  `ssmrobustnessstats`). Three configurations vary the fitting settings: a
+  20 ms solver grid (`solver_20ms`), doubled upper limits for urgency scale,
+  urgency onset, collapse rate, starting threshold (`bound`), drift scale and
+  leak gain (`expanded_bounds`), and an extra delay allowed down to −0.3 s
+  (`nondecision_below_zero`). In every configuration `urgency_free_tau` has
+  the most negative mean ΔBIC (−251.4 to −273.8), the urgency models stay
+  ahead of `collapsing`, and `collapsing` stays ahead of `ddm`; each log-odds
+  model stays behind its token-lead version under urgency. `expanded_bounds`
+  did not change the ranking, although many urgency-scale and onset estimates
+  sat near the original upper limit.
 - **Non-decision time sits at its lower limit.** In the production fits
   `nondecision_s` is at its lower limit of 0 in 27 to 32 of the 32 pooled
   cells of every model, and in all 32 for the four urgency models and
@@ -1229,20 +1225,21 @@ the quantity tested.
   subject's simple RT for the responding hand, so `nondecision_s` is the
   residual delay beyond that correction. When it may go below zero
   (`nondecision_below_zero`), the fitted value moves to a median of −0.07 to
-  −0.13 s across the twelve main models (−0.17 s for `urgency_variability`),
-  and the token-lead time-dependent models' advantage over `ddm` grows by a
-  further 21 to 33 BIC points on average (`urgency` and `urgency_variability`
-  in 32 of 32 subjects; 9 to 20 points for their log-odds versions); the
-  urgency models stay ahead of `collapsing`, and `collapsing` ahead of
-  `ddm`.
+  −0.13 s across the other thirteen models (−0.17 s for
+  `urgency_variability`), while the model ranking is unchanged: mean ΔBIC
+  against `ddm` reaches −273.8 for `urgency_free_tau`, −271.8 for `urgency`,
+  −260.1 for `urgency_variability`, −257.3 for `additive_urgency`, and −193.5
+  for `collapsing` (30 to 31 of 32 subjects favouring each), so the urgency
+  models stay ahead of `collapsing`, and `collapsing` ahead of `ddm`.
 - **Censoring at the limit attenuates the Fast/Slow urgency contrast rather
   than creating it.** The obvious objection to the `urgency_scale` condition
   contrast is that estimates pinned at the upper limit manufacture it.
   Relaxing the limit makes it **larger**, not smaller: Fast-minus-Slow goes
-  from −0.093 (t(31) = −2.18, p = .037) in the baseline refit to −0.195
-  (t(31) = −2.77, p = .0095) under `expanded_bounds`, where no cell is censored
-  (`ssmrobustnessstats`, `analysis = ssm_robustness_parameter_contrast`,
-  computed for `model == "urgency"`). This bounds the censoring objection, and
+  from −0.0964 s (t(31) = −2.27, p = .0303) in the main fit
+  (`ssmcomparisonstats`) to −0.195 s (t(31) = −2.77, p = .0095) under
+  `expanded_bounds`, where no cell is censored (`ssmrobustnessstats`,
+  `analysis = ssm_robustness_parameter_contrast`, computed for
+  `model == "urgency"`). This bounds the censoring objection, and
   the recovery result corroborates it: with `urgency_scale` recovering at
   r = 0.93 in the fitted region, a subject's estimate is a measurement of that
   subject, so the contrast is a contrast between measured values.
@@ -1302,7 +1299,7 @@ the quantity tested.
   the effect: 5 cells in Fast vs. 9 in Slow sit within 1% of the upper limit
   (`ssmboundaryaudit`, `model = urgency`). As noted above, relaxing the upper
   limits (`expanded_bounds`) eliminates censoring and enlarges the contrast
-  from −0.093 to −0.195 s (p = .0095).
+  from −0.0964 to −0.195 s (p = .0095).
 
 **What is identified, and what is not.**
 
@@ -1342,9 +1339,15 @@ the quantity tested.
   (0.0001–0.0099 s across the Fast and Slow cells), and in `ddm` and
   `collapsing` the median is 0.006 s, with only a few cells far from the
   floor. A quantity finer than the discretisation that generated it cannot be
-  estimated from it. What is fitted is the residual after motor correction,
-  which sits at its lower limit ("Non-decision time sits at its lower limit,"
-  above), so no individual non-decision estimate should be read.
+  estimated from it. In addition, PyDDM's `Solution.sample` places simulated
+  decision times half a time bin (5 ms at `dt = 0.01 s`) later than
+  `LossLikelihood` assumes (nearest-bin rounding), which adds to the upward
+  bias of recovered `nondecision_s` when the true value lies away from zero
+  (whereas fits of the urgency-family models sit near the zero lower limit,
+  where boundary censoring and PyDDM's 10 ms non-decision step dominate). What
+  is fitted is the residual after motor correction, which sits at its lower
+  limit ("Non-decision time sits at its lower limit," above), so no individual
+  non-decision estimate should be read.
 - **Not identified: that the time dependence is multiplicative.**
   `urgency`, `additive_urgency` and `collapsing` all implement a criterion
   that falls with time. The held-out contrasts prefer the multiplicative form
@@ -1667,12 +1670,12 @@ trial-feature contract, so no reward-rate claim is made by default.
 ### Scope and outputs
 
 **Scope.** Production fit (32 subjects x 3 conditions x 14 models), held-out
-three-fold evaluation, robustness refits in four configurations (`baseline`,
-`solver_20ms`, `expanded_bounds`, `nondecision_below_zero`), parameter and
+three-fold evaluation, robustness refits in three configurations
+(`solver_20ms`, `expanded_bounds`, `nondecision_below_zero`), parameter and
 model recovery (12 repetitions), and fitted-distribution checks, all using
 three seeded starts (`FIT_N_STARTS = 3`). All 1,344 production fits and all
-4,032 held-out cells converged, and the four robustness configurations give
-5,376 rows. Workflow code lives in
+4,032 held-out cells converged, and the three robustness configurations give
+4,032 rows. Workflow code lives in
 `meg_tokens/workflows/sequential_sampling.py`, invoked through
 `behavior ssm-fit`, `ssm-aggregate`, `ssm-evaluate`, `ssm-evaluate-aggregate`,
 `ssm-robustness`, `ssm-robustness-aggregate`, `ssm-recovery`, and
