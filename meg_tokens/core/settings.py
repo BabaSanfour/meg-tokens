@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tomllib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Mapping, Optional, Tuple
 
@@ -11,18 +11,7 @@ from typing import Any, Mapping, Optional, Tuple
 # The events epochs are locked to; their windows are in meg_tokens.meg.epoching.
 EPOCH_LOCKS = ("go", "enter", "feedback", "decision")
 STREAMS = ("dss", "ica")
-SOURCE_METHODS = ("sloreta", "induced", "lcmv", "lcmv-normal")
-BAND_NAMES = ("theta", "alpha", "beta", "gamma", "highgamma")
-CONDITION_SETS = (
-    "4groups",
-    "12classes",
-    "fast_only",
-    "slow_only",
-    "8groups",
-    "feedback_4groups",
-)
-FIT_MATRICES = ("grandaverage", "stacked")
-PCA_MEASURES = ("db_run", "log10", "db_trial")
+_BAND_NAMES = ("theta", "alpha", "beta", "gamma", "highgamma")
 
 
 @dataclass(frozen=True)
@@ -138,11 +127,6 @@ class BandChoiceConfig:
             raise ValueError("bin_hz must be positive, n_resamples at least 1 and min_r2 in (0, 1)")
 
 
-def _resolve_path(value: str | Path, *, base_dir: Path) -> Path:
-    path = Path(value).expanduser()
-    return path if path.is_absolute() else (base_dir / path).resolve()
-
-
 @dataclass(frozen=True)
 class StateSpaceConfig:
     """One TOML-driven state-space analysis specification (HCP-MMP1 regions).
@@ -165,7 +149,7 @@ class StateSpaceConfig:
     # [data]
     stream: str = "dss"
     source_method: str = "sloreta"
-    bands: Tuple[str, ...] = BAND_NAMES
+    bands: Tuple[str, ...] = _BAND_NAMES
     fit_lock: str = "enter"
     project_locks: Tuple[str, ...] = ("go", "decision", "enter", "feedback")
 
@@ -181,8 +165,8 @@ class StateSpaceConfig:
     loo_min_min: float = 0.80
     split_half_n: int = 200
     split_half_seed: int = 0
-    split_half_median_min: Optional[float] = 0.80
-    split_half_q05_min: Optional[float] = 0.60
+    split_half_median_min: float = 0.80
+    split_half_q05_min: float = 0.60
 
     # [geometry]
     smooth_sigma_ms: float = 25.0
@@ -197,9 +181,8 @@ class StateSpaceConfig:
     angular_min_speed_fraction: float = 0.25
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "bids_root", Path(self.bids_root).expanduser())
-        object.__setattr__(self, "behavior_root", Path(self.behavior_root).expanduser())
-        object.__setattr__(self, "output_root", Path(self.output_root).expanduser())
+        for key in ("bids_root", "behavior_root", "output_root"):
+            object.__setattr__(self, key, Path(getattr(self, key)).expanduser())
         if self.subjects is not None:
             from .entities import normalize_subject_id
 
@@ -210,70 +193,62 @@ class StateSpaceConfig:
 
         object.__setattr__(self, "bands", tuple(self.bands))
         object.__setattr__(self, "project_locks", tuple(self.project_locks))
-        object.__setattr__(self, "fit_window_s", (float(self.fit_window_s[0]), float(self.fit_window_s[1])))
         object.__setattr__(self, "smooth_checks_ms", tuple(float(s) for s in self.smooth_checks_ms))
-        object.__setattr__(self, "turn_window_s", (float(self.turn_window_s[0]), float(self.turn_window_s[1])))
-        object.__setattr__(
-            self, "turn_wide_window_s", (float(self.turn_wide_window_s[0]), float(self.turn_wide_window_s[1]))
-        )
-        if self.split_half_median_min is not None:
-            object.__setattr__(self, "split_half_median_min", float(self.split_half_median_min))
-        if self.split_half_q05_min is not None:
-            object.__setattr__(self, "split_half_q05_min", float(self.split_half_q05_min))
+        for key in ("fit_window_s", "turn_window_s", "turn_wide_window_s"):
+            lo, hi = getattr(self, key)
+            object.__setattr__(self, key, (float(lo), float(hi)))
 
         # Protect read-only input roots (and any path inside them) from accidental writes.
         out_res = self.output_root.resolve()
         for label, root in (("bids_root", self.bids_root), ("behavior_root", self.behavior_root)):
             root_res = root.resolve()
-            if out_res == root_res or out_res.is_relative_to(root_res):
+            if out_res.is_relative_to(root_res):
                 raise ValueError(
                     f"output_root ({out_res}) must not equal or lie inside read-only {label} ({root_res})"
                 )
-        if self.stream not in STREAMS:
-            raise ValueError(f"stream must be one of {STREAMS}, got {self.stream!r}")
-        if self.source_method not in SOURCE_METHODS:
-            raise ValueError(f"source_method must be one of {SOURCE_METHODS}, got {self.source_method!r}")
-        if not self.bands or set(self.bands) - set(BAND_NAMES):
-            raise ValueError(f"bands must be a non-empty subset of {BAND_NAMES}, got {self.bands}")
-        if self.fit_lock not in EPOCH_LOCKS:
-            raise ValueError(f"fit_lock must be one of {EPOCH_LOCKS}, got {self.fit_lock!r}")
-        if not self.project_locks or set(self.project_locks) - set(EPOCH_LOCKS):
-            raise ValueError(f"project_locks must be a non-empty subset of {EPOCH_LOCKS}, got {self.project_locks}")
-        if self.condition_set not in CONDITION_SETS:
-            raise ValueError(f"condition_set must be one of {CONDITION_SETS}, got {self.condition_set!r}")
+        for name, allowed in (
+            ("stream", STREAMS),
+            ("source_method", ("sloreta", "induced", "lcmv", "lcmv-normal")),
+            ("fit_lock", EPOCH_LOCKS),
+            ("condition_set", ("4groups", "12classes", "fast_only", "slow_only", "8groups", "feedback_4groups")),
+            ("fit_matrix", ("grandaverage", "stacked")),
+            ("measure", ("db_run", "log10", "db_trial")),
+        ):
+            val = getattr(self, name)
+            if val not in allowed:
+                raise ValueError(f"{name} must be one of {allowed}, got {val!r}")
+        for name, allowed in (("bands", _BAND_NAMES), ("project_locks", EPOCH_LOCKS)):
+            vals = getattr(self, name)
+            if not vals or set(vals) - set(allowed):
+                raise ValueError(f"{name} must be a non-empty subset of {allowed}, got {vals}")
         if not self.fit_window_s[0] < self.fit_window_s[1]:
             raise ValueError(f"fit_window_s must satisfy tmin < tmax, got {self.fit_window_s}")
-        if self.fit_matrix not in FIT_MATRICES:
-            raise ValueError(f"fit_matrix must be one of {FIT_MATRICES}, got {self.fit_matrix!r}")
-        if self.measure not in PCA_MEASURES:
-            raise ValueError(f"measure must be one of {PCA_MEASURES}, got {self.measure!r}")
         if self.n_components is not None and self.n_components < 1:
             raise ValueError("n_components must be positive or None")
-        if self.single_trial_components < 1 or self.top_k_check < 1:
-            raise ValueError("single_trial_components and top_k_check must be positive")
+        if self.single_trial_components < 1 or self.top_k_check < 1 or self.equalize_draws < 1:
+            raise ValueError("single_trial_components, top_k_check, and equalize_draws must be positive")
         if self.split_half_n < 0:
             raise ValueError("split_half_n must be non-negative")
-        if (self.split_half_median_min is None) != (self.split_half_q05_min is None):
-            raise ValueError(
-                "split_half_median_min and split_half_q05_min must either both be set or both be None"
-            )
-        for label, val in (
-            ("split_half_median_min", self.split_half_median_min),
-            ("split_half_q05_min", self.split_half_q05_min),
+        for key in (
+            "loo_median_min",
+            "loo_min_min",
+            "split_half_median_min",
+            "split_half_q05_min",
+            "angular_min_speed_fraction",
         ):
-            if val is not None and not 0.0 <= val <= 1.0:
-                raise ValueError(f"{label} must be in [0, 1], got {val!r}")
+            val = float(getattr(self, key))
+            object.__setattr__(self, key, val)
+            if not 0.0 <= val <= 1.0:
+                raise ValueError(f"{key} must be in [0, 1], got {val!r}")
         if self.smooth_sigma_ms < 0 or any(s < 0 for s in self.smooth_checks_ms):
             raise ValueError("smoothing sigmas must be non-negative")
-        if self.equalize_draws < 1:
-            raise ValueError("equalize_draws must be positive")
+        if self.turn_margin_s < 0:
+            raise ValueError("turn_margin_s must be non-negative")
         for label, win in (("turn_window_s", self.turn_window_s), ("turn_wide_window_s", self.turn_wide_window_s)):
             if not win[0] + 2 * self.turn_margin_s < win[1]:
                 raise ValueError(f"{label} {win} too narrow for turn_margin_s={self.turn_margin_s}")
         if self.turn_step_ms <= 0:
             raise ValueError("turn_step_ms must be positive")
-        if not 0.0 <= self.angular_min_speed_fraction <= 1.0:
-            raise ValueError("angular_min_speed_fraction must be in [0, 1]")
 
     @property
     def source_variant(self) -> Optional[str]:
@@ -288,64 +263,6 @@ class StateSpaceConfig:
         return raw
 
     @classmethod
-    def from_mapping(cls, values: Mapping[str, Any], *, base_dir: str | Path = ".") -> "StateSpaceConfig":
-        """Build a ``StateSpaceConfig`` from nested TOML tables."""
-        allowed_sections = {"paths", "data", "pca", "geometry"}
-        unknown_sections = sorted(set(values) - allowed_sections)
-        if unknown_sections:
-            raise ValueError(f"Unknown state-space config sections: {unknown_sections}")
-        if "paths" not in values or not isinstance(values["paths"], Mapping):
-            raise ValueError("State-space config requires a [paths] table")
-
-        section_fields = {
-            "paths": {"bids_root", "behavior_root", "output_root", "subjects", "task"},
-            "data": {"stream", "source_method", "bands", "fit_lock", "project_locks"},
-            "pca": {
-                "condition_set",
-                "fit_window_s",
-                "fit_matrix",
-                "measure",
-                "n_components",
-                "single_trial_components",
-                "top_k_check",
-                "loo_median_min",
-                "loo_min_min",
-                "split_half_n",
-                "split_half_seed",
-                "split_half_median_min",
-                "split_half_q05_min",
-            },
-            "geometry": {
-                "smooth_sigma_ms",
-                "smooth_checks_ms",
-                "equalize_trials",
-                "equalize_draws",
-                "equalize_seed",
-                "turn_window_s",
-                "turn_margin_s",
-                "turn_step_ms",
-                "turn_wide_window_s",
-                "angular_min_speed_fraction",
-            },
-        }
-        root = Path(base_dir).expanduser()
-        kwargs: dict[str, Any] = {}
-        for section, allowed in section_fields.items():
-            table = values.get(section, {})
-            if not isinstance(table, Mapping):
-                raise ValueError(f"[{section}] must be a TOML table")
-            unknown = sorted(set(table) - allowed)
-            if unknown:
-                raise ValueError(f"Unknown fields in [{section}]: {unknown}")
-            kwargs.update(table)
-
-        for required in ("bids_root", "behavior_root", "output_root"):
-            if required not in kwargs:
-                raise ValueError(f"[paths] requires {required!r}")
-            kwargs[required] = _resolve_path(kwargs[required], base_dir=root)
-        return cls(**kwargs)
-
-    @classmethod
     def from_toml(cls, path: str | Path) -> "StateSpaceConfig":
         """Load a state-space analysis configuration from a TOML file."""
         config_path = Path(path).expanduser()
@@ -353,4 +270,32 @@ class StateSpaceConfig:
             raise FileNotFoundError(f"State-space config does not exist: {config_path}")
         with config_path.open("rb") as stream:
             values = tomllib.load(stream)
-        return cls.from_mapping(values, base_dir=config_path.parent)
+
+        allowed_sections = ("paths", "data", "pca", "geometry")
+        unknown_sections = sorted(set(values) - set(allowed_sections))
+        if unknown_sections:
+            raise ValueError(f"Unknown state-space config sections: {unknown_sections}")
+        if "paths" not in values or not isinstance(values["paths"], Mapping):
+            raise ValueError("State-space config requires a [paths] table")
+
+        known = {item.name for item in fields(cls)}
+        kwargs: dict[str, Any] = {}
+        for section in allowed_sections:
+            table = values.get(section, {})
+            if not isinstance(table, Mapping):
+                raise ValueError(f"[{section}] must be a TOML table")
+            unknown = sorted(set(table) - known)
+            if unknown:
+                raise ValueError(f"Unknown fields in [{section}]: {unknown}")
+            duplicates = sorted(set(table) & set(kwargs))
+            if duplicates:
+                raise ValueError(f"Duplicate fields in [{section}]: {duplicates}")
+            kwargs.update(table)
+
+        root = config_path.parent
+        for required in ("bids_root", "behavior_root", "output_root"):
+            if required not in values["paths"]:
+                raise ValueError(f"[paths] requires {required!r}")
+            resolved = Path(kwargs[required]).expanduser()
+            kwargs[required] = resolved if resolved.is_absolute() else (root / resolved).resolve()
+        return cls(**kwargs)
