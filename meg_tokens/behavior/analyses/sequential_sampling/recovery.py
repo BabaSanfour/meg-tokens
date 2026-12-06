@@ -21,14 +21,13 @@ from meg_tokens.behavior.trials import require_columns, subject_condition_groups
 from .fitting import _decision_frame, _fit_tasks, limit_parameters
 from .models import (
     DEFAULT_SETTINGS,
+    FIT_N_STARTS,
     FIT_SEED,
     MECHANISTIC_MODELS,
     MODEL_PARAMETERS,
     FitSettings,
     _build_model,
 )
-
-TRUTH_SUBSETS = ("all", "excluding_nested_limit")
 
 
 def _synthetic_frame(
@@ -246,39 +245,12 @@ def parameter_recovery(
     models: tuple[str, ...] = MECHANISTIC_MODELS,
     repetitions: int = 12,
     repetition_indices: Sequence[int] | None = None,
-    n_starts: int = 3,
+    n_starts: int = FIT_N_STARTS,
     seed: int = FIT_SEED,
     settings: FitSettings | None = None,
     n_jobs: int = 1,
 ) -> pd.DataFrame:
-    """Refit each model to data simulated from its own fitted parameters.
-
-    Parameters
-    ----------
-    features
-        Canonical trial-feature table; supplies each source cell's trials.
-    fits
-        Accepted fit table supplying the truths (:func:`fitted_truth_values`).
-    models
-        Models to recover.
-    repetitions, repetition_indices
-        Size of the truth design, and the repetitions to run (all when
-        omitted).
-    n_starts, seed
-        Differential-evolution starts and base seed, as in the primary fit.
-    settings
-        Settings of both simulation and fit; :data:`DEFAULT_SETTINGS` when
-        omitted.
-    n_jobs
-        Worker processes for the fits (``1`` stays in this process).
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per repetition, model and parameter, with the true and
-        recovered values, whether the truth sits at a nested limit
-        (:data:`NESTED_LIMITS`) and the fit diagnostics.
-    """
+    """Refit each model to data simulated from its own fitted parameters."""
     settings = DEFAULT_SETTINGS if settings is None else settings
     runs = list(_truth_runs(
         features, fits, models=models, repetitions=repetitions,
@@ -313,29 +285,15 @@ def model_recovery(
     models: tuple[str, ...] = MECHANISTIC_MODELS,
     repetitions: int = 12,
     repetition_indices: Sequence[int] | None = None,
-    n_starts: int = 3,
+    n_starts: int = FIT_N_STARTS,
     seed: int = FIT_SEED,
     settings: FitSettings | None = None,
     n_jobs: int = 1,
 ) -> pd.DataFrame:
     """Fit every candidate to data simulated from every candidate.
 
-    Parameters are those of :func:`parameter_recovery`, whose truths and
-    datasets this shares repetition for repetition.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per repetition, true model and fitted model, with the
-        log-likelihood, AIC and BIC of the fit, and the model each criterion
-        selects for that dataset (``selected_model`` by BIC,
-        ``selected_model_aic`` by AIC).
-
-    Notes
-    -----
-    Selection here is by in-sample information criteria, so it validates
-    those criteria. The main model comparison uses held-out scores, which
-    this study does not repeat.
+    Shares truths and datasets with :func:`parameter_recovery` repetition for
+    repetition, and selects the winning model per dataset by BIC and AIC.
     """
     settings = DEFAULT_SETTINGS if settings is None else settings
     runs = list(_truth_runs(

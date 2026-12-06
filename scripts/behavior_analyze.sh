@@ -14,9 +14,7 @@ set -euo pipefail
 cd "$HOME/meg-tokens"
 echo "node: $(hostname)"
 
-# fc30670 had a broken Lustre mount and could not read this file, which made
-# the run fail with a misleading ModuleNotFoundError. Check the filesystem is
-# actually healthy before spending an hour on a bad node.
+# Verify the shared filesystem mount is readable before running.
 GUARD="$HOME/meg-tokens/meg_tokens/behavior/trials.py"
 if [ ! -r "$GUARD" ]; then
     echo "FATAL: cannot read $GUARD on $(hostname) -- Lustre mount is broken"

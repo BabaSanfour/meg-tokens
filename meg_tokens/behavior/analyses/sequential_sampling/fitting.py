@@ -1,8 +1,8 @@
 """Maximum-likelihood fits of the accumulator models and their comparison.
 
 Per subject and condition fits with optimizer diagnostics and standard
-errors, the in-sample information-criterion comparisons, the eligibility and
-boundary audits, and the Fast-versus-Slow urgency contrast.
+errors, in-sample information-criterion comparisons, the boundary audit, and
+the Fast-versus-Slow urgency contrast.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import json
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 from statsmodels.tools.numdiff import approx_hess3
 
 from meg_tokens.behavior.math.inference import (
@@ -30,6 +29,7 @@ from meg_tokens.behavior.trials import (
 from .models import (
     DEFAULT_SETTINGS,
     FIT_MAXITER,
+    FIT_N_STARTS,
     FIT_SEED,
     HESSIAN_MIN_SOLVER_STEPS,
     HESSIAN_STEP_FRACTION,
@@ -378,17 +378,12 @@ def _fit_one(
     model: str,
     frame: pd.DataFrame,
     *,
-    n_starts: int = 1,
+    n_starts: int = FIT_N_STARTS,
     seed: int = FIT_SEED,
     compute_uncertainty: bool = True,
     settings: FitSettings = DEFAULT_SETTINGS,
 ) -> dict[str, float | str | int | bool]:
-    """Fit one accumulator with seeded multi-start maximum likelihood.
-
-    Differential evolution is global but stochastic, so each start is seeded
-    and every start's objective and termination message is kept with the
-    best one (:func:`_finish_fit`).
-    """
+    """Fit one accumulator with seeded multi-start maximum likelihood."""
     starts = [
         _fit_start(model, frame, start, seed=seed, settings=settings)
         for start in range(max(1, int(n_starts)))
@@ -400,12 +395,7 @@ def _fit_one(
 
 
 def _fit_cost(model: str, frame: pd.DataFrame) -> float:
-    """Rough relative cost of one fit, used only to order pool tasks.
-
-    A likelihood solves the diffusion once per distinct token sequence;
-    differential evolution's population grows with the number of parameters;
-    a drift that depends on the state ``x`` is slower to solve.
-    """
+    """Rough relative cost of one fit, used to order pool tasks."""
     state_dependent = base_model(model) not in ("ddm", "collapsing")
     return (
         len(MODEL_PARAMETERS[model])
@@ -418,7 +408,7 @@ def _fit_tasks(
     tasks: Sequence[tuple[str, pd.DataFrame]],
     *,
     n_jobs: int,
-    n_starts: int = 1,
+    n_starts: int = FIT_N_STARTS,
     seed: int = FIT_SEED,
     compute_uncertainty: bool = True,
     settings: FitSettings = DEFAULT_SETTINGS,
@@ -474,74 +464,18 @@ def fit_sequential_sampling_models(
     *,
     n_jobs: int = 1,
     models: tuple[str, ...] = MECHANISTIC_MODELS,
-    n_starts: int = 1,
+    n_starts: int = FIT_N_STARTS,
     compute_uncertainty: bool = True,
     settings: FitSettings | None = None,
     conditions: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Fit the mechanistic models per subject and condition.
+    """Fit the mechanistic models per subject and condition via seeded MLE.
 
-    All requested models see the same trial-by-trial token evidence and differ
-    only in how they use it.  The default is the complete prespecified
-    Thura et al. comparison; ``models`` narrows it for a smoke test.
-
-    Parameters
-    ----------
-    features
-        Canonical trial-feature table. Only eligible Fast and Slow task trials
-        returned by :func:`~meg_tokens.behavior.trials.task_trials` are used.
-    n_jobs
-        Number of worker processes for the fits. ``1`` runs them in this
-        process; a negative value uses every available CPU.
-    models
-        Model names from :data:`MODEL_PARAMETERS`. The fixed-bound ``ddm``
-        must be included because all information criteria are reported
-        relative to it.
-    n_starts
-        Number of independently seeded differential-evolution fits per cell.
-    compute_uncertainty
-        Whether to compute observed-information standard errors.
-    settings
-        Filter time constant, solver step and parameter ranges;
-        :data:`DEFAULT_SETTINGS` when omitted.
-    conditions
-        Cells to fit, from ``"all"``, ``"fast"`` and ``"slow"``; every cell
-        when omitted. Lets a cluster job fit one condition.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per subject, condition, and model, holding the fitted
-        parameters and their standard errors, the log-likelihood, Akaike and
-        Bayesian information criteria, both criteria relative to the integrator
-        fit of the same cell, and the number of distinct token sequences the
-        cell contains.
-
-    Raises
-    ------
-    ValueError
-        If ``n_jobs`` is zero.
-
-    Notes
-    -----
-    Fitting is maximum likelihood by differential evolution over the whole
-    decision-time distribution, per subject and condition; the group layer is
-    the population model. Cells with fewer than
-    :data:`MINIMUM_FIT_TRIALS` scorable trials are reported with ``NaN``
-    estimates and ``converged`` false rather than fitted. Some models nest
-    others: ``collapsing`` contains ``ddm`` (``collapse_rate = 0``),
-    ``additive_urgency`` contains ``filtered_fixed`` (``additive_scale = 0``),
-    ``urgency_free_tau`` contains ``urgency`` (``filter_tau_s = 0.2`` and
-    ``leak_gain = drift_scale / 0.2``), and each ``*_variability`` model
-    contains its base (both variability parameters 0). The other pairs, such
-    as ``ddm`` and ``urgency``, are not nested. Every pair is compared by
-    information criteria rather than a likelihood-ratio test, whose
-    chi-square reference does not hold when the nested value is a range
-    limit. The search is seeded, so refitting the same table reproduces it, in
-    any number of processes: every fit is independent, so ``n_jobs`` changes
-    the wall time and nothing else. Each likelihood evaluation solves the
-    diffusion once per distinct token sequence in the cell, which is what makes
-    these fits expensive enough to want the workers.
+    Returns one row per subject, condition, and model with parameter estimates,
+    optional observed-information standard errors, log-likelihood, AIC, BIC,
+    ``delta_aic``/``delta_bic`` relative to ``ddm``, and optimizer diagnostics.
+    Cells with fewer than :data:`MINIMUM_FIT_TRIALS` scorable trials are
+    reported with ``NaN`` estimates and ``converged=False``.
     """
     if n_jobs == 0:
         raise ValueError("n_jobs must not be zero")
@@ -649,86 +583,19 @@ def mechanistic_model_statistics(fits: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def eligibility_audit(features: pd.DataFrame) -> pd.DataFrame:
-    """Count the trials entering a mechanistic fit, one exclusion at a time.
-
-    Counts come from the canonical flags rather than from model rows, so
-    every exclusion (non-task runs, never-started trials, lapses, missing or
-    non-positive decision times) is visible. Short token logs are retained by
-    the primary eligibility rule and reported as a diagnostic row only.
-    """
-    require_columns(
-        features,
-        ["subject", "condition", "primary_analysis_eligible", "is_started", "has_choice", "dt_ms"],
-    )
-
-    def flag(column: str) -> np.ndarray:
-        return features[column].fillna(False).astype(bool).to_numpy()
-
-    task = features["condition"].astype(str).str.lower().isin({"fast", "slow"}).to_numpy()
-    dt = pd.to_numeric(features["dt_ms"], errors="coerce").to_numpy(dtype=float)
-    eligible = flag("primary_analysis_eligible")
-    checks = {
-        "all_feature_rows": np.ones(len(features), dtype=bool),
-        "task_condition": task,
-        "started_task": task & flag("is_started"),
-        "chosen_task": task & flag("is_started") & flag("has_choice"),
-        "primary_analysis_eligible": eligible,
-        "finite_dt": eligible & np.isfinite(dt),
-        "positive_dt_for_first_passage": eligible & (dt > 0),
-    }
-
-    def retained_counts(retained: np.ndarray) -> dict[str, object]:
-        kept = features.loc[retained]
-        return {
-            "n_retained_cumulative": int(retained.sum()),
-            "retention_fraction_cumulative": float(retained.mean()) if len(retained) else np.nan,
-            "n_subjects_retained": int(kept["subject"].nunique()),
-            "n_subject_condition_cells_retained": int(len(kept[["subject", "condition"]].drop_duplicates())),
-        }
-
-    previous = np.ones(len(features), dtype=bool)
-    rows = []
-    for criterion, mask in checks.items():
-        retained = previous & mask
-        rows.append({
-            "criterion": criterion,
-            "n_rows": int(mask.sum()),
-            "n_excluded_at_step": int(previous.sum() - retained.sum()),
-            **retained_counts(retained),
-        })
-        previous = retained
-    if "token_log_short" in features:
-        short = int(flag("token_log_short").sum())
-        rows.append({
-            "criterion": "diagnostic_short_token_log",
-            "n_rows": short,
-            "n_excluded_at_step": 0,
-            **retained_counts(previous),
-            "diagnostic_n_short": short,
-        })
-    return pd.DataFrame(rows)
-
-
 def _paired_contrast_from_differences(differences: pd.Series) -> dict[str, object]:
     """One-sample test of paired differences against zero, with a 95% t CI.
 
     ``n_subjects_favoring_a`` counts positive and ``n_subjects_favoring_b``
-    negative differences; each caller renames them for its own contrast.
-    Non-finite differences are dropped.
+    negative differences; non-finite differences are dropped.
     """
     differences = pd.Series(differences).replace([np.inf, -np.inf], np.nan)
     summary = one_sample_statistics(differences)
-    n = int(summary["n_subjects"])
-    if n > 1 and np.isfinite(summary["sem"]):
-        half_width = float(stats.t.ppf(0.975, n - 1) * summary["sem"])
-    else:
-        half_width = float("nan")
     return {
         "n_subjects_favoring_a": int((differences > 0).sum()),
         "n_subjects_favoring_b": int((differences < 0).sum()),
-        "ci95_low": float(summary["mean"] - half_width),
-        "ci95_high": float(summary["mean"] + half_width),
+        "ci95_low": float(summary.get("ci95_low", float("nan"))),
+        "ci95_high": float(summary.get("ci95_high", float("nan"))),
         **summary,
     }
 
@@ -781,32 +648,7 @@ def boundary_convergence_audit(fits: pd.DataFrame) -> pd.DataFrame:
 
 
 def urgency_condition_contrast(fits: pd.DataFrame) -> pd.DataFrame:
-    """Test whether fitted urgency growth differs between Fast and Slow blocks.
-
-    Cisek's account makes urgency the mechanism that carries time pressure, so
-    the speed instruction should change how fast urgency grows. Cisek et al.
-    2009 found exactly that in this task with a model-free proxy: the slope and
-    intercept of evidence at decision against decision time both differed
-    between fast and slow blocks.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per urgency-model parameter, holding the paired Fast-minus-Slow
-        contrast across subjects.
-
-    Notes
-    -----
-    ``urgency_scale`` is the threshold over the urgency slope, so a *negative*
-    Fast-minus-Slow difference is *faster*-rising urgency under time pressure.
-    Every parameter is contrasted, not only the urgency ones: a shift in drift
-    scale or non-decision time instead is the alternative account of the same
-    speed-accuracy change, and it is only visible if reported. Subjects missing
-    either condition's fit are dropped pairwise by the shared inference helper.
-    Only converged fits enter. Both multiplicative-urgency models are
-    contrasted, with the token lead (``urgency``) and with the log odds of
-    winning (``urgency_logodds``); ``model`` names the one each row belongs to.
-    """
+    """Paired Fast-minus-Slow contrast of converged ``urgency`` / ``urgency_logodds`` fits."""
     rows = []
     for model in ("urgency", "urgency_logodds"):
         selected = fits.loc[fits["model"] == model]
