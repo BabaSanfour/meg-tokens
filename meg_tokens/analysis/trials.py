@@ -24,7 +24,7 @@ from meg_tokens.behavior.analyses.sequential_sampling.predictive import (
 )
 from meg_tokens.behavior.math.probability import success_probability_profile
 from meg_tokens.behavior.schema import parse_token_directions
-from meg_tokens.meg.evoked import CLASSES, SIDES, condition_masks
+from meg_tokens.meg.evoked import SIDES, condition_masks
 
 LATENT_MODELS: tuple[str, ...] = ("urgency", "urgency_logodds")
 
@@ -40,25 +40,6 @@ def _as_bool(values: pd.Series) -> pd.Series:
     text = values.astype("string").str.strip().str.lower()
     mapped = text.map({"true": True, "false": False, "1": True, "0": False, "1.0": True, "0.0": False})
     return mapped.astype("boolean")
-
-
-def _evidence_side_at_commitment(
-    correct_side: pd.Series, token_lead_correct: pd.Series
-) -> pd.Series:
-    """Physical side favoured by the running token lead at commitment."""
-    correct_num = pd.to_numeric(correct_side, errors="coerce")
-    lead = pd.to_numeric(token_lead_correct, errors="coerce")
-    out = []
-    for c_side, val in zip(correct_num, lead, strict=True):
-        if pd.isna(c_side) or pd.isna(val):
-            out.append("")
-        elif val > 0:
-            out.append(SIDES.get(int(c_side), ""))
-        elif val < 0:
-            out.append(SIDES.get(3 - int(c_side), ""))
-        else:
-            out.append("tie")
-    return pd.Series(out, index=correct_side.index, dtype="object")
 
 
 def join_trial_table(
@@ -83,9 +64,8 @@ def join_trial_table(
     if behavior_features["trial_id"].duplicated().any():
         raise ValueError("Behaviour trial-feature table contains duplicate trial_id values")
 
-    beh = behavior_features.copy()
     merged = meg_trials.merge(
-        beh,
+        behavior_features,
         on="trial_id",
         how="left",
         suffixes=("", "_beh"),
@@ -116,7 +96,8 @@ def join_trial_table(
         both_nan = np.isnan(dt_meg) & np.isnan(dt_beh)
         equal = both_nan | (np.isfinite(dt_meg) & np.isfinite(dt_beh) & (np.abs(dt_meg - dt_beh) <= dt_atol_ms))
         if not np.all(equal):
-            max_diff = float(np.nanmax(np.abs(dt_meg - dt_beh)))
+            diffs = np.abs(dt_meg - dt_beh)
+            max_diff = float(np.nanmax(diffs)) if np.any(np.isfinite(diffs)) else float("nan")
             raise ValueError(
                 f"MEG and locked behaviour disagree on dt_ms in {int((~equal).sum())} trial(s) "
                 f"(max diff {max_diff:.3e} ms)"
@@ -143,27 +124,35 @@ def join_trial_table(
 
     # Keep canonical locked behaviour values for any overlapping columns.
     out = meg_trials.copy()
-    for col in beh.columns:
-        if col != "trial_id" and col not in out.columns:
-            out[col] = merged[col].to_numpy()
-        elif col != "trial_id" and f"{col}_beh" in merged.columns:
-            out[col] = merged[f"{col}_beh"].to_numpy()
+    for col in behavior_features.columns:
+        if col != "trial_id":
+            src_col = f"{col}_beh" if f"{col}_beh" in merged.columns else col
+            out[col] = merged[src_col].to_numpy()
 
     is_correct = _as_bool(out["isCorrect"])
     sign = np.where(is_correct.fillna(False).to_numpy(dtype=bool), 1.0, -1.0)
     lead_correct = pd.to_numeric(out["token_lead_at_decision"], errors="coerce")
+    lead_vals = lead_correct.to_numpy(dtype=float)
     has_correct_flag = is_correct.notna().to_numpy(dtype=bool)
 
     out["chosen_side_label"] = _side_label(out["choice_side"])
     out["correct_side_label"] = _side_label(out["nCorrectChoice"])
     out["token_lead_at_commitment_correct"] = lead_correct
     out["token_lead_at_commitment_chosen"] = np.where(
-        has_correct_flag & np.isfinite(lead_correct.to_numpy(dtype=float)),
-        sign * lead_correct.to_numpy(dtype=float),
+        has_correct_flag & np.isfinite(lead_vals),
+        sign * lead_vals,
         np.nan,
     )
-    out["evidence_side_at_commitment"] = _evidence_side_at_commitment(
-        out["nCorrectChoice"], lead_correct
+    c_num = pd.to_numeric(out["nCorrectChoice"], errors="coerce")
+    valid_ev = c_num.notna() & lead_correct.notna()
+    out["evidence_side_at_commitment"] = pd.Series(
+        np.select(
+            [valid_ev & (lead_correct > 0), valid_ev & (lead_correct < 0), valid_ev],
+            [out["correct_side_label"], _side_label(3 - c_num), "tie"],
+            default="",
+        ),
+        index=out.index,
+        dtype="object",
     )
     if "go_onset_s" in out.columns and "lock_onset_s" in out.columns:
         out["model_time_at_lock_zero_s"] = (
@@ -173,14 +162,22 @@ def join_trial_table(
     else:
         out["model_time_at_lock_zero_s"] = np.nan
 
-    is_error = (is_correct == False).fillna(False)  # noqa: E712
-    lead_vals = lead_correct.to_numpy(dtype=float)
-    out["error_lead_favoured_unchosen"] = is_error.to_numpy(dtype=bool) & (lead_vals > 0)
+    is_error = (~is_correct).fillna(False).to_numpy(dtype=bool)
+    out["error_lead_favoured_unchosen"] = is_error & (lead_vals > 0)
+
+    # Require every scorable trial (eligible, positive dt_ms, non-null isCorrect) to match ssm predictions.
+    dt_num = pd.to_numeric(out["dt_ms"], errors="coerce")
+    eligible = (
+        _as_bool(out["primary_analysis_eligible"]).fillna(False)
+        if "primary_analysis_eligible" in out.columns
+        else pd.Series(True, index=out.index)
+    )
+    scorable = eligible & np.isfinite(dt_num) & (dt_num > 0) & is_correct.notna()
 
     n_matched_ssm: dict[str, int] = {}
     if ssm_predictions:
         for model_name, pred_df in ssm_predictions.items():
-            sub_pred = pred_df.loc[pred_df["model"].astype(str) == model_name].copy()
+            sub_pred = pred_df.loc[pred_df["model"].astype(str) == model_name]
             if sub_pred["trial_id"].duplicated().any():
                 raise ValueError(f"Duplicate trial_id in ssmtrialpredictions for model={model_name!r}")
             joined_pred = out[["trial_id", "dt_ms"]].merge(
@@ -204,10 +201,11 @@ def join_trial_table(
                     pd.to_numeric(joined_pred.loc[matched_mask, "dt_ms"], errors="coerce")
                     - pd.to_numeric(joined_pred.loc[matched_mask, "dt_ms_ssm"], errors="coerce")
                 )
-                if (diff > dt_atol_ms).any():
+                if (~np.isfinite(diff) | (diff > dt_atol_ms)).any():
+                    max_diff = float(np.nanmax(diff)) if np.any(np.isfinite(diff)) else float("nan")
                     raise ValueError(
                         f"dt_ms mismatch against ssmtrialpredictions for model={model_name!r} "
-                        f"(max diff {float(diff.max()):.3e} ms)"
+                        f"(max diff {max_diff:.3e} ms)"
                     )
             out[f"{model_name}_criterion_at_decision"] = joined_pred["criterion_at_decision"].to_numpy(dtype=float)
             out[f"{model_name}_decision_variable_at_decision"] = joined_pred[
@@ -216,15 +214,6 @@ def join_trial_table(
             out[f"{model_name}_predicted_accuracy"] = joined_pred["predicted_accuracy"].to_numpy(dtype=float)
             n_matched_ssm[model_name] = int(matched_mask.sum())
 
-    # Require every scorable trial (eligible, positive dt_ms, non-null isCorrect) to match ssm predictions.
-    dt_num = pd.to_numeric(out["dt_ms"], errors="coerce")
-    if "primary_analysis_eligible" in out.columns:
-        eligible = (_as_bool(out["primary_analysis_eligible"]) == True).fillna(False)  # noqa: E712
-    else:
-        eligible = pd.Series(True, index=out.index)
-    scorable = eligible & np.isfinite(dt_num) & (dt_num > 0) & is_correct.notna()
-    if ssm_predictions:
-        for model_name in ssm_predictions:
             missing_ssm = scorable & out[f"{model_name}_decision_variable_at_decision"].isna()
             if missing_ssm.any():
                 examples = out.loc[missing_ssm, "trial_id"].head(5).tolist()
@@ -238,27 +227,12 @@ def join_trial_table(
         "n_scorable": int(scorable.sum()),
         "n_has_choice": int((out["chosen_side_label"] != "").sum()),
         "n_errors": int(is_error.sum()),
-        "n_errors_lead_unchosen": int((is_error.to_numpy(dtype=bool) & (lead_vals > 0)).sum()),
-        "n_errors_lead_tied": int((is_error.to_numpy(dtype=bool) & (lead_vals == 0)).sum()),
-        "n_errors_lead_chosen": int((is_error.to_numpy(dtype=bool) & (lead_vals < 0)).sum()),
+        "n_errors_lead_unchosen": int((is_error & (lead_vals > 0)).sum()),
+        "n_errors_lead_tied": int((is_error & (lead_vals == 0)).sum()),
+        "n_errors_lead_chosen": int((is_error & (lead_vals < 0)).sum()),
         **{f"n_matched_ssm_{k}": v for k, v in n_matched_ssm.items()},
     }
     return out, audit
-
-
-def _running_success_probability(
-    directions: str, correct_target: int, times_s: np.ndarray
-) -> np.ndarray:
-    """Running success probability of ``correct_target`` on the model clock (0.2*k s)."""
-    parsed = parse_token_directions(str(directions))
-    profile = success_probability_profile(parsed, target=int(correct_target))
-    jumps = np.floor(times_s / TOKEN_INTERVAL_S + 1e-9).astype(int)
-    out = np.full(times_s.shape, 0.5, dtype=np.float64)
-    if profile:
-        prof_arr = np.asarray(profile, dtype=np.float64)
-        seen = jumps >= 1
-        out[seen] = prof_arr[np.minimum(jumps[seen], prof_arr.size) - 1]
-    return out
 
 
 def trial_latent_time_courses(
@@ -291,13 +265,13 @@ def trial_latent_time_courses(
 
     out: dict[str, np.ndarray] = {"times_s": times_s}
 
-    # Precompute running success probability per trial (model-independent).
+    # Running success probability per trial, truncated at models[0]'s commitment sample.
     sp_correct = np.full((n_trials, n_times), np.nan, dtype=np.float32)
     sp_chosen = np.full((n_trials, n_times), np.nan, dtype=np.float32)
     sp_cache: dict[tuple[str, int], np.ndarray] = {}
 
     for model_name in models:
-        if model_name not in ("urgency", "urgency_logodds"):
+        if model_name not in LATENT_MODELS:
             raise ValueError(f"Expected multiplicative-urgency model, got {model_name!r}")
 
         ev_correct = np.full((n_trials, n_times), np.nan, dtype=np.float32)
@@ -345,7 +319,10 @@ def trial_latent_time_courses(
 
             urg_df = urgency_time_course(fit_rows, model=model_name, times_s=solver_times)
             u_course = urg_df["urgency"].to_numpy(dtype=np.float64)
-            delay = values["nondecision_s"] + values.get("nondecision_spread_s", 0.0) / 2.0
+            delay = values["nondecision_s"]
+            if model_name == models[0]:
+                sp_jumps = np.floor(solver_times / TOKEN_INTERVAL_S + 1e-9).astype(int)
+                sp_seen = sp_jumps >= 1
 
             # Deduplicate unique token lead paths within this speed block.
             path_cache: dict[tuple[int, ...], np.ndarray] = {}
@@ -388,9 +365,16 @@ def trial_latent_time_courses(
                 if model_name == models[0]:
                     sp_key = (directions_col[idx], target_int)
                     if sp_key not in sp_cache:
-                        sp_cache[sp_key] = _running_success_probability(
-                            directions_col[idx], target_int, solver_times
+                        prof_arr = np.asarray(
+                            success_probability_profile(
+                                parse_token_directions(str(directions_col[idx])),
+                                target=target_int,
+                            ),
+                            dtype=np.float64,
                         )
+                        sp_arr = np.full(solver_times.shape, 0.5, dtype=np.float64)
+                        sp_arr[sp_seen] = prof_arr[np.minimum(sp_jumps[sp_seen], prof_arr.size) - 1]
+                        sp_cache[sp_key] = sp_arr
                     sp_slice = sp_cache[sp_key][:end]
                     sp_correct[idx, :end] = sp_slice
                     sp_chosen[idx, :end] = sp_slice if bool(c_flag) else (1.0 - sp_slice)
@@ -407,36 +391,6 @@ def trial_latent_time_courses(
     return out
 
 
-def sample_latents_on_lock_times(
-    values: np.ndarray,
-    model_times_s: np.ndarray,
-    model_time_at_lock_zero_s: np.ndarray,
-    lock_times_s: np.ndarray,
-) -> np.ndarray:
-    """Sample ``(n_trials, n_model_times)`` latent signals onto a MEG lock time grid.
-
-    Returns ``(n_trials, n_lock_times)`` with NaN outside ``[0, t_commit]``.
-    """
-    n_trials = values.shape[0]
-    step = float(model_times_s[1] - model_times_s[0])
-    out = np.full((n_trials, lock_times_s.size), np.nan, dtype=np.float32)
-    for i in range(n_trials):
-        offset = float(model_time_at_lock_zero_s[i])
-        if not np.isfinite(offset):
-            continue
-        t_query = lock_times_s + offset
-        in_range = (t_query >= -1e-9) & (t_query <= model_times_s[-1] + 1e-9)
-        if not np.any(in_range):
-            continue
-        idx = np.clip(
-            np.floor(t_query[in_range] / step + 1e-9).astype(int),
-            0,
-            model_times_s.size - 1,
-        )
-        out[i, in_range] = values[i, idx]
-    return out
-
-
 def build_condition_groups(
     trials: pd.DataFrame, condition_set: str = "4groups"
 ) -> dict[str, np.ndarray]:
@@ -446,32 +400,35 @@ def build_condition_groups(
 
     speed = trials["condition"].astype(str).str.strip().str.lower().to_numpy()
     side = trials["chosen_side_label"].astype(str).to_numpy()
-    is_correct = _as_bool(trials["isCorrect"])
-    corr_mask = (is_correct == True).fillna(False).to_numpy(dtype=bool)  # noqa: E712
-    err_mask = (is_correct == False).fillna(False).to_numpy(dtype=bool)  # noqa: E712
 
-    if condition_set == "4groups":
+    if condition_set in ("4groups", "fast_only", "slow_only"):
+        speeds = (
+            ("fast", "slow")
+            if condition_set == "4groups"
+            else (condition_set.removesuffix("_only"),)
+        )
         return {
             f"{sp}-{sd}": np.flatnonzero((speed == sp) & (side == sd))
-            for sp in ("fast", "slow")
+            for sp in speeds
             for sd in ("right", "left")
         }
-    if condition_set == "fast_only":
-        return {f"fast-{sd}": np.flatnonzero((speed == "fast") & (side == sd)) for sd in ("right", "left")}
-    if condition_set == "slow_only":
-        return {f"slow-{sd}": np.flatnonzero((speed == "slow") & (side == sd)) for sd in ("right", "left")}
-    if condition_set == "8groups":
-        return {
-            f"{sp}-{sd}-{outcome}": np.flatnonzero((speed == sp) & (side == sd) & mask)
-            for sp in ("fast", "slow")
-            for sd in ("right", "left")
-            for outcome, mask in (("correct", corr_mask), ("error", err_mask))
-        }
-    if condition_set == "feedback_4groups":
+    if condition_set in ("8groups", "feedback_4groups"):
+        is_correct = _as_bool(trials["isCorrect"])
+        outcomes = (
+            ("correct", is_correct.fillna(False).to_numpy(dtype=bool)),
+            ("error", (~is_correct).fillna(False).to_numpy(dtype=bool)),
+        )
+        if condition_set == "8groups":
+            return {
+                f"{sp}-{sd}-{outcome}": np.flatnonzero((speed == sp) & (side == sd) & mask)
+                for sp in ("fast", "slow")
+                for sd in ("right", "left")
+                for outcome, mask in outcomes
+            }
         return {
             f"{sp}-{outcome}": np.flatnonzero((speed == sp) & mask)
             for sp in ("fast", "slow")
-            for outcome, mask in (("correct", corr_mask), ("error", err_mask))
+            for outcome, mask in outcomes
         }
     raise ValueError(f"Unknown condition_set: {condition_set!r}")
 
@@ -479,7 +436,7 @@ def build_condition_groups(
 def build_error_groups(trials: pd.DataFrame) -> dict[str, dict[str, np.ndarray]]:
     """Error trials sorted by evidence side at commitment and by chosen side."""
     speed = trials["condition"].astype(str).str.strip().str.lower().to_numpy()
-    is_error = (_as_bool(trials["isCorrect"]) == False).fillna(False).to_numpy(dtype=bool)  # noqa: E712
+    is_error = (~_as_bool(trials["isCorrect"])).fillna(False).to_numpy(dtype=bool)
     chosen = trials["chosen_side_label"].astype(str).to_numpy()
     ev_side = trials["evidence_side_at_commitment"].astype(str).to_numpy()
 
@@ -498,12 +455,9 @@ def build_error_groups(trials: pd.DataFrame) -> dict[str, dict[str, np.ndarray]]
 
 
 __all__ = [
-    "CLASSES",
     "LATENT_MODELS",
-    "SIDES",
     "build_condition_groups",
     "build_error_groups",
     "join_trial_table",
-    "sample_latents_on_lock_times",
     "trial_latent_time_courses",
 ]

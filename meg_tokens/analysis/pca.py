@@ -13,10 +13,8 @@ import numpy as np
 from coco_pipe.dim_reduction import DimReduction, match_components
 
 
-def window_mask(times: np.ndarray, window: tuple[float, float] | None) -> np.ndarray:
+def window_mask(times: np.ndarray, window: tuple[float, float]) -> np.ndarray:
     """Boolean mask of samples inside ``window`` (inclusive, with 1e-9 s tolerance)."""
-    if window is None:
-        return np.ones(times.size, dtype=bool)
     return (times >= window[0] - 1e-9) & (times <= window[1] + 1e-9)
 
 
@@ -57,11 +55,7 @@ def fit_pca(
     pca = reducer.reducer
     recon_per_subject = np.array(
         [
-            float(
-                pca.reconstruction_error(
-                    np.asarray(subj, dtype=np.float64).reshape(-1, means.shape[-1])
-                )
-            )
+            pca.reconstruction_error(np.asarray(subj, dtype=np.float64).reshape(-1, means.shape[-1]))
             for subj in means
         ],
         dtype=np.float64,
@@ -164,7 +158,7 @@ def loo_stability(
         raise ValueError(f"fit_matrix must be 'grandaverage' or 'stacked', got {fit_matrix!r}")
     k = min(top_k, full_components.shape[0])
     means64 = np.asarray(means, dtype=np.float64)
-    total = means64.sum(axis=0)
+    total = means64.sum(axis=0) if fit_matrix == "grandaverage" else None
 
     abs_cosines = np.empty((n_subjects, k), dtype=np.float64)
     matched_indices = np.empty((n_subjects, k), dtype=np.int32)
