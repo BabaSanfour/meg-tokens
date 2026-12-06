@@ -20,26 +20,6 @@ from meg_tokens.core import ProjectConfig, WorkflowResult, normalize_subject_id
 from meg_tokens.io import DerivativeLayout, save_table
 
 
-def _condition_runs(tables: Sequence[pd.DataFrame], condition: str) -> list[pd.DataFrame]:
-    return [
-        table
-        for table in tables
-        if not table.empty
-        and str(table["condition"].iloc[0]).lower() == condition.lower()
-    ]
-
-
-def _started_condition_runs(
-    tables: Sequence[pd.DataFrame],
-    condition: str,
-) -> list[pd.DataFrame]:
-    """Return analysis views containing only trials that received a go cue."""
-    return [
-        started_trials(table)
-        for table in _condition_runs(tables, condition)
-    ]
-
-
 def analyze_behavior(
     project: ProjectConfig,
     *,
@@ -68,10 +48,12 @@ def analyze_behavior(
 
     motor_baselines, motor_baselines_by_side = {}, {}
     for subject, tables in sorted(by_subject.items()):
-        rt_runs = _started_condition_runs(tables, "RT")
+        rt_runs = [
+            started_trials(table)
+            for table in tables
+            if not table.empty and str(table["condition"].iloc[0]).lower() == "rt"
+        ]
         motor_baselines[subject] = calculate_motor_baseline(rt_runs)
-        # Per-hand baselines: the RT runs show a reliable left/right motor
-        # difference, and a pooled baseline leaves it inside dt_ms.
         motor_baselines_by_side[subject] = calculate_motor_baseline_by_side(rt_runs)
     trial_features = build_trial_features(
         by_subject, motor_baselines, motor_baselines_by_side

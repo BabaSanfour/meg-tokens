@@ -47,7 +47,7 @@ def test_write_beh_bids_uses_bids_entities_and_omits_classification(tmp_path, mo
     monkeypatch.setattr("meg_tokens.behavior.tdms.TdmsFile", lambda path: fake)
 
     tdms_path = tmp_path / "H02Slow1_180213.tdms"
-    tdms_path.write_text("")  # content is irrelevant; TdmsFile is mocked
+    tdms_path.write_text("")
     bids_root = tmp_path / "BIDS"
 
     written = write_beh_bids(tdms_path, bids_root=bids_root)
@@ -57,16 +57,12 @@ def test_write_beh_bids_uses_bids_entities_and_omits_classification(tmp_path, mo
     )
     df = pd.read_csv(written, sep="\t")
     assert len(df) == 1
-    # The raw layer asserts no class -- not even a placeholder saying it
-    # declined to. It keeps what inference consumes, so the derivative stays
-    # reproducible from here.
     assert list(df.columns) == RAW_TRIAL_COLUMNS
     assert set(CLASSIFICATION_COLUMNS).isdisjoint(df.columns)
+    assert {"tEnterCenter", "nTokenNum", "nProb"}.isdisjoint(df.columns)
     assert df.loc[0, "sTrialClassRaw"] == "x"
     assert df.loc[0, "sp_design_correct"]
-
-    sidecar = written.with_suffix(".json")
-    assert sidecar.exists()
+    assert written.with_suffix(".json").exists()
 
 
 def test_read_raw_behavior_sidecar_recovers_run_identity(tmp_path, monkeypatch):
@@ -78,8 +74,6 @@ def test_read_raw_behavior_sidecar_recovers_run_identity(tmp_path, monkeypatch):
     written = write_beh_bids(tdms_path, bids_root=tmp_path / "BIDS")
     metadata = read_raw_behavior_sidecar(written)
 
-    # Recovered from the sidecar, not re-derived from (lowercased, dateless)
-    # BIDS entities.
     assert metadata["subject"] == "H02"
     assert metadata["condition"] == "Slow"
     assert metadata["run"] == 1

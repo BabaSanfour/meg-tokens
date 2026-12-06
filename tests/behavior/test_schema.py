@@ -1,29 +1,22 @@
-"""Tests for meg_tokens.behavior.schema.
-
-This module's job is rejecting malformed LabVIEW transcriptions, so most of it
-is guards. They are grouped by the contract they enforce rather than split one
-per rejected value: a table of bad inputs is both shorter and more complete
-than a test each.
-"""
+"""Tests for meg_tokens.behavior.schema."""
 
 import pytest
 
 from meg_tokens.behavior.schema import validate_behavior_table, validate_trial_features
+from meg_tokens.behavior.tables import read_behavior_table
+from meg_tokens.io import save_table
 
 from tests.behavior.factories import stage1_run, trial_features
 
 
-# --- Stage 1 table validation -------------------------------------------------
-
-
-def test_the_runtime_token_log_must_be_internally_consistent_and_flagged_when_short():
+def test_runtime_token_log_must_be_consistent_and_flagged_when_short():
     scalar = stage1_run(raw_rts=[900.0])
-    scalar.at[0, "nProb"] = 0.6
-    with pytest.raises(ValueError, match="nProb must contain a sequence at row 0"):
+    scalar.at[0, "tTime"] = 1200.0
+    with pytest.raises(ValueError, match="tTime must contain a sequence at row 0"):
         validate_behavior_table(scalar)
 
     ragged = stage1_run(raw_rts=[900.0])
-    ragged.at[0, "nProb"] = ragged.at[0, "nProb"][:-1]
+    ragged.at[0, "nTokenDir"] = ragged.at[0, "nTokenDir"][:-1]
     with pytest.raises(ValueError, match="Runtime token fields must have equal lengths"):
         validate_behavior_table(ragged)
 
@@ -34,7 +27,7 @@ def test_the_runtime_token_log_must_be_internally_consistent_and_flagged_when_sh
     ):
         validate_behavior_table(mislabelled)
 
-    short = stage1_run(raw_rts=[900.0], probabilities=[0.6] * 14)
+    short = stage1_run(raw_rts=[900.0], log_rows=14)
     assert short["token_log_short"].tolist() == [True]
     validate_behavior_table(short)
 
@@ -44,10 +37,21 @@ def test_the_runtime_token_log_must_be_internally_consistent_and_flagged_when_sh
         validate_behavior_table(bad_directions)
 
 
-# --- trial-feature validation -------------------------------------------------
+def test_v3_tables_with_extra_legacy_columns_still_load_and_validate(tmp_path):
+    legacy = stage1_run(raw_rts=[900.0])
+    legacy["tEnterCenter"] = [3]
+    legacy["nTokenNum"] = [list(range(1, 16))]
+    legacy["nProb"] = [[0.5] * 15]
+    validate_behavior_table(legacy)
+
+    path = tmp_path / "sub-H01_task-tokens_run-1_desc-fast_beh.tsv"
+    save_table(path, legacy, metadata={"stage": "behavior_parsing"})
+    loaded = read_behavior_table(path)
+    assert len(loaded) == 1
+    assert len(loaded.at[0, "tTime"]) == 15
 
 
-def test_the_meg_join_key_identifies_exactly_one_trial_across_runs_and_conditions():
+def test_meg_join_key_identifies_exactly_one_trial_across_runs_and_conditions():
     with pytest.raises(ValueError, match="join keys must be unique"):
         validate_trial_features(
             trial_features(
@@ -56,7 +60,6 @@ def test_the_meg_join_key_identifies_exactly_one_trial_across_runs_and_condition
             )
         )
 
-    # The same trial number in another run or condition is a different trial.
     validate_trial_features(
         trial_features(
             subject=["H01"] * 4,
