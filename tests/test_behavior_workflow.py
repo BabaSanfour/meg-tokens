@@ -6,7 +6,7 @@ from meg_tokens.behavior.schema import CLASSIFICATION_COLUMNS, RAW_TRIAL_COLUMNS
 from meg_tokens.behavior.tables import read_behavior_table
 from meg_tokens.core import ProjectConfig
 from meg_tokens.io import DerivativeLayout, load_table, save_table, sidecar_path
-from meg_tokens.workflows import analyze_behavior
+from meg_tokens.workflows.behavior_analysis import analyze_behavior
 from meg_tokens.workflows.behavior_characterization import (
     analyze_behavior_characterization,
 )

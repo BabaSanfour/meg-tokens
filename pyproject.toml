@@ -50,10 +50,6 @@ dev = [
     "isort>=5.10.0",
     "ipykernel>=6.0.0"
 ]
-workflow = [
-    "snakemake>=9.27.0",
-    "snakemake-executor-plugin-slurm>=2.8.0",
-]
 modeling = [
     "pyddm>=0.9.0",
 ]
