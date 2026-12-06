@@ -7,7 +7,6 @@ import pandas as pd
 
 from meg_tokens.behavior.math.inference import (
     confidence_interval,
-    equivalence_bound,
     one_sample_statistics,
     paired_subject_statistics,
 )
@@ -22,27 +21,10 @@ from meg_tokens.behavior.trials import (
 
 
 def compare_fast_slow(features: pd.DataFrame) -> dict:
-    """Summarize finite decision times in Fast and Slow task trials.
+    """Summarize finite decision times in Fast and Slow eligible task trials.
 
-    Parameters
-    ----------
-    features
-        Canonical trial-feature table. Only rows selected by
-        :func:`~meg_tokens.behavior.trials.task_trials` contribute.
-
-    Returns
-    -------
-    dict
-        Finite-trial counts, counts of negative decision times, and arithmetic
-        mean decision time for Fast and Slow conditions. Means are in
-        milliseconds and are ``NaN`` when a condition has no finite values.
-
-    Notes
-    -----
-    Negative decision times are retained in both counts and means and reported
-    separately as anticipations. This is the declared pipeline policy used for
-    the preprint comparison; no outlier exclusion, imputation, or condition
-    inference is performed.
+    Negative decision times stay included and are counted separately as
+    anticipations. Empty means are ``NaN``.
     """
     trials = task_trials(features)
     require_columns(trials, ["condition", "dt_ms"])
@@ -60,27 +42,7 @@ def compare_fast_slow(features: pd.DataFrame) -> dict:
 
 
 def analyze_trial_classes(features: pd.DataFrame) -> dict:
-    """Summarize decision times for the three declared design classes.
-
-    Parameters
-    ----------
-    features
-        Canonical trial-feature table. Only eligible task trials are used.
-
-    Returns
-    -------
-    dict
-        Arrays of finite decision times keyed by ``easy``, ``ambiguous``, and
-        ``misleading``, plus nested ``counts`` and arithmetic ``means`` for the
-        same classes. Times are in milliseconds; empty-class means are ``NaN``.
-
-    Notes
-    -----
-    Class labels come directly from the canonical integer ``trial_class``
-    field and :data:`~meg_tokens.behavior.trials.CLASS_NAMES`. Unclassified
-    trials are excluded rather than assigned to a class. No values are
-    imputed or winsorized.
-    """
+    """Summarize finite decision times for the three declared trial classes."""
     trials = task_trials(features)
     require_columns(trials, ["trial_class", "dt_ms"])
     values = {
@@ -102,34 +64,11 @@ def compare_correct_error(
     *,
     condition: str | None = None,
 ) -> dict:
-    """Summarize finite decision times and accuracy by trial outcome.
+    """Summarize finite decision times and accuracy (0--100) by trial outcome.
 
-    Parameters
-    ----------
-    features
-        Canonical trial-feature table. Only eligible task trials contribute.
-    condition
-        Optional declared task condition, matched case-insensitively. When
-        omitted, Fast and Slow trials are pooled.
-
-    Returns
-    -------
-    dict
-        Counts and mean decision times for correct and error trials, plus
-        ``percent_correct`` on a 0--100 scale. The denominator is the number of
-        trials with both finite decision time and defined correctness. Empty
-        means and zero-denominator accuracy are ``NaN``.
-
-    Raises
-    ------
-    ValueError
-        If ``condition`` is not Fast or Slow, or a noncanonical correctness
-        value is present.
-
-    Notes
-    -----
-    Correctness is validated as Boolean and never interpreted through generic
-    Python truthiness. No missing outcome is guessed.
+    Optionally filters to one declared task condition (``Fast`` or ``Slow``).
+    Only eligible trials with finite decision time and defined Boolean
+    ``isCorrect`` contribute.
     """
     trials = task_trials(features)
     require_columns(trials, ["condition", "dt_ms", "isCorrect"])
@@ -163,30 +102,11 @@ def compare_correct_error(
 
 
 def analyze_post_error_slowing(features: pd.DataFrame) -> dict:
-    """Summarize decision time following correct and error trials.
+    """Summarize decision times immediately following correct and error trials.
 
-    Parameters
-    ----------
-    features
-        Canonical trial-feature table containing run order, started status,
-        correctness, and decision time.
-
-    Returns
-    -------
-    dict
-        Counts and arithmetic mean decision time, in milliseconds, for trials
-        immediately following a correct or error trial. Empty means are
-        ``NaN``.
-
-    Notes
-    -----
-    Adjacency is defined only within subject, condition, and run after sorting
-    by ``run_trial_index``. Only started Fast/Slow rows participate. A pair is
-    excluded when the preceding correctness value is missing or the following
-    decision time is non-finite. Intervening rows are not skipped to create a
-    new adjacency: two started trials pair only when their ``run_trial_index``
-    values differ by exactly one, so a never-started row breaks the pair. This is the classical descriptive summary; the extended
-    robust sequential analysis lives in ``analyses.sequential``.
+    Pairs consecutive started Fast/Slow trials within each subject, condition,
+    and run whose ``run_trial_index`` values differ by 1, excluding pairs with
+    missing preceding correctness or non-finite following decision time.
     """
     require_columns(
         features,
@@ -234,39 +154,12 @@ def analyze_post_error_slowing(features: pd.DataFrame) -> dict:
 
 
 def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
-    """Compute the fixed preprint-comparison contrasts across subjects.
+    """Run the planned subject-paired contrasts over the canonical summary.
 
-    Parameters
-    ----------
-    summary
-        Canonical subject-level behavioral summary. Each row represents one
-        subject and must contain Fast/Slow decision-time and error measures,
-        class decision times, and class SPD means.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row for each fixed contrast. Metadata identify the analysis, view,
-        unit, labels, and source columns; statistical fields come directly from
-        :func:`~meg_tokens.behavior.math.inference.paired_subject_statistics`.
-
-    Notes
-    -----
-    The contrasts are Fast versus Slow decision time, Fast versus Slow raw
-    error count, all three pairwise trial-class decision-time comparisons, and
-    all three class SPD comparisons. Pairing is by row in
-    the canonical subject summary, and a subject is excluded from a contrast
-    when either value is non-finite. Error counts are not converted to rates.
-    ``view="primary"`` is kept for the table schema; it does not trigger
-    alternate selection logic. Contrasts are declared in advance,
-    are not chosen from observed results, and receive no multiplicity
-    correction.
-
-    Raises
-    ------
-    ValueError
-        If any canonical summary column required by the fixed contrasts is
-        absent.
+    Tests Fast vs. Slow decision time and error count, plus all three pairwise
+    trial-class contrasts for decision time and SPD, using
+    :func:`~meg_tokens.behavior.math.inference.paired_subject_statistics` and a
+    90% confidence interval on each paired difference.
     """
     class_pairs = (
         ("easy", "ambiguous"),
@@ -330,19 +223,13 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
         values_a = pd.to_numeric(summary[contrast["column_a"]], errors="coerce")
         values_b = pd.to_numeric(summary[contrast["column_b"]], errors="coerce")
         result = paired_subject_statistics(values_a, values_b)
-        # Non-finite pairs are dropped exactly as paired_subject_statistics
-        # drops them, so the interval below describes the same subjects its
-        # t and p do.
         differences = (values_a - values_b).replace([np.inf, -np.inf], np.nan).dropna()
         statistics = one_sample_statistics(differences)
-        # The interval is the 90% one the equivalence bound is read off, so
-        # every null in this table can be quoted as what it excludes.
         low, high = confidence_interval(
             statistics["mean"], statistics["sem"], statistics["df"], coverage=0.90
         )
         rows.append({
             **contrast, **result,
             "ci_low": low, "ci_high": high, "coverage": 0.90,
-            **equivalence_bound(differences),
         })
     return pd.DataFrame(rows)

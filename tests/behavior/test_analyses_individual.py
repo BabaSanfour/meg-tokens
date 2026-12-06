@@ -1,13 +1,8 @@
 """Tests for meg_tokens.behavior.analyses.individual."""
 
-import numpy as np
 import pandas as pd
-import pytest
 
-from meg_tokens.behavior.analyses.individual import (
-    comparison_statistics,
-    individual_profile,
-)
+from meg_tokens.behavior.analyses.individual import individual_profile
 
 
 SUBJECTS = ["H01", "H02", "H03", "H04"]
@@ -41,13 +36,9 @@ def _condition_table(column, values, condition="all", **extra):
     return pd.DataFrame(table)
 
 
-# --- assembling the profile ---------------------------------------------------
-
-
 def test_an_optional_input_joins_without_adding_or_removing_a_subject():
     neural = pd.DataFrame({"subject": SUBJECTS, "alpha_power": [1.0, 2.0, 3.0, 4.0]})
 
-    # Neural metrics are joined unchanged for later analysis.
     profile = individual_profile(_subject_summary(), neural_metrics=neural)
     assert profile["alpha_power"].tolist() == [1.0, 2.0, 3.0, 4.0]
 
@@ -63,43 +54,15 @@ def test_an_optional_input_joins_without_adding_or_removing_a_subject():
     assert profile["lapse_rate"].isna().tolist() == [False, False, True, True]
 
 
-# --- cross-species comparison -------------------------------------------------
-
-
-def test_the_criterion_slope_uses_first_order_sum_log_lr():
-    """The comparable monkey measure is first-order chosen-target SumLogLR,
-    not exact posterior log odds."""
-    criterion = pd.concat(
-        [
-            _condition_table(
-                "slope", [-0.05, -0.04, -0.03, -0.01], response="spd"
-            ),
-            _condition_table(
-                "slope",
-                [-0.5, -0.4, -0.3, -0.1],
-                response="chosen_sum_log_lr_first_order_at_decision",
-            ),
-        ],
-        ignore_index=True,
-    )
-
-    statistics = comparison_statistics(
-        _subject_summary(), criterion=criterion
-    ).set_index("measure")
-    row = statistics.loc["criterion_slope_sum_log_lr_per_second"]
-
-    assert row["n_subjects"] == 4
-    assert row["mean"] == pytest.approx(np.mean([-0.5, -0.4, -0.3, -0.1]))
-
-
-def test_the_log_odds_slope_comes_from_the_exact_posterior_scale():
-    """The profile reads the log-odds criterion slope, never the raw SPD slope."""
+def test_both_criterion_slopes_are_read_from_criterion_scale():
+    """Exact log-odds and first-order SumLogLR slopes come from criterion_scale,
+    never raw SPD."""
     scale = pd.concat(
         [
             _condition_table("slope", [0.1, 0.2, 0.3, 0.4], response="spd_log_odds"),
             _condition_table(
                 "slope",
-                [9.0, 9.0, 9.0, 9.0],
+                [-0.5, -0.4, -0.3, -0.1],
                 response="chosen_sum_log_lr_first_order_at_decision",
             ),
             _condition_table("slope", [5.0, 5.0, 5.0, 5.0], response="spd"),
@@ -108,3 +71,4 @@ def test_the_log_odds_slope_comes_from_the_exact_posterior_scale():
     )
     profile = individual_profile(_subject_summary(), criterion_scale=scale)
     assert profile["criterion_slope_log_odds_per_second"].tolist() == [0.1, 0.2, 0.3, 0.4]
+    assert profile["criterion_slope_sum_log_lr_per_second"].tolist() == [-0.5, -0.4, -0.3, -0.1]
