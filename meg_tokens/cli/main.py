@@ -390,6 +390,25 @@ def build_parser() -> argparse.ArgumentParser:
     band_power_merge.add_argument("--variant", help="another named copy (lcmv: through the band beamformers)")
     band_power_merge.add_argument("--output-root", help="read the parts and write under this root instead of the BIDS root")
 
+    deep_validation = meg_commands.add_parser(
+        "deep-validation",
+        help="Checkpoint 4 deep-source simulation validation (osc, gmap, ctrl, coreg, aggregate).",
+    )
+    deep_validation.add_argument(
+        "mode",
+        choices=("osc", "gmap", "ctrl", "coreg", "aggregate"),
+        help="Validation stage to run.",
+    )
+    deep_validation.add_argument("--subject", help="Single subject ID (required for osc, gmap, ctrl, coreg).")
+    deep_validation.add_argument("--stream", choices=STREAMS, help="Cleaning stream (required for osc, gmap, ctrl, coreg).")
+    deep_validation.add_argument("--band", choices=("alpha", "beta"), help="Frequency band (required for osc, ctrl, coreg).")
+    deep_validation.add_argument("--out-dir", dest="out_dir", required=True, help="Output directory for Checkpoint 4 files.")
+    deep_validation.add_argument("--in-dir", dest="in_dir", help="Input directory for aggregate (default: --out-dir).")
+    deep_validation.add_argument("--structures", nargs="+", help="Structures to test in coreg mode (default: read from passing list).")
+    deep_validation.add_argument("--seed", type=int, default=20261206, help="Base RNG seed.")
+    deep_validation.add_argument("--n-null-blocks", dest="n_null_blocks", type=int, default=5, help="Part (a) null blocks per cell (default: 5).")
+    deep_validation.add_argument("--project-copy-dir", dest="project_copy_dir", help="Optional /project directory to mirror report tables and figures.")
+
     features = domains.add_parser("features", help="Neural feature extraction.")
     feature_commands = features.add_subparsers(dest="feature_command", required=True)
 
@@ -1039,6 +1058,128 @@ def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> o
     ]
 
 
+def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> object:
+    import json
+
+    from meg_tokens.workflows.deep_validation import (
+        aggregate_and_decide,
+        run_coreg_perturbation,
+        run_gamma_map_subject,
+        run_omitted_and_nearest_controls,
+        run_oscillatory_subject_band,
+    )
+
+    mode = args.mode
+    if mode == "aggregate":
+        return aggregate_and_decide(
+            args.in_dir or args.out_dir,
+            args.out_dir,
+            project_copy_dir=args.project_copy_dir,
+        )
+
+    sub = normalize_subject_id(args.subject) if args.subject else None
+    missing = []
+    if not sub:
+        missing.append("--subject")
+    if not args.stream:
+        missing.append("--stream")
+    if mode in ("osc", "ctrl", "coreg") and not args.band:
+        missing.append("--band")
+    if missing:
+        raise ValueError(f"Mode '{mode}' requires: {', '.join(missing)}.")
+
+    if mode == "osc":
+        return run_oscillatory_subject_band(
+            project,
+            subject=sub,
+            stream=args.stream,
+            band=args.band,
+            out_dir=args.out_dir,
+            seed=args.seed,
+            n_null_blocks=args.n_null_blocks,
+        )
+    if mode == "gmap":
+        return run_gamma_map_subject(
+            project,
+            subject=sub,
+            stream=args.stream,
+            out_dir=args.out_dir,
+            seed=args.seed,
+        )
+    if mode == "ctrl":
+        return run_omitted_and_nearest_controls(
+            project,
+            subject=sub,
+            stream=args.stream,
+            band=args.band,
+            out_dir=args.out_dir,
+            seed=args.seed,
+        )
+    if mode == "coreg":
+        structures = args.structures
+        if structures is None:
+            passing_path = Path(args.out_dir) / "report" / "passing_criteria1_to_4.json"
+            if not passing_path.is_file():
+                raise FileNotFoundError(
+                    f"Passing structures file not found: {passing_path}. "
+                    "Run 'meg deep-validation aggregate' first or pass --structures."
+                )
+            payload = json.loads(passing_path.read_text(encoding="utf-8"))
+            if isinstance(payload, list):
+                if payload and isinstance(payload[0], dict):
+                    structures = list(
+                        dict.fromkeys(
+                            entry["structure"]
+                            for entry in payload
+                            if "structure" in entry and entry.get("band") in (None, args.band)
+                        )
+                    )
+                else:
+                    structures = [str(s) for s in payload]
+            elif isinstance(payload, dict):
+                by_band = payload.get("by_band")
+                if isinstance(by_band, dict) and args.band in by_band:
+                    structures = [str(s) for s in by_band[args.band]]
+                elif args.band in payload and isinstance(payload[args.band], list):
+                    structures = [str(s) for s in payload[args.band]]
+                else:
+                    for key in ("structures", "passing_structures", "passing"):
+                        val = payload.get(key)
+                        if isinstance(val, list):
+                            if val and isinstance(val[0], dict):
+                                structures = list(
+                                    dict.fromkeys(
+                                        entry["structure"]
+                                        for entry in val
+                                        if "structure" in entry
+                                        and entry.get("band") in (None, args.band)
+                                    )
+                                )
+                            else:
+                                structures = [str(s) for s in val]
+                            break
+                    else:
+                        raise ValueError(
+                            f"Unrecognized passing structures format in {passing_path}; "
+                            "pass --structures explicitly."
+                        )
+            else:
+                raise ValueError(
+                    f"Unrecognized passing structures format in {passing_path}; "
+                    "pass --structures explicitly."
+                )
+        return run_coreg_perturbation(
+            project,
+            subject=sub,
+            stream=args.stream,
+            band=args.band,
+            structures_to_test=structures,
+            out_dir=args.out_dir,
+            seed=args.seed,
+        )
+    raise ValueError(f"Unsupported deep-validation mode: {mode}")
+
+
 def _features_power(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.power import extract_power_features, parse_frequency_bands
 
@@ -1434,6 +1575,7 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("meg", "sensor-spectra"): _meg_sensor_spectra,
     ("meg", "checks"): _meg_checks,
     ("meg", "band-power-means-fsaverage"): _meg_band_power_means_fsaverage,
+    ("meg", "deep-validation"): _meg_deep_validation,
     ("features", "power"): _features_power,
     ("features", "hilbert"): _features_hilbert,
     ("features", "pac"): _features_pac,

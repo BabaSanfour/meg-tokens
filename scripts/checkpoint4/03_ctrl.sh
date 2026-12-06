@@ -1,0 +1,56 @@
+#!/bin/bash
+# Checkpoint 4 array A3: Omitted-structure and nearest-cortex literature controls
+# across 4 control subjects (H01, H04, H13, H26) x 2 streams x 2 bands = 16 tasks.
+#
+#   mkdir -p /scratch/hamza97/meg-checkpoint4/logs
+#   sbatch scripts/checkpoint4/03_ctrl.sh
+
+#SBATCH --account=rrg-kjerbi_cpu
+#SBATCH --job-name=cp4-ctrl
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=24G
+#SBATCH --time=00:30:00
+#SBATCH --array=0-15
+#SBATCH --output=/scratch/hamza97/meg-checkpoint4/logs/cp4-ctrl_%A_%a.out
+#SBATCH --error=/scratch/hamza97/meg-checkpoint4/logs/cp4-ctrl_%A_%a.err
+
+set -euo pipefail
+REPO="${REPO:-/home/hamza97/meg-tokens}"
+if [ -n "${EXPECTED_COMMIT:-}" ]; then
+  ACTUAL=$(git -C "$REPO" rev-parse --short HEAD)
+  if [ "$ACTUAL" != "$EXPECTED_COMMIT" ]; then
+    echo "ERROR: expected commit $EXPECTED_COMMIT, found $ACTUAL" >&2
+    exit 1
+  fi
+  if [ -n "$(git -C "$REPO" status --porcelain)" ]; then
+    echo "ERROR: dirty working tree in $REPO" >&2
+    exit 1
+  fi
+fi
+export PYTHONPATH="${REPO}:${PYTHONPATH:-}"
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
+export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
+export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
+export NUMEXPR_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
+PY="${PY:-/home/hamza97/meg-tokens/.venv/bin/python}"
+CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
+OUT_DIR="${OUT_DIR:-/scratch/hamza97/meg-checkpoint4}"
+mkdir -p "$OUT_DIR/logs"
+
+SUBJECTS=(H01 H04 H13 H26)
+STREAMS=(dss ica)
+BANDS=(beta alpha)
+
+SUB_IDX=$((SLURM_ARRAY_TASK_ID / 4))
+REM=$((SLURM_ARRAY_TASK_ID % 4))
+STR_IDX=$((REM / 2))
+BAND_IDX=$((REM % 2))
+
+SUB="${SUBJECTS[$SUB_IDX]}"
+STREAM="${STREAMS[$STR_IDX]}"
+BAND="${BANDS[$BAND_IDX]}"
+
+echo "[$(date -Is)] cp4-ctrl task=${SLURM_ARRAY_TASK_ID} subject=${SUB} stream=${STREAM} band=${BAND} commit=$(git -C "$REPO" rev-parse --short HEAD)"
+/usr/bin/time -v "$PY" -m meg_tokens.cli.main --config "$CFG" meg deep-validation ctrl \
+  --subject "$SUB" --stream "$STREAM" --band "$BAND" --out-dir "$OUT_DIR"
+echo "[$(date -Is)] DONE cp4-ctrl ${SUB} ${STREAM} ${BAND}"
