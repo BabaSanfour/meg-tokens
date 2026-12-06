@@ -8,7 +8,7 @@ from typing import Optional, Sequence
 import mne
 import pandas as pd
 
-from meg_tokens.behavior.tables import read_behavior_table, read_trial_features
+from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import (
     EpochingConfig,
     PreprocessingConfig,
@@ -20,12 +20,11 @@ from meg_tokens.io import DerivativeLayout, load_table, save_table
 from meg_tokens.meg.epoching import (
     EPOCH_CONDITIONS,
     OUTLIER_SD,
-    align_go,
     amplitudes,
     drop_outliers,
     epoch,
     outlier_thresholds,
-    read_triggers,
+    paired_trials,
     save_epochs,
     trial_metadata,
 )
@@ -67,7 +66,7 @@ def preprocess_run(
         )
     input_path = raw_meg_path(
         project.bids_root, run.subject, run.condition, run.run, task=project.task
-    )
+    ).fpath
     # A CTF session is a directory, so the file-shaped existence helpers reject
     # it out of hand.
     if not input_path.is_dir():
@@ -75,9 +74,9 @@ def preprocess_run(
             f"No staged raw MEG for {run.subject} {run.condition} run {run.run} at "
             f"{input_path}. Run `meg-tokens meg apply-raw-staging` first."
         )
-    # The trunk is built once and shared: computing bad channels or segments
-    # per stream would make the streams differ in two ways at once, and the
-    # comparison between cleaners would not mean anything.
+    # The trunk is built once and shared: computing bad segments per stream
+    # would make the streams differ in two ways at once, and the comparison
+    # between cleaners would not mean anything.
     raw, source_grade = read_staged_raw(input_path)
     trunk, trunk_record = build_trunk(raw, source_grade)
     events = artifact_events(trunk)
@@ -111,7 +110,6 @@ def preprocess_run(
             "condition": run.condition,
             "streams": list(streams),
             "compensation_applied": trunk_record["compensation_applied"],
-            "bad_channels": trunk_record["bad_channels"],
             "annotated_seconds": trunk_record["trunk_annotated_seconds"],
             "rank": ranks,
         },
@@ -161,7 +159,7 @@ def preprocess_subjects(
         outputs=tuple(outputs),
         settings={
             "subjects": selected,
-            "n_runs": len(outputs),
+            "n_runs": len(inputs),
             "high_pass": HIGH_PASS,
             "low_pass": LOW_PASS,
             "streams": list(settings.streams or STREAMS),
@@ -185,18 +183,14 @@ def _cut_epochs(project: ProjectConfig, subject: str, settings: EpochingConfig, 
     for run, _ in sessions:
         if run.condition not in EPOCH_CONDITIONS:
             continue
-        behavior_path = layout.find_behavior(subject=run.subject, run=run.run, condition=run.condition)
-        triggers = read_triggers(project.bids_root, run.subject, run.condition, run.run, task=project.task)
-        go, trials, alignment = align_go(
-            triggers, read_behavior_table(behavior_path), run.subject, run.condition, run.run
-        )
+        go, trials, alignment = paired_trials(project, run, return_alignment=True)
         this_run = features[
             (features["subject"] == run.subject)
             & (features["condition"].str.lower() == run.condition.lower())
             & (features["run"].astype(str) == str(run.run))
         ]
         metadata = trial_metadata(trials, this_run)
-        inputs.append(behavior_path)
+        inputs.append(layout.find_behavior(subject=run.subject, run=run.run, condition=run.condition))
         for stream in settings.streams:
             raw_path = layout.preprocessed_raw(
                 subject=run.subject, run=run.run, condition=run.condition, processing=stream

@@ -25,7 +25,6 @@ import numpy as np
 from meg_tokens.core import ProjectConfig
 from meg_tokens.io import DerivativeLayout, ensure_dir, sidecar_path
 from meg_tokens.meg.coregistration import (
-    head_to_mri,
     headshape_in_head_frame,
     read_ctf_headshape,
     scalp_distances,
@@ -48,9 +47,8 @@ def plot_coregistration_qc(
     scalp_mm: np.ndarray,
     *,
     title: str,
-    path: Optional[str | Path] = None,
-    max_colour_mm: float = 10.0,
-) -> plt.Figure:
+    path: str | Path,
+) -> Path:
     """Render digitized points against the scalp they were fitted to."""
     if len(distances_mm) != len(points_mri_mm):
         raise ValueError(
@@ -58,6 +56,7 @@ def plot_coregistration_qc(
             "digitized points -- these must correspond."
         )
 
+    out_path = Path(path)
     with apply_publication_style():
         fig, axes = figure_grid(1, 4, width=13.0, panel_height_in=3.2)
         for index, ((horizontal, vertical), name, xlabel, ylabel) in enumerate(_VIEWS):
@@ -68,7 +67,7 @@ def plot_coregistration_qc(
             )
             scatter = ax.scatter(
                 points_mri_mm[:, horizontal], points_mri_mm[:, vertical],
-                s=1.6, c=distances_mm, cmap="viridis", vmin=0, vmax=max_colour_mm,
+                s=1.6, c=distances_mm, cmap="viridis", vmin=0, vmax=10.0,
                 linewidths=0, rasterized=True, zorder=2,
             )
             ax.set_aspect("equal")
@@ -87,11 +86,10 @@ def plot_coregistration_qc(
 
         fig.colorbar(scatter, ax=axes[0, :3].tolist(), label="mm", fraction=0.02, pad=0.01)
         fig.suptitle(title, fontsize=8, y=1.04)
-        if path is not None:
-            ensure_dir(Path(path).parent)
-            fig.savefig(path)
-            plt.close(fig)
-    return fig
+        ensure_dir(out_path.parent)
+        fig.savefig(out_path)
+        plt.close(fig)
+    return out_path
 
 
 def render_subject_coregistration(
@@ -112,48 +110,32 @@ def render_subject_coregistration(
         )
     metadata = json.loads(sidecar_path(transforms[0]).read_text())
 
-    # Caught here rather than left to the head-shape reader, whose "file does
-    # not exist" would point at staging instead of at the fit.
-    if not metadata.get("headshape"):
-        raise ValueError(
-            f"{subject} was coregistered from landmarks alone -- no head shape "
-            "was staged, so there is nothing to plot against the scalp."
-        )
-
-    # Located through the same discovery the fit used, not by joining a path:
-    # a CTF session is a directory, so the file-shaped existence helpers reject
-    # it out of hand.
     session = metadata["reference_session"]
     sessions = {
-        path.name: path
-        for _, path in raw_meg_sessions(project.bids_root, subject, task=project.task)
+        path.name: (run, path)
+        for run, path in raw_meg_sessions(project.bids_root, subject, task=project.task)
     }
     if session not in sessions:
         raise FileNotFoundError(
             f"{subject}'s reference recording {session} is no longer staged; "
             "re-run `meg-tokens meg coreg`."
         )
-    info = mne.io.read_raw_ctf(str(sessions[session]), preload=False, verbose=False).info
+    ref_run, ref_path = sessions[session]
+    info = mne.io.read_raw_ctf(str(ref_path), preload=False, verbose=False).info
     headshape = read_ctf_headshape(headshape_path(project.bids_root, subject))
 
     # The reference session's own transform, not a neighbour's: the figure has
     # to show the fit itself, and every other session's transform is that fit
     # plus a landmark correction.
     trans = mne.read_trans(
-        str(
-            layout.trans(
-                subject=subject,
-                run=session.split("_run-")[1].split("_")[0],
-                condition=session.split("_acq-")[1].split("_")[0],
-            )
-        )
+        str(layout.trans(subject=subject, run=ref_run.run, condition=ref_run.condition))
     )
 
     head_points, _ = headshape_in_head_frame(headshape, info)
     fs_subject = metadata["fs_subject"]
     scalp = scalp_surface(fs_subject, project.subjects_dir)
     distances_mm = 1000 * scalp_distances(head_points, trans, scalp)
-    points_mri_mm = mne.transforms.apply_trans(head_to_mri(trans), head_points) * 1000
+    points_mri_mm = mne.transforms.apply_trans(trans, head_points) * 1000
 
     anatomy = "template" if metadata["template_anatomy"] else "own MRI"
     figure_path = layout.path(

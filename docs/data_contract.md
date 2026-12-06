@@ -53,6 +53,14 @@ path = derivative_path(
 
 `datatype` defaults to `"meg"`.
 
+On `fir`, the unified roots are:
+
+| Root | Holds |
+| :--- | :--- |
+| `/scratch/hamza97/meg-tokens/BIDS/derivatives` | all subject/group derivatives (preprocessing, epochs, source models/forwards/inverses, ERPs, region single-trial band power and means for total, induced, and band LCMV) |
+| `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives` | `fsaverage` band-power means (`*_space-fsaverage_*_powermeans.h5`, total and induced, 2,560 files; provenance and launch archives under `/project/rrg-kjerbi/hamza97/meg-tokens/archive`) |
+| `/nearline/rrg-kjerbi/hamza97/meg-tokens/` | cold archives (pre-rebuild/raw archives, leakage JSONs, checkpoint archives) |
+
 ## Preprocessing derivatives
 
 Two cleaned recordings per staged run, one per cleaner, on a shared trunk.
@@ -68,10 +76,9 @@ derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_desc-fast_raw.json
 
 Sidecar carries `stream`, `rank` and `n_dimensions_removed` (both cleaners
 reduce rank and the inverse operator needs it), `compensation_grade_source` and
-`compensation_applied`, the bad channels per detector with every channel's
-spectral outlier score (`channel_scores`), annotated seconds before and after
-cleaning, the per-cleaner detail, and the share of each magnetometer's
-variance the head-movement regression removed (`head_movement_variance_removed_median`,
+`compensation_applied`, annotated seconds before and after cleaning, the
+per-cleaner detail, and the share of each magnetometer's variance the
+head-movement regression removed (`head_movement_variance_removed_median`,
 `head_movement_variance_removed_max`).
 
 Every path below preprocessing names its stream (`proc`): the cleaners are
@@ -122,38 +129,47 @@ derivatives/sub-group/meg/sub-group_task-tokens_proc-dss_desc-epochthresholds_me
 
 ## Source derivatives
 
-Per subject, the noise covariance, BEM solution and source space (the cortex
-and 17 deep structures, one volume); per staged
-Fast and Slow run, the forward model; per run and stream, the inverse
-operator and the LCMV filters that check a deep-structure result. No source
-estimate is stored: analyses apply the operator to the epochs.
+Per subject, the broadband noise covariance (for the inverse), five
+band-matched noise covariances (for the band LCMV), the BEM solution and the
+source space (the cortex and 17 deep structures, one volume); per staged Fast
+and Slow run, the forward model; per run and stream, the inverse operator. No
+source estimate and no LCMV filter is stored: the band-power and leakage
+workflows build what they apply.
 
 ```
 derivatives/sub-H01/meg/sub-H01_task-tokens_desc-noise_cov.fif
+derivatives/sub-H01/meg/sub-H01_task-tokens_desc-noise-<band>_cov.fif
 derivatives/sub-H01/meg/sub-H01_task-tokens_bem.fif
 derivatives/sub-H01/meg/sub-H01_task-tokens_space-subject_src.fif
 derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_desc-fast_fwd.fif
 derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_desc-fast_inv.fif
-derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_desc-fast_lcmv.h5
 ```
 
 The covariance sidecar names the empty room, its acquired compensation grade,
 flux jumps, seconds used, estimator and `hours_from_recording`; the BEM sidecar
-the conductivities and the outer-skull and scalp points moved to clear the
-inner skull (`*_moved`, `*_moved_max_mm`); the source-space sidecar the cortical
-spacing, the volume grid (`volume_spacing_mm`), `n_sources`,
+the conductivity, `ico` and number of layers; the source-space sidecar the
+cortical spacing, the volume grid (`volume_spacing_mm`), `n_sources`,
 `n_cortical_sources` and `n_deep_sources` per `aseg` structure; the inverse
 sidecar the stream, `rank`, `operator_residual`, `operator_rank_gap`, `loose`
-(cortex and volume), `depth` and `deep_leakage`: per deep structure, the shares
-of its sLORETA estimate's cross-talk from itself, the cortex and the other
-structures (`own`, `cortex`, `other_deep`), the shares of its sources whose
+(cortex and volume) and `depth`. Every source-model, forward, inverse, power,
+merged-power, means, evoked, and leakage output records `mne_version`,
+40-character `git_commit`, and `git_dirty` (`sources.provenance_metadata`).
+
+Deep leakage (`python -m meg_tokens.workflows.leakage`) writes one JSON file per
+run and stream into the directory it is given
+(`leakage_<subject>_<condition><run>_<stream>.json`): per deep structure and per
+method (`sloreta`; `lcmv` per band, `pooled` and, with `--per-run`,
+`per_run`), the shares of its estimate's cross-talk from itself, the cortex,
+the other structures and unassigned volume points (`own`, `cortex`,
+`other_deep`, `unassigned_volume`), the shares of its sources whose
 point-spread peaks inside it and in the cortex (`found`, `found_in_cortex`),
 and the cortical sources whose point-spread peaks inside it (`ghosts`).
+`--summary` writes the medians over a directory's files.
 
 ## Band-power derivatives
 
 Computed per run, stream and band (every lock), then assembled per subject,
-stream and lock (`go`, `decision`, `enter`): every kept trial of the eight
+stream and lock (`go`, `decision`, `enter`, `feedback`): every kept trial of the eight
 Fast and Slow runs, in run order, with one table of its trials.
 
 ```
@@ -190,10 +206,15 @@ without a kept go epoch is left out of the dB means). `*_n` counts the trials,
 log10 power over every trial and time of the lock; `quantile_dt_ms` the
 quantiles' mean decision times.
 
-The `fsaverage` power, about 24 TB for the cohort, stays one file per run,
-stream and band under its own BIDS-like root (`band_power.fsaverage_root`):
-per lock, `<lock>/power`, trials x 8,196 `oct6` sources (left then right) x
-times, and `<lock>/times`, in the order of the lock's epoch file.
+The `fsaverage` power is written one file per run, stream and band under its
+own BIDS-like root (`band_power.fsaverage_root`, on `fir`
+`/project/rrg-kjerbi/hamza97/meg-tokens/BIDS`, derivatives under
+`/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`): per lock,
+`<lock>/power`, trials x 8,196 `oct6` sources (left then right) x times, and
+`<lock>/times`, in the order of the lock's epoch file. On `fir`, the per-run
+`fsaverage` single-trial parts are removed once the 2,560 `fsaverage`
+condition/quintile means (`*_space-fsaverage_*_powermeans.h5`, total and
+induced) are computed and verified.
 
 **The induced copy.** `--induced` on `meg band-power`, `band-power-merge`,
 `band-power-means`, `band-power-means-fsaverage` and `analyze trajectories`
@@ -215,25 +236,13 @@ cohort): `condition_<measure>` (12 x sources x times), `quantile_<measure>`,
 `vertices_lh`, `vertices_rh`. They equal the region means' computation on
 the same trials.
 
-Deep power (`deep-power`) keeps every deep source that the region file
-averages per structure: one file per run, stream and band under the same
-root (`*_run-<n>_proc-<stream>_space-aseg_desc-<cond>-<band>_power.h5`), with
-`<lock>/power` (trials x sources x times, the sum over x, y and z of
-|z|^2, NaN where the filter reaches a flux jump or the recording's end, in
-the order of the lock's epoch file), `<lock>/times`, and per source its
-`structure` (one of the 17), `vertno` and `positions_mri` (metres). Sources
-stay in the subject's own volume; a group analysis brings them to a common
-grid.
-
-Each subject's deep morph (`deep-morph`,
-`sub-<s>_space-fsaverage_desc-deep_morph.h5`, MNE's `SourceMorph` with its
-matrix) carries its deep sources onto fsaverage's grid of the same 17
-structures, built as the subjects' (5 mm, `aseg`); the rebuilt subject volume
-must hold the stored models' sources. The deep means (`deep-power-means`,
-`*_space-fsaverageaseg_desc-<lock>-<band>_powermeans.h5` under the deep root)
-are the region means' three forms, groups and counts, computed on the
-subject's sources and morphed onto that grid, with each source's `vertno`
-and `structure` there, and the morph's `coverage` each mean was divided by.
+**Band LCMV copy (`lcmv`).** `beamformer_power` computes a pooled band-specific
+LCMV copy across the same four locks (`go`, `decision`, `enter`, `feedback`)
+using band-matched `shrunk` empty-room noise covariances, `reg = 0.05`,
+`max-power` orientation, and `reduce_rank=True` across all 377
+regions/structures (`..._desc-<lock>-lcmv_power.h5` and
+`..._desc-<lock>-lcmv_powermeans.h5`). Runs with zero kept epochs write no LCMV
+part and are skipped cleanly during merge and means assembly.
 
 ## Event-related-field derivatives
 
@@ -258,6 +267,27 @@ times (cortex normal component), with `vertices_lh`, `vertices_rh`. The
 `-ave.fif` files hold the sensor averages, one file per run (each run has
 its own head position), one MNE evoked per condition with trials in that run,
 its `comment` the condition name and `nave` its trial count.
+
+## Check derivatives
+
+What the cleaning does, for the report's MEG figures
+(`docs/meg.md`, Checks). Per subject, then the cohort's under `sub-group`:
+
+```
+derivatives/sub-H01/meg/sub-H01_task-tokens_desc-cleaning_checks.h5
+derivatives/sub-group/meg/sub-group_task-tokens_desc-cleaning_checks.h5
+derivatives/sub-group/fig/sub-group_task-tokens_desc-checks-<view>_meg.{pdf,png}
+```
+
+`cleaning` holds a group per run (`Fast1`, `RT2`, ...) with the magnetometers'
+line spectra (`line_{raw,zapline,notch}`, `line_freqs`), clean spectra
+(`spectrum_{raw,trunk,dss,ica}`, `freqs`), the rim sensors' positions (`rim`)
+and the artifact-locked root mean squares (`locked/<kind>/<version>`,
+`locked_times`), with event counts, kept counts, and `mne-denoise` line-noise
+QA metrics as attributes. The group `cleaning` file holds one entry per
+subject, its runs averaged. The sidecar holds the numbers the report quotes
+(including `tonic_muscle_subjects`, derived from the stored rim and median
+spectra).
 
 ## Trajectory derivatives
 
@@ -315,10 +345,8 @@ A fingerprint match is accepted only when **all three** hold:
 - beats the runner-up by at least `fingerprint_min_separation` (20x)
 - no other run claims the same session
 
-Fallback order, then: `KNOWN_SESSION_OVERRIDES` (H01/H05) -> chronological 1:1
-pairing when candidate and run counts are equal -> flagged `ambiguous` for
-hand-resolution. Every accepted pair is cross-checked against the
-trigger-pulse count.
+Unmatched runs are flagged `ambiguous` for hand-resolution. Every accepted pair
+is cross-checked against the trigger-pulse count.
 
 ### Known dataset gaps
 
@@ -327,13 +355,13 @@ Permanent, not resolvable by re-running Stage 0:
 | Subject | Kind | Gap |
 | :--- | :--- | :--- |
 | H05 | run RT1 | no raw MEG counterpart |
-| H05 | noise | not found, any date |
+| H05 | noise | none on its recording day; the source stage takes the nearest, a day later (`nearest_emptyroom`) |
 | H07, H10 | anat | no FreeSurfer reconstruction |
 | H26/H27 | noise (`20181206`) | `_01.ds` `.hc` corrupt (`RuntimeError: HPI information not available`); `_02.ds` valid |
 | H11 | runs Fast3/4, Slow3/4 | acquired at gradient compensation grade 0; the other 315 task runs are grade 3 |
 
 `KNOWN_NOISE_OVERRIDES` (`meg_tokens/meg/raw_staging.py`) redirects H26/H27's
-noise date to `_02.ds`, same pattern as `KNOWN_SESSION_OVERRIDES`.
+noise date to `_02.ds`.
 
 H11's grade cannot be corrected when staging: CTF keeps it in the `.res4`
 header and applies compensation on read, so an in-memory correction is not
@@ -354,12 +382,12 @@ single definition and the workflow derives the header from it.
 | `kind` | `run` \| `noise` \| `headshape` \| `anat` |
 | `condition`, `run`, `date` | blank where the kind has none (`anat` carries no `date`) |
 | `source_path` | edit this to resolve a `review` row |
-| `match_method` | `fingerprint` \| `known_override` \| `fast_path` \| `ambiguous` \| `found` \| `not_found` |
+| `match_method` | `fingerprint` \| `ambiguous` \| `found` \| `not_found` |
 | `meg_start_pulse_count`, `behavior_trial_count` | |
 | `count_agreement` | `exact` \| `within_tolerance` \| `mismatch` \| `not_applicable` \| `not_checked`; `not_checked` for `ambiguous` rows, which have no candidate to count on |
 | `action` | `stage` \| `review`; only `stage` rows are materialized |
 | `note` | for `review` rows, every real candidate with its Start-pulse count |
-| `fingerprint_error_ms`, `fingerprint_separation` | recorded for every scored row including `fast_path`, so a chronological match is auditable on the same evidence; blank where no score exists, `separation` is `inf` when a duration class held one candidate |
+| `fingerprint_error_ms`, `fingerprint_separation` | recorded for every scored row; blank where no score exists, `separation` is `inf` when a duration class held one candidate |
 
 To resolve a `review` row: set `source_path` and `action = stage`, save, re-run
 `apply-raw-staging`. It applies the manifest exactly as saved and never

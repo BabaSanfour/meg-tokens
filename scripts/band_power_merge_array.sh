@@ -41,6 +41,4 @@ echo "commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';')
     --streams "$STREAM" \
     "${EXTRA[@]}"
 
-DERIVATIVES="$(./.venv/bin/python -c "from meg_tokens.core import ProjectConfig; print(ProjectConfig.from_toml('$CONFIG').bids_root / 'derivatives')")"
-rm -f "$DERIVATIVES/sub-${SUBJECT}/meg/sub-${SUBJECT}"_task-tokens_run-*_proc-"${STREAM}"_space-HCPMMP1_desc-*_power.h5
 echo "finished=$(date --iso-8601=seconds)"

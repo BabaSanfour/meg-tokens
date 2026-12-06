@@ -42,6 +42,7 @@ from meg_tokens.meg.epoching import (
     KNOWN_TRAILING_TRIAL_MISMATCHES,
     KNOWN_UNRECOVERABLE_TRIALS,
     align_go,
+    read_triggers,
 )
 
 _ENTITY_RE = re.compile(
@@ -55,12 +56,12 @@ _ACQ_TO_CONDITION = {"slow": "Slow", "fast": "Fast", "rt": "RT"}
 MAX_ALIGNMENT_RESIDUAL_MS = 50.0
 
 
-def load_run(events_path, beh_path):
+def load_run(bids_root, subject, condition, run, beh_path):
     """Start/Go onsets (s) and the run's behavior rows in logged trial order."""
-    events = pd.read_csv(events_path, sep="\t", encoding="utf-8-sig")
+    triggers = read_triggers(bids_root, subject, condition, run)
+    starts = triggers.get("Start", np.array([], dtype=float))
+    gos = triggers.get("Go", np.array([], dtype=float))
     beh = pd.read_csv(beh_path, sep="\t", encoding="utf-8-sig")
-    starts = np.sort(events.loc[events["trial_type"] == "Start", "onset"].to_numpy(float))
-    gos = np.sort(events.loc[events["trial_type"] == "Go", "onset"].to_numpy(float))
     return starts, gos, beh.sort_values("nTrialIndex").reset_index(drop=True)
 
 
@@ -73,15 +74,14 @@ def simulate_alignment(subject, condition, run, starts, gos, beh):
     lag on every trial; an off-by-one pairing leaves residuals of hundreds of
     ms, so this catches a silently mis-paired truncation, not just a crash.
     """
-    policy = "truncate" if (subject, condition, run) in KNOWN_TRAILING_TRIAL_MISMATCHES else "error"
     try:
         go, trials, _ = align_go({"Start": starts, "Go": gos}, beh, subject, condition, run)
     except ValueError as error:
-        return {"ok": False, "policy": policy, "error": str(error)}
+        return {"ok": False, "error": str(error)}
     preceding = np.searchsorted(starts, go, side="right") - 1
     residuals = (go - starts[preceding]) * 1000.0 - trials["tGO"].to_numpy(float)
     return {
-        "ok": True, "policy": policy, "n_epochs": len(trials),
+        "ok": True, "n_epochs": len(trials),
         "max_residual_ms": float(np.abs(residuals).max()),
     }
 
@@ -146,7 +146,7 @@ def main():
                 problems.append(f"{subject} {condition}{run}: no staged behavior TSV")
                 continue
 
-            starts, gos, beh = load_run(events_path, beh_path)
+            starts, gos, beh = load_run(args.bids_root, subject, condition, run, beh_path)
             audit = audit_run(starts, gos, beh)
             key = (subject, condition, run)
 
@@ -225,19 +225,15 @@ def main():
 
             outcome = simulate_alignment(subject, condition, run, starts, gos, beh)
             if not outcome["ok"]:
-                problems.append(
-                    f"{subject} {condition}{run}: go-alignment fails under policy "
-                    f"'{outcome['policy']}' -- {outcome['error']}"
-                )
+                problems.append(f"{subject} {condition}{run}: go-alignment fails -- {outcome['error']}")
             elif outcome["max_residual_ms"] > MAX_ALIGNMENT_RESIDUAL_MS:
                 problems.append(
-                    f"{subject} {condition}{run}: go-alignment survives policy "
-                    f"'{outcome['policy']}' but leaves a {outcome['max_residual_ms']:.0f}ms "
+                    f"{subject} {condition}{run}: go-alignment leaves a {outcome['max_residual_ms']:.0f}ms "
                     "start->go residual -- epochs are paired with the wrong trials"
                 )
             alignments.append({
                 "subject": subject, "condition": condition, "run": run,
-                "policy": outcome["policy"], "ok": outcome["ok"],
+                "ok": outcome["ok"],
                 "n_epochs": outcome.get("n_epochs"),
                 "max_residual_ms": outcome.get("max_residual_ms"),
             })
@@ -258,9 +254,6 @@ def main():
     alignment = pd.DataFrame(alignments)
     print("\nGo-alignment replay (the epoching stage's own decisions):")
     print(f"  runs that align successfully:    {int(alignment['ok'].sum())}/{len(alignment)}")
-    print(f"  policy=truncate / error:         "
-          f"{int((alignment['policy'] == 'truncate').sum())} / "
-          f"{int((alignment['policy'] == 'error').sum())}")
     print(f"  epochs retained:                 {int(alignment['n_epochs'].sum())}")
     print(f"  worst start->go residual:        {alignment['max_residual_ms'].max():.2f}ms")
 

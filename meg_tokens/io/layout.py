@@ -326,9 +326,9 @@ class DerivativeLayout:
             "src": self.path(subject=subject, space="subject", suffix="src", extension=".fif"),
         }
 
-    def deep_morph(self, *, subject: str) -> Path:
-        """The morph of one subject's deep sources onto fsaverage's grid of the same structures."""
-        return self.path(subject=subject, space="fsaverage", description="deep", suffix="morph", extension=".h5")
+    def band_noise_cov(self, *, subject: str, band: str) -> Path:
+        """One subject's empty-room noise covariance band-passed to ``band``."""
+        return self.path(subject=subject, description=f"noise-{band}", suffix="cov", extension=".fif")
 
     def trans(self, *, subject: str, run: str, condition: str) -> Path:
         """One recording's MEG-MRI transform, as coregistration writes it."""
@@ -348,7 +348,7 @@ class DerivativeLayout:
         """One subject's single-trial band power around one lock, every Fast and Slow run, one stream and space.
 
         ``variant`` names a second copy computed differently, ``induced`` for
-        the task events' responses taken out (``band_power_part``).
+        the task events' responses taken out (``band_power_run``).
         """
         return self.path(
             subject=subject, processing=stream, space=space, description=_description(lock, variant),
@@ -376,9 +376,8 @@ class DerivativeLayout:
     def band_power_means_space(
         self, *, subject: str, stream: str, lock: str, band: str, space: str, variant: Optional[str] = None,
     ) -> Path:
-        """A subject's mean band power per condition and decision-time quintile, one lock and band, in one
-        group space: ``fsaverage`` (the cortex's 8,196 sources) or ``fsaverageaseg`` (the deep sources on
-        fsaverage's grid)."""
+        """A subject's mean band power per condition and decision-time quintile, one lock and band, on
+        ``fsaverage`` (the cortex's 8,196 sources)."""
         return self.path(
             subject=subject, processing=stream, space=space, description=_description(lock, band, variant),
             suffix="powermeans", extension=".h5",
@@ -398,22 +397,19 @@ class DerivativeLayout:
 
     def trajectories(
         self, *, stream: str, lock: str, space: str, fit: str, measure: str,
-        window: Optional[tuple[float, float]] = None, deep: bool = False, structure: Optional[str] = None,
-        variant: Optional[str] = None,
+        window: Optional[tuple[float, float]] = None, deep: bool = False, variant: Optional[str] = None,
     ) -> Path:
         """The cohort's PCA trajectories around one lock: one fit, one measure, every band.
 
         A window other than the lock's whole one is named in milliseconds,
         ``m`` for minus: ``-1.25, 1.2`` is ``m1250to1200ms``; a fit with the deep
-        structures beside the regions adds ``withdeep``, a deep structure its name.
+        structures beside the regions adds ``withdeep``.
         """
         def ms(seconds: float) -> str:
             value = int(round(seconds * 1000))
             return f"m{-value}" if value < 0 else str(value)
 
         tag = ("" if window is None else f"-{ms(window[0])}to{ms(window[1])}ms") + ("-withdeep" if deep else "")
-        if structure is not None:
-            tag += "-" + structure.replace("-", "")
         if variant is not None:
             tag += f"-{variant}"
         return self.path(
@@ -431,12 +427,6 @@ class DerivativeLayout:
             description=_description(_condition(condition or inferred), lock),
             suffix="ave",
             extension=".fif",
-        )
-
-    def beamformer(self, *, subject: str, run: str, condition: str, stream: str) -> Path:
-        """One recording's LCMV filters for one stream, the check on deep-structure results."""
-        return self.source(
-            subject=subject, run=run, condition=condition, processing=stream, suffix="lcmv", extension=".h5",
         )
 
     def find_source_manifest(
@@ -609,6 +599,15 @@ class DerivativeLayout:
             suffix="power",
             extension=".npy",
         )
+
+    def checks(self, *, subject: str, check: str, stream: Optional[str] = None, extension: str = ".h5") -> Path:
+        """One subject's measurements for one of the report's checks (``cleaning``, ``flicker``),
+        or with subject ``group`` the cohort's; a check made per stream names it."""
+        return self.path(subject=subject, processing=stream, description=check, suffix="checks", extension=extension)
+
+    def checks_figure(self, *, view: str, extension: str) -> Path:
+        """One of the report's MEG figures, beside the behavioural ones under ``sub-group/fig``."""
+        return self.path(subject="group", datatype="fig", description=f"checks-{view}", suffix="meg", extension=extension)
 
     def sensor_spectra(self, *, subject: str, stream: str, lock: str) -> Path:
         """One subject's trial-averaged magnetometer spectra around one lock, every Fast and Slow run."""

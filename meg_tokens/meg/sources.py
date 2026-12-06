@@ -12,33 +12,28 @@ by whichever analysis needs it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
+import subprocess
 
 import mne
 import numpy as np
-from mne.bem import _surfaces_to_bem
-from mne.surface import _CheckInside
 from mne.io.constants import FIFF
-from scipy.spatial import cKDTree
 
 from meg_tokens.meg.preprocessing import (
-    HIGH_PASS,
-    LINE_FREQ,
-    LINE_HARMONICS,
-    LOW_PASS,
-    RESAMPLE_HZ,
     HEAD_COILS,
+    RESAMPLE_HZ,
+    apply_temporal_trunk,
+    magnetometer_names,
     read_staged_raw,
-    repair_flux_jumps,
 )
 
 COVARIANCE_METHOD = "diagonal_fixed"
-BEM_CONDUCTIVITY = (0.3, 0.006, 0.3)
+BAND_COVARIANCE_METHOD = "shrunk"
+BEM_CONDUCTIVITY = (0.3,)
 BEM_ICO = 4
-BEM_GAP_MM = 1.0
 SPACING = "oct6"
-# The deep structures of the paper's mixed source space, from FreeSurfer 6's
-# aseg, on a 5 mm grid: its speed-accuracy effects were found there.
+# Deep structures of the mixed source space, from FreeSurfer's aseg, on a 5 mm grid.
 VOLUME_LABELS = (
     "Left-Accumbens-area", "Left-Pallidum", "Left-Caudate", "Left-Putamen", "Left-Amygdala",
     "Left-Hippocampus", "Left-Thalamus-Proper", "Left-Cerebellum-Cortex", "Brain-Stem",
@@ -55,102 +50,135 @@ DEPTH = 0.8
 METHOD = "sLORETA"
 LAMBDA2 = 1.0
 BEAMFORMER_REG = 0.05
+IMAGINARY_TOLERANCE = 1e-6
+GHOST_CHUNK = 1024
 
 
-def noise_covariance(path: str | Path, *, method: str = COVARIANCE_METHOD) -> tuple[mne.Covariance, dict]:
-    """Noise covariance from an empty room, taken through the trunk's temporal steps.
+_GIT_DIR = Path(__file__).resolve().parent
+
+
+def provenance_metadata(*, hdf5: bool = False) -> dict[str, str | bool | None]:
+    """Commit, dirty flag, and MNE version stored on every source-space output.
+
+    Pass ``hdf5=True`` when updating HDF5 attributes, where ``None`` cannot be
+    stored: an unavailable commit is written as ``""`` and ``git_dirty`` is
+    omitted when git is unavailable.
+    """
+    def _git(*args: str) -> str | None:
+        try:
+            return subprocess.check_output(
+                ["git", *args], cwd=_GIT_DIR, stderr=subprocess.DEVNULL, text=True,
+            ).strip()
+        except Exception:
+            return None
+
+    commit = _git("rev-parse", "HEAD") or None
+    dirty = None if commit is None else _git("status", "--porcelain", "--untracked-files=no")
+    record: dict[str, str | bool | None] = {
+        "git_commit": "" if hdf5 and commit is None else commit,
+        "mne_version": mne.__version__,
+    }
+    if dirty is not None:
+        record["git_dirty"] = bool(dirty)
+    return record
+
+
+def preprocess_emptyroom(path: str | Path) -> tuple[mne.io.BaseRaw, dict]:
+    """Take an empty-room recording through the trunk's temporal steps.
 
     The cleaned recordings are at compensation grade 3, ZapLine'd, band-passed
     0.5-150 Hz and at 600 Hz; the empty rooms were acquired at grade 0 and
     unfiltered. A covariance of the empty room as acquired would describe other
-    sensors and another band. The spatial cleaning (DSS or ICA, the tonic
-    stage) has no counterpart in an empty room; the inverse passes the
-    covariance through the stream's own map (:func:`cleaning_operator`).
+    sensors and another band.
     """
-    from mne_denoise.zapline import ZapLine
-
     raw, grade = read_staged_raw(path)
-    jump_annotations, jumps = repair_flux_jumps(raw)
+    raw, jump_annotations, jumps = apply_temporal_trunk(raw, filter_picks="mag")
     raw.set_annotations(jump_annotations)
-    raw = ZapLine(sfreq=raw.info["sfreq"], line_freq=LINE_FREQ, n_harmonics=LINE_HARMONICS).fit_transform(raw)
-    raw.filter(HIGH_PASS, LOW_PASS, picks="mag", fir_design="firwin", verbose=False)
     raw.resample(RESAMPLE_HZ, verbose=False)
-    cov = mne.compute_raw_covariance(raw, picks="mag", method=method, verbose=False)
-    return cov, {
+    return raw, {
         "emptyroom": Path(path).name,
         "compensation_grade_source": grade,
         "flux_jumps": len(jumps),
         "seconds": float(raw.times[-1]),
-        "method": method,
     }
 
 
-def _inside(surface: dict, points: np.ndarray) -> np.ndarray:
-    """Which points lie inside a closed surface, by MNE's own containment test."""
-    closed = mne.surface.complete_surface_info({"rr": surface["rr"] / 1000, "tris": surface["tris"]}, copy=False, verbose=False)
-    return _CheckInside(closed)(points / 1000)
+def valid_sample_mask(raw: mne.io.BaseRaw, band: str) -> np.ndarray:
+    """Boolean mask of samples outside all BAD annotations and outside FIR edge/jump spillover."""
+    from meg_tokens.meg.band_power import half_length, invalid_samples
+
+    annotated_bad = np.isnan(raw.get_data(picks=[0], reject_by_annotation="NaN", verbose=False)[0])
+    edge_bad = invalid_samples(raw, half_length(raw.info["sfreq"], band))
+    return ~(annotated_bad | edge_bad)
 
 
-def _clear_of(outer: dict, inner: dict, gap_mm: float) -> tuple[int, float]:
-    """Push ``outer`` out along its normals until ``inner`` lies ``gap_mm`` inside it.
+def empirical_band_covariance(
+    raw: mne.io.BaseRaw,
+    band: str,
+    *,
+    n_jobs: int = 1,
+) -> tuple[mne.Covariance, int]:
+    """Empirical magnetometer covariance in ``band`` over valid samples (outside BAD and FIR spillover).
 
-    Only the outer vertices within 4 mm of an inner vertex that is outside or
-    too close move; the rest of ``outer`` is left as it is. In place.
+    Shared by the pooled and the per-run band LCMV filters
+    (``workflows/beamformer_power``, ``workflows/leakage``), so both use the same
+    data-covariance estimator.
     """
-    original = outer["rr"].copy()
-    for _ in range(50):
-        tree = cKDTree(outer["rr"])
-        distance, _ = tree.query(inner["rr"])
-        signed = np.where(_inside(outer, inner["rr"]), distance, -distance)
-        close = signed < gap_mm
-        if not close.any():
-            moved = np.linalg.norm(outer["rr"] - original, axis=1)
-            return int((moved > 0).sum()), float(moved.max())
-        normals = mne.surface.complete_surface_info({"rr": outer["rr"], "tris": outer["tris"]}, copy=False, verbose=False)["nn"]
-        shift = np.zeros(len(outer["rr"]))
-        for point, needed in zip(inner["rr"][close], gap_mm - signed[close]):
-            near = tree.query_ball_point(point, r=4.0)
-            shift[near] = np.maximum(shift[near], needed + 0.1)
-        outer["rr"] = outer["rr"] + normals * shift[:, np.newaxis]
-    raise ValueError("the outer surface could not be cleared of the inner one")
+    from meg_tokens.meg.band_power import band_passed
+
+    band_raw = band_passed(raw, band, n_jobs=n_jobs)
+    valid = valid_sample_mask(raw, band)
+    data = band_raw.get_data()[:, valid]
+    data = data - data.mean(axis=1, keepdims=True)
+    n_valid = int(data.shape[1])
+    cov = mne.Covariance(data @ data.T / n_valid, band_raw.ch_names, [], [], n_valid, verbose=False)
+    return cov, n_valid
+
+
+def band_noise_covariances(
+    raw: mne.io.BaseRaw,
+    *,
+    bands: Sequence[str] | None = None,
+) -> tuple[dict[str, mne.Covariance], dict[str, dict]]:
+    """Empty-room noise covariance per band, filtered with the band-power FIR and trimmed of invalid samples."""
+    from meg_tokens.meg.band_power import BANDS, band_passed
+
+    selected = tuple(BANDS) if bands is None else tuple(bands)
+    covariances: dict[str, mne.Covariance] = {}
+    records: dict[str, dict] = {}
+    for band in selected:
+        band_raw = band_passed(raw, band)
+        valid = valid_sample_mask(raw, band)
+        if not valid.any():
+            raise ValueError(f"empty-room recording has no valid samples left after trimming {band} filter edges")
+        kept = mne.io.RawArray(band_raw.get_data()[:, valid], band_raw.info.copy(), verbose=False)
+        covariances[band] = mne.compute_raw_covariance(kept, picks="mag", method=BAND_COVARIANCE_METHOD, verbose=False)
+        records[band] = {
+            "band": band,
+            "method": BAND_COVARIANCE_METHOD,
+            "valid_samples": int(valid.sum()),
+            "valid_seconds": round(float(valid.sum() / raw.info["sfreq"]), 2),
+        }
+        del band_raw, kept
+    return covariances, records
 
 
 def head_model(
     subject: str,
     subjects_dir: str | Path,
-    *,
-    conductivity: tuple[float, ...] = BEM_CONDUCTIVITY,
-    spacing: str = SPACING,
 ) -> tuple[mne.bem.ConductorModel, mne.SourceSpaces, dict]:
-    """The subject's BEM solution and mixed source space: the cortex and the
-    deep structures of :data:`VOLUME_LABELS`, within the inner skull.
+    """The subject's one-layer BEM solution and mixed source space: cortex and deep structures.
 
-    The structures form one volume source space: MNE writes a block the size
-    of the MRI grid for each volume space, 67 MB, so seventeen of them would
-    make every forward and inverse 1.2 GB. Which structure a source lies in is
-    read back from the aseg (:func:`deep_structures`), so the volume needs no
-    interpolator onto the MRI grid.
-
-    The watershed surfaces of five subjects (H05, H16, H24, H25, H28) let the
-    inner skull cross the outer skull by up to 2.5 mm, which no BEM accepts.
-    The inner skull is the surface MEG depends on, so it is kept as it is and
-    the outer skull is moved out locally to clear it by :data:`BEM_GAP_MM`,
-    and the scalp in turn to clear the outer skull (H05, H28).
+    Study 1 is MEG-only, so MNE's homogeneous inner-skull BEM (``conductivity=(0.3,)``,
+    ``ico=4``) is used directly. The 17 deep structures of :data:`VOLUME_LABELS`
+    form one volume source space (``single_volume=True``, ``add_interpolator=False``).
     """
-    bem_dir = Path(subjects_dir) / subject / "bem"
-    surfaces = [
-        mne.read_surface(bem_dir / f"{name}.surf", return_dict=True)[2]
-        for name in ("inner_skull", "outer_skull", "outer_skin")[: len(conductivity)]
-    ]
-    record = {"conductivity": list(conductivity)}
-    if len(surfaces) == 3:
-        inner, outer, skin = surfaces
-        for name, surface, within in (("outer_skull", outer, inner), ("outer_skin", skin, outer)):
-            moved, shift = _clear_of(surface, within, BEM_GAP_MM)
-            record.update({f"{name}_moved": moved, f"{name}_moved_max_mm": round(shift, 2)})
-    ids = [FIFF.FIFFV_BEM_SURF_ID_BRAIN, FIFF.FIFFV_BEM_SURF_ID_SKULL, FIFF.FIFFV_BEM_SURF_ID_HEAD][: len(surfaces)]
-    bem = mne.make_bem_solution(_surfaces_to_bem(surfaces, ids, list(conductivity), ico=BEM_ICO), verbose=False)
-    src = mne.setup_source_space(subject, spacing=spacing, add_dist=False, subjects_dir=subjects_dir, verbose=False)
+    model = mne.make_bem_model(
+        subject, ico=BEM_ICO, conductivity=BEM_CONDUCTIVITY, subjects_dir=subjects_dir, verbose=False,
+    )
+    bem = mne.make_bem_solution(model, verbose=False)
+    record = {"conductivity": list(BEM_CONDUCTIVITY), "ico": BEM_ICO, "n_layers": len(BEM_CONDUCTIVITY)}
+    src = mne.setup_source_space(subject, spacing=SPACING, add_dist=False, subjects_dir=subjects_dir, verbose=False)
     src += mne.setup_volume_source_space(
         subject, pos=VOLUME_SPACING_MM, mri="aseg.mgz", bem=bem, volume_label=list(VOLUME_LABELS),
         subjects_dir=subjects_dir, single_volume=True, add_interpolator=False, verbose=False,
@@ -158,60 +186,33 @@ def head_model(
     return bem, src, record
 
 
+def aseg_path(subject: str, subjects_dir: str | Path) -> Path:
+    """Path to a FreeSurfer subject's ``aseg.mgz`` volume."""
+    return Path(subjects_dir) / subject / "mri" / "aseg.mgz"
+
+
 def deep_structures(
-    src: mne.SourceSpaces, subjects_dir: str | Path, *, mri_head_t: mne.transforms.Transform | None = None,
+    src: mne.SourceSpaces,
+    subjects_dir: str | Path,
 ) -> dict[str, np.ndarray]:
-    """For each deep structure, the positions of its sources among the volume's, by the subject's aseg.
+    """For each deep structure, the indices of its sources among the volume's, from MNE's aseg lookup.
 
-    A forward's or inverse's source space is in head coordinates; its
-    ``mri_head_t`` takes the positions back to the MRI.
+    Applies :func:`mne.extract_label_time_course` to an identity volume source
+    estimate so MNE maps volume grid indices via ``src_mri_t`` in either MRI or
+    head coordinates.
     """
-    import nibabel
-
-    volume = src[-1]
-    positions = volume["rr"][volume["vertno"]]
-    if volume["coord_frame"] == FIFF.FIFFV_COORD_HEAD:
-        positions = mne.transforms.apply_trans(mne.transforms.invert_transform(mri_head_t), positions)
-    aseg = nibabel.load(Path(subjects_dir) / volume["subject_his_id"] / "mri" / "aseg.mgz")
-    to_voxel = np.linalg.inv(aseg.header.get_vox2ras_tkr())
-    voxels = np.round(mne.transforms.apply_trans(to_voxel, 1000 * positions)).astype(int)
-    codes = np.asarray(aseg.dataobj)[tuple(voxels.T)]
-    lut, _ = mne.read_freesurfer_lut()
-    return {name: np.flatnonzero(codes == lut[name]) for name in VOLUME_LABELS}
-
-
-def deep_volume(subject: str, subjects_dir: str | Path, bem: mne.bem.ConductorModel | None = None,
-                *, interpolator: bool = False) -> mne.SourceSpaces:
-    """The 17 deep structures as one volume source space, as the subject models build it.
-
-    With ``interpolator`` it also carries the map to the MRI grid that MNE's
-    volume morph needs (the stored models leave it out: it is the size of
-    the MRI grid). ``bem`` limits the grid to the inner skull, as the models
-    do; fsaverage's volume, the target of the morph, takes none.
-    """
-    return mne.setup_volume_source_space(
-        subject, pos=VOLUME_SPACING_MM, mri="aseg.mgz", bem=bem, volume_label=list(VOLUME_LABELS),
-        subjects_dir=subjects_dir, single_volume=True, add_interpolator=interpolator, verbose=False,
+    vol_src = src[2:]
+    volume = vol_src[0]
+    subject = volume["subject_his_id"]
+    aseg = aseg_path(subject, subjects_dir)
+    marker = mne.VolSourceEstimate(
+        np.eye(int(volume["nuse"]), dtype=np.float64), [volume["vertno"]], 0.0, 1.0, subject,
     )
-
-
-def deep_morph(volume: mne.SourceSpaces, subjects_dir: str | Path) -> mne.SourceMorph:
-    """The morph of a subject's deep sources onto the same structures' grid on ``fsaverage``.
-
-    MNE's volume morph: the subject's ``brain.mgz`` registered to fsaverage's,
-    affine then symmetric diffeomorphic (dipy), at the grid's 5 mm; its matrix
-    computed once, so applying it is one sparse product.
-    """
-    morph = mne.compute_source_morph(
-        volume, volume[0]["subject_his_id"], "fsaverage", subjects_dir=subjects_dir,
-        src_to=deep_volume("fsaverage", subjects_dir), verbose=False,
+    weights = mne.extract_label_time_course(
+        marker, (str(aseg), list(VOLUME_LABELS)), vol_src, mode="mean",
+        mri_resolution=False, allow_empty="ignore", verbose=False,
     )
-    return morph.compute_vol_morph_mat(verbose=False)
-
-
-def forward(info: mne.Info, trans: str | Path, src: mne.SourceSpaces, bem: mne.bem.ConductorModel) -> mne.Forward:
-    """The run's forward model: magnetometers at the run's compensation grade, from its own transform."""
-    return mne.make_forward_solution(info, trans=str(trans), src=src, bem=bem, meg=True, eeg=False, mindist=MINDIST_MM, verbose=False)
+    return {name: np.flatnonzero(weights[index] > 0) for index, name in enumerate(VOLUME_LABELS)}
 
 
 def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: int) -> tuple[np.ndarray, dict]:
@@ -225,8 +226,7 @@ def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: i
     head-movement step. ASR acts window by window and is not linear; what it
     leaves unexplained is the fit's residual.
     """
-    picks = mne.pick_types(cleaned.info, meg="mag", ref_meg=False, exclude=[])
-    names = [cleaned.ch_names[pick] for pick in picks]
+    names = magnetometer_names(cleaned.info)
     output = cleaned.get_data(picks=names)
     trunk = output + artifact.get_data(picks=names)
     coils = cleaned.get_data(picks=[name for name in cleaned.ch_names if name.startswith(HEAD_COILS)])
@@ -237,7 +237,10 @@ def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: i
     varying = scale > 0
     coefficients, *_ = np.linalg.lstsq((regressors[varying] / scale[varying, np.newaxis]).T, output.T, rcond=None)
     residual = np.sum((output - coefficients.T @ (regressors[varying] / scale[varying, np.newaxis])) ** 2) / np.sum(output ** 2)
-    operator = (coefficients.T / scale[varying])[:, : len(names)]
+    # A regressor without variance takes no part in the fit, and a zero column in the map.
+    full = np.zeros((len(names), regressors.shape[0]))
+    full[:, varying] = coefficients.T / scale[varying]
+    operator = full[:, : len(names)]
     singular = np.linalg.svd(operator, compute_uv=False)
     return operator, {
         "rank": rank,
@@ -247,24 +250,34 @@ def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: i
     }
 
 
-def _magnetometers(info: mne.Info) -> list[str]:
-    return [info.ch_names[pick] for pick in mne.pick_types(info, meg="mag", ref_meg=False, exclude=[])]
-
-
 def cleaned_forward(info: mne.Info, fwd: mne.Forward, operator: np.ndarray) -> mne.Forward:
-    """The forward the stream's output carries, ``M G``."""
-    names = _magnetometers(info)
+    """The forward the stream's output carries, ``M G``, updated in both gain copies.
+
+    MNE's :func:`mne.convert_forward_solution` rebuilds ``fwd["sol"]["data"]``
+    from ``fwd["_orig_sol"]`` whenever orientations are converted (including
+    inside :func:`mne.minimum_norm.make_inverse_operator` for loose cortical
+    inverses and inside :func:`mne.minimum_norm.make_inverse_resolution_matrix`).
+    Both arrays must therefore hold ``M G`` in the free Cartesian basis.
+    """
+    if fwd.get("sol_grad") is not None:
+        raise ValueError("cleaned_forward does not support forwards with gradient matrices (sol_grad)")
+    if fwd["surf_ori"] or fwd["source_ori"] != FIFF.FIFFV_MNE_FREE_ORI:
+        raise ValueError("cleaned_forward requires a free-orientation Cartesian forward (surf_ori=False)")
+    if not np.array_equal(fwd["sol"]["data"], fwd["_orig_sol"]):
+        raise ValueError("fwd['sol']['data'] and fwd['_orig_sol'] must match before applying the cleaning map")
+    names = magnetometer_names(info)
     fwd = fwd.copy()
     rows = [fwd["sol"]["row_names"].index(name) for name in names]
-    gain = fwd["sol"]["data"].copy()
+    gain = fwd["sol"]["data"].astype(np.float64, copy=True)
     gain[rows] = operator @ gain[rows]
     fwd["sol"]["data"] = gain
+    fwd["_orig_sol"] = gain.copy()
     return fwd
 
 
 def cleaned_noise(info: mne.Info, cov: mne.Covariance, operator: np.ndarray) -> mne.Covariance:
     """The noise covariance the stream's output carries, ``M C M^T``."""
-    names = _magnetometers(info)
+    names = magnetometer_names(info)
     order = [cov.ch_names.index(name) for name in names]
     noise = operator @ cov.data[np.ix_(order, order)] @ operator.T
     return mne.Covariance(noise, names, [], [], cov["nfree"], method=cov.get("method"))
@@ -276,9 +289,6 @@ def inverse(
     cov: mne.Covariance,
     operator: np.ndarray,
     rank: int,
-    *,
-    loose: dict[str, float] = LOOSE,
-    depth: float | None = DEPTH,
 ) -> mne.minimum_norm.InverseOperator:
     """Minimum-norm inverse of what the stream left: forward and noise both through its map.
 
@@ -288,7 +298,7 @@ def inverse(
     """
     return mne.minimum_norm.make_inverse_operator(
         info, cleaned_forward(info, fwd, operator), cleaned_noise(info, cov, operator),
-        loose=loose, depth=depth, rank={"mag": rank}, verbose=False,
+        loose=LOOSE, depth=DEPTH, rank={"mag": rank}, verbose=False,
     )
 
 
@@ -300,105 +310,200 @@ def beamformer(
     operator: np.ndarray,
     rank: int,
 ) -> mne.beamformer.Beamformer:
-    """LCMV filters through the same map, the check a deep result is held to.
+    """LCMV filters for one frequency band, through the stream's map.
 
-    A beamformer estimates each location on its own, from the data's own
-    covariance, so cortical activity does not spread into the deep structures
-    the way a minimum-norm estimate spreads it (Andersen et al., 2020). Three
-    orientations per source, unit-noise-gain normalised so that depth does not
-    set the scale.
+    ``cov`` is the band-matched empty-room noise covariance, ``data_cov`` is
+    the band-passed recording covariance, and ``rank`` is the recording's own
+    retained rank. Each source keeps its ``max-power`` orientation with
+    ``reduce_rank=True`` and ``unit-noise-gain-invariant`` normalisation.
     """
     return mne.beamformer.make_lcmv(
         info, cleaned_forward(info, fwd, operator), data_cov, reg=BEAMFORMER_REG,
-        noise_cov=cleaned_noise(info, cov, operator), pick_ori="vector",
+        noise_cov=cleaned_noise(info, cov, operator), pick_ori="max-power", reduce_rank=True,
         weight_norm="unit-noise-gain-invariant", rank={"mag": rank}, verbose=False,
     )
 
 
-def kernel(info: mne.Info, inv: mne.minimum_norm.InverseOperator) -> tuple[list[str], np.ndarray]:
-    """The operator as analyses apply it: sLORETA at their λ², as a matrix on the sensors.
-
-    Returns the sensors it reads and an array of sources x 3 x sensors, each
-    source's three components in head coordinates. MNE refuses a normal
-    orientation on a mixed source space, so callers take the cortex's normal
-    component from it themselves; the sLORETA scaling is one factor per source,
-    so each source's rows stand on their own.
-    """
-    names = list(inv["eigen_fields"]["col_names"])
-    picks = mne.pick_types(info, meg=True, ref_meg=True, exclude=[])
+def _identity(info: mne.Info, names: list[str]) -> mne.EvokedArray:
+    """An "evoked" whose every sample is one sensor's unit field: applied, it gives an operator's matrix."""
+    picks = mne.pick_types(info, meg=True, ref_meg=True)
     sub = mne.pick_info(info, picks)
     sub["bads"] = []
     identity = np.zeros((len(sub.ch_names), len(names)))
     identity[[sub.ch_names.index(name) for name in names], np.arange(len(names))] = 1.0
-    return names, mne.minimum_norm.apply_inverse(
-        mne.EvokedArray(identity, sub, verbose=False), inv, LAMBDA2, METHOD, pick_ori="vector", verbose=False,
-    ).data
+    return mne.EvokedArray(identity, sub, verbose=False)
 
 
-def deep_leakage(
+def inverse_matrix(
     info: mne.Info,
     inv: mne.minimum_norm.InverseOperator,
+) -> tuple[list[str], np.ndarray, int, int]:
+    """The inverse as a matrix on the sensors: cortex rows projected onto normals, deep rows kept on x, y, z.
+
+    Built the way MNE builds the inverse matrix of its resolution functions
+    (``_get_matrix_from_inverse_operator``: the inverse applied to an identity
+    :class:`mne.EvokedArray`), the cortical rows projected once with
+    :meth:`mne.VectorSourceEstimate.project`. Returns the sensors it reads, the
+    matrix, and the numbers of cortical and deep sources.
+    """
+    if info["projs"] or inv["projs"]:
+        raise ValueError(
+            f"inverse_matrix expects zero SSP projectors (got info={len(info['projs'])}, inv={len(inv['projs'])})"
+        )
+    names = list(inv["eigen_fields"]["col_names"])
+    ev_id = _identity(info, names)
+    stc_id = mne.minimum_norm.apply_inverse(
+        ev_id, inv, LAMBDA2, METHOD, pick_ori="vector", verbose=False,
+    )
+    src = inv["src"]
+    k_cortex = stc_id.surface().project("normal", src[:2])[0].data
+    k_vol = stc_id.volume().data.reshape(-1, len(names))
+    n_cortex = int(k_cortex.shape[0])
+    n_vol = int(stc_id.volume().data.shape[0])
+    matrix = np.ascontiguousarray(np.vstack([k_cortex, k_vol]), dtype=np.float64)
+    return names, matrix, n_cortex, n_vol
+
+
+def beamformer_matrix(filters: mne.beamformer.Beamformer) -> tuple[np.ndarray, float]:
+    """Single-orientation LCMV filters as a sources x sensors matrix, whitening included.
+
+    MNE returns the max-power filters as complex numbers. Their imaginary part
+    is rounding error; it is dropped, and its size relative to the real part
+    is returned so that a filter set where it is not rounding error fails.
+    """
+    return real_part(filters["weights"] @ filters["whitener"])
+
+
+def real_part(data: np.ndarray) -> tuple[np.ndarray, float]:
+    """``data``'s real part and the largest imaginary part relative to the largest real part; raises above ``IMAGINARY_TOLERANCE``."""
+    if not np.iscomplexobj(data):
+        return data, 0.0
+    ratio = float(np.abs(data.imag).max() / np.abs(data.real).max())
+    if ratio > IMAGINARY_TOLERANCE:
+        raise ValueError(f"the filters have an imaginary part {ratio:.2e} of their real part")
+    return data.real.copy(), ratio
+
+
+def resolution_matrix(
+    info: mne.Info,
+    estimator: mne.minimum_norm.InverseOperator | mne.beamformer.Beamformer,
     fwd: mne.Forward,
     operator: np.ndarray,
-    subjects_dir: str | Path,
-) -> dict[str, dict[str, float]]:
-    """How far each deep structure's sLORETA estimate is its own, from the resolution matrix.
+) -> np.ndarray:
+    """Resolution matrix for an sLORETA inverse or LCMV beamformer via MNE.
 
-    True sources are the cortex's normal components and the deep sources'
-    three, through the map the data carry (``M G``); estimates are the three
-    components of every source, at the λ² analyses use. Per structure:
-    ``own``, ``cortex`` and ``other_deep``, the shares of its estimate's
-    cross-talk energy from each; ``found``, the share of its sources whose
-    point-spread peaks inside it; ``ghosts``, the cortical sources whose
-    point-spread peaks inside it.
+    Evaluated against the cleaned surface-oriented forward (``M G``). Cortical
+    test-dipole columns are restricted to the surface normal (tangential columns
+    zeroed), and for sLORETA cortical estimate rows are projected onto the
+    surface normal in place (MNE has no mixed-space normal-only resolution
+    option). Deep sources keep all three axes.
     """
-    names, estimate = kernel(info, inv)
+    is_inverse = isinstance(estimator, mne.minimum_norm.InverseOperator)
+    if not is_inverse:
+        good_noise_ch = [
+            name for name in estimator["noise_cov"]["names"] if name not in estimator["noise_cov"]["bads"]
+        ]
+        if list(estimator["ch_names"]) != good_noise_ch:
+            raise ValueError(
+                "LCMV filter channel order does not match noise covariance channel order "
+                "required by mne.beamformer.make_lcmv_resolution_matrix"
+            )
+    fwd_surf = mne.convert_forward_solution(
+        cleaned_forward(info, fwd, operator), surf_ori=True, force_fixed=False, copy=True, verbose=False,
+    )
+    if is_inverse:
+        resmat = mne.minimum_norm.make_inverse_resolution_matrix(
+            fwd_surf, estimator, method=METHOD, lambda2=LAMBDA2, verbose=False,
+        )
+        src = estimator["src"]
+    else:
+        resmat, _ = real_part(mne.beamformer.make_lcmv_resolution_matrix(estimator, fwd_surf, info))
+        src = fwd_surf["src"]
+    n_cortex = src[0]["nuse"] + src[1]["nuse"]
+    for axis in (0, 1):
+        resmat[:, axis : 3 * n_cortex : 3] = 0.0
+    if is_inverse:
+        normals = estimator["source_nn"][2 : 3 * n_cortex : 3]
+        for start in range(0, resmat.shape[1], 2048):
+            end = min(start + 2048, resmat.shape[1])
+            block = resmat[: 3 * n_cortex, start:end].reshape(n_cortex, 3, -1)
+            assert np.shares_memory(block, resmat)
+            projected = np.einsum("ij,ijk->ik", normals, block)
+            block[:, 0, :] = 0.0
+            block[:, 1, :] = 0.0
+            block[:, 2, :] = projected
+    return resmat
 
-    carried = mne.convert_forward_solution(cleaned_forward(info, fwd, operator), surf_ori=True, verbose=False)
-    rows = [carried["sol"]["row_names"].index(name) for name in names]
-    gain = carried["sol"]["data"][rows]
-    n_cortex = carried["src"][0]["nuse"] + carried["src"][1]["nuse"]
-    n_sources = estimate.shape[0]
-    columns = np.r_[3 * np.arange(n_cortex) + 2, np.arange(3 * n_cortex, 3 * n_sources)]
-    true_source = np.r_[np.arange(n_cortex), n_cortex + np.arange(3 * (n_sources - n_cortex)) // 3]
 
-    structures = deep_structures(carried["src"], subjects_dir, mri_head_t=carried["mri_head_t"])
-    region = np.full(n_sources, -1)
+def leakage_from_resolution(
+    resmat: np.ndarray,
+    src: mne.SourceSpaces,
+    structures: dict[str, np.ndarray],
+) -> dict[str, dict[str, float | int]]:
+    """Deep-structure cross-talk shares and point-spread peaks via MNE's ``get_cross_talk`` / ``get_point_spread``.
+
+    Unassigned volume sources (if any) are tracked separately from cortex under
+    ``unassigned_volume``. Empty structures report ``NaN`` for shares and peak
+    fractions (never 0).
+    """
+    n_cortex = int(src[0]["nuse"] + src[1]["nuse"])
+    n_sources = int(sum(space["nuse"] for space in src))
+    # Region map: -1 = cortex, 0..len(structures)-1 = named deep structure, -2 = unassigned volume.
+    region = np.full(n_sources, -2, dtype=int)
+    region[:n_cortex] = -1
     for index, where in enumerate(structures.values()):
         region[n_cortex + where] = index
-    energy = np.zeros((len(structures), len(structures) + 1))  # estimate structure x (structures..., cortex)
-    peak = np.empty(columns.size, dtype=int)
-    flat = estimate.reshape(-1, estimate.shape[2])
-    for start in range(0, columns.size, 1000):
-        block = (flat @ gain[:, columns[start : start + 1000]]).reshape(n_sources, 3, -1)
-        size = (block ** 2).sum(axis=1)  # estimate source x true column
-        peak[start : start + size.shape[1]] = size.argmax(axis=0)
-        true_region = region[true_source[start : start + size.shape[1]]]
-        for index in range(len(structures)):
-            mine = size[region == index]
-            for target in range(len(structures)):
-                energy[index, target] += mine[:, true_region == target].sum()
-            energy[index, -1] += mine[:, true_region == -1].sum()
+    unassigned_mask = region == -2
 
-    record = {}
-    for index, name in enumerate(structures):
-        total = energy[index].sum()
-        deep_columns = true_source >= n_cortex
-        own_columns = deep_columns & (region[true_source] == index)
+    # Chunked cortical point-spread peak count (ghosts) using only normal columns (2::3).
+    ghosts = np.zeros(len(structures), dtype=int)
+    for start in range(0, n_cortex, GHOST_CHUNK):
+        chunk_idx = list(range(start, min(start + GHOST_CHUNK, n_cortex)))
+        psf_c = mne.minimum_norm.get_point_spread(
+            resmat, src, chunk_idx, mode=None, vector=False, verbose=False,
+        )
+        peaks_c = np.abs(psf_c.data[:, 2::3]).argmax(axis=0)
+        hit = region[peaks_c]
+        for index in range(len(structures)):
+            ghosts[index] += int(np.sum(hit == index))
+
+    record: dict[str, dict[str, float | int]] = {}
+    for index, (name, where) in enumerate(structures.items()):
+        if where.size == 0:
+            record[name] = {
+                "own": float("nan"),
+                "cortex": float("nan"),
+                "other_deep": float("nan"),
+                "unassigned_volume": float("nan"),
+                "found": float("nan"),
+                "found_in_cortex": float("nan"),
+                "ghosts": int(ghosts[index]),
+                "n_sources": 0,
+            }
+            continue
+        idx = (n_cortex + where).tolist()
+        ctf = mne.minimum_norm.get_cross_talk(
+            resmat, src, idx, mode=None, vector=False, verbose=False,
+        )
+        energy = (ctf.data ** 2).sum(axis=1)
+        total = float(energy.sum())
+        own_e = float(energy[region == index].sum())
+        cortex_e = float(energy[:n_cortex].sum())
+        unassigned_e = float(energy[unassigned_mask].sum())
+        other_e = float(total - own_e - cortex_e - unassigned_e)
+
+        psf = mne.minimum_norm.get_point_spread(
+            resmat, src, idx, mode=None, vector=False, verbose=False,
+        )
+        peaks = np.abs(psf.data).argmax(axis=0)
         record[name] = {
-            "own": round(float(energy[index, index] / total), 4),
-            "cortex": round(float(energy[index, -1] / total), 4),
-            "other_deep": round(float((total - energy[index, index] - energy[index, -1]) / total), 4),
-            "found": round(float(np.mean(region[peak[own_columns]] == index)), 4),
-            "found_in_cortex": round(float(np.mean(region[peak[own_columns]] == -1)), 4),
-            "ghosts": int(np.sum(region[peak[~deep_columns]] == index)),
+            "own": round(own_e / total, 4),
+            "cortex": round(cortex_e / total, 4),
+            "other_deep": round(other_e / total, 4),
+            "unassigned_volume": round(unassigned_e / total, 4),
+            "found": round(float(np.mean(region[peaks] == index)), 4),
+            "found_in_cortex": round(float(np.mean(peaks < n_cortex)), 4),
+            "ghosts": int(ghosts[index]),
+            "n_sources": int(where.size),
         }
     return record
-
-
-__all__ = [
-    "COVARIANCE_METHOD", "BEM_CONDUCTIVITY", "SPACING", "VOLUME_LABELS", "VOLUME_SPACING_MM", "LOOSE", "DEPTH",
-    "METHOD", "LAMBDA2", "BEAMFORMER_REG",
-    "noise_covariance", "head_model", "deep_structures", "forward", "cleaning_operator",
-    "cleaned_forward", "cleaned_noise", "inverse", "beamformer", "kernel", "deep_leakage",
-]

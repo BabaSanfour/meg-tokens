@@ -1,7 +1,8 @@
+import mne
 import numpy as np
 import pytest
 
-from meg_tokens.meg.coregistration import read_ctf_headshape, rigid_transform
+from meg_tokens.meg.coregistration import compose_trans, read_ctf_headshape, session_alignment
 
 
 def _write_headshape(path, points):
@@ -15,11 +16,25 @@ def _write_headshape(path, points):
     return path
 
 
-def _rotation(yaw, pitch):
-    cy, sy, cp, sp = np.cos(yaw), np.sin(yaw), np.cos(pitch), np.sin(pitch)
-    return np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @ np.array(
-        [[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]]
+def _rotation(angle, axis=2):
+    cos, sin = np.cos(angle), np.sin(angle)
+    rotation = np.eye(3)
+    other = [index for index in range(3) if index != axis]
+    rotation[np.ix_(other, other)] = [[cos, -sin], [sin, cos]]
+    return rotation
+
+
+def _shifted_info(offset):
+    info = mne.create_info(["MEG0111"], 1000.0, "mag")
+    montage = mne.channels.make_dig_montage(
+        coord_frame="head",
+        nasion=np.array([0.0, 0.1, 0.0]) + offset,
+        lpa=np.array([-0.07, 0.0, 0.0]) + offset,
+        rpa=np.array([0.07, 0.0, 0.0]) + offset,
     )
+    with info._unlock():
+        info["dig"] = montage.dig
+    return info
 
 
 def test_read_ctf_headshape_converts_ctf_als_cm_to_head_ras_metres(tmp_path):
@@ -37,25 +52,36 @@ def test_read_ctf_headshape_converts_ctf_als_cm_to_head_ras_metres(tmp_path):
     assert headshape.fiducials["rpa"] == pytest.approx([0.07, 0.0, 0.0])
 
 
-def test_rigid_transform_recovers_a_known_pose():
-    rng = np.random.default_rng(0)
-    source = rng.normal(size=(12, 3))
-    rotation = _rotation(0.3, -0.2)
-    offset = np.array([0.01, -0.02, 0.03])
+def test_session_alignment_recovers_a_translated_head_frame():
+    reference = _shifted_info(np.zeros(3))
+    offset = np.array([0.003, -0.001, 0.002])
 
-    transform = rigid_transform(source, source @ rotation.T + offset)
+    transform, residual_mm = session_alignment(reference, _shifted_info(offset))
 
-    assert transform[:3, :3] == pytest.approx(rotation)
     assert transform[:3, 3] == pytest.approx(offset)
-    assert np.linalg.det(transform[:3, :3]) == pytest.approx(1.0)
+    assert residual_mm == pytest.approx(np.zeros(3), abs=1e-9)
+    assert session_alignment(reference, reference)[0] == pytest.approx(np.eye(4))
 
 
-def test_rigid_transform_never_reflects():
-    """A mirrored point set must be fitted by a rotation, not a reflection."""
-    rng = np.random.default_rng(1)
-    source = rng.normal(size=(20, 3))
-    mirrored = source * np.array([1.0, 1.0, -1.0])
+def test_compose_trans_sends_a_moved_session_to_the_same_mri_point():
+    """A physical point must land in one MRI location whichever session saw it."""
+    reference = _shifted_info(np.zeros(3))
+    offset = np.array([0.004, -0.002, 0.001])
+    session = _shifted_info(offset)
 
-    transform = rigid_transform(source, mirrored)
+    head_to_mri_t = mne.transforms.Transform(
+        "head", "mri", np.block([[_rotation(0.2), np.array([[0.01], [0.02], [0.03]])],
+                                 [np.zeros((1, 3)), np.ones((1, 1))]])
+    )
+    alignment, _ = session_alignment(reference, session)
+    composed = compose_trans(head_to_mri_t, alignment)
 
-    assert np.linalg.det(transform[:3, :3]) == pytest.approx(1.0)
+    point_in_reference = np.array([[0.02, 0.05, 0.06]])
+    point_in_session = point_in_reference + offset
+    assert mne.transforms.apply_trans(composed, point_in_session) == pytest.approx(
+        mne.transforms.apply_trans(head_to_mri_t, point_in_reference)
+    )
+    assert (composed["from"], composed["to"]) == (
+        head_to_mri_t["from"],
+        head_to_mri_t["to"],
+    )

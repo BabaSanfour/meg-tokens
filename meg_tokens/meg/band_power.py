@@ -1,33 +1,29 @@
-"""Band power in source space, from the continuous cleaned recordings, through
-MNE-Python. Specification and rationale: ``docs/meg.md`` (Decisions, Band power).
+"""Band power in source space, from the continuous cleaned recordings. Specification and
+rationale: ``docs/meg.md`` (Decisions, Band power).
 
-    Raw.filter -> Raw.apply_hilbert                        (sensors, per band)
-    -> Epochs at the kept epochs' events
-    -> apply_inverse_epochs, sLORETA, three orientations    (complex, per trial)
-    -> cortex: normal component, |z|^2; deep: sum of |z|^2 over x, y, z
-    -> extract_label_time_course (mean of power)            (regions, structures)
-    -> SourceMorph.apply                                    (fsaverage, power)
+    Raw.filter -> Raw.apply_hilbert                     (sensors, per band, whole run)
+    -> inverse or beamformer matrix (sources x sensors)   (built once per run)
+    -> |W z|^2: cortex normal component; deep x, y, z summed
+    -> mean over each region's and structure's sources, or the fsaverage morph
+    -> each lock's kept epochs cut from the run
 
 The inverse is linear, so the analytic signal filtered and transformed on the
 sensors is the analytic signal of every source. Filtering the whole run gives
 every trial the full span of the filter; samples within half a filter length
-of the recording's ends or of a flux jump are invalid. MNE refuses a normal
-orientation on a mixed source space, so the estimate is taken with all three
-orientations and the cortex projected onto its normals.
+of the recording's ends or of a flux jump are invalid.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from collections import deque
-from itertools import repeat
+from collections.abc import Callable
 from pathlib import Path
 
 import mne
 import numpy as np
+from scipy import sparse
 
 from meg_tokens.meg.epoching import WINDOWS
-from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS
+from meg_tokens.meg.sources import SPACING, VOLUME_LABELS
 
 BANDS = {
     "theta": (5.0, 8.0),
@@ -48,7 +44,7 @@ TRANSITIONS = {
     "gamma": (4.0, 2.0),
     "highgamma": (2.0, 5.0),
 }
-LOCKS = ("go", "decision", "enter")
+LOCKS = tuple(WINDOWS)
 PARCELLATION = "HCPMMP1"
 # Steps the filter spreads into the samples around them; the trunk repairs
 # flux jumps, but what is left of one is still a step.
@@ -58,10 +54,7 @@ INVALID_NEAR = ("BAD_jump",)
 def _filter_kwargs(band: str) -> dict:
     low, high = BANDS[band]
     l_trans, h_trans = TRANSITIONS[band]
-    return dict(
-        l_freq=low, h_freq=high, l_trans_bandwidth=l_trans, h_trans_bandwidth=h_trans,
-        filter_length="auto", phase="zero", fir_window="hamming", fir_design="firwin",
-    )
+    return dict(l_freq=low, h_freq=high, l_trans_bandwidth=l_trans, h_trans_bandwidth=h_trans)
 
 
 def half_length(sfreq: float, band: str) -> int:
@@ -69,13 +62,14 @@ def half_length(sfreq: float, band: str) -> int:
     return mne.filter.create_filter(None, sfreq, **_filter_kwargs(band), verbose=False).size // 2
 
 
+def band_passed(raw: mne.io.BaseRaw, band: str, *, n_jobs: int = 1) -> mne.io.BaseRaw:
+    """The magnetometers band-passed with the band's filter, as band power filters them."""
+    return raw.copy().pick("mag").filter(**_filter_kwargs(band), n_jobs=n_jobs, verbose=False)
+
+
 def analytic(raw: mne.io.BaseRaw, band: str, *, n_jobs: int = 1) -> mne.io.BaseRaw:
     """The magnetometers' band-passed analytic signal, as a complex Raw."""
-    return (
-        raw.copy().pick("mag")
-        .filter(**_filter_kwargs(band), pad="reflect_limited", n_jobs=n_jobs, verbose=False)
-        .apply_hilbert(envelope=False, n_jobs=n_jobs, verbose=False)
-    )
+    return band_passed(raw, band, n_jobs=n_jobs).apply_hilbert(n_jobs=n_jobs, verbose=False)
 
 
 def invalid_samples(raw: mne.io.BaseRaw, half: int) -> np.ndarray:
@@ -136,112 +130,114 @@ def hcp_labels(subject: str, subjects_dir: str | Path) -> list[mne.Label]:
         label for label in mne.read_labels_from_annot("fsaverage", PARCELLATION, subjects_dir=subjects_dir, verbose=False)
         if not label.name.startswith("???")
     ]
-    if subject == "fsaverage":
-        return labels
     return mne.morph_labels(labels, subject, "fsaverage", subjects_dir, verbose=False)
 
 
-def deep_labels(subject: str, subjects_dir: str | Path) -> tuple[str, list[str]]:
-    """The deep structures as MNE's volume labels: the subject's ``aseg`` and the structures' names."""
-    return str(Path(subjects_dir) / subject / "mri" / "aseg.mgz"), list(VOLUME_LABELS)
+def _fsaverage_source_space(subjects_dir: str | Path) -> mne.SourceSpaces:
+    """The ``fsaverage`` ``oct6`` cortical source space."""
+    return mne.setup_source_space("fsaverage", SPACING, subjects_dir=subjects_dir, add_dist=False, verbose=False)
 
 
 def fsaverage_morph(src: mne.SourceSpaces, subjects_dir: str | Path) -> mne.SourceMorph:
     """The morph of the subject's cortex onto ``fsaverage`` ``oct6``.
 
-    MNE cannot morph the mixed source space (its volume has no interpolator);
-    the cortex alone morphs, and is applied here to power, never to signed
-    time courses.
+    MNE cannot morph the mixed source space (its volume has no interpolator),
+    so only the cortical hemispheres are morphed.
     """
-    target = mne.setup_source_space("fsaverage", "oct6", subjects_dir=subjects_dir, add_dist=False, verbose=False)
+    target = _fsaverage_source_space(subjects_dir)
     return mne.compute_source_morph(
         mne.SourceSpaces(list(src[:2])), src[0]["subject_his_id"], "fsaverage", subjects_dir=subjects_dir,
         src_to=target, verbose=False,
     )
 
 
-def _power(stc):
-    """|z|^2 of a complex estimate; a vector estimate's three orientations summed."""
-    power = np.abs(stc.data) ** 2
-    if power.ndim == 3:
-        return mne.VolSourceEstimate(power.sum(axis=1), stc.vertices, stc.tmin, stc.tstep, stc.subject)
-    return mne.SourceEstimate(power, stc.vertices, stc.tmin, stc.tstep, stc.subject)
-
-
-def trial_power(
-    epochs: mne.BaseEpochs,
-    inv: mne.minimum_norm.InverseOperator,
+def averaging_matrix(
+    src: mne.SourceSpaces,
     labels: list[mne.Label],
-    deep: tuple[str, list[str]],
-    morph: mne.SourceMorph | None = None,
-) -> Iterator[tuple[np.ndarray, np.ndarray | None]]:
-    """For each trial of complex epochs, its region and deep-structure power and its fsaverage power.
+    structures: dict[str, np.ndarray],
+) -> tuple[sparse.csr_matrix, np.ndarray]:
+    """A ``(regions + structures) x sources`` sparse matrix averaging each region's or structure's sources.
 
-    ``inv`` is prepared (``mne.minimum_norm.prepare_inverse_operator``). A
-    region's power is the mean of its sources' |z|^2 (``mode="mean"`` on the
-    power estimate, so nothing cancels); a deep structure's, the mean over its
-    sources of the three orientations' summed |z|^2, which does not depend on
-    the axes. Yields (regions + structures) x times, and fsaverage sources x
-    times when ``morph`` is given. A region with no source is NaN.
+    Sources follow the forward/inverse order: left cortex, right cortex, then
+    the volume. A region or deep structure with no sources has an empty row
+    (count 0) and is masked to ``NaN`` by callers.
     """
-    src = inv["src"]
-    estimates = mne.minimum_norm.apply_inverse_epochs(
-        epochs, inv, LAMBDA2, METHOD, pick_ori="vector", prepared=True, return_generator=True, verbose=False,
+    n_left, n_right = int(src[0]["nuse"]), int(src[1]["nuse"])
+    n_cortex = n_left + n_right
+    n_sources = int(sum(space["nuse"] for space in src))
+    rows: list[int] = []
+    cols: list[int] = []
+    counts: list[int] = []
+    for row, label in enumerate(labels):
+        hemi = 0 if label.hemi == "lh" else 1
+        where = np.flatnonzero(np.isin(src[hemi]["vertno"], label.vertices)) + (0 if hemi == 0 else n_left)
+        rows.extend([row] * where.size)
+        cols.extend(where.tolist())
+        counts.append(int(where.size))
+    for offset, name in enumerate(VOLUME_LABELS):
+        where = n_cortex + structures.get(name, np.array([], dtype=int))
+        rows.extend([len(labels) + offset] * where.size)
+        cols.extend(where.tolist())
+        counts.append(int(where.size))
+    counts_arr = np.asarray(counts, dtype=int)
+    weights = np.repeat(1.0 / np.maximum(counts_arr, 1), counts_arr)
+    matrix = sparse.csr_matrix(
+        (weights, (rows, cols)), shape=(len(labels) + len(VOLUME_LABELS), n_sources), dtype=np.float64,
     )
-    # Each estimate (about 1 GB: three orientations, complex) is read once and
-    # let go; what the other streams need from it waits in a one-item queue.
-    # itertools.tee would keep up to 57 estimates alive, in its blocks.
-    deep_waiting, cortex_waiting = deque(), deque()
-
-    def cortex() -> Iterator[mne.SourceEstimate]:
-        for stc in estimates:
-            deep_waiting.append(_power(stc.volume()))
-            power = _power(stc.surface().project("normal", src[:2])[0])
-            if morph is not None:
-                cortex_waiting.append(power)
-            yield power
-
-    deep_power = (deep_waiting.popleft() for _ in repeat(None))
-    fsaverage = repeat(None) if morph is None else (morph.apply(cortex_waiting.popleft()).data for _ in repeat(None))
-    regions = mne.extract_label_time_course(
-        cortex(), labels, src[:2], mode="mean", allow_empty=True, return_generator=True, verbose=False,
-    )
-    structures = mne.extract_label_time_course(
-        deep_power, deep, src[2:], mode="mean", mri_resolution=False, allow_empty=True,
-        return_generator=True, verbose=False,
-    )
-    empty = np.r_[[len(label.restrict(src[:2]).vertices) == 0 for label in labels], np.zeros(len(deep[1]), bool)]
-    for region, structure, average in zip(regions, structures, fsaverage):
-        power = np.concatenate([region, structure])
-        power[empty] = np.nan
-        yield power, average
+    return matrix, counts_arr
 
 
+def matrix_power(
+    weights: np.ndarray,
+    signal: np.ndarray,
+    average,
+    *,
+    n_vol: int = 0,
+    chunk: int = 4000,
+    dtype=np.float64,
+) -> np.ndarray:
+    """``average @ |weights @ z|**2`` for a complex ``signal`` (sensors x samples), in chunks of samples.
 
-def deep_trial_power(epochs: mne.BaseEpochs, inv: mne.minimum_norm.InverseOperator) -> Iterator[np.ndarray]:
-    """For each trial of complex epochs, the power of every deep source, sources x times.
-
-    A deep source has no surface to be normal to: its power is the sum over x,
-    y and z of |z|^2, which does not depend on the axes. ``inv`` is prepared;
-    MNE applies the whole operator, and only the volume's estimate is kept.
+    The power is ``(W @ Re z)**2 + (W @ Im z)**2``, which keeps the real
+    matrix ``W`` out of NumPy's complex products. With ``n_vol``, the last
+    ``3 * n_vol`` rows of ``W`` are the deep sources' x, y and z, summed per
+    source before ``average`` (regions and structures x sources, or a morph
+    matrix). Used for the inverse (:func:`sources.inverse_matrix`) and the
+    beamformer (:func:`sources.beamformer_matrix`) alike.
     """
-    for stc in mne.minimum_norm.apply_inverse_epochs(
-        epochs, inv, LAMBDA2, METHOD, pick_ori="vector", prepared=True, return_generator=True, verbose=False,
-    ):
-        yield _power(stc.volume()).data
+    w = np.ascontiguousarray(weights, dtype=dtype)
+    avg = average.astype(dtype)
+    n_cortex = w.shape[0] - 3 * n_vol
+    out = np.empty((avg.shape[0], signal.shape[1]), dtype=dtype)
+    for start in range(0, signal.shape[1], chunk):
+        end = min(start + chunk, signal.shape[1])
+        zr = np.ascontiguousarray(signal[:, start:end].real, dtype=dtype)
+        zi = np.ascontiguousarray(signal[:, start:end].imag, dtype=dtype)
+        pr = w @ zr
+        pi = w @ zi
+        power = pr * pr + pi * pi
+        if n_vol:
+            power = np.concatenate([power[:n_cortex], power[n_cortex:].reshape(n_vol, 3, -1).sum(axis=1)])
+        out[:, start:end] = avg @ power
+    return out
+
+
+def validated_epoch_samples(
+    events: np.ndarray, first_samp: int, offsets: np.ndarray, n_times: int,
+) -> np.ndarray:
+    """Epoch sample indices ``(n_epochs, n_offsets)`` verified to lie strictly within ``[0, n_times)``."""
+    samples = events[:, 0, None] - first_samp + offsets
+    if samples.size and (samples.min() < 0 or samples.max() >= n_times):
+        raise ValueError(
+            f"epoch sample indices [{int(samples.min())}, {int(samples.max())}] "
+            f"lie outside recording span [0, {n_times})"
+        )
+    return samples
 
 
 def fsaverage_vertices(subjects_dir: str | Path) -> list[np.ndarray]:
     """The ``fsaverage`` ``oct6`` vertices the fsaverage power is on, left then right."""
-    target = mne.setup_source_space("fsaverage", "oct6", subjects_dir=subjects_dir, add_dist=False, verbose=False)
-    return [hemisphere["vertno"] for hemisphere in target]
-
-__all__ = [
-    "BANDS", "TRANSITIONS", "LOCKS", "PARCELLATION", "INVALID_NEAR",
-    "half_length", "analytic", "invalid_samples", "window",
-    "morph_map", "prepare_morph_map", "hcp_labels", "deep_labels", "fsaverage_morph", "trial_power",
-    "deep_trial_power", "fsaverage_vertices", "RESPONSE_WINDOW", "remove_event_responses",
-]
+    return [hemisphere["vertno"] for hemisphere in _fsaverage_source_space(subjects_dir)]
 
 
 # The span of each event's response the regression estimates, seconds from the event.

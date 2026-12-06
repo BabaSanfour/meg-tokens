@@ -15,42 +15,27 @@ uses lives in a separately-managed ``-trans.fif``, which is why
 without ``deface`` (defacing would alter the very voxels this layer exists
 to preserve verbatim).
 
-Staging is planned like everything else in Stage 0: ``discover_anat``
-supplies each subject's ``anat`` manifest row (via
-``meg_tokens.meg.raw_staging.match_subject_assets``), and
-``meg_tokens.workflows.raw_staging`` copies the reviewed rows -- so a
-missing or hand-corrected T1 shows up in the same manifest as every other
-Stage 0 gap rather than in a separate command's own reporting.
+Staging is planned like everything else in Stage 0:
+``meg_tokens.meg.raw_staging.match_subject_assets`` emits each subject's
+``anat`` manifest row, and ``meg_tokens.workflows.raw_staging`` copies the
+reviewed rows -- so a missing or hand-corrected T1 shows up in the same
+manifest as every other Stage 0 gap rather than in a separate command's own
+reporting.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 from mne_bids import BIDSPath, write_anat
-
-from meg_tokens.core import normalize_subject_id
 
 # Where FreeSurfer keeps the volume this layer exports, relative to a
 # subject's reconstruction directory.
 RAW_T1_RELATIVE_PATH = Path("mri") / "rawavg.mgz"
 
 
-def discover_anat(subjects_dir: Optional[str | Path], subject: str) -> Optional[Path]:
-    """The subject's raw T1 under ``subjects_dir``, or ``None`` if absent.
-
-    Absent is a real, expected outcome -- a subject either has a FreeSurfer
-    reconstruction or doesn't (30 of this dataset's 32 subjects do; H07 and
-    H10 have none) -- so this reports rather than raises, the same way
-    ``discover_noise_session`` and ``discover_headshape`` do: two known
-    gaps must not stop the other 30 subjects' plan from being written.
-    ``None`` for ``subjects_dir`` (unconfigured) is likewise reported, not
-    an error.
-    """
-    if subjects_dir is None:
-        return None
-    subject = normalize_subject_id(subject)
+def discover_anat(subjects_dir: str | Path, subject: str) -> Path | None:
+    """Return a subject's raw FreeSurfer T1 path if it exists."""
     candidate = Path(subjects_dir) / subject / RAW_T1_RELATIVE_PATH
     return candidate if candidate.is_file() else None
 
@@ -60,7 +45,6 @@ def write_anat_bids(
     t1_path: str | Path,
     *,
     bids_root: str | Path,
-    overwrite: bool = False,
 ) -> BIDSPath:
     """Copy one subject's raw T1 into the BIDS-anat raw layer.
 
@@ -80,14 +64,13 @@ def write_anat_bids(
     derived one.
 
     One T1w exists per subject (no ``acq``/``run`` entities on this path), so
-    re-running with ``overwrite=True`` can only replace a file with the same
+    writing with ``overwrite=True`` can only replace a file with the same
     file -- unlike the MEG layer, there is no shared sidecar for a second
     entity's write to contend over.
     """
-    subject = normalize_subject_id(subject)
     t1_path = Path(t1_path)
     if not t1_path.is_file():
         raise FileNotFoundError(f"No raw T1 for {subject}: {t1_path}")
     bids_path = BIDSPath(subject=subject, datatype="anat", suffix="T1w", root=Path(bids_root))
-    write_anat(t1_path, bids_path=bids_path, overwrite=overwrite)
+    write_anat(t1_path, bids_path=bids_path, overwrite=True)
     return bids_path

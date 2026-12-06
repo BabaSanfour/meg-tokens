@@ -4,7 +4,7 @@
 # login node.
 #
 #   sbatch --dependency=afterok:<prepare job> --array=0-2559%400 \
-#       scripts/band_power_array.sh tokens.toml [fsaverage_root] [--induced]
+#       scripts/band_power_array.sh tokens.toml [fsaverage_root] [--source-root <dir>] [--induced]
 #
 # Run scripts/band_power_prepare.sh first: every task reads the morph maps it
 # builds. Task i takes line i of `meg band-power-tasks`. A task writes its
@@ -25,10 +25,13 @@
 
 set -euo pipefail
 
-CONFIG="${1:?usage: sbatch --array=0-N scripts/band_power_array.sh <config.toml> [fsaverage_root]}"
+CONFIG="${1:?usage: sbatch --array=0-N scripts/band_power_array.sh <config.toml> [fsaverage_root] [--source-root <dir>] [--induced]}"
 FSAVERAGE_ROOT="${2:-}"
-# Further options go to `meg band-power`: `--induced` writes the second copy.
-EXTRA=("${@:3}")
+shift $(($# >= 2 ? 2 : $#))
+BIDS_ROOT="$(./.venv/bin/python -c "from meg_tokens.core import ProjectConfig; print(ProjectConfig.from_toml('$CONFIG').bids_root)")"
+# Source operators default to bids_root in band_power_run (never looked up on $LOCAL_REGIONS);
+# pass --source-root <dir> or --induced in extra arguments if overriding.
+EXTRA=("$@")
 
 mapfile -t TASKS < <(./.venv/bin/meg-tokens --config "$CONFIG" meg band-power-tasks)
 if [ "${SLURM_ARRAY_TASK_ID}" -ge "${#TASKS[@]}" ]; then
@@ -36,7 +39,6 @@ if [ "${SLURM_ARRAY_TASK_ID}" -ge "${#TASKS[@]}" ]; then
     exit 0
 fi
 read -r SUBJECT RUN CONDITION STREAM BAND <<< "${TASKS[$SLURM_ARRAY_TASK_ID]}"
-BIDS_ROOT="$(./.venv/bin/python -c "from meg_tokens.core import ProjectConfig; print(ProjectConfig.from_toml('$CONFIG').bids_root)")"
 LOCAL="${SLURM_TMPDIR}/band-power"
 LOCAL_REGIONS="${LOCAL}/regions"
 LOCAL_FSAVERAGE=""
@@ -57,7 +59,7 @@ echo "commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';')
     --n-jobs "${SLURM_CPUS_PER_TASK}" \
     --output-root "$LOCAL_REGIONS" \
     --fsaverage-root "$LOCAL_FSAVERAGE" \
-    "${EXTRA[@]}"
+    ${EXTRA[@]+"${EXTRA[@]}"}
 echo "computed=$(date --iso-8601=seconds)"
 
 # Copy each file into place under a temporary name, then rename it.

@@ -33,6 +33,7 @@ CHOICE_VALUES = {
     "--bands": "alpha",
     "--band": "alpha",
     "--conditions": "fast",
+    "--check": "cleaning",
 }
 
 
@@ -45,7 +46,12 @@ def invocations(script: Path) -> list[list[str]]:
         if line.startswith("echo") or "meg-tokens --config" not in line:
             continue
         command = line[line.index("meg-tokens"):].split("|")[0].split(")")[0].strip()
-        # An array of optional arguments ("${OPTIONS[@]}") may be empty: drop it.
+        # An array of optional arguments ("${OPTIONS[@]}" or ${EXTRA[@]+"${EXTRA[@]}"}) may be empty: drop it.
+        command = re.sub(
+            r'\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\+"?\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"?\}',
+            "",
+            command,
+        )
         command = re.sub(r'"?\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"?', "", command)
         command = re.sub(r'"?\$\{?[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}?"?', "3", command)
         argv = shlex.split(command)[1:]

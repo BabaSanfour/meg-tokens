@@ -135,6 +135,19 @@ QC_LABELS: Final[Mapping[str, str]] = {
 # which is why lightness carries the distinction rather than relying on hue
 # alone.
 
+STREAM_ORDER: Final[tuple[str, ...]] = ("dss", "ica")
+STREAM_COLORS: Final[Mapping[str, str]] = {
+    "dss": "#6250d6",  # violet
+    "ica": "#c98500",  # dark yellow
+}
+STREAM_LABELS: Final[Mapping[str, str]] = {"dss": "DSS", "ica": "ICA"}
+# The MEG cleaning streams, a fifth scope: MEG figures never share a panel
+# with the behavioural scopes, and the one before cleaning is drawn in
+# INK_SECONDARY (a reference line rather than a data series), the raw recording in INK_MUTED.
+# The two stay apart under colour-vision deficiency (ΔE 32.7, protan) and in
+# normal vision (ΔE 35.8); ica (#c98500) is 2.99:1 on white, so it always
+# carries legend text.
+
 OBSERVED: Final[str] = "#52514e"  # observed data behind model fits
 SUBJECT_LINE: Final[str] = "#9a9992"  # per-subject traces
 SUBJECT_ALPHA: Final[float] = 0.30

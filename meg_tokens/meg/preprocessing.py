@@ -1,7 +1,7 @@
 """Preprocessing: one shared trunk, then DSS and ICA, each persisted with the
 artifact it removed. Specification and rationale: ``docs/meg.md``.
 
-    read + compensate - flux jumps - ZapLine - bandpass - bad channels
+    read + compensate - flux jumps - ZapLine - bandpass
         - bad segments (1)
         -> DSS | ICA -> ASR (muscle bursts) -> DSS | ICA (tonic muscle)
         - head movement - bad segments (2) - resample - persist
@@ -19,14 +19,13 @@ from mne.preprocessing import (
     EOGRegression,
     annotate_amplitude,
     annotate_muscle_zscore,
-    find_bad_channels_lof,
     find_ecg_events,
 )
 from scipy.signal import butter, find_peaks, lfilter, sosfiltfilt, welch
 from sklearn.exceptions import ConvergenceWarning
 
 from meg_tokens.core import STREAMS
-from meg_tokens.io import sidecar_path
+from meg_tokens.io import save_sidecar, sidecar_path
 
 LINE_FREQ = 60.0
 LINE_HARMONICS = 2
@@ -58,6 +57,14 @@ AMPLITUDE_PEAK_T = 1.2485926067065662e-12
 AMPLITUDE_FLAT_T = 1.2485926067065662e-16
 MUSCLE_Z = 7.0
 MUSCLE_BAND = (110.0, 140.0)
+MUSCLE_ANNOTATE_KWARGS = {
+    "threshold": MUSCLE_Z,
+    "ch_type": "mag",
+    "min_length_good": 0.1,
+    "filter_freq": MUSCLE_BAND,
+    "n_jobs": 1,
+    "verbose": False,
+}
 
 # Ocular events: band-limited excursions past a multiple of the channel's MAD.
 OCULAR_BAND = (0.5, 7.0)
@@ -99,28 +106,18 @@ TONIC_ICA_SLOPE = -0.5
 # nasion, left and right ear coils, regressed out of the magnetometers.
 HEAD_COILS = tuple(f"HLC00{coil}{axis}" for coil in "123" for axis in "123")
 
-__all__ = [
-    "STREAMS",
-    "artifact_events",
-    "build_trunk",
-    "clean_dss",
-    "clean_ica",
-    "finish",
-    "dss_subtract",
-    "ocular_events",
-    "read_staged_raw",
-    "remove_head_movement",
-    "remove_muscle",
-    "remove_tonic_muscle_dss",
-    "remove_tonic_muscle_ica",
-    "repair_flux_jumps",
-    "run_stream",
-    "save_stream",
-    "stream_paths",
-]
+
+def magnetometer_picks(info: mne.Info) -> np.ndarray:
+    """Every good magnetometer in the recording's order; no reference sensor."""
+    return mne.pick_types(info, meg="mag", ref_meg=False)
 
 
-def read_staged_raw(path: str | Path, *, preload: bool = True) -> tuple[mne.io.BaseRaw, int]:
+def magnetometer_names(info: mne.Info) -> list[str]:
+    """The names of :func:`magnetometer_picks`."""
+    return [info.ch_names[pick] for pick in magnetometer_picks(info)]
+
+
+def read_staged_raw(path: str | Path) -> tuple[mne.io.BaseRaw, int]:
     """Read a staged recording at the cohort's common compensation grade.
 
     Four of the 319 staged runs -- H11 Fast 3/4 and Slow 3/4 -- were acquired
@@ -129,10 +126,9 @@ def read_staged_raw(path: str | Path, *, preload: bool = True) -> tuple[mne.io.B
     staging; it is corrected here, and the acquired grade is returned so the
     sidecar can record that it was.
     """
-    raw = mne.io.read_raw_ctf(str(path), preload=preload, verbose=False)
+    raw = mne.io.read_raw_ctf(str(path), preload=True, verbose=False)
     source_grade = int(raw.compensation_grade)
     if source_grade != COMPENSATION_GRADE:
-        raw.load_data()
         raw.apply_gradient_compensation(COMPENSATION_GRADE)
     if raw.compensation_grade != COMPENSATION_GRADE:
         raise ValueError(
@@ -162,17 +158,6 @@ def _ocular_excursions(raw: mne.io.BaseRaw, channel: str) -> tuple[np.ndarray, n
     return peaks, centred[peaks]
 
 
-def ocular_events(raw: mne.io.BaseRaw, channel: str) -> np.ndarray:
-    """Blink or saccade excursions, data-relative.
-
-    Thresholded on the channel's own median absolute deviation, which does not
-    move when the recording contains a few large excursions. The multiple
-    trades event count against purity; it is the value validated against the
-    cohort blink rate.
-    """
-    return _ocular_excursions(raw, channel)[0]
-
-
 def artifact_events(raw: mne.io.BaseRaw) -> dict[str, np.ndarray]:
     """R peaks, blinks and saccades, all data-relative.
 
@@ -189,7 +174,7 @@ def artifact_events(raw: mne.io.BaseRaw) -> dict[str, np.ndarray]:
     saccades, deflection = _ocular_excursions(raw, HEOG_CHANNEL)
     return {
         "ecg": np.asarray(ecg, dtype=int) - raw.first_samp,
-        "blink": ocular_events(raw, VEOG_CHANNEL),
+        "blink": _ocular_excursions(raw, VEOG_CHANNEL)[0],
         "saccade_positive": saccades[deflection > 0],
         "saccade_negative": saccades[deflection < 0],
     }
@@ -220,7 +205,7 @@ def repair_flux_jumps(raw: mne.io.BaseRaw) -> tuple[mne.Annotations, list[dict]]
     is not data -- and what was repaired.
     """
     sfreq = float(raw.info["sfreq"])
-    picks = mne.pick_types(raw.info, meg=True, ref_meg=False, eeg=False, exclude=[])
+    picks = magnetometer_picks(raw.info)
     data = raw._data[picks]
     statistic = _step_statistic(
         data,
@@ -268,80 +253,48 @@ def repair_flux_jumps(raw: mne.io.BaseRaw) -> tuple[mne.Annotations, list[dict]]
     )
 
 
-def spectral_outlier_channels(
-    raw: mne.io.BaseRaw, picks: np.ndarray, *, z_threshold: float = 4.0
-) -> tuple[list[str], dict[str, float]]:
-    """Channels with excessive broadband power, the paper's own criterion.
-
-    Robust z of per-channel 1-150 Hz power in dB across the array. Scores are
-    returned for every channel so a threshold can be revisited from the cohort
-    distribution rather than trusted in advance.
-    """
-    spectrum = raw.compute_psd(
-        method="welch", fmin=1.0, fmax=LOW_PASS, picks=picks,
-        n_fft=2048, n_per_seg=2048, verbose=False,
-    )
-    power = 10.0 * np.log10(spectrum.get_data().mean(axis=1))
-    centre = np.median(power)
-    scale = 1.4826 * np.median(np.abs(power - centre))
-    scores = (power - centre) / scale if scale > 0 else np.zeros_like(power)
-    names = [raw.ch_names[index] for index in picks]
-    return (
-        [name for name, z in zip(names, scores) if abs(z) > z_threshold],
-        {name: float(z) for name, z in zip(names, scores)},
-    )
-
-
-def build_trunk(raw: mne.io.BaseRaw, source_grade: int) -> tuple[mne.io.BaseRaw, dict]:
-    """Flux jumps, ZapLine, bandpass, bad channels, bad segments -- once, shared
-    by every stream.
-
-    Jumps are repaired first, while each is still a step and nothing has
-    spread it. ZapLine runs on the unfiltered recording, while the harmonics
-    still exist.
-    Bad channels are recorded and scored but not dropped: the decision is left
-    to a later stage that can see the cohort distribution. Returns the trunk and
-    what it found, keyed as the sidecar records it.
-    """
+def apply_temporal_trunk(
+    raw: mne.io.BaseRaw,
+    *,
+    filter_picks,
+) -> tuple[mne.io.BaseRaw, mne.Annotations, list[dict]]:
+    """Repair flux jumps, run ZapLine, and band-pass 0.5-150 Hz."""
     from mne_denoise.zapline import ZapLine
 
-    picks = mne.pick_types(raw.info, meg=True, ref_meg=False, eeg=False, exclude=[])
     jump_annotations, jumps = repair_flux_jumps(raw)
     raw = ZapLine(
         sfreq=raw.info["sfreq"], line_freq=LINE_FREQ, n_harmonics=LINE_HARMONICS
     ).fit_transform(raw)
-    raw.filter(
-        HIGH_PASS, LOW_PASS,
-        picks=mne.pick_types(raw.info, meg=True, eeg=True, exclude=[]),
-        fir_design="firwin", verbose=False,
+    raw.filter(HIGH_PASS, LOW_PASS, picks=filter_picks, fir_design="firwin", verbose=False)
+    return raw, jump_annotations, jumps
+
+
+def build_trunk(raw: mne.io.BaseRaw, source_grade: int) -> tuple[mne.io.BaseRaw, dict]:
+    """Flux jumps, ZapLine, bandpass, bad segments -- once, shared by every stream.
+
+    Jumps are repaired first, while each is still a step and nothing has
+    spread it. ZapLine runs on the unfiltered recording, while the harmonics
+    still exist. Returns the trunk and what it found, keyed as the sidecar
+    records it.
+    """
+    raw, jump_annotations, jumps = apply_temporal_trunk(
+        raw, filter_picks=mne.pick_types(raw.info, meg=True, eeg=True)
     )
 
-    amplitude, amplitude_bads = annotate_amplitude(
+    amplitude, _ = annotate_amplitude(
         raw, peak={"mag": AMPLITUDE_PEAK_T}, flat={"mag": AMPLITUDE_FLAT_T},
-        bad_percent=5, min_duration=0.005, picks=picks, verbose=False,
+        bad_percent=5, min_duration=0.005, picks="mag", verbose=False,
     )
-    muscle, _ = annotate_muscle_zscore(
-        raw, threshold=MUSCLE_Z, ch_type="mag", min_length_good=0.1,
-        filter_freq=MUSCLE_BAND, n_jobs=1, verbose=False,
-    )
+    muscle, _ = annotate_muscle_zscore(raw, **MUSCLE_ANNOTATE_KWARGS)
     annotations = jump_annotations + amplitude + muscle
     raw.set_annotations(raw.annotations + annotations)
-
-    spectral_bads, scores = spectral_outlier_channels(raw, picks)
-    lof_bads = find_bad_channels_lof(raw, picks=picks, verbose=False)
 
     return raw, {
         "compensation_grade_source": source_grade,
         "compensation_applied": source_grade != COMPENSATION_GRADE,
         "source_sfreq": float(raw.info["sfreq"]),
         "duration_seconds": float(raw.times[-1]),
-        "n_meg_channels": int(len(picks)),
-        # The union: a channel any detector flagged is reported, not voted on.
-        "bad_channels": sorted(set(amplitude_bads) | set(spectral_bads) | set(lof_bads)),
-        "bad_channels_amplitude": sorted(amplitude_bads),
-        "bad_channels_spectral": sorted(spectral_bads),
-        "bad_channels_lof": sorted(lof_bads),
-        "channel_scores": scores,
+        "n_meg_channels": int(len(magnetometer_picks(raw.info))),
         "flux_jumps": jumps,
         "trunk_annotated_seconds": float(np.sum(annotations.duration)),
         "trunk_annotations": int(len(annotations)),
@@ -355,37 +308,19 @@ def _artifact_of(before: mne.io.BaseRaw, cleaned: mne.io.BaseRaw) -> mne.io.Base
     streams' artifact estimates are the same quantity and can be compared.
     """
     artifact = before.copy()
-    picks = mne.pick_types(artifact.info, meg=True, ref_meg=False, eeg=False, exclude=[])
-    artifact._data[picks] = before.get_data(picks=picks) - cleaned.get_data(picks=picks)
+    picks = magnetometer_picks(artifact.info)
+    artifact._data[picks] = before.get_data(picks="mag") - cleaned.get_data(picks="mag")
     return artifact
 
 
-def clean_ica(raw: mne.io.BaseRaw, events: dict[str, np.ndarray]) -> tuple[mne.io.BaseRaw, int, dict]:
-    """20-component ICA on the filtered copy, both EOG channels and the ECG.
-
-    The paper describes two bipolar EOG channels but its code passed only the
-    vertical one, leaving saccade artifact invisible to component selection.
-    A missing reference raises: silently continuing with an empty exclusion
-    list would produce a run that "succeeded" having removed nothing.
-    """
-    missing = [name for name in REFERENCE_CHANNELS if name not in raw.ch_names]
-    if missing:
-        raise ValueError(f"reference channels absent from the recording: {missing}")
-
+def clean_ica(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, dict]:
+    """20-component ICA on the filtered copy, both EOG channels and the ECG."""
     ica = ICA(n_components=20, random_state=0, max_iter="auto")
-    ica.fit(
-        raw,
-        picks=mne.pick_types(raw.info, meg=True, ref_meg=False, eeg=False, exclude=[]),
-        reject_by_annotation=True,
-    )
+    ica.fit(raw, picks="mag", reject_by_annotation=True)
     exclude: set[int] = set()
     for channel in (VEOG_CHANNEL, HEOG_CHANNEL):
         exclude.update(ica.find_bads_eog(raw, ch_name=channel)[0])
     exclude.update(ica.find_bads_ecg(raw, ch_name=ECG_CHANNEL)[0])
-    # Plain ints, not the numpy scalars `find_bads_*` returns. The sidecar is
-    # JSON and the audit record for what each stream removed; `int64` there
-    # either raises or, with a stringifying fallback, records the component
-    # indices as `["3", "7"]` and calls it done.
     ica.exclude = sorted(int(index) for index in exclude)
 
     return (
@@ -404,16 +339,11 @@ def dss_subtract(raw: mne.io.BaseRaw, bias) -> tuple[mne.io.BaseRaw, int]:
         component_action="subtract",
     )
     cleaned = raw.copy()
-    picks = mne.pick_types(cleaned.info, meg=True, ref_meg=False, eeg=False, exclude=[])
-    subset = cleaned.copy().pick([cleaned.ch_names[index] for index in picks])
-    result = model.fit_transform(subset)
-    data = result.get_data() if hasattr(result, "get_data") else np.asarray(result)
+    picks = magnetometer_picks(cleaned.info)
+    data = model.fit_transform(cleaned.copy().pick("mag")).get_data()
     if data.shape != (len(picks), cleaned.n_times):
         raise ValueError(f"DSS returned {data.shape}, expected {(len(picks), cleaned.n_times)}")
     cleaned._data[picks] = data
-    # ``n_selected_``, not ``n_select_`` -- the latter silently returned the
-    # getattr default, so every DSS stream reported removing 0 dimensions and
-    # a rank of 270 regardless of what it actually subtracted.
     if model.n_selected_ is None:
         raise ValueError("DSS did not report a component count after fitting")
     n_removed = int(model.n_selected_)
@@ -464,10 +394,7 @@ def clean_dss(raw: mne.io.BaseRaw, events: dict[str, np.ndarray]) -> tuple[mne.i
     return current, removed, detail
 
 
-CLEANERS = {"dss": clean_dss, "ica": clean_ica}
-
-
-def remove_muscle(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
+def remove_muscle(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, dict]:
     """ASR on the magnetometers, in place -- the same step after either cleaner.
 
     Calibrated on the recording itself and run on the arrays, annotated spans
@@ -476,11 +403,13 @@ def remove_muscle(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
     at this frequency; calibration sees the filtered data, reconstruction acts
     on the unfiltered recording.
     """
+    if copy:
+        raw = raw.copy()
     from mne_denoise.asr import calibrate_asr, process_asr
 
     sfreq = float(raw.info["sfreq"])
-    picks = mne.pick_types(raw.info, meg=True, ref_meg=False, eeg=False, exclude=[])
-    data = raw.get_data(picks=picks)
+    picks = magnetometer_picks(raw.info)
+    data = raw.get_data(picks="mag")
     b, a = butter(
         ASR_STATISTICS_FILTER_ORDER, ASR_STATISTICS_HIGH_PASS, btype="highpass", fs=sfreq
     )
@@ -522,17 +451,20 @@ def _spectral_slope(sources: np.ndarray, sfreq: float) -> np.ndarray:
     return np.polyfit(np.log10(freqs[fit]), np.log10(power[:, fit]).T, 1)[0]
 
 
-def remove_tonic_muscle_dss(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, dict]:
+def remove_tonic_muscle_dss(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, int, dict]:
     """DSS biased to 30-140 Hz power, in place.
 
     Components are ordered by the share of their power in the band, on the
     leading principal components only: on the full rank the first ones are
     sensor noise. The leading run whose spectrum does not fall is subtracted;
-    the run ends at the first component that looks like brain.
+    the run ends at the first component that looks like brain. A recording
+    where no candidate looks like brain raises: the run would have no end.
     """
+    if copy:
+        raw = raw.copy()
     sfreq = float(raw.info["sfreq"])
-    picks = mne.pick_types(raw.info, meg=True, ref_meg=False, eeg=False, exclude=[])
-    data = raw.get_data(picks=picks)
+    picks = magnetometer_picks(raw.info)
+    data = raw.get_data(picks="mag")
     keep = _unannotated(raw)
 
     def covariance(x: np.ndarray) -> np.ndarray:
@@ -551,28 +483,34 @@ def remove_tonic_muscle_dss(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, d
     mixing = broadband @ unmixing
 
     falls = _spectral_slope(unmixing.T @ data[:, keep], sfreq) <= TONIC_DSS_SLOPE
-    n_removed = int(np.argmax(falls)) if falls.any() else falls.size
+    if not falls.any():
+        raise ValueError(f"none of the {falls.size} tonic DSS candidates has a falling spectrum")
+    n_removed = int(np.argmax(falls))
     raw._data[picks] = data - mixing[:, :n_removed] @ (unmixing[:, :n_removed].T @ data)
     return raw, n_removed, {"components": n_removed}
 
 
-def remove_tonic_muscle_ica(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, dict]:
+def remove_tonic_muscle_ica(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, int, dict]:
     """A second ICA, in place, removing every component whose spectrum does
     not fall steeply enough.
 
     The fit depends on its seed, and about one fit in twenty stops without
-    converging; the sidecar says which.
+    converging; the sidecar says which. A recording where every component
+    would be removed raises rather than emptying the data.
     """
-    picks = mne.pick_types(raw.info, meg=True, ref_meg=False, eeg=False, exclude=[])
+    if copy:
+        raw = raw.copy()
     ica = ICA(n_components=TONIC_ICA_N_COMPONENTS, random_state=0, max_iter="auto")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", ConvergenceWarning)
-        ica.fit(raw, picks=picks, reject_by_annotation=True)
+        ica.fit(raw, picks="mag", reject_by_annotation=True)
     converged = not any(issubclass(w.category, ConvergenceWarning) for w in caught)
 
     sources = ica.get_sources(raw).get_data()[:, _unannotated(raw)]
     slope = _spectral_slope(sources, float(raw.info["sfreq"]))
     ica.exclude = [int(index) for index in np.flatnonzero(slope > TONIC_ICA_SLOPE)]
+    if len(ica.exclude) == slope.size:
+        raise ValueError(f"all {slope.size} tonic ICA components have a spectrum too flat to keep")
     ica.apply(raw)
     return raw, len(ica.exclude), {
         "components": len(ica.exclude),
@@ -581,10 +519,7 @@ def remove_tonic_muscle_ica(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, int, d
     }
 
 
-TONIC_MUSCLE = {"dss": remove_tonic_muscle_dss, "ica": remove_tonic_muscle_ica}
-
-
-def remove_head_movement(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
+def remove_head_movement(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, dict]:
     """Regress the head-coil positions out of the magnetometers, in place.
 
     When the head moves, every sensor sees the head from another place, so its
@@ -592,13 +527,15 @@ def remove_head_movement(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
     In a still head they predict nothing and nothing changes. A recording
     without the coil channels raises: continuing would leave the movement in.
     """
+    if copy:
+        raw = raw.copy()
     coils = []
     for name in HEAD_COILS:
         found = [channel for channel in raw.ch_names if channel.startswith(name)]
         if len(found) != 1:
             raise ValueError(f"head-coil channel {name} absent from the recording")
         coils.append(found[0])
-    picks = mne.pick_types(raw.info, meg="mag", ref_meg=False, exclude=[])
+    picks = magnetometer_picks(raw.info)
     before = np.array([raw._data[pick].var() for pick in picks])
     EOGRegression(picks="mag", picks_artifact=coils).fit(raw).apply(raw, copy=False)
     removed = 1 - np.array([raw._data[pick].var() for pick in picks]) / before
@@ -618,10 +555,7 @@ def finish(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
     Resampling before the low-pass aliases, and before ZapLine it folds the
     higher harmonics onto real signal.
     """
-    residual, _ = annotate_muscle_zscore(
-        raw, threshold=MUSCLE_Z, ch_type="mag", min_length_good=0.1,
-        filter_freq=MUSCLE_BAND, n_jobs=1, verbose=False,
-    )
+    residual, _ = annotate_muscle_zscore(raw, **MUSCLE_ANNOTATE_KWARGS)
     raw.set_annotations(raw.annotations + residual)
     raw.resample(RESAMPLE_HZ, verbose=False)
     return raw, {
@@ -637,11 +571,17 @@ def run_stream(
     """One cleaner, ASR, the stream's tonic muscle stage, head movement, then
     the shared tail: the cleaned recording, what the stream removed, and the
     stream's sidecar fields."""
-    if stream not in CLEANERS:
-        raise ValueError(f"unknown stream {stream!r}; expected one of {sorted(CLEANERS)}")
-    cleaned, n_removed, detail = CLEANERS[stream](trunk, events)
+    if stream not in STREAMS:
+        raise ValueError(f"unknown stream {stream!r}; expected one of {list(STREAMS)}")
+    if stream == "dss":
+        cleaned, n_removed, detail = clean_dss(trunk, events)
+    else:
+        cleaned, n_removed, detail = clean_ica(trunk)
     cleaned, muscle = remove_muscle(cleaned)
-    cleaned, n_tonic, tonic = TONIC_MUSCLE[stream](cleaned)
+    if stream == "dss":
+        cleaned, n_tonic, tonic = remove_tonic_muscle_dss(cleaned)
+    else:
+        cleaned, n_tonic, tonic = remove_tonic_muscle_ica(cleaned)
     cleaned, movement = remove_head_movement(cleaned)
     artifact = _artifact_of(trunk, cleaned)
     cleaned, tail = finish(cleaned)
@@ -693,16 +633,12 @@ def save_stream(
     subject: str,
     condition: str,
     run: int | str,
-    *,
-    overwrite: bool = True,
 ) -> dict[str, Path]:
     """Persist a stream's cleaned recording, its artifact, and the sidecar."""
-    import json
-
     paths = stream_paths(layout, subject, condition, run, stream_record["stream"])
     paths["cleaned"].parent.mkdir(parents=True, exist_ok=True)
-    cleaned.save(str(paths["cleaned"]), overwrite=overwrite, verbose=False)
-    artifact.save(str(paths["artifact"]), overwrite=overwrite, verbose=False)
+    cleaned.save(str(paths["cleaned"]), overwrite=True, verbose=False)
+    artifact.save(str(paths["artifact"]), overwrite=True, verbose=False)
 
     sidecar = {
         "condition": condition.lower(),
@@ -714,9 +650,5 @@ def save_stream(
         # ASR does not count: it reconstructs within windows, not a fixed subspace.
         "rank": trunk_record["n_meg_channels"] - stream_record["n_dimensions_removed"],
     }
-    with paths["sidecar"].open("w", encoding="utf-8") as handle:
-        # No `default=` fallback. A value JSON cannot represent is a type that
-        # should not have reached the sidecar, and stringifying it writes a
-        # plausible wrong record instead of failing where the cause is.
-        json.dump(sidecar, handle, indent=1, sort_keys=True)
+    save_sidecar(paths["cleaned"], sidecar)
     return paths

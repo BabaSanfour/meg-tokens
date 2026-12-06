@@ -13,11 +13,14 @@ import numpy as np
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
-from meg_tokens.meg.band_power import LOCKS, PARCELLATION, deep_labels, fsaverage_morph, hcp_labels, morph_map
+from meg_tokens.meg.band_power import LOCKS, PARCELLATION, fsaverage_morph, hcp_labels, morph_map
 from meg_tokens.meg.epoching import WINDOWS
 from meg_tokens.meg.evoked import CONDITIONS, condition_masks, source_time_courses
 from meg_tokens.meg.meg_bids import epoched_meg_runs
-from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS
+from meg_tokens.meg.preprocessing import HIGH_PASS, LOW_PASS
+from meg_tokens.meg.sources import (
+    LAMBDA2, METHOD, VOLUME_LABELS, aseg_path, provenance_metadata,
+)
 
 
 def evoked_subject(
@@ -26,6 +29,7 @@ def evoked_subject(
     *,
     stream: str,
     locks: Sequence[str] = LOCKS,
+    source_root: Optional[str | Path] = None,
     output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """The twelve conditions' averages of one subject and stream, per lock.
@@ -40,13 +44,14 @@ def evoked_subject(
     space and absent from the sensors.
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
+    sources_layout = DerivativeLayout(source_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     inputs, outputs, labels, deep, morph = [], [], None, None, None
     for lock in locks:
         totals, counts, times = {}, dict.fromkeys(CONDITIONS, 0), None
         for run, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream):
             inv_path = require_file(
-                layout.inverse(subject=run.subject, run=run.run, condition=run.condition, stream=stream),
+                sources_layout.inverse(subject=run.subject, run=run.run, condition=run.condition, stream=stream),
                 purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
             )
             inputs.extend([path, inv_path])
@@ -56,7 +61,7 @@ def evoked_subject(
                 anatomy = inv["src"][0]["subject_his_id"]
                 morph_map(anatomy, project.subjects_dir)
                 labels = hcp_labels(anatomy, project.subjects_dir)
-                deep = deep_labels(anatomy, project.subjects_dir)
+                deep = (str(aseg_path(anatomy, project.subjects_dir)), list(VOLUME_LABELS))
                 morph = fsaverage_morph(inv["src"], project.subjects_dir)
             prepared = mne.minimum_norm.prepare_inverse_operator(inv, 1, LAMBDA2, METHOD, verbose=False)
             times = epochs.times
@@ -91,7 +96,8 @@ def evoked_subject(
         n_trials = np.array([counts[name] for name in CONDITIONS])
         attrs = {
             "subject": subject, "stream": stream, "lock": lock, "method": METHOD, "lambda2": LAMBDA2,
-            "nave": 1, "filter": "0.5-150 Hz as cleaned", "baseline": "none",
+            "nave": 1, "filter": f"{HIGH_PASS:g}-{LOW_PASS:g} Hz as cleaned", "baseline": "none",
+            **provenance_metadata(hdf5=True),
         }
         path = destination.evoked(subject=subject, stream=stream, lock=lock, space=PARCELLATION)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -116,11 +122,11 @@ def evoked_subject(
             handle.create_dataset("times", data=times)
             handle.attrs.update({**attrs, "orientation": "cortex normal", "space": "fsaverage oct6"})
         save_sidecar(path, {
+            **provenance_metadata(),
             "subject": subject, "stream": stream, "lock": lock, "analysis_window_s": list(WINDOWS[lock]),
-            "method": METHOD, "lambda2": LAMBDA2, "nave": 1, "filter": "0.5-150 Hz as cleaned",
             "regions": "cortex normal component, mean_flip per HCP-MMP1 region",
             "deep": "mean of each of x, y, z (head coordinates) per aseg structure",
-            "baseline": None, "n_trials": {name: counts[name] for name in CONDITIONS},
+            "n_trials": {name: counts[name] for name in CONDITIONS},
         })
         outputs.extend([path, fsaverage_path])
     return WorkflowResult(

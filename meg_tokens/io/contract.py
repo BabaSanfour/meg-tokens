@@ -40,7 +40,7 @@ def _clean_entity(value: Optional[Union[str, int]]) -> Optional[str]:
     text = str(value).strip()
     if not text:
         return None
-    for prefix in ("sub-", "ses-", "task-", "run-", "space-", "desc-", "proc-"):
+    for prefix in ("sub-", "task-", "run-", "space-", "desc-", "proc-"):
         if text.startswith(prefix):
             text = text[len(prefix) :]
             break
@@ -60,10 +60,8 @@ def derivative_path(
     suffix: str,
     extension: str,
     datatype: str = "meg",
-    session: Optional[str] = None,
     task: str = "tokens",
     run: Optional[Union[str, int]] = None,
-    acquisition: Optional[str] = None,
     processing: Optional[str] = None,
     space: Optional[str] = None,
     description: Optional[str] = None,
@@ -81,9 +79,7 @@ def derivative_path(
 
     entities: list[tuple[str, Optional[str]]] = [
         ("sub", subject_clean),
-        ("ses", _clean_entity(session)),
         ("task", _clean_entity(task)),
-        ("acq", _clean_entity(acquisition)),
         ("run", _clean_entity(run)),
         ("proc", _clean_entity(processing)),
         ("space", _clean_entity(space)),
@@ -91,13 +87,7 @@ def derivative_path(
     ]
     stem = "_".join(f"{key}-{value}" for key, value in entities if value is not None)
     filename = f"{stem}_{_clean_entity(suffix) or suffix}{_clean_extension(extension)}"
-
-    parts = [Path(root), "derivatives", f"sub-{subject_clean}"]
-    session_clean = _clean_entity(session)
-    if session_clean is not None:
-        parts.append(f"ses-{session_clean}")
-    parts.append(datatype)
-    return Path(*parts) / filename
+    return Path(root) / "derivatives" / f"sub-{subject_clean}" / datatype / filename
 
 
 def sidecar_path(array_path: PathLike) -> Path:
@@ -116,16 +106,16 @@ class ArrayWithMetadata:
     metadata: dict[str, Any]
 
 
-def _json_ready(value: Any) -> Any:
+def _json_default(value: Any) -> Any:
     if isinstance(value, np.ndarray):
         return value.tolist()
     if isinstance(value, np.generic):
         return value.item()
+    if isinstance(value, Path):
+        return str(value)
     if isinstance(value, Mapping):
-        return {str(k): _json_ready(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_ready(v) for v in value]
-    return value
+        return dict(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
 def save_array(
@@ -150,18 +140,18 @@ def save_array(
     ensure_dir(out_path.parent)
     np.save(out_path, array)
 
-    sidecar = {
-        "format": "npy+json",
-        "schema_version": 1,
-        "shape": list(array.shape),
-        "dtype": str(array.dtype),
-        "dims": list(dims),
-        "coords": _json_ready(coords or {}),
-        "metadata": _json_ready(metadata or {}),
-    }
-    with sidecar_path(out_path).open("w", encoding="utf-8") as f:
-        json.dump(sidecar, f, indent=2, sort_keys=True)
-        f.write("\n")
+    save_sidecar(
+        out_path,
+        {
+            "format": "npy+json",
+            "schema_version": 1,
+            "shape": list(array.shape),
+            "dtype": str(array.dtype),
+            "dims": list(dims),
+            "coords": coords or {},
+            "metadata": metadata or {},
+        },
+    )
     return out_path
 
 
@@ -194,37 +184,33 @@ def save_table(
     table: pd.DataFrame,
     *,
     metadata: Optional[Mapping[str, Any]] = None,
-    sep: Optional[str] = None,
 ) -> Path:
     """Save a tabular derivative with a JSON sidecar."""
     out_path = Path(path)
     ensure_dir(out_path.parent)
-    if sep is None:
-        sep = "\t" if out_path.suffix == ".tsv" else ","
+    sep = "\t" if out_path.suffix == ".tsv" else ","
     table.to_csv(out_path, index=False, sep=sep)
-    sidecar = {
-        "format": "tsv+json" if sep == "\t" else "csv+json",
-        "schema_version": 1,
-        "n_rows": int(len(table)),
-        "columns": list(table.columns),
-        "metadata": _json_ready(metadata or {}),
-    }
-    with sidecar_path(out_path).open("w", encoding="utf-8") as f:
-        json.dump(sidecar, f, indent=2, sort_keys=True)
-        f.write("\n")
+    save_sidecar(
+        out_path,
+        {
+            "format": "tsv+json" if sep == "\t" else "csv+json",
+            "schema_version": 1,
+            "n_rows": int(len(table)),
+            "columns": list(table.columns),
+            "metadata": metadata or {},
+        },
+    )
     return out_path
 
 
 def load_table(
     path: PathLike,
     *,
-    sep: Optional[str] = None,
     converters: Optional[Mapping[str, Any]] = None,
 ) -> pd.DataFrame:
     """Load a tabular derivative without applying domain-specific semantics."""
     table_path = require_file(path, purpose="tabular derivative")
-    if sep is None:
-        sep = "\t" if table_path.suffix == ".tsv" else ","
+    sep = "\t" if table_path.suffix == ".tsv" else ","
     return pd.read_csv(table_path, sep=sep, converters=converters)
 
 
@@ -233,6 +219,6 @@ def save_sidecar(path: PathLike, metadata: Mapping[str, Any]) -> Path:
     out_path = sidecar_path(path)
     ensure_dir(out_path.parent)
     with out_path.open("w", encoding="utf-8") as f:
-        json.dump(_json_ready(metadata), f, indent=2, sort_keys=True)
+        json.dump(metadata, f, indent=2, sort_keys=True, default=_json_default)
         f.write("\n")
     return out_path

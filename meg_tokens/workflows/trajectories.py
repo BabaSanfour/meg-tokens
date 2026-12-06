@@ -52,7 +52,7 @@ class _PowerMeans:
     def __init__(
         self, layout: DerivativeLayout, fsaverage: Optional[DerivativeLayout], subjects: Sequence[str], *,
         stream: str, lock: str, measure: str, band: int, space: str, window: Optional[tuple[float, float]],
-        deep: bool = False, structure: Optional[str] = None, variant: Optional[str] = None,
+        deep: bool = False, variant: Optional[str] = None,
     ) -> None:
         self.measure, self.band, self.space = measure, band, space
         if space == PARCELLATION:
@@ -62,7 +62,7 @@ class _PowerMeans:
                 for subject in subjects
             ]
         else:
-            command = "band-power-means-fsaverage" if space == "fsaverage" else "deep-power-means"
+            command = "band-power-means-fsaverage"
             self.paths = [
                 require_file(fsaverage.band_power_means_space(subject=subject, stream=stream, lock=lock,
                                                               band=list(BANDS)[band], space=space, variant=variant),
@@ -74,15 +74,9 @@ class _PowerMeans:
                 names = _names(first["sources"][:])
                 self.cortex = np.ones(len(names), bool) if deep else ~np.isin(names, VOLUME_LABELS)
                 sources = np.array(names)[self.cortex].tolist()
-            elif space == "fsaverage":
+            else:
                 sources = [f"lh-{v}" for v in first["vertices_lh"][:]] + [f"rh-{v}" for v in first["vertices_rh"][:]]
                 self.cortex = np.ones(len(sources), bool)
-            else:
-                names = np.array(_names(first["structure"][:]))
-                self.cortex = (names == structure) | np.isin(names, [f"Left-{structure}", f"Right-{structure}"])
-                if not self.cortex.any():
-                    raise ValueError(f"no deep source of {structure!r}; the structures are {sorted(set(names))}")
-                sources = [f"{name}-{v}" for name, v in zip(names[self.cortex], first["vertno"][:][self.cortex])]
             self.crop = _in_window(first["times"][:], window)
             self.meta = {
                 "conditions": _names(first["conditions"][:]), "quantiles": _names(first["quantiles"][:]),
@@ -149,6 +143,7 @@ def trajectories(
     subjects: Optional[Sequence[str]] = None,
     fsaverage_root: Optional[str | Path] = None,
     output_root: Optional[str | Path] = None,
+    means_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """The cohort's PCA trajectories around one lock, one fit and measure, every band.
 
@@ -162,9 +157,12 @@ def trajectories(
     for the region fields, ``signs`` (subject x region, ``align_signs``).
     Band power on fsaverage reads its means under ``fsaverage_root``. Each
     subject is projected on its own, so no more than one subject's means is
-    ever copied to the components' precision.
+    ever copied to the components' precision. ``means_root`` is where the
+    region band power means are read, when they are not under the BIDS root.
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
+    means_layout = DerivativeLayout(means_root or project.bids_root, task=project.task)
+    variant = settings.variant or ("induced" if settings.induced else None)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     fsaverage = None if fsaverage_root is None else DerivativeLayout(fsaverage_root, task=project.task)
     if settings.space != PARCELLATION and settings.measure != "erp" and fsaverage is None:
@@ -180,9 +178,9 @@ def trajectories(
             means, meta, paths = _field_means(layout, selected, stream=stream, lock=lock, space=settings.space,
                                               window=settings.window)
         else:
-            source = _PowerMeans(layout, fsaverage, selected, stream=stream, lock=lock, measure=settings.measure,
+            source = _PowerMeans(means_layout, fsaverage, selected, stream=stream, lock=lock, measure=settings.measure,
                                  band=band_index, space=settings.space, window=settings.window, deep=settings.deep,
-                                 structure=settings.structure, variant="induced" if settings.induced else None)
+                                 variant=variant)
             means, meta, paths = source.conditions(), source.meta, source.paths
         keep = np.isfinite(means).all(axis=(0, 1, 2))
         if not keep.all():
@@ -206,8 +204,7 @@ def trajectories(
 
     path = destination.trajectories(
         stream=stream, lock=lock, space=settings.space, fit=settings.fit, measure=settings.measure,
-        window=settings.window, deep=settings.deep, structure=settings.structure,
-        variant="induced" if settings.induced else None,
+        window=settings.window, deep=settings.deep, variant=variant,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     projection = "uncentred" if settings.fit == "grandaverage" else "centred"

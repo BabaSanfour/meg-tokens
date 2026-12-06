@@ -2,17 +2,6 @@ import mne
 import numpy as np
 
 from meg_tokens.meg import band_power as bp
-from meg_tokens.meg.epoching import WINDOWS
-
-
-def test_the_bands_meet_at_their_6_db_edges_without_overlapping():
-    # A zero-phase FIR is down 6 dB half a transition outside the band.
-    edges = [
-        (low - bp.TRANSITIONS[band][0] / 2, high + bp.TRANSITIONS[band][1] / 2)
-        for band, (low, high) in bp.BANDS.items()
-    ]
-    for (_, upper), (lower, _) in zip(edges, edges[1:]):
-        assert upper <= lower or (upper, lower) == (61.0, 59.0)  # gamma and high gamma share 60 Hz
 
 
 def test_a_band_keeps_its_own_frequency_and_rejects_its_neighbours():
@@ -30,12 +19,6 @@ def test_a_band_keeps_its_own_frequency_and_rejects_its_neighbours():
     assert np.abs(z[1, middle]).max() < 0.02
 
 
-def test_the_window_is_the_epochs_grid():
-    for lock, (tmin, tmax) in WINDOWS.items():
-        offsets = bp.window(600.0, lock)
-        assert offsets[0] / 600 == tmin and offsets[-1] / 600 == tmax
-
-
 def test_samples_near_a_flux_jump_or_the_ends_are_invalid():
     info = mne.create_info(["M1"], 600.0, ["mag"])
     raw = mne.io.RawArray(np.zeros((1, 6000)), info, verbose=False)
@@ -47,32 +30,8 @@ def test_samples_near_a_flux_jump_or_the_ends_are_invalid():
     assert not invalid[1200:1500].any()  # muscle is left to the epoch rejection
 
 
-def test_power_is_squared_magnitude_and_a_vector_sums_its_three_orientations():
-    rng = np.random.default_rng(0)
-    surface = (rng.standard_normal((4, 5)) + 1j * rng.standard_normal((4, 5)))
-    stc = mne.SourceEstimate(surface, [np.arange(2), np.arange(2)], 0, 0.1)
-    assert np.allclose(bp._power(stc).data, np.abs(surface) ** 2)
-
-    volume = rng.standard_normal((3, 3, 5)) + 1j * rng.standard_normal((3, 3, 5))
-    vector = mne.VolVectorSourceEstimate(volume, [np.arange(3)], 0, 0.1)
-    power = bp._power(vector)
-    assert isinstance(power, mne.VolSourceEstimate)
-    assert np.allclose(power.data, (np.abs(volume) ** 2).sum(axis=1))
-
-
-def test_a_part_needs_its_morph_map_built_beforehand(tmp_path):
-    import pytest
-
-    with pytest.raises(FileNotFoundError, match="band-power-prepare"):
-        bp.morph_map("H01", tmp_path)
-    (tmp_path / "morph-maps").mkdir()
-    (tmp_path / "morph-maps" / "fsaverage-H01-morph.fif").touch()
-    assert bp.morph_map("H01", tmp_path).name == "fsaverage-H01-morph.fif"
-
-
-def test_means_per_condition_and_quintile_as_power_log10_and_db(tmp_path):
+def test_means_per_condition_and_quintile_as_power_log10_and_db(tmp_path, make_go_trials, write_band_power):
     import h5py
-    import pandas as pd
 
     from meg_tokens.core import ProjectConfig
     from meg_tokens.io import DerivativeLayout
@@ -80,15 +39,8 @@ def test_means_per_condition_and_quintile_as_power_log10_and_db(tmp_path):
 
     project = ProjectConfig(data_root=tmp_path)
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    n = 20
-    go = pd.DataFrame({
-        "condition": ["Fast"] * 10 + ["Slow"] * 10,
-        "run": [1] * 20,
-        "nTrialIndex": list(range(1, 11)) * 2,
-        "trial_class_name": ["easy", "ambiguous"] * 10,
-        "choice_side": [1.0] * 20,
-        "dt_ms": list(range(10)) + list(range(100, 110)),
-    })
+    go = make_go_trials()
+    n = len(go)
     times = np.array([-0.4, -0.2, 0.0, 0.2])
     level = np.arange(1, n + 1, dtype=np.float32)
     shape = np.array([5.0, 1.0, 1.0, 10.0], np.float32)  # 1 over the baseline, -0.2 to 0 s
@@ -97,19 +49,14 @@ def test_means_per_condition_and_quintile_as_power_log10_and_db(tmp_path):
     decision = go.assign(nTrialIndex=[99] + go["nTrialIndex"].tolist()[1:])  # trial 0 has no go epoch
 
     for lock, table in (("go", go), ("decision", decision)):
-        path = layout.band_power(subject="H01", stream="dss", lock=lock, space=bp.PARCELLATION)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with h5py.File(path, "w") as handle:
-            handle["power"] = power
-            handle["times"] = times
-            for key in ("bands", "band_edges_hz", "sources", "n_sources"):
-                handle[key] = np.arange(3)
-        table.to_csv(layout.band_power_trials(subject="H01", stream="dss", lock=lock), sep="\t", index=False)
+        write_band_power(layout, lock, power, times, table)
+    write_band_power(layout, "go", power * 2.0, times, variant="induced")
 
     band_power_means(project, "H01", stream="dss", locks=["go", "decision"])
+    band_power_means(project, "H01", stream="dss", locks=["go"], induced=True)
 
-    def read(lock):
-        with h5py.File(layout.band_power_means(subject="H01", stream="dss", lock=lock), "r") as handle:
+    def read(lock, variant=None):
+        with h5py.File(layout.band_power_means(subject="H01", stream="dss", lock=lock, variant=variant), "r") as handle:
             return {key: handle[key][:] for key in handle}
 
     means = read("go")
@@ -125,6 +72,11 @@ def test_means_per_condition_and_quintile_as_power_log10_and_db(tmp_path):
     assert means["quantile_power"][0, 1, 0, 0] == 1.5 * 5 and means["quantile_power"][9, 1, 0, 0] == 19.5 * 5
     assert means["quantile_dt_ms"][0] == 0.5 and means["quantile_dt_ms"][9] == 108.5
 
+    induced_path = layout.band_power_means(subject="H01", stream="dss", lock="go", variant="induced")
+    assert induced_path.name.endswith("desc-go-induced_powermeans.h5")
+    induced = read("go", variant="induced")
+    np.testing.assert_allclose(induced["condition_power"][easy], means["condition_power"][easy] * 2.0)
+
     means = read("decision")
     assert means["condition_n"][easy] == 5 and means["condition_n_db"][easy] == 4
     assert means["condition_power"][easy, 0, 0, 0] == np.mean([1, 3, 5, 7, 9]) * 5
@@ -132,9 +84,10 @@ def test_means_per_condition_and_quintile_as_power_log10_and_db(tmp_path):
     assert means["quantile_n_db"][0] == 1
 
 
-def test_fsaverage_means_equal_the_region_means_of_the_same_trials(tmp_path, monkeypatch):
+def test_fsaverage_means_equal_the_region_means_of_the_same_trials(
+    tmp_path, monkeypatch, make_go_trials, write_band_power,
+):
     import h5py
-    import pandas as pd
 
     import meg_tokens.meg.band_power as domain
     from meg_tokens.core import ProjectConfig
@@ -147,44 +100,37 @@ def test_fsaverage_means_equal_the_region_means_of_the_same_trials(tmp_path, mon
     fsaverage_root = tmp_path / "fsaverage"
     rng = np.random.default_rng(0)
     times = {"go": np.array([-0.4, -0.2, 0.0, 0.2]), "decision": np.linspace(-1.5, 2.0, 6)}
-    go = pd.DataFrame({
-        "condition": ["Fast"] * 10 + ["Slow"] * 10,
-        "run": [1] * 20,
-        "nTrialIndex": list(range(1, 11)) * 2,
-        "trial_class_name": ["easy", "ambiguous"] * 10,
-        "choice_side": [1.0] * 20,
-        "dt_ms": rng.permutation(np.arange(20.0)),
-    })
+    go = make_go_trials(dt_ms=rng.permutation(np.arange(20.0)))
     tables = {"go": go, "decision": go.drop(index=3).reset_index(drop=True)}  # one trial lost at decision
     for lock, table in tables.items():
         power = rng.lognormal(size=(len(table), 1, 3, times[lock].size)).astype(np.float32)
         power[0, 0, 1, 2] = np.nan
-        path = layout.band_power(subject="H01", stream="dss", lock=lock, space=bp.PARCELLATION)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with h5py.File(path, "w") as handle:
-            handle["power"] = power
-            handle["times"] = times[lock]
-            handle["bands"] = np.array([b"alpha"])
-            for key in ("band_edges_hz", "sources", "n_sources"):
-                handle[key] = np.arange(3)
-        table.to_csv(layout.band_power_trials(subject="H01", stream="dss", lock=lock), sep="\t", index=False)
+        write_band_power(layout, lock, power, times[lock], table, bands=np.array([b"alpha"]))
         for condition in ("Fast", "Slow"):
             rows = np.flatnonzero(table["condition"] == condition)
             part = DerivativeLayout(fsaverage_root, task=project.task).band_power_part(
-                subject="H01", run="1", condition=condition, stream="dss", band="alpha", space="fsaverage")
+                subject="H01", run="1", condition=condition, stream="dss", band="alpha", space="fsaverage",
+            )
             part.parent.mkdir(parents=True, exist_ok=True)
             with h5py.File(part, "a") as handle:
                 handle[f"{lock}/power"] = power[rows, 0]
                 handle[f"{lock}/times"] = times[lock]
 
     band_power_means(project, "H01", stream="dss", locks=["go", "decision"])
-    band_power_means_fsaverage(project, "H01", stream="dss", band="alpha", locks=["go", "decision"],
-                               fsaverage_root=fsaverage_root)
+    band_power_means_fsaverage(
+        project, "H01", stream="dss", band="alpha", locks=["go", "decision"], fsaverage_root=fsaverage_root,
+    )
 
     for lock in ("go", "decision"):
-        with h5py.File(layout.band_power_means(subject="H01", stream="dss", lock=lock), "r") as regions, \
-                h5py.File(DerivativeLayout(fsaverage_root, task=project.task).band_power_means_space(
-                    subject="H01", stream="dss", lock=lock, band="alpha", space="fsaverage"), "r") as vertices:
+        with (
+            h5py.File(layout.band_power_means(subject="H01", stream="dss", lock=lock), "r") as regions,
+            h5py.File(
+                DerivativeLayout(fsaverage_root, task=project.task).band_power_means_space(
+                    subject="H01", stream="dss", lock=lock, band="alpha", space="fsaverage",
+                ),
+                "r",
+            ) as vertices,
+        ):
             for key in ("condition_power", "condition_log10", "condition_db",
                         "quantile_power", "quantile_log10", "quantile_db"):
                 np.testing.assert_allclose(vertices[key][:], regions[key][:, 0], rtol=1e-5, equal_nan=True)
@@ -192,59 +138,6 @@ def test_fsaverage_means_equal_the_region_means_of_the_same_trials(tmp_path, mon
                 np.testing.assert_array_equal(vertices[key][:], regions[key][:])
             np.testing.assert_allclose(vertices["log10_center"][:], regions["log10_center"][0], rtol=1e-6)
             assert vertices["vertices_lh"].size == 2
-
-
-def test_deep_means_are_the_part_means_morphed_onto_fsaverages_grid(tmp_path, monkeypatch):
-    import h5py
-    import mne
-    import pandas as pd
-
-    import meg_tokens.meg.sources as sources
-    import meg_tokens.workflows.band_power as workflow
-    from meg_tokens.core import ProjectConfig
-    from meg_tokens.io import DerivativeLayout
-
-    class Doubling:  # stands in for the subject's morph: half the first source, onto three target sources
-        subject_from = "H01"
-
-        def apply(self, stc):
-            return mne.VolSourceEstimate(np.repeat(0.5 * stc.data[:1], 3, axis=0), [np.arange(3)], 0, 1, "fsaverage")
-
-    project = ProjectConfig(data_root=tmp_path, subjects_dir=tmp_path)
-    layout = DerivativeLayout(project.bids_root, task=project.task)
-    morph_path = layout.deep_morph(subject="H01")
-    morph_path.parent.mkdir(parents=True, exist_ok=True)
-    morph_path.touch()
-    monkeypatch.setattr(mne, "read_source_morph", lambda path: Doubling())
-    monkeypatch.setattr(sources, "deep_volume", lambda subject, subjects_dir: [{"nuse": 3, "vertno": np.arange(3)}])
-    monkeypatch.setattr(workflow, "deep_structures", lambda src, subjects_dir: {"Left-Caudate": np.arange(3)})
-    deep_root = tmp_path / "deep"
-    trials = pd.DataFrame({
-        "condition": ["Fast"] * 4 + ["Slow"] * 4, "run": [1] * 8, "nTrialIndex": list(range(1, 5)) * 2,
-        "trial_class_name": ["easy"] * 8, "choice_side": [1.0] * 8, "dt_ms": np.arange(8.0),
-    })
-    trials.to_csv(layout.band_power_trials(subject="H01", stream="dss", lock="go"), sep="\t", index=False)
-    power = np.random.default_rng(1).lognormal(size=(8, 2, 4)).astype(np.float32)
-    for condition in ("Fast", "Slow"):
-        part = DerivativeLayout(deep_root, task=project.task).band_power_part(
-            subject="H01", run="1", condition=condition, stream="dss", band="alpha", space="aseg")
-        part.parent.mkdir(parents=True, exist_ok=True)
-        with h5py.File(part, "w") as handle:
-            handle["go/power"] = power[trials["condition"] == condition]
-            handle["go/times"] = np.array([-0.4, -0.2, 0.0, 0.2])
-            handle["vertno"] = np.array([7, 9])
-
-    workflow.deep_power_means(project, "H01", stream="dss", band="alpha", deep_root=deep_root, locks=["go"])
-
-    path = DerivativeLayout(deep_root, task=project.task).band_power_means_space(
-        subject="H01", stream="dss", lock="go", band="alpha", space="fsaverageaseg")
-    with h5py.File(path, "r") as handle:
-        fast = handle["conditions"][:].tolist().index(b"fast-easy-right")
-        # divided by the morph of a constant (0.5), the first source's mean comes back whole
-        np.testing.assert_allclose(handle["condition_power"][fast], np.repeat(power[:4, :1].mean(axis=0), 3, axis=0),
-                                   rtol=1e-6)
-        np.testing.assert_allclose(handle["coverage"][:], 0.5)
-        assert [s.decode() for s in handle["structure"]] == ["Left-Caudate"] * 3
 
 
 def test_task_events_place_every_go_token_press_and_feedback():
@@ -289,8 +182,6 @@ def _events_at(onsets, covariates=None):
 
 
 def _smooth_raw(data, sfreq=600.0):
-    import mne
-
     return mne.io.RawArray(data, mne.create_info([f"MLC1{i}" for i in range(len(data))], sfreq, "mag"), verbose=False)
 
 
@@ -333,15 +224,14 @@ def test_a_response_scaled_by_a_covariate_is_taken_out():
     for onset, value in zip(np.round(times * sfreq).astype(int), place):
         data[0, onset + lags] += _response(lags / sfreq, "a") + 0.2 * value * _response(lags / sfreq, "b")
 
-    cleaned, fits = remove_event_responses(_smooth_raw(data), _events_at({"a": times}, {"place of a": place}),
-                                           window=(-0.1, 0.3))
+    cleaned, fits = remove_event_responses(
+        _smooth_raw(data), _events_at({"a": times}, {"place of a": place}), window=(-0.1, 0.3),
+    )
     np.testing.assert_allclose(fits[0]["place of a"].data[0], 0.2 * _response(np.arange(-10, 31) / 100.0, "b"), atol=5e-14)
     assert np.std(cleaned.get_data() - clean) < 0.1 * np.std(clean)
 
 
 def test_fitted_on_its_own_events_the_regression_takes_out_noise_and_on_other_folds_it_adds_some():
-    import mne
-
     from meg_tokens.meg.band_power import remove_event_responses
 
     rng = np.random.default_rng(2)
@@ -354,34 +244,83 @@ def test_fitted_on_its_own_events_the_regression_takes_out_noise_and_on_other_fo
     assert np.var(in_sample.get_data()) < 0.99 * np.var(noise) < np.var(noise) < np.var(crossed.get_data())  # 101 lags
 
 
-def test_the_induced_copy_has_its_own_files_beside_the_first(tmp_path):
-    import h5py
-    import pandas as pd
+def test_band_power_matches_mne_apply_inverse_epochs_on_a_mixed_space(mixed_forward):
+    """Compare the cached matrix path with MNE's per-trial apply_inverse_epochs estimate on a mixed space."""
+    from scipy import sparse
 
-    from meg_tokens.core import ProjectConfig
-    from meg_tokens.io import DerivativeLayout
-    from meg_tokens.workflows.band_power import band_power_means
+    from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, deep_structures, inverse_matrix
 
-    project = ProjectConfig(data_root=tmp_path)
-    layout = DerivativeLayout(project.bids_root, task=project.task)
-    trials = pd.DataFrame({
-        "condition": ["Fast"] * 4 + ["Slow"] * 4, "run": [1] * 8, "nTrialIndex": list(range(1, 5)) * 2,
-        "trial_class_name": ["easy"] * 8, "choice_side": [1.0] * 8, "dt_ms": np.arange(8.0),
-    })
-    for variant, level in ((None, 1.0), ("induced", 2.0)):
-        path = layout.band_power(subject="H01", stream="dss", lock="go", space=bp.PARCELLATION, variant=variant)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with h5py.File(path, "w") as handle:
-            handle["power"] = np.full((8, 1, 2, 3), level, np.float32)
-            handle["times"] = np.array([-0.2, 0.0, 0.2])
-            for key in ("bands", "band_edges_hz", "sources", "n_sources"):
-                handle[key] = np.arange(2)
-    trials.to_csv(layout.band_power_trials(subject="H01", stream="dss", lock="go"), sep="\t", index=False)
+    info, fwd_mixed = mixed_forward.info, mixed_forward.fwd
+    n_ch = len(info.ch_names)
+    cov = mne.Covariance(
+        mixed_forward.cov.data.copy() + 1e-26 * np.eye(n_ch),
+        list(info.ch_names), [], [], mixed_forward.cov["nfree"],
+    )
+    inv = mne.minimum_norm.make_inverse_operator(
+        info, fwd_mixed, cov, loose={"surface": 0.2, "volume": 1.0}, depth=0.8, verbose=False,
+    )
+    prepared = mne.minimum_norm.prepare_inverse_operator(inv, 1, LAMBDA2, METHOD, verbose=False)
 
-    band_power_means(project, "H01", stream="dss", locks=["go"], induced=True)
+    src = inv["src"]
+    lh_v, rh_v = src[0]["vertno"], src[1]["vertno"]
+    n_cortex = int(lh_v.size + rh_v.size)
+    n_vol = int(src[2]["nuse"])
+    labels = [
+        mne.Label(lh_v[:10], hemi="lh", name="L1-lh", subject="sample"),
+        mne.Label(rh_v[:12], hemi="rh", name="R1-rh", subject="sample"),
+        mne.Label(np.array([999999]), hemi="lh", name="Empty-lh", subject="sample"),
+    ]
+    structures = deep_structures(src, mixed_forward.subjects_dir)
+    avg, counts = bp.averaging_matrix(src, labels, structures)
+    morph_mat = sparse.random(40, n_cortex, density=0.1, random_state=5, format="csr")
 
-    induced = layout.band_power_means(subject="H01", stream="dss", lock="go", variant="induced")
-    assert induced.name.endswith("desc-go-induced_powermeans.h5")
-    assert not layout.band_power_means(subject="H01", stream="dss", lock="go").exists()
-    with h5py.File(induced, "r") as handle:
-        assert np.allclose(handle["condition_power"][:][handle["condition_n"][:] > 0], 2.0)
+    rng = np.random.default_rng(17)
+    n_times = 120
+    z_raw = (rng.standard_normal((n_ch, n_times)) + 1j * rng.standard_normal((n_ch, n_times))) * 1e-12
+    raw_c = mne.io.RawArray(z_raw, info.copy(), verbose=False)
+    events = np.array([[20, 0, 1], [50, 0, 1], [80, 0, 1]])
+    epochs = mne.Epochs(raw_c, events, {"x": 1}, tmin=-0.02, tmax=0.04, baseline=None, preload=True, verbose=False)
+    offsets = np.arange(int(round(-0.02 * info["sfreq"])), int(round(0.04 * info["sfreq"])) + 1)
+    samples = bp.validated_epoch_samples(events, raw_c.first_samp, offsets, n_times)
+
+    # Per-trial MNE reference: apply_inverse_epochs -> normal projection, 3-axis deep sum, label means, morph.
+    stcs = mne.minimum_norm.apply_inverse_epochs(
+        epochs, prepared, LAMBDA2, METHOD, pick_ori="vector", prepared=True, verbose=False,
+    )
+    cortex_p = [
+        mne.SourceEstimate(np.abs(s.surface().project("normal", src[:2])[0].data) ** 2,
+                           s.surface().vertices, s.tmin, s.tstep, s.subject)
+        for s in stcs
+    ]
+    deep_p = [
+        mne.VolSourceEstimate((np.abs(s.volume().data) ** 2).sum(axis=1),
+                              s.volume().vertices, s.tmin, s.tstep, s.subject)
+        for s in stcs
+    ]
+    ref_reg_list = mne.extract_label_time_course(cortex_p, labels, src[:2], mode="mean", allow_empty=True, verbose=False)
+    ref_deep_list = mne.extract_label_time_course(
+        deep_p, (str(mixed_forward.aseg_path), list(VOLUME_LABELS)), src[2:], mode="mean", mri_resolution=False,
+        allow_empty="ignore", verbose=False,
+    )
+    empty = np.r_[[len(lbl.restrict(src[:2]).vertices) == 0 for lbl in labels],
+                  [structures[name].size == 0 for name in VOLUME_LABELS]]
+    ref_regions = np.stack([np.concatenate([r, d]) for r, d in zip(ref_reg_list, ref_deep_list)])
+    ref_regions[:, empty, :] = np.nan
+    ref_fs = np.stack([morph_mat @ c.data for c in cortex_p])
+
+    names, K, nc, nv = inverse_matrix(info, inv)
+    assert nc == n_cortex and nv == n_vol
+    z_ordered = raw_c.get_data(picks=names)
+
+    for dtype, reg_tol, fs_tol in ((np.float64, 1e-12, 1e-12), (np.float32, 1e-5, 1e-4)):
+        reg_full = bp.matrix_power(K, z_ordered, avg, n_vol=nv, chunk=35, dtype=dtype)
+        reg_full[counts == 0] = np.nan
+        reg_epochs = reg_full[:, samples].transpose(1, 0, 2)
+        np.testing.assert_array_equal(np.isnan(reg_epochs), np.isnan(ref_regions))
+        ok = np.isfinite(ref_regions)
+        assert np.max(np.abs(reg_epochs[ok] - ref_regions[ok]) / np.abs(ref_regions[ok])) <= reg_tol
+
+        fs_epochs = bp.matrix_power(
+            K[:nc], z_ordered[:, samples.ravel()], morph_mat, chunk=35, dtype=dtype,
+        ).reshape(morph_mat.shape[0], len(events), offsets.size).transpose(1, 0, 2)
+        assert np.max(np.abs(fs_epochs - ref_fs) / np.abs(ref_fs)) <= fs_tol

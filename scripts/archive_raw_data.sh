@@ -10,7 +10,7 @@
 # is deleted -- that is a separate, manual step once the archives are
 # confirmed good.
 
-#SBATCH --account=rrg-kjerbi
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=meg-tokens-archive
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=16G

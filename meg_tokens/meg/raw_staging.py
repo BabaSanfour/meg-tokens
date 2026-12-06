@@ -9,7 +9,7 @@ The raw acquisition media has no condition/run label in its session names
 (``H02_DDM-tthiery_20180213_03.ds``); only a subject prefix, an acquisition
 date, and a sequential session index. This module works out which numbered
 session is which behavioral run (``Slow1``, ``Fast2``, ``RT1``, ...) using
-three signals verified against the real dataset, applied in that order:
+two signals verified against the real dataset, applied in that order:
 
 1. Nominal trial duration recorded in each session's ``.hist`` file (315s
    for Slow/Fast, 135s for RT, anything else excluded) -- unaffected by
@@ -22,8 +22,6 @@ three signals verified against the real dataset, applied in that order:
    pulse rhythm reproduces the run's own logged ``nInitialTime`` rhythm.
    This is the identifying signal: it reads the recording rather than
    reasoning about its position among its neighbours.
-3. Chronological order, as a fallback for runs the fingerprint could not
-   resolve, and only when the remaining candidate and run counts agree.
 
 Every accepted match is cross-checked against the session's real
 trial-start pulse count. Nothing is ever picked on a best-available basis:
@@ -35,7 +33,7 @@ candidate is also some other run's best candidate, is reported
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -47,7 +45,7 @@ from meg_tokens.behavior.tdms import (
     parse_tdms_file,
     parse_tdms_filename,
 )
-from meg_tokens.core import RawStagingConfig, normalize_subject_id
+from meg_tokens.core import RawStagingConfig
 from meg_tokens.meg.anat_bids import RAW_T1_RELATIVE_PATH, discover_anat
 from meg_tokens.meg.epoching import KNOWN_TRAILING_TRIAL_MISMATCHES
 
@@ -72,36 +70,6 @@ KNOWN_NOISE_OVERRIDES = {
     "20181206": 2,
 }
 _HEADSHAPE_TEMPLATE = "{subject}_DDM-tthiery_{date}_HEADSHAPE.eeg"
-
-# Pinned per-run session mappings for H01 and H05, the two subjects with an
-# extra or missing session in a duration class. Maps
-# (subject, condition, run) -> the raw session's numeric index.
-#
-# Not the primary resolution path: the fingerprint reproduces all 17 entries
-# from the recordings themselves. match_subject cross-checks every
-# fingerprint result against this table and flags disagreement for review,
-# and falls back to it only for a run the fingerprint cannot score at all.
-# The evidence behind each entry -- and why these two subjects need one --
-# is in docs/data_contract.md, "H01 and H05".
-KNOWN_SESSION_OVERRIDES = {
-    ("H01", "Slow", 1): 5,
-    ("H01", "Fast", 1): 6,
-    ("H01", "Slow", 2): 7,
-    ("H01", "Fast", 2): 8,
-    ("H01", "Slow", 3): 9,
-    ("H01", "Fast", 3): 10,
-    ("H01", "Slow", 4): 11,
-    ("H01", "Fast", 4): 12,
-    ("H05", "Fast", 1): 3,
-    ("H05", "Slow", 1): 4,
-    ("H05", "Fast", 2): 5,
-    ("H05", "Slow", 2): 6,
-    ("H05", "Fast", 3): 7,
-    ("H05", "Slow", 3): 8,
-    ("H05", "Fast", 4): 9,
-    ("H05", "Slow", 4): 10,
-    ("H05", "RT", 2): 11,
-}
 
 
 def _duration_class(
@@ -212,7 +180,7 @@ class MatchResult:
     run: Optional[int]
     date: str  # acquisition date, YYYYMMDD
     source_path: Optional[Path]
-    match_method: str  # "fingerprint" | "known_override" | "fast_path" | "ambiguous" | "found" | "not_found"
+    match_method: str  # "fingerprint" | "ambiguous" | "found" | "not_found"
     meg_start_pulse_count: Optional[int]
     behavior_trial_count: Optional[int]
     count_agreement: str  # "exact" | "within_tolerance" | "mismatch" | "not_applicable" | "not_checked"
@@ -220,9 +188,7 @@ class MatchResult:
     note: str = ""
     # Fingerprint evidence for this row, when a fingerprint was scored:
     # the winning candidate's mean absolute inter-trial-interval error and
-    # how many times worse the runner-up was. Recorded for *every* scored
-    # row, including ``fast_path`` ones, so a chronologically-assigned
-    # match is auditable on the same evidence a fingerprint match is.
+    # how many times worse the runner-up was.
     fingerprint_error_ms: Optional[float] = None
     fingerprint_separation: Optional[float] = None
 
@@ -268,7 +234,6 @@ def discover_raw_sessions(
     A session with no readable ``.hist`` file is silently excluded, not
     guessed at.
     """
-    subject = normalize_subject_id(subject)
     raw_root = Path(raw_root)
 
     sessions: List[RawSession] = []
@@ -298,8 +263,8 @@ def discover_raw_sessions(
     return sessions
 
 
-def discover_noise_session(raw_root: Path, subject: str, date: str) -> Optional[Path]:
-    """The one legacy-convention empty-room recording for a subject's date, if any.
+def discover_noise_session(raw_root: Path, date: str) -> Optional[Path]:
+    """The one legacy-convention empty-room recording for a recording date, if any.
 
     Defaults to index 1 (``NOISE_noise_<date>_01.ds``); ``KNOWN_NOISE_OVERRIDES``
     redirects specific dates whose default recording is corrupt on media.
@@ -310,8 +275,7 @@ def discover_noise_session(raw_root: Path, subject: str, date: str) -> Optional[
 
 
 def discover_headshape(raw_root: Path, subject: str, date: str) -> Optional[Path]:
-    """The digitized headshape file for a subject's date, if any."""
-    subject = normalize_subject_id(subject)
+    """Return a subject's Polhemus head-shape file for ``date`` if it exists."""
     candidate = Path(raw_root) / _HEADSHAPE_TEMPLATE.format(subject=subject, date=date)
     return candidate if candidate.exists() else None
 
@@ -320,15 +284,13 @@ def load_behavior_runs(behavior_root: Path, subject: str) -> List[BehaviorRun]:
     """Chronologically sorted behavior runs for a subject, read straight from TDMS.
 
     Parses every strictly-named ``*.tdms`` run file under the subject's
-    input directory directly (``parse_tdms_file`` (
-    False)``, the same low-level parser ``meg_tokens.behavior.tdms_bids``
-    uses) rather than reading ``behavior ingest``'s derivatives output --
-    Stage 0 has no dependency on any other stage having run first. Files
-    not matching the project's TDMS filename contract
-    (``meg_tokens.behavior.tdms.FILENAME_RE``, e.g. a `temp_*.tdms` scratch
-    export) are skipped, not raised on.
+    input directory directly (``parse_tdms_file``, the same low-level parser
+    ``meg_tokens.behavior.tdms_bids`` uses) rather than reading
+    ``behavior ingest``'s derivatives output -- Stage 0 has no dependency on
+    any other stage having run first. Files not matching the project's TDMS
+    filename contract (``meg_tokens.behavior.tdms.FILENAME_RE``, e.g. a
+    ``temp_*.tdms`` scratch export) are skipped, not raised on.
     """
-    subject = normalize_subject_id(subject)
     subject_dir = Path(behavior_root) / subject
 
     runs: List[BehaviorRun] = []
@@ -371,7 +333,6 @@ def read_start_pulse_times(ds_path: Path, subject: str) -> np.ndarray:
 
     from meg_tokens.meg.meg_bids import trigger_codes
 
-    mne.set_log_level("ERROR")
     raw = mne.io.read_raw_ctf(str(ds_path), preload=False, verbose=False)
     events = mne.find_events(raw, verbose=False)
     start_code = trigger_codes(subject)["Start"]
@@ -612,62 +573,6 @@ def _build_result(
     )
 
 
-def _fingerprint_result(
-    run: BehaviorRun,
-    session: RawSession,
-    error_ms: float,
-    separation: float,
-    override_index: Optional[int],
-    context: _MatchContext,
-) -> MatchResult:
-    """A fingerprint-resolved row, cross-checked against any pinned override.
-
-    A fingerprint that contradicts ``KNOWN_SESSION_OVERRIDES`` reports the
-    fingerprint's answer but is forced to ``review``: one of the two is
-    wrong, and neither gets to win silently.
-    """
-    note = f"Identified by inter-trial-interval fingerprint: {error_ms:.3f}ms mean error"
-    note += (
-        "; only one candidate in this duration class."
-        if separation == float("inf")
-        else f", {separation:.0f}x better than the next candidate."
-    )
-    contradicts_override = override_index is not None and override_index != session.index
-    if contradicts_override:
-        note += (
-            f" DISAGREES with KNOWN_SESSION_OVERRIDES, which maps this run to session "
-            f"{override_index:02d}. One of the two is wrong; staging should not proceed "
-            "until it is resolved."
-        )
-    result = _build_result(
-        run, session, context,
-        match_method="fingerprint", fingerprint=(error_ms, separation), note=note,
-    )
-    return replace(result, action="review") if contradicts_override else result
-
-
-def _chronological_results(
-    runs: Sequence[BehaviorRun], candidates: Sequence[RawSession], context: _MatchContext
-) -> List[MatchResult]:
-    """Pair equal-length run and candidate lists 1:1 in the order both recorded.
-
-    Each row still carries its fingerprint score, so an order-assigned match
-    is auditable on the same evidence a fingerprinted one is.
-    """
-    results = []
-    for candidate, run in zip(candidates, runs):
-        scores = fingerprint_candidates(run, candidates, context.pulse_times)
-        assigned = next((s for s in scores if s.session.path == candidate.path), None)
-        scored = assigned is not None and np.isfinite(assigned.mean_abs_error_ms)
-        results.append(
-            _build_result(
-                run, candidate, context, match_method="fast_path",
-                fingerprint=(assigned.mean_abs_error_ms, _separation(scores)) if scored else None,
-            )
-        )
-    return results
-
-
 def _ambiguous_results(
     runs: Sequence[BehaviorRun],
     candidates: Sequence[RawSession],
@@ -716,7 +621,7 @@ def _match_duration_class(
     *,
     run_class: str,
 ) -> List[MatchResult]:
-    """Resolve one duration class: fingerprint, then override, then order."""
+    """Resolve one duration class by inter-trial-interval fingerprint."""
     unclaimed = {candidate.index: candidate for candidate in candidates}
     fingerprinted = resolve_by_fingerprint(
         runs, candidates, context.pulse_times, settings=context.settings
@@ -725,40 +630,29 @@ def _match_duration_class(
     results: List[MatchResult] = []
     unresolved: List[BehaviorRun] = []
     for run in runs:
-        override_index = KNOWN_SESSION_OVERRIDES.get((run.subject, run.condition, run.run))
         winner = fingerprinted.get((run.condition, run.run))
-        if winner is not None:
-            session, error_ms, separation = winner
-            del unclaimed[session.index]
-            results.append(
-                _fingerprint_result(run, session, error_ms, separation, override_index, context)
-            )
-            continue
-
-        candidate = unclaimed.pop(override_index, None) if override_index is not None else None
-        if candidate is not None:
-            results.append(
-                _build_result(
-                    run, candidate, context, match_method="known_override",
-                    note=(
-                        "Fingerprint did not resolve this run; falling back to the "
-                        "documented mapping in docs/data_contract.md "
-                        "\"H01 and H05\" (KNOWN_SESSION_OVERRIDES)."
-                    ),
-                )
-            )
-        else:
+        if winner is None:
             unresolved.append(run)
+            continue
+        session, error_ms, separation = winner
+        del unclaimed[session.index]
+        note = f"Identified by inter-trial-interval fingerprint: {error_ms:.3f}ms mean error"
+        note += (
+            "; only one candidate in this duration class."
+            if separation == float("inf")
+            else f", {separation:.0f}x better than the next candidate."
+        )
+        results.append(
+            _build_result(
+                run, session, context,
+                match_method="fingerprint", fingerprint=(error_ms, separation), note=note,
+            )
+        )
 
-    if not unresolved:
-        return results
-
-    remaining = sorted(
-        unclaimed.values(), key=lambda c: (c.start_time or datetime.min, c.index)
-    )
-    if len(remaining) == len(unresolved):
-        results.extend(_chronological_results(unresolved, remaining, context))
-    else:
+    if unresolved:
+        remaining = sorted(
+            unclaimed.values(), key=lambda c: (c.start_time or datetime.min, c.index)
+        )
         results.extend(_ambiguous_results(unresolved, remaining, context, run_class=run_class))
     return results
 
@@ -779,32 +673,16 @@ def match_subject(
     Duration class (see ``_duration_class``) partitions the problem first:
     a run is only ever matched against sessions recorded under its own
     protocol, so RT runs and Slow/Fast runs never compete for the same
-    recording. Within a class, pairing is attempted in three ways, none of
-    them a guess:
+    recording. Within a class, ``resolve_by_fingerprint`` identifies each
+    recording from its own trial-start pulse rhythm subject to the
+    acceptance guards in ``RawStagingConfig``.
 
-    1. ``resolve_by_fingerprint`` -- the candidate whose real trial-start
-       pulse rhythm reproduces this run's logged inter-trial rhythm, subject
-       to the acceptance guards in ``RawStagingConfig``. This identifies the
-       recording from its own content and is tried first, because it
-       depends on nothing but the two clocks agreeing.
-    2. ``KNOWN_SESSION_OVERRIDES`` -- documented per-run mappings for H01
-       and H05, retained as a *fallback and cross-check*, not a primary
-       input: when the fingerprint resolves a run that also has an override,
-       the two are compared and any disagreement is flagged for review
-       rather than silently preferring either.
-    3. Chronological order over whatever is still unresolved, and only when
-       the remaining candidate and run counts are equal -- both lists are
-       independently sorted by real timestamps (the session's ``.hist``
-       ``DATE:`` and the run's ``nInitialTime``), so this applies an order
-       both systems already recorded rather than inferring one. These rows
-       still carry their fingerprint score, so a chronological assignment is
-       auditable on the same evidence as a fingerprinted one.
-
-    Whenever none applies, nothing is picked -- there is no best-available
-    fallback. Every such run is reported ``match_method="ambiguous"`` with
-    each remaining candidate's Start-pulse count and fingerprint error in
-    its ``note``, so a human has the evidence to fill in the correct
-    ``source_path`` by hand (see ``docs/data_contract.md``).
+    Whenever the fingerprint does not unambiguously resolve a run, nothing
+    is picked -- there is no best-available fallback. Every such run is
+    reported ``match_method="ambiguous"`` with each remaining candidate's
+    Start-pulse count and fingerprint error in its ``note``, so a human has
+    the evidence to fill in the correct ``source_path`` by hand (see
+    ``docs/data_contract.md``).
     """
     results: List[MatchResult] = []
     context = _MatchContext(date=date, settings=settings, pulse_times={})
@@ -857,7 +735,7 @@ def match_subject_assets(
     subject: str,
     date: str,
     *,
-    subjects_dir: Optional[Path] = None,
+    subjects_dir: Path,
 ) -> List[MatchResult]:
     """Manifest rows for a subject's empty-room, head shape, and anatomical.
 
@@ -865,10 +743,9 @@ def match_subject_assets(
     acquisition from the MEG session, so stamping it with the MEG date
     would assert something untrue.
     """
-    subject = normalize_subject_id(subject)
     return [
         _asset_result(
-            subject, "noise", discover_noise_session(raw_root, subject, date),
+            subject, "noise", discover_noise_session(raw_root, date),
             date=date,
             missing_note=(
                 "No "
@@ -883,10 +760,7 @@ def match_subject_assets(
         _asset_result(
             subject, "anat", discover_anat(subjects_dir, subject),
             date="",
-            missing_note=(
-                f"No FreeSurfer {RAW_T1_RELATIVE_PATH} under subjects_dir"
-                + (f" ({subjects_dir})." if subjects_dir else "; subjects_dir is not configured.")
-            ),
+            missing_note=f"No FreeSurfer {RAW_T1_RELATIVE_PATH} under subjects_dir ({subjects_dir}).",
         ),
     ]
 
@@ -896,7 +770,7 @@ def match_raw_to_behavior(
     behavior_root: Path,
     subject: str,
     *,
-    subjects_dir: Optional[Path] = None,
+    subjects_dir: Path,
     settings: RawStagingConfig = RawStagingConfig(),
 ) -> List[MatchResult]:
     """Every staging decision for one subject: runs, noise, headshape, anat.
@@ -904,15 +778,13 @@ def match_raw_to_behavior(
     ``behavior_root`` is the raw TDMS root (``ProjectConfig.behavior_root``,
     i.e. ``data_root/tdms``) -- Stage 0 reads TDMS directly and does not
     require ``behavior ingest`` to have run first. ``subjects_dir`` is the
-    FreeSurfer reconstruction root; when it is ``None`` the anatomical row
-    is still emitted, as ``not_found``.
+    FreeSurfer reconstruction root.
 
     Covering all four kinds here is what makes the manifest the whole
     Stage 0 plan: one review pass sees every file that will be staged for a
     subject, and every gap, instead of the anatomical layer being staged by
     a separate command with its own separate reporting.
     """
-    subject = normalize_subject_id(subject)
     raw_sessions = discover_raw_sessions(raw_root, subject, settings=settings)
     behavior_runs = load_behavior_runs(behavior_root, subject)
     if not raw_sessions:

@@ -32,9 +32,9 @@ the workflow (§4, Preprocessing).
 locks, with the cohort outlier rule (§4, Epoching).
 
 **Source reconstruction — complete, with the deep structures.** 32 subject
-models (the cortex and the paper's 17 deep structures), 256 forward models,
-512 inverse operators and 512 LCMV beamformers (both streams), through the
-workflow (§4, Source reconstruction).
+models (the cortex and the paper's 17 deep structures), 256 forward models, and
+512 inverse operators (both streams; pooled band LCMV filters are built on the
+fly by `beamformer_power`), through the workflow (§4, Source reconstruction).
 
 **Band power — complete, both streams.** Single-trial power from the
 continuous cleaned runs through MNE (§2, Band power): 2,560 parts and 64
@@ -69,7 +69,7 @@ repository, in the PhD hub `handoff/meg_tokens_notes/`.
 **PCA trajectories — run on the cohort; replication in progress.** All fits
 of `meg.md` §2 (grand-average and pooled; power, log10, dB and the signed
 fields; regions and fsaverage; both streams, three locks), the preprint's
-matched fit, fsaverage band power means and per-source deep power. The
+matched fit, and fsaverage band power means. The
 replication of the preprint claim by claim, its audit and the same analyses
 our way: `pca_replication.md` (PhD hub `handoff/meg_tokens_notes/`).
 
@@ -94,15 +94,15 @@ Thiery, Rainville, Cisek, Jerbi (2022),
 | Line noise | notch 60/120 Hz | ZapLine, fixed frequency |
 | Filter | 0.5–150 Hz | same |
 | Resample | 600 Hz, before ICA | 600 Hz, **last** |
-| Bad channels | visual, spectral | automated: broadband spectral outlier + LOF |
+| Bad channels | visual, spectral | none (cohort audit confirmed no faulty sensor; all 270 kept) |
 | Bad segments | visual | automated: amplitude + muscle z-score, two passes |
 | Artifact removal | 20-component ICA, projector `I − ΦΦ⁺` on unfiltered raw | two parallel streams, DSS chain and ICA, each followed by the same ASR muscle step and a tonic muscle stage of its own method |
 | EOG/ECG | 2 bipolar EOG + 1 ECG | `EEG057` vEOG, `EEG058` hEOG, `EEG059` ECG |
 | Epoch locks | token jump, button press, feedback, decision time | `go`, `enter`, `feedback`, `decision` |
 | Epoch windows | −500/+1000 token; −1500/+2000 press/fb/DT | per-lock, matching |
 | Noise covariance | baseline [−200, 0] ms, shrunk (code: empty room, shrunk) | empty-room through the trunk's temporal steps, `diagonal_fixed`, passed through each stream's cleaning map |
-| BEM | 3-layer, [0.3, 0.006, 0.3] (code: 1-layer) | 3-layer |
-| Source space | ~8196 vertices; its code adds 17 `aseg` structures on a 5 mm grid for the subcortical analysis (1-layer BEM, free orientation, no depth weighting, data at 200 Hz) | `oct6` = 8196, and the same 17 structures, 5 mm, free orientation, in the 3-layer BEM with depth weighting |
+| BEM | 3-layer, [0.3, 0.006, 0.3] (code: 1-layer) | 1-layer, [0.3] |
+| Source space | ~8196 vertices; its code adds 17 `aseg` structures on a 5 mm grid for the subcortical analysis (1-layer BEM, free orientation, no depth weighting, data at 200 Hz) | `oct6` = 8196, and the same 17 structures, 5 mm, free orientation, in the 1-layer BEM with depth weighting |
 | Inverse | dSPM, λ² = 1, single-trial (code: λ² = 1/9, normal orientation, on the cortex) | operator stored per run and stream; method and λ² chosen where it is applied (sLORETA measured best) |
 | Bands | FOOOF: θ5–8, α9–13, β16–24, γ30–60, hγ60–90 | same |
 | Power | "FIR1 order 3" + Hilbert, 500 ms / 50 ms step (code: FIR of 3 cycles of the low band edge, \|Hilbert\|², no baseline, log or z-score before PCA) | Hilbert, same windowing |
@@ -137,13 +137,14 @@ alike (§4, Source reconstruction). A result that holds in one stream only is
 read against that stream's weakness.
 
 **Applying the inverse → sLORETA, λ² = 1, normal orientation, two spaces.**
-Each analysis applies the stored operator with sLORETA (no peak error, the
-spread and motor lateralisation of dSPM, the stronger visual response; §4,
-Source reconstruction) at λ² = 1, the value the paper states (its code used
+Each analysis applies the stored operator with sLORETA (no point-spread
+peak error, the spread and motor lateralisation of dSPM; §4, Source
+reconstruction) at λ² = 1, the value the paper states (its code used
 1/9), which the motor measure favours over 1/9. MNE refuses a normal
-orientation on a mixed source space, so the estimate is taken with all three
-orientations (`apply_inverse_epochs`, `pick_ori="vector"`) and each cortical
-source projected onto its normal; the deep sources keep their three. Every cortical result is computed in both
+orientation on a mixed source space, so the inverse matrix is built with all
+three orientations (`sources.inverse_matrix`, matching `apply_inverse_epochs`
+with `pick_ori="vector"`) and each cortical source is projected onto its
+normal; the deep sources keep their three. Every cortical result is computed in both
 spaces: the 8,196 sources morphed to `fsaverage` (`oct6`), and the 360 regions
 of the HCP multimodal parcellation (HCP-MMP1.0, `HCPMMP1`) morphed onto each
 subject's own cortex. 360 regions exceed the data's rank (246 DSS, 265 ICA), so
@@ -158,9 +159,9 @@ sources found in the subject's own `aseg`.
   high γ), so no two bands overlap; MNE's default transitions make γ and high
   γ share 52–68 Hz.
 - Band-pass and Hilbert on each continuous cleaned run in sensor space
-  (`Raw.filter`, `Raw.apply_hilbert`), trials cut from it at the kept epochs'
-  events (`mne.Epochs`), the inverse applied to the complex trials
-  (`apply_inverse_epochs`; exact, the inverse being linear), power = \|z\|².
+  (`Raw.filter`, `Raw.apply_hilbert`), complex signals mapped through the
+  normal-projected inverse matrix (`band_power.matrix_power`), power = \|z\|²,
+  and trials cut from it at the kept epochs' events.
   Filtering the whole run gives every trial the full filter span; a window
   within half a filter length of a `BAD_jump` or the recording's edge is
   invalid (NaN).
@@ -193,8 +194,8 @@ sources found in the subject's own `aseg`.
   (`analysis_hypotheses.md` §2.4, PhD hub). MNE's `linear_regression_raw` estimates the go cue's, each token
   jump's, the press's and the feedback's responses over the whole run, so
   responses 200 ms apart are told apart, and they are subtracted from the
-  magnetometers before the band-pass. The first copy stays; every result can
-  be read with and without the evoked responses.
+  magnetometers before the band-pass. The first copy stays, and every result
+  can be read with and without the regressed responses.
 
 **Event-related fields → twelve condition averages per subject, signed, in
 regions, deep structures, fsaverage and sensors.** For each subject, stream and
@@ -218,18 +219,27 @@ Maxwell filtering, so runs combine in source space only, each through its own
 inverse, and any sensor-level analysis combines runs itself.
 
 **Deep structures → the paper's analyses replicated, then measured.** The
-paper's deep results are reproduced (per-structure PCA on the first-token
-lock, Fast/Slow components in β, γ and high γ, the cortex-wide PCA's
-"subcortical" loadings), with its two code faults corrected (power from
+17 deep structures' region-level estimates are computed alongside the 360
+cortical regions (with the paper's two code faults corrected: power from
 oriented sources, deep sources indexed as such), and each result is measured
 four ways: against a forward simulation of the cortical effect through each
 subject's leadfield and this pipeline, with the LCMV beamformer, in the 23
 without tonic neck muscle, and in both streams. What survives is reported.
 
 **Code → MNE-Python wherever it has the function.** Hand-written numerics
-only where MNE has none, said where they are. The band-power stage could apply
-the operator as one matrix 6.7× faster to the same numbers; MNE's own
-`apply_inverse_epochs` is used instead.
+only where MNE has none, said where they are. For single-trial band power on a
+mixed source space, MNE's `apply_inverse_epochs` does not fuse cortical normal
+projection, three-axis volume power summation, and label aggregation without
+materialising full complex vector source estimates per trial (221 s median per
+run, stream, and band on fir). `band_power_run` therefore builds the inverse
+matrix once per run and stream the way MNE builds its resolution matrix
+(`apply_inverse` on an identity `EvokedArray`), projects cortical rows onto the
+surface normals once via `VectorSourceEstimate.project("normal", src[:2])`,
+evaluates `(K @ z.real)**2 + (K @ z.imag)**2` in `float64` chunks across all
+five bands in one job with `n_jobs=1` for filtering and Hilbert transforms,
+aggregates via a sparse label matrix (for both HCP-MMP1 regions and `fsaverage`
+vertices; the same function, `band_power.matrix_power`, applies the LCMV
+filters), and slices validated epoch windows.
 
 **Analyses → coco-pipe.** PCA trajectories, decoding, statistics and reports
 use coco-pipe (pinned in `pyproject.toml`); this repository keeps the glue it
@@ -245,15 +255,10 @@ permutes labels within subject, and Fast/Slow by run within subject.
   matched fit cuts the window before fitting (a PCA fits what it is given),
   at 600 Hz, on all 32 subjects, our trial classes and both streams. Band
   power on the 8,196 fsaverage sources has its own condition and quintile
-  means, read once from the 24 TB of single-trial power. Every deep source's
-  power (all 17 structures, whatever share of their estimate is cortex) is
-  kept per trial as a derivative, for the preprint's per-structure PCA and
-  later analyses.
-- For the per-structure PCA every subject's deep sources are morphed onto
-  fsaverage's grid of the same structures (MNE's volume morph, affine then
-  SDR through dipy, on `brain.mgz`), and a structure is fitted on its
-  sources there, both sides together unless one is named. A cortex-wide fit
-  can also take the 17 structures' power beside the 360 regions
+  means, read once from the 24 TB of single-trial power. Deep structures are
+  summarised by the 17 structure-level means (voxel-level deep power and
+  `fsaverage` volume morphing were dropped before the cohort rebuild). A
+  cortex-wide fit can also take the 17 structures' power beside the 360 regions
   (`--with-deep`), the test of the preprint's "mostly subcortical" claim its
   own PCA, of the cortex alone, could not make.
 - The means are held in the float32 they are stored in. The grand-average fit
@@ -280,7 +285,17 @@ permutes labels within subject, and Fast/Slow by run within subject.
 **Storage → no single-trial source estimates.** An inverse operator is one
 matrix per run and stream (512 files); each analysis applies it to the data,
 which takes seconds. Stored single-trial estimates with their 1 s margins would
-be about 11 TB in 350,000 files; band power is stored instead.
+be about 11 TB in 350,000 files; band power is stored instead. On `fir`, all
+rebuilt derivatives live under unified roots:
+`/scratch/hamza97/meg-tokens/BIDS/derivatives` holds preprocessing, epochs,
+source models/forwards/inverses, ERPs, and region single-trial band power and
+means (total, induced, and band LCMV);
+`/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives` holds the 2,560
+`fsaverage` band-power means (`*_space-fsaverage_*_powermeans.h5`, total and
+induced; per-run `fsaverage` single-trial parts were removed after verifying
+the means), with provenance and launch archives under
+`/project/rrg-kjerbi/hamza97/meg-tokens/archive`; and cold archives live under
+`/nearline/rrg-kjerbi/hamza97/meg-tokens/`.
 
 ---
 
@@ -357,8 +372,7 @@ its own artifact estimate: three MEG files per run per stream output.
 | 1 | flux jumps — restore the level on every channel the jump moved, bridge the edge, annotate `BAD_jump` | step over 100 pT between 10 ms means; moved channels over 3 pT; 25 ms bridged either side; ±0.5 s annotated |
 | 2 | ZapLine on the **unfiltered** raw | `line_freq=60`, `n_harmonics=2`, fixed |
 | 3 | bandpass | 0.5–150 Hz, `firwin` |
-| 4 | bad channels — record and score, do not auto-drop | broadband spectral outlier over 1–150 Hz; `find_bad_channels_lof` |
-| 5 | bad segments, pass 1 — excluded from cleaner *fitting* | `annotate_amplitude` peak `1.2485926067065662e-12 T` (a step between consecutive samples, not a peak-to-peak), flat `1.2485926067065662e-16 T`; `annotate_muscle_zscore` at 110–140 Hz |
+| 4 | bad segments, pass 1 — excluded from cleaner *fitting* | `annotate_amplitude` peak `1.2485926067065662e-12 T` (a step between consecutive samples), flat `1.2485926067065662e-16 T`; `annotate_muscle_zscore` at 110–140 Hz |
 
 Flux jumps come first because a jump is a step only until something filters
 it: the 0.5 Hz high-pass turns a 360 pT step into about six seconds of ringing
@@ -366,7 +380,7 @@ that no cleaner removes. Twelve of the 319 recordings hold one jump each, on
 1 to 22 channels at once; each is one flux quantum (345–375 pT) or two. No
 other step in the cohort's raw data exceeds 19 pT, so the level sits in an
 empty decade. ZapLine precedes the filter so the harmonics still exist. The trunk must stay
-shared: computing bad channels or segments per stream would make the streams
+shared: computing bad segments per stream would make the streams
 differ in two ways at once and the comparison uninterpretable.
 
 The muscle pass uses z = 7. At z = 6, 7 and 8 it annotates 2.15–2.63% of a
@@ -386,12 +400,12 @@ amount.
 
 | # | step |
 |---|---|
-| 6 | muscle — ASR on the magnetometers: cutoff 20, 0.5 s windows, `max_dims=0.25`, statistics high-passed at 80 Hz (4th-order Butterworth), calibrated on the recording itself |
-| 7 | tonic muscle, by the stream's own method. DSS stream: DSS biased to 30–140 Hz power on the leading 80 principal components, subtracting the leading run of components whose spectral slope is above 0. ICA stream: a second ICA, 40 components, seed 0, removing every component whose spectral slope is above −0.5 |
-| 8 | head movement — the nine head-coil channels (`HLC0011`–`HLC0033`: x, y, z of the nasion and ear coils) regressed out of the magnetometers, MNE `EOGRegression` |
-| 9 | bad segments, pass 2 — residual muscle the stream missed |
-| 10 | resample to 600 Hz — **last**, after the low-pass |
-| 11 | persist: cleaned raw, artifact estimate, sidecar |
+| 5 | muscle — ASR on the magnetometers: cutoff 20, 0.5 s windows, `max_dims=0.25`, statistics high-passed at 80 Hz (4th-order Butterworth), calibrated on the recording itself |
+| 6 | tonic muscle, by the stream's own method. DSS stream: DSS biased to 30–140 Hz power on the leading 80 principal components, subtracting the leading run of components whose spectral slope is above 0. ICA stream: a second ICA, 40 components, seed 0, removing every component whose spectral slope is above −0.5. A recording where no DSS candidate falls, or where every ICA component would be removed, stops with an error; neither happened on the 319 recordings (at most 35 and 13 dimensions removed in all, Rank below) |
+| 7 | head movement — the nine head-coil channels (`HLC0011`–`HLC0033`: x, y, z of the nasion and ear coils) regressed out of the magnetometers, MNE `EOGRegression` |
+| 8 | bad segments, pass 2 — residual muscle the stream missed |
+| 9 | resample to 600 Hz — **last**, after the low-pass |
+| 10 | persist: cleaned raw, artifact estimate, sidecar |
 
 ASR's statistics — calibration and the per-window decision to reconstruct —
 see only the data above 80 Hz, so muscle triggers it and alpha and evoked
@@ -482,11 +496,11 @@ Resampling earlier aliases; resampling before ZapLine folds the higher
 harmonics onto real signal.
 
 **Sidecar, per run per stream:** components or stages removed, the fraction
-of samples ASR reconstructed, flux jumps repaired, bad channels with their
-scores, annotated segments and seconds retained, source compensation grade
-and whether it was raised, and the **rank** after cleaning — both cleaners remove spatial
-dimensions and the inverse operator must be told. ASR does not enter the rank:
-it reconstructs within windows rather than removing a fixed subspace.
+of samples ASR reconstructed, flux jumps repaired, annotated segments and
+seconds retained, source compensation grade and whether it was raised, and the
+**rank** after cleaning — both cleaners remove spatial dimensions and the
+inverse operator must be told. ASR does not enter the rank: it reconstructs
+within windows without removing a fixed subspace.
 
 **Artifact events.** Blink and saccade events come from excursions in the
 0.5–7 Hz band of `EEG057` / `EEG058`, thresholded at 3.0× the channel's median
@@ -528,17 +542,19 @@ jump came out identical in every sidecar field after it.
   Slow 2, H13 Fast 4, H19 Fast 3, H21 Slow 3, H22 RT 2, H23 Fast 2, H24 RT 2,
   H25 Slow 3, H27 Slow 4, H30 Fast 2. With the repair the jumped channels peak
   at 1-4 pT after either cleaner, from as much as 190 pT without it.
-- *Bad channels.* The detectors flagged 270 channels in 72 recordings and none
-  is a faulty sensor, so nothing is interpolated or dropped. 90 flags were the
-  flux jumps. 119 were ocular field on the anterior temporal sensors
-  (`MRT41`, `MLT31`, `MRT32` and neighbours), which both cleaners remove. 34
-  were neck muscle. The rest were large slow deflections shared with the
-  neighbouring sensors. Flagged channels correlate with their neighbours like
-  any other (0.93 against 0.94), no channel is flat, and only 16 of 142
-  subject-channel pairs recur in half the subject's runs. Fitting DSS on the
-  unflagged channels only changes nothing on them. A power measure pooled
-  over channels is dominated by any channel carrying a jump or a burst;
-  measure per channel.
+- *Bad channels.* In a cohort audit run after the flux-jump repair (broadband
+  spectral outlier and LOF detectors), 180 channels were flagged across 61 of
+  the 319 recordings, and none was a faulty sensor. Most carried the ocular
+  field on the anterior temporal sensors (`MRT41`, `MLT31`, `MRT32` and
+  neighbours), which both cleaners remove; the others carried neck muscle or
+  large slow deflections shared with the neighbouring sensors. On the cleaned
+  recordings, those detectors flagged 18 of the 180 channels after DSS and 22
+  after ICA, plus 19 and 7 newly flagged channels, all in recordings of H10
+  (right temporal sensors) apart from one recording per stream (H20 Fast run 2
+  after DSS, H32 Slow run 2 after ICA). Because no faulty sensor exists in the
+  cohort, bad-channel detection was removed from preprocessing and no sensor is
+  interpolated or dropped. A power measure pooled over channels is dominated by
+  any channel carrying a jump or a burst; measure per channel.
 - *Neck muscle.* A plateau from about 20 to 100 Hz on the occipital rim
   (`MZO02`, `MZO03`, `MLO41`, `MLO51`, `MRO51` and neighbours), fading with
   distance and present through the whole recording. The same sensors sit
@@ -624,9 +640,10 @@ over every subject's epochs). What the marks leave is abnormal against the
 other people, not within its own recording (see the unmarked artifacts below),
 so only a cohort reference finds it; the thresholds are computed from every
 subject before any epoch is written.
-No sensor is repaired; each recording's bad sensors are left out of its
-forward and inverse model. For decoding, Fast and Slow trial counts are
-equalised within each subject.
+No sensor is repaired or marked bad: the `BadChannels` file of every recording
+analysed is empty, and the cohort audit found no faulty sensor (§4,
+Preprocessing). Every forward and inverse model uses all 270 magnetometers. For
+decoding, Fast and Slow trial counts are equalised within each subject.
 
 On all 256 Fast and Slow recordings (DSS stream; the ICA stream loses up to
 0.3 points more on every lock):
@@ -741,7 +758,7 @@ subject's trials at every sensor and time point.
 | Others: evoked signal over noise | +0.06 to −0.06 dB, half improve | +0.07 to +0.18 dB, 21–25 of 28 improve |
 
 The continuous form removes H18's artifact and leaves everyone else as they
-were; it is the head-movement step of preprocessing (step 8). The trial-wise form fixes nothing here: its uniform −0.08 dB is the
+were; it is the head-movement step of preprocessing (step 7). The trial-wise form fixes nothing here: its uniform −0.08 dB is the
 variance any nine regressors absorb from about 470 trials (10 log10(1 − 9/470)
 = −0.08 dB), which also accounts for most of its evoked gain, and it shifts the
 Fast − Slow maps below 8 Hz because head position differs between Fast and
@@ -791,15 +808,27 @@ reference sensors recovers under one percentage point more.
 
 | Step | Per | What |
 |---|---|---|
-| noise covariance | subject | the empty room nearest the subject's first run (the same day for 31, the next day for H05); raised to grade 3, flux jumps repaired, ZapLine, 0.5–150 Hz, 600 Hz, all 68 s; `diagonal_fixed` |
-| BEM | subject | 3 layers (0.3, 0.006, 0.3), ico 4 |
+| noise covariance | subject | the empty room nearest the subject's first run (the same day for 31, the next day for H05); raised to grade 3, flux jumps repaired, ZapLine, 0.5–150 Hz, 600 Hz, all 68 s; `diagonal_fixed` broadband (for sLORETA; beats `shrunk` on held-out broadband likelihood) plus five band-matched `shrunk` covariances through each band's FIR filter with edge/jump spillover trimmed (for band LCMV; `shrunk` beats `diagonal_fixed` in all five bands on H01 70/30 held-out likelihood) |
+| BEM | subject | 1 layer (inner skull, conductivity 0.3), ico 4, via MNE `make_bem_model` and `make_bem_solution` |
 | source space | subject | `oct6`, 8,196 sources; and 17 deep structures of the subject's `aseg` on a 5 mm grid, one volume (1,700 sources in H02) |
 | forward | run | the run's own transform; grade-3 compensation through the 29 reference sensors; sources 5 mm inside the inner skull |
-| inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors; the deep structures' leakage in its sidecar |
-| beamformer | run × stream | LCMV through the same map, the stream's own data covariance (the cleaned recording outside the marks), regularisation 0.05, three orientations, unit-noise-gain (rotation-invariant) |
+| inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors |
+| beamformer | run × stream × band | built where it is applied (`beamformer_power`, `leakage`), not stored: LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, pooled equally across Fast and Slow runs via `empirical_band_covariance`; `leakage` also accepts `--per-run`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched `shrunk` empty-room noise covariance through `M`, each run's own sidecar rank, regularisation `0.05` fixed in every band, one orientation per source (`max-power` with `reduce_rank=True`), `weight_norm="unit-noise-gain-invariant"` |
 
 No source estimate is stored (§2). Method, λ², orientation, morphing to
 `fsaverage` and parcels are chosen where the operator is applied.
+
+**Provenance and valid-sample mask.** Every source model, forward, inverse,
+power, merged-power, means, evoked, and leakage output stores `mne_version`,
+the 40-character `git_commit`, and `git_dirty` (`provenance_metadata`).
+`valid_sample_mask` excludes all `BAD_*` annotated segments
+and adds the band-pass FIR half-length margin around `BAD_jump` annotations and
+recording ends (matching `invalid_samples`). On H01, pooling the empirical band
+covariance across each run's distinct cleaning map `M_r` adds `-3.3%` to `+4.3%`
+median relative Frobenius mismatch in run `r`'s whitened space beyond the run's
+own non-idempotency baseline (`‖W_r(M_r C M_r^T - C)W_r^T‖ / ‖W_r C W_r^T‖`:
+pooled `0.083–0.302` vs own-run `0.040–0.286` in DSS; pooled `0.069–0.432` vs
+own-run `0.050–0.465` in ICA).
 
 **The deep structures are those of the paper's code.** Its speed-accuracy
 result, a Fast/Slow shift in β, γ and high-γ power present before the trial
@@ -813,32 +842,68 @@ cerebellum and brainstem are the sources nearest the neck muscles, so the
 tonic muscle the paper's cleaning left (§4, Preprocessing) would reach them
 first. FreeSurfer 6 names the thalamus `Thalamus-Proper`; H07's and H10's
 template `aseg` is scaled with their surfaces. The structures form one volume
-source space: MNE writes a block the size of the MRI grid for every volume
-space (67 MB), so one space per structure would make each forward and
-inverse 1.2 GB. Which structure a source belongs to is read back from the
-`aseg` at its position, and the source-space sidecar records the count per
-structure.
+source space (`single_volume=True`, `add_interpolator=False`): MNE writes a
+block the size of the MRI grid for every volume space (67 MB), so one space per
+structure would make each forward and inverse 1.2 GB while sharing the same
+grid, source points, and atlas lookup (`_source_space.py:2170–2220`). Which
+structure a source belongs to is read from `aseg.mgz` through MNE's public
+`extract_label_time_course(..., (aseg.mgz, names), vol_src, mode="mean",
+mri_resolution=False, allow_empty="ignore")` applied to an identity volume
+source estimate (`deep_structures`). Empty regions and
+empty deep structures are set to `NaN` in both the sLORETA and LCMV paths, and
+the source-space sidecar records the count per structure.
 
 **A deep result is held to two checks.** A minimum-norm estimate explains a
 deep field with cortical currents almost as well as with the deep source (a
 thalamic pattern at 98.5%; Krishnaswamy et al., 2017), and noise-normalised
 methods add spurious deep peaks, more for sLORETA than for dSPM (Attal and
-Schwartz, 2013). The inverse sidecar therefore records, from the resolution
-matrix against the leadfield the data carry, how much of each structure's
-estimate is its own, the cortex's and the other structures'; where its
-sources' point-spreads peak; and how many cortical sources peak inside it. A
+Schwartz, 2013). The leakage workflow (`meg_tokens/workflows/leakage.py`) therefore records leakage through
+MNE-Python's resolution functions (`make_inverse_resolution_matrix`,
+`make_lcmv_resolution_matrix`, `get_cross_talk`, and `get_point_spread`) under
+one shared definition for both sLORETA and band LCMV (per-run and pooled
+filters):
+
+- **Test dipoles (columns):** the cleaned, surface-oriented forward (`M G` with
+  `surf_ori=True`) with cortical test dipoles along the surface normal only
+  (tangential cortical columns zeroed in place) and deep test dipoles on all
+  three Cartesian axes `(x, y, z)`.
+- **Estimated rows:** for sLORETA, cortical estimate rows are projected in place
+  onto the head-frame cortical surface normal (matching band power's normal
+  projection), while deep estimate rows keep all three axes `(x, y, z)`
+  (matching band power's three-axis power sum); for band LCMV, every source has
+  its single scalar max-power row.
+- **Own share and peaks:** for each deep structure, `get_cross_talk` gives the
+  squared cross-talk energy from its own sources (`own`), cortical sources
+  (`cortex`), other named deep structures (`other_deep`), and any unassigned
+  volume sites (`unassigned_volume`, tracked separately from cortex).
+  `get_point_spread` (evaluated on `abs(data)` so signed scalar LCMV filters
+  are handled identically) gives the fraction of a structure's test dipoles
+  whose point-spread peaks inside itself (`found`) or in cortex
+  (`found_in_cortex`), and the count of cortical normal test dipoles peaking
+  inside that structure (`ghosts`). Empty structures are recorded as `NaN` for
+  shares and peak fractions, never `0`. A
 beamformer estimates each location from the data's own covariance and is the
 method recommended where artifacts may be reconstructed as cerebellar
-sources (Andersen et al., 2020): an LCMV filter per run and stream is stored
-beside the inverse, and a deep-structure result must hold through it. The
+sources (Andersen et al., 2020): band LCMV is the deep estimator, built per
+run, stream and band where it is applied.
+Each band's filters come from that band's covariance, so they suppress the
+sources active in the band rather than the slow and alpha activity that set a
+broadband covariance; reducing the leadfield's rank is advised for MEG, where
+one direction of each source is barely seen (Westner et al., 2022). Deep
+leakage is measured per run and stream by `meg_tokens.workflows.leakage`:
+sLORETA through the stored inverse, and band LCMV with filters from the pooled
+band covariance (with `--per-run`, also from each run's own covariance). The
 cerebellum from `aseg` is a volume, not its folded surface, which
 overestimates its net signal (Samuelsson et al., 2020); its magnitudes are
 upper bounds. The choices below were measured on the cortex-only operator; the
 volume adds sources that share the data's rank, and the cortical figures are
 not yet re-measured on the final operator.
 
-On the cohort (all 512 inverses, median subject over its runs; 1,199–1,777
-deep sources per subject, every structure present in all 32):
+Measured before the 2026-12 source rebuild, with the cleaning map missing from
+the gain copy MNE rebuilds from (`cleaned_forward`); the cohort leakage tables
+of `workflows/leakage.py` replace it. On the cohort (all 512 inverses, median
+subject over its runs; 1,199–1,777 deep sources per subject, every structure
+present in all 32):
 
 | Structure (both sides) | own share, DSS / ICA | from the cortex | its sources peaking inside it | peaking in the cortex |
 |---|---|---|---|---|
@@ -869,27 +934,32 @@ magnetometers on the trunk (cleaned plus artifact) and the head-coil channels.
 It explains all but 0.08% (DSS) and 0.3% (ICA) of the cleaned signal at the
 median recording, at worst 15% and 21%: ASR acts window by window and is not
 linear. Its singular values fall by at least 3·10³ beyond the recorded rank in
-all 512 recordings, so every sidecar rank is right. Projectors onto the
-recording's own null space, the orthogonal stand-in, differ from `M G` by 34%
-(DSS) and 14% (ICA) of the leadfield at the median source.
+all 512 recordings, so every sidecar rank is right. Because MNE's
+`convert_forward_solution` rebuilds `fwd["sol"]["data"]` from `fwd["_orig_sol"]`
+during surface-orientation conversion (including inside `make_inverse_operator`
+for `loose={"surface": 0.2, "volume": 1.0}` and inside
+`make_inverse_resolution_matrix`), `cleaned_forward` verifies that the input
+forward is free-orientation Cartesian with no gradient matrix and applies `M` to
+the magnetometer rows of both `sol["data"]` and `_orig_sol`.
 
-**Five watershed surfaces were corrected.** On H05, H16, H24, H25 and H28 the
-inner skull crosses the outer skull, which no BEM accepts. The inner skull, the
-surface MEG depends on, is kept; the outer skull is moved out along its normals
-until the inner one lies 1 mm inside, and the scalp likewise where the moved
-skull comes too close. Every subject's BEM sidecar records what moved.
+**Why the cleaning map stays ours rather than MNE SSP projectors.** MNE-Python
+has no built-in mechanism for an oblique, multi-stage, partly window-wise
+cleaning pipeline (DSS or ICA, ASR, tonic stage, and head-coil regression).
+Replacing `M` with orthogonal signal-space projection (SSP) projectors fitted
+from the artifact estimate (`compute_proj_raw`) was tested on H01 Fast run 1
+(2026-12-03) and rejected. Head-coil regression and ASR spread the artifact
+estimate across all 270 magnetometer dimensions, leaving a singular-value ratio
+at 270 − rank of 1.03 (DSS) and 1.39 (ICA), compared with 3.3·10⁶ (DSS) and
+3.5·10⁶ (ICA) for the cleaned recording. Consequently, an SSP projector `P` from
+the artifact estimate misses the cleaned recording by
+`||P · cleaned − P · trunk|| / ||P · cleaned|| = 17.2%` (DSS) and `19.8%` (ICA),
+with `||P M − P|| / ||P|| = 13.3%` (DSS) and `15.3%` (ICA). Even an orthogonal
+projector onto the exact null space of `M` still misses by `9.6%` (DSS) and
+`15.5%` (ICA) because `M` is oblique (`M² ≠ M`). Projectors onto the recording's
+own null space also differ from `M G` by 34% (DSS) and 14% (ICA) of the
+leadfield at the median source.
 
-| Subject | Overlap | Outer skull moved (of 10,242 points) | Scalp moved |
-|---|---|---|---|
-| H16 | 0.9 mm | 88, up to 2.0 mm | 0 |
-| H24 | 1.2 mm | 141, up to 2.3 mm | 30, up to 0.3 mm |
-| H25 | 1.5 mm | 56, up to 2.6 mm | 24, up to 0.4 mm |
-| H28 | 2.0 mm | 484, up to 3.1 mm | 147, up to 1.1 mm |
-| H05 | 2.5 mm | 2,132, up to 3.6 mm | 1,190, up to 1.9 mm |
-| H09, H14, H20, H26 | none, within 1 mm | 21–37, up to 0.5 mm | 0 |
-
-H05's watershed skull is 2.5 mm thick at the median against 5–9 mm in the
-others.
+**One-layer inner-skull BEM.** Study 1 records MEG only, so MNE's public one-layer inner-skull model (`mne.make_bem_model(subject, ico=4, conductivity=(0.3,))`, `mne.make_bem_solution`) models the magnetic field directly using each subject's inner skull surface without outer-skull or scalp shells (leadfields correlate 0.9997 with three-layer models, and five FreeSurfer watershed inner-skull surfaces cross the outer skull by 0.9–2.5 mm).
 
 **How each choice was made.** Every alternative was built on all 256 Fast and
 Slow runs, both streams, one factor at a time around a base, in two rounds
@@ -915,26 +985,39 @@ over runs), paired over the 32:
 |---|---|---|---|
 | cleaning in the inverse | `M` | against projectors: whitening 4.0 → 1.9 (DSS, 32 of 32), 4.07 → 4.24 at the median but better in 25 of 32 (ICA); peak error 17.6 → 12.5 mm (DSS), spread smaller in 32 of 32 in both streams; motor within 0.01 | projectors; rank alone |
 | covariance estimator | `diagonal_fixed` | best held-out likelihood in 32 of 32; whitening better than shrunk in 32 of 32 per stream | shrunk, empirical, factor analysis, Ledoit-Wolf, OAS, PCA |
-| BEM | 3 layers | 1-layer leadfields correlate 0.9997 with them; no measure moves | 1 layer |
+| BEM | 1 layer | MEG only; leadfields correlate 0.9997 with 3 layers and no measure moves; avoids 5 watershed outer-skull overlaps and private MNE calls | 3 layers |
 | orientation | loose 0.2 | loose 1: motor +0.003 to +0.008 (29–30 of 32) but the visual measure worse in 30 and the CTF peak error worse in 24–29; fixed: spread worse in 29–32 | 0, 1 |
 | depth weighting | 0.8 | none: spread worse in 32 of 32, visual and motor worse | none |
-| λ² | 1 | 1/9 narrows the noise-free spread (32 of 32) but loses on the motor measure (better in 2–9 of 32) | 1/9 |
-| method | sLORETA | against dSPM: no peak error, the same spread and motor, visual share 0.155 against 0.097 (DSS) in 29–30 of 32; eLORETA widens the CTF; MNE favours the surface; LCMV loses a third of the motor lateralisation (0.05 against 0.07–0.09, better in 0–1 of 32) | dSPM, eLORETA, MNE, LCMV |
+| λ² | 1 | 1/9 (the paper's code) narrows the PSF and CTF spread (32 of 32) but loses beta lateralisation (0.054 against 0.072, DSS; better in 1 of 32, ICA 3) | 1/9 |
+| method | sLORETA | against dSPM: no PSF peak error (0 against 13.0 mm, DSS; ICA 19.3), a slightly narrower PSF (39.2 against 39.9 mm), the same CTF and motor lateralisation (within 0.002); eLORETA widens the CTF (16.5 against 14.6 mm, 32 of 32); MNE misplaces PSF peaks by 9 mm; LCMV loses 40% of the beta lateralisation (0.043 against 0.072, better in 0–1 of 32) and spreads widest (46.6 mm) | dSPM, eLORETA, MNE, LCMV |
 
 Method and λ² do not enter the stored operator; the measures above are for the
-stage that applies it.
+stage that applies it. The cleaning-in-the-inverse, orientation and depth
+rows are from the two rounds and were not measured again; their resolution
+and visual comparisons used the measures as the rounds took them. On the
+final operators the visual measure does not separate the minimum-norm
+methods (below). The method and λ² rows were measured again on the final
+operators, all 508 Fast and Slow recordings and streams with a kept epoch,
+each subject's runs averaged, by an inverse check since removed (2026-12-03),
+before the source rebuild: the PSF and CTF are the
+magnitude of each estimate's three components to cortical sources along their
+normals, through the map the data carry. On that run the visual measure does
+not separate the minimum-norm methods: they put 10–11% of the strongest
+sources in occipital cortex against 8.3% by chance (the regions' share of the
+cortex's sources), LCMV 6.5%.
 
 | Final operator, median subject | DSS | ICA |
 |---|---|---|
 | rank | 246 | 265 |
-| PSF peak error / spread | 12.5 / 42.6 mm | 17.7 / 41.6 mm |
-| CTF peak error / spread | 14.7 / 41.0 mm | 14.9 / 37.2 mm |
+| PSF peak error / spread | 0 / 39.2 mm | 0 / 41.3 mm |
+| CTF peak error / spread | 14.6 / 35.7 mm | 15.2 / 38.5 mm |
 | baseline whitening χ² | 1.9 | 4.2 |
-| motor lateralisation, beta / evoked | 0.072 / 0.37 | 0.087 / 0.40 |
+| motor lateralisation, beta / evoked | 0.072 / 0.30 | 0.079 / 0.31 |
 
-With each stream's cleaning modelled, the DSS stream fits the noise model better
-and localises its peaks better; the ICA stream keeps a narrower cross-talk and
-slightly stronger motor lateralisation.
+Resolution and lateralisation are sLORETA at λ² = 1, from the checks; rank and
+whitening from the source stage. With each stream's cleaning modelled, the DSS
+stream fits the noise model better and, at the median, has the narrower PSF and
+CTF; the ICA stream keeps slightly stronger motor lateralisation.
 
 **What each stream does to the sources.** All 256 Fast and Slow runs, three
 versions of each: the trunk (no cleaning; cleaned plus artifact, the same from
@@ -1065,16 +1148,29 @@ it (`docs/behavior.md`, Response side).
 
 ---
 
+### Checks · `built`
+
+What the cleaning does, measured on the cohort for the report's
+MEG figures (`meg checks`, `analyze checks`, `report checks`; arrays
+`scripts/checks_array.sh` and `scripts/checks.sh`). Figures go to
+`sub-group/fig` beside the behavioural ones, as
+`sub-group_task-tokens_desc-checks-<view>_meg.pdf`; every number quoted from
+them is in the group files' sidecars.
+
+| Check | Per | What | Figure (`<view>`) |
+|---|---|---|---|
+| `cleaning` | subject, every staged run | line noise of the raw recording (grade 3, flux jumps repaired) after ZapLine and after MNE's default notch, Welch at 0.1 Hz, with `mne-denoise` QA metrics; clean spectra of the raw recording, the trunk (cleaned plus removed) and each stream; averages locked to R peaks, blinks and saccades of each direction (found by the cleaners' detector on the trunk at 600 Hz) against as many random times as R peaks, the random level rescaled to each kind's kept count in each version; every version outside the same marks, the union of the two streams' | `linenoise`, `sensorspectra`, `artifactlocked` |
+
 ## 5. Deviations from the paper
 
 Every entry must be defensible in a methods section.
 
 | Deviation | Paper | Here | Why |
 |---|---|---|---|
-| Line noise | notch 60/120 Hz | ZapLine, fixed frequency | Measured on four subjects: ZapLine leaves the 60 Hz peak 1.1 dB above the local floor with the ±0.3 Hz shoulders at −0.08 dB; MNE's default notch overshoots to 5.8 dB *below* the floor and takes 3–4 dB out of those shoulders. A notch removes real signal beside the line. |
+| Line noise | notch 60/120 Hz | ZapLine, fixed frequency | On the median magnetometer, each subject's recordings averaged (all 319) and the median subject taken, the 60 Hz line stands 12.5 dB above the local floor; ZapLine leaves 0.3 dB of it (120 Hz: 0.7 dB) and changes the spectrum 0.2–0.4 Hz from the line by −0.2 dB; MNE's default notch cuts the line 34 dB *below* the floor and takes 13 dB out at 0.2–0.4 Hz from it (26 dB at 120 Hz), a gap about 1 Hz wide (Checks, `cleaning`). A notch removes real signal beside the line. |
 | Gradient compensation | not stated | grade 3, raised at read time where absent | H11 Fast 3/4 and Slow 3/4 were acquired at grade 0. Applying it moves them from 0.41 dB to 0.10 dB median distance from the same subject's grade-3 runs across 1–150 Hz. |
 | Resample position | before ICA | last | Resampling before the low-pass aliases; before ZapLine it folds harmonics onto signal. |
-| Bad channels | visual inspection of power spectra | automated spectral outlier + LOF | 526 of 527 raw `.ds` carry an empty `BadChannels` file. The original selection left no record and is not reproducible. |
+| Bad channels | visual inspection of power spectra | none (all 270 magnetometers kept) | 526 of 527 raw `.ds` carry an empty `BadChannels` file, and the one that lists a sensor is not among the recordings analysed. A cohort audit found no faulty sensor, so no sensor is dropped or interpolated. |
 | Bad segments | visual inspection | automated amplitude + muscle z-score, two passes | Same: 328 empty `bad.segments` files. The second pass implements the paper's own stated target — residual artifact "not captured by any component". |
 | Artifact removal | one ICA pass; projector `I − ΦΦ⁺` on unfiltered raw | two parallel streams, both persisted | The explicit projector gained only 1–3.5 percentage points over `ica.apply` on the same components while adding >0.25 dB distortion on three of four subjects. Running two cleaners and keeping every artifact estimate makes the choice measurable rather than assumed. |
 | Saccades | not addressed separately | DSS stage per saccade direction, events from `EEG058` | Removal at saccade onset rose from 20% to 35% across all 319 recordings, and from 35/23% to 58/48% per direction; better in 32 of 32 subjects. A direction with fewer than 10 saccades — 20 of 638, in 16 recordings, 14 of them RT runs — gets no stage: built from that few, a stage gained a median 4.9 points at onsets for 0.21 dB of alpha, about a quarter of the return at 10–14 events (17 points for 0.33 dB across both directions). |
@@ -1099,7 +1195,7 @@ recordings in the `DDM-tthiery` dataset.
 | Category | Count | Resolution |
 | :--- | ---: | :--- |
 | Exact alignment | 184 | No exception |
-| Trailing-boundary mismatch | 114 | `KNOWN_TRAILING_TRIAL_MISMATCHES`, `on_mismatch="truncate"` |
+| Trailing-boundary mismatch | 114 | `KNOWN_TRAILING_TRIAL_MISMATCHES` |
 | Missing go cue | 21 | 20 Fast/Slow runs: `KNOWN_GO_RECONSTRUCTION_RUNS`, go-cue reconstruction; `H02RT1`: RT, not epoched |
 | Unrecoverable real trial | 1 (`H12Slow2`, trial 2) | `KNOWN_UNRECOVERABLE_TRIALS` |
 | Scratch files | 3 | `behavior_ignore_files` |
@@ -1148,13 +1244,14 @@ about 39 trials and no recorded go cue at all, is an RT run and is not epoched.
 
 ### H02 motor baseline
 
-Thomas's notebooks use only `RT2` for `H02`, consistent with `H02RT1`'s
+The preprint's analysis notebooks use only `RT2` for `H02`, consistent with `H02RT1`'s
 go-cue defect above. We keep both runs for every subject: `H02RT1` mean
 508.6 ms vs `RT2` 588.4 ms — an 80 ms gap, unexceptional across the cohort
-(mean |gap| 30.4 ms, max 95.5 ms at H08, where Thomas also kept both runs).
-Using both runs puts our baseline 39.4 ms below Thomas's RT2-only baseline;
-this cancels exactly in every paired within-subject contrast and shifts
-absolute group means by ~1.4 ms.
+(mean |gap| 30.4 ms, max 95.5 ms at H08, where the notebooks also keep both runs).
+With both runs and a baseline per hand, H02's is 530 ms (right) and 561 ms
+(left), 44 ms below the notebooks' RT2-only baseline over its trials; this cancels
+in paired within-subject contrasts and shifts absolute group means by
+~1.6 ms.
 
 ### `H12Slow2`
 
@@ -1198,14 +1295,14 @@ myographic (EMG) artifact, 1× MEG system interruption.
 
 ### Identification
 
-Ten of Thomas's scripts (six MEG under
+Ten of the preprint's analysis scripts (six MEG under
 `archive/replicated/DDM_scripts/scripts_new/` — `04_compute_sources*.py`,
 `05_compute_resample_raw.py`, `05_compute_power_new_baseline.py`,
 `08_Decoding_SRC_POWER_Trial_types_time_Trial_Types.py` — plus four behavior
 notebooks) hardcode the same 28-subject list. By elimination: **H06, H07,
 H10, H20**.
 
-The *already-saved output cells* of his behavior notebooks, on exactly that
+The *already-saved output cells* of its behavior notebooks, on exactly that
 list, reproduce the published numbers:
 
 | Contrast (source notebook) | Notebook output | Preprint | |
@@ -1219,8 +1316,8 @@ list, reproduce the published numbers:
 | Fast vs Slow DT (`00_44_Behavior_Slow_Fast`) | t=-6.08 | t=-6.08 | exact |
 | Fast/Slow errors | 45.11 vs 36.0; t=6.08 | 45.1 vs 36; t=6.10 | within tolerance |
 
-No other subset was tried or needed — this is his unmodified code producing
-his reported numbers, not curve-fitting.
+No other subset was tried: the preprint's unmodified code produces its reported
+numbers.
 
 Earlier notebook versions carry 22-26 subjects, dropping `H20` first, then
 `H07`/`H10`, then `H06`, so the four were removed one at a time and `H06`'s
@@ -1229,9 +1326,7 @@ exclusion was deliberate despite its weak signal below.
 ### MEG-signal evidence
 
 Read-only checks on raw `.ds`, restricted to Slow/Fast recordings unless
-noted (only Slow/Fast feeds the behavioral analysis). Reproduce with
-`scripts/qc/meg_session_qc.py` (movement, truncation) and
-`scripts/qc/meg_emg_qc.py` (EMG, ICA).
+noted (only Slow/Fast feeds the behavioral analysis).
 
 | Subject | Movement z | EMG broadband z | ICA muscle rank (/32) | Truncation | Cleaning rescues? |
 |---|---:|---:|---:|---|---|

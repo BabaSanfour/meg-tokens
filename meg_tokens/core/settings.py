@@ -366,7 +366,7 @@ class SpatialDecodingConfig:
 # What a trajectory PCA reads: band power as each of its means' three forms, or
 # the signed event-related fields; and where (fields also on fsaverage).
 TRAJECTORY_MEASURES = ("power", "log10", "db", "erp")
-TRAJECTORY_SPACES = ("HCPMMP1", "fsaverage", "fsaverageaseg")
+TRAJECTORY_SPACES = ("HCPMMP1", "fsaverage")
 
 
 @dataclass(frozen=True)
@@ -383,11 +383,9 @@ class TrajectoryConfig:
     ``fsaverage``. ``window`` (seconds from the lock) restricts the fit and the
     trajectories to part of the lock's analysis window; ``None`` keeps all of it.
     ``deep`` adds the 17 deep structures' band power to the 360 HCP-MMP1
-    regions, so their loadings can be read beside the cortex's.
-    ``fsaverageaseg`` is the deep sources' band power on fsaverage's grid, one
-    PCA per ``structure``: a structure's name (``Left-Caudate``) or, without
-    its side, both sides together (``Caudate``). ``induced`` reads the second
-    copy of band power, with the task events' responses taken out.
+    regions, so their loadings can be read beside the cortex's. ``induced`` reads the second
+    copy of band power, with the task events' responses taken out;
+    ``variant`` names any other copy (``lcmv``: through the band beamformers).
     """
 
     fit: str = "pooled"
@@ -396,8 +394,8 @@ class TrajectoryConfig:
     n_components: int = 20
     window: Optional[Tuple[float, float]] = None
     deep: bool = False
-    structure: Optional[str] = None
     induced: bool = False
+    variant: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.fit not in ("grandaverage", "pooled"):
@@ -406,12 +404,10 @@ class TrajectoryConfig:
             raise ValueError(f"measure must be one of {list(TRAJECTORY_MEASURES)}, got {self.measure!r}")
         if self.space not in TRAJECTORY_SPACES:
             raise ValueError(f"space must be one of {list(TRAJECTORY_SPACES)}, got {self.space!r}")
-        if (self.space == "fsaverageaseg") != (self.structure is not None):
-            raise ValueError("the deep sources' grid (fsaverageaseg) takes one structure, and only it does")
-        if self.space == "fsaverageaseg" and self.measure == "erp":
-            raise ValueError("the deep sources' grid holds band power only")
-        if self.induced and (self.measure == "erp" or self.space == "fsaverageaseg"):
+        if self.induced and self.measure == "erp":
             raise ValueError("the induced copy is of band power, in the HCP-MMP1 regions and on fsaverage")
+        if self.variant is not None and (self.induced or self.measure == "erp" or self.space != "HCPMMP1"):
+            raise ValueError("a named variant is a copy of band power in the HCP-MMP1 regions, apart from the induced one")
         if self.deep and (self.space != "HCPMMP1" or self.measure == "erp"):
             raise ValueError("deep structures enter the band power of the HCP-MMP1 regions only")
         if self.window is not None and not self.window[0] < self.window[1]:
