@@ -8,16 +8,15 @@ from typing import Optional, Sequence
 import h5py
 import mne
 import numpy as np
+from specparam import SpectralGroupModel
+from specparam.sim.gen import gen_aperiodic
 
 from meg_tokens.analysis.bands import (
     FOOOF_SETTINGS,
     band_at,
     bands_above,
-    compute_psd,
-    fit_specparam,
     line_sweep,
     peak_shares,
-    periodic_power,
     resampled_bands,
 )
 from meg_tokens.core import BandChoiceConfig, ProjectConfig, SpectralConfig, WorkflowResult
@@ -39,7 +38,7 @@ def sensor_spectra(
 ) -> WorkflowResult:
     """One subject's magnetometer spectra around one lock, trial-averaged over every Fast and Slow run.
 
-    Welch's method (MNE, through ``compute_psd``) on every kept epoch's whole
+    Welch's method (MNE's ``epochs.compute_psd``) on every kept epoch's whole
     analysis window; one HDF5 file with ``psd`` (magnetometers x frequencies),
     ``freqs``, ``channels`` and ``n_epochs``.
     """
@@ -50,12 +49,19 @@ def sensor_spectra(
         epochs = mne.read_epochs(path, preload=True, verbose=False)
         if not len(epochs):
             continue
-        names = epochs.copy().pick("mag").ch_names
-        if channels is not None and names != channels:
+        spectrum = epochs.compute_psd(
+            method="welch",
+            fmin=settings.fmin,
+            fmax=settings.fmax,
+            n_fft=settings.n_fft,
+            n_overlap=settings.n_overlap,
+            picks="mag",
+            verbose=False,
+        )
+        if channels is not None and spectrum.ch_names != channels:
             raise ValueError(f"{path.name}: magnetometers differ from the subject's other runs")
-        psd, freqs = compute_psd(epochs, fmin=settings.fmin, fmax=settings.fmax, method="welch",
-                                 n_fft=settings.n_fft, n_overlap=settings.n_overlap, picks="mag")
-        total, count, channels = total + psd.sum(axis=0), count + psd.shape[0], names
+        psd, freqs = spectrum.get_data(), spectrum.freqs
+        total, count, channels = total + psd.sum(axis=0), count + psd.shape[0], spectrum.ch_names
         inputs.append(path)
     if not count:
         raise FileNotFoundError(f"{subject} {stream}: no kept {settings.lock} epochs")
@@ -95,10 +101,10 @@ def band_choice(
     ``freqs``) and its 95 % interval over resampled subjects; each subject's
     peaks per bin (``shares``, subjects x bins between ``edges``) and its
     interval; the bands above the mean bin (``bands``, NaN where none holds a
-    preprint band's centre) and their edges in each resample
-    (``bands_resampled``); which bins lie above each line of the sweep
-    (``sweep``, ``lines`` x bins); and per spectrum the ``exponent``, ``r2``
-    and ``subject``.
+    preprint band's centre), their edges in each resample (``bands_resampled``)
+    and their 95 % intervals (``bands_interval``, bands x 2 x 2); which bins
+    lie above each line of the sweep (``sweep``, ``lines`` x bins); and per
+    spectrum the ``exponent``, ``r2`` and ``subject``.
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
@@ -128,15 +134,17 @@ def band_choice(
         inputs.append(path)
     spectra, owner = np.concatenate(spectra), np.concatenate(owner)
 
-    model = fit_specparam(freqs, spectra, freq_range=(settings.fmin, settings.fmax),
-                          aperiodic_mode=settings.aperiodic, **FOOOF_SETTINGS)
+    model = SpectralGroupModel(aperiodic_mode=settings.aperiodic, verbose=False, **FOOOF_SETTINGS)
+    model.fit(freqs, spectra, [settings.fmin, settings.fmax])
     peaks = model.results.get_params("peak")  # centre frequency, power, bandwidth, spectrum
     centre, peak_owner = peaks[:, 0], owner[peaks[:, 3].astype(int)]
     aperiodic = model.get_params("aperiodic")
     r2, error = model.results.get_metrics("gof", "rsquared"), model.results.get_metrics("error", "mae")
     n = len(selected)
 
-    periodic = periodic_power(model.data.power_spectra, aperiodic, model.data.freqs, settings.aperiodic)
+    periodic = model.data.power_spectra - np.array(
+        [gen_aperiodic(model.data.freqs, settings.aperiodic, params) for params in aperiodic]
+    )
     periodic = np.stack([periodic[owner == s].mean(axis=0) for s in range(n)])
     edges = np.arange(settings.fmin, settings.fmax + settings.bin_hz / 2, settings.bin_hz)
     shares = peak_shares(centre, peak_owner, n, edges)
@@ -145,6 +153,12 @@ def band_choice(
     resampled_shares, resampled = resampled_bands(shares, edges, preprint, resamples)
     found = bands_above(shares.mean(axis=0), edges, shares.mean())
     chosen = np.array([band_at(found, band) or (np.nan, np.nan) for band in preprint.values()])
+    bands_resampled = np.stack([resampled[name] for name in preprint])
+    bands_interval = np.full((len(preprint), 2, 2), np.nan)
+    for i, draws in enumerate(bands_resampled):
+        finite = draws[np.all(np.isfinite(draws), axis=1)]
+        if finite.size:
+            bands_interval[i] = np.percentile(finite, [2.5, 97.5], axis=0).T
 
     model_path = destination.band_choice(stream=stream, lock=settings.lock, aperiodic=settings.aperiodic,
                                          suffix="specparam", extension=".json")
@@ -158,7 +172,7 @@ def band_choice(
             "periodic_interval": np.percentile(np.stack([periodic[p].mean(axis=0) for p in resamples]),
                                                [2.5, 97.5], axis=0),
             "edges": edges, "shares": shares, "shares_interval": np.percentile(resampled_shares, [2.5, 97.5], axis=0),
-            "bands": chosen, "bands_resampled": np.stack([resampled[name] for name in preprint]),
+            "bands": chosen, "bands_resampled": bands_resampled, "bands_interval": bands_interval,
             "preprint_bands": np.array(list(preprint.values())), "lines": SWEEP_LINES,
             "sweep": line_sweep(shares.mean(axis=0), SWEEP_LINES), "exponent": aperiodic[:, -1], "r2": r2,
             "error": error, "subject": owner,
@@ -166,10 +180,6 @@ def band_choice(
             handle.create_dataset(name, data=data)
         handle.create_dataset("band_names", data=np.array(list(preprint), dtype="S"))
         handle.create_dataset("subjects", data=np.array(selected, dtype="S"))
-
-    def interval(values: np.ndarray) -> list[float] | None:
-        values = values[np.isfinite(values)]
-        return np.percentile(values, [2.5, 97.5]).round(1).tolist() if values.size else None
 
     save_sidecar(path, {
         "stage": "band_choice", "stream": stream, **settings.__dict__, "specparam": {
@@ -182,16 +192,13 @@ def band_choice(
         "spectra_below_min_r2": int((r2 < settings.min_r2).sum()),
         "bands_above_mean_bin": [list(band) for band in found],
         "bands": {name: {"preprint": list(band), "here": None if np.isnan(edge[0]) else edge.tolist(),
-                         "lower_edge_95": interval(resampled[name][:, 0]),
-                         "upper_edge_95": interval(resampled[name][:, 1]),
+                         "lower_edge_95": None if np.isnan(ci[0, 0]) else ci[0].round(1).tolist(),
+                         "upper_edge_95": None if np.isnan(ci[1, 0]) else ci[1].round(1).tolist(),
                          "resamples_without": round(float(np.isnan(resampled[name][:, 0]).mean()), 3)}
-                  for (name, band), edge in zip(preprint.items(), chosen)},
+                  for (name, band), edge, ci in zip(preprint.items(), chosen, bands_interval)},
         "resamples_theta_alpha_one_band": round(float(np.mean(np.all(resampled["theta"] == resampled["alpha"], axis=1))), 3)
         if {"theta", "alpha"} <= set(resampled) else None,
         "model": str(model_path), "inputs": [str(p) for p in inputs],
     })
     return WorkflowResult(stage="band_choice", inputs=tuple(inputs), outputs=(model_path, path),
                           settings={"stream": stream, "subjects": selected, **settings.__dict__})
-
-
-__all__ = ["SWEEP_LINES", "sensor_spectra", "band_choice"]

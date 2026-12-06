@@ -11,7 +11,7 @@ from meg_tokens.io import DerivativeLayout
 
 def test_bands_are_the_runs_above_the_line_and_a_band_is_matched_by_its_centre():
     edges = np.arange(1.0, 11.0)
-    values = np.array([0, 3, 3, 0, 1, 4, 4, 4, 0, 2.0])[:9]
+    values = np.array([0, 3, 3, 0, 1, 4, 4, 4, 0.0])
     found = bands_above(values, edges, 2.0)
     assert found == [(2.0, 4.0), (6.0, 9.0)]
     assert band_at(found, (6.5, 8.5)) == (6.0, 9.0)
@@ -63,7 +63,7 @@ def test_sensor_spectra_average_every_kept_epoch_of_the_subjects_runs(tmp_path):
 
 
 def test_band_choice_finds_the_cohorts_bands_and_draws_them(tmp_path):
-    from meg_tokens.reports.bands import render_band_choice
+    from meg_tokens.reports.bands import plot_band_choice, render_band_choice
     from meg_tokens.workflows.spectral import band_choice
 
     project = ProjectConfig(data_root=tmp_path)
@@ -80,7 +80,7 @@ def test_band_choice_finds_the_cohorts_bands_and_draws_them(tmp_path):
         with h5py.File(path, "w") as handle:
             handle["psd"], handle["freqs"] = 10 ** logged, freqs
 
-    settings = BandChoiceConfig(n_resamples=50)
+    settings = BandChoiceConfig(n_resamples=50, min_r2=0.85)
     result = band_choice(project, stream="dss", settings=settings, subjects=subjects)
 
     model, bands = result.outputs
@@ -88,13 +88,24 @@ def test_band_choice_finds_the_cohorts_bands_and_draws_them(tmp_path):
     with h5py.File(bands, "r") as handle:
         names = [n.decode() for n in handle["band_names"]]
         chosen = dict(zip(names, handle["bands"][:]))
+        intervals = dict(zip(names, handle["bands_interval"][:]))
+        alpha_resampled = handle["bands_resampled"][names.index("alpha")]
         assert names == ["theta", "alpha", "beta"]
         assert handle["periodic"].shape == (4, handle["freqs"].shape[0])
         assert handle["shares"].shape == (4, 34) and handle["bands_resampled"].shape == (3, 50, 2)
+        assert handle["bands_interval"].shape == (3, 2, 2)
         assert handle["r2"].shape == (48,)
     assert chosen["alpha"][0] <= 10 < chosen["alpha"][1] and chosen["theta"][0] <= 6 < chosen["theta"][1]
+    np.testing.assert_allclose(intervals["alpha"], np.nanpercentile(alpha_resampled, [2.5, 97.5], axis=0).T)
     sidecar = json.loads(bands.with_suffix(".json").read_text())
     assert sidecar["n_spectra"] == 48 and sidecar["bands"]["alpha"]["preprint"] == [9.0, 13.0]
+    assert sidecar["bands"]["alpha"]["lower_edge_95"] == intervals["alpha"][0].round(1).tolist()
+    assert sidecar["bands"]["alpha"]["upper_edge_95"] == intervals["alpha"][1].round(1).tolist()
+
+    figure = plot_band_choice(bands, min_r2=settings.min_r2)
+    r2_ax = next(ax for ax in figure.axes if ax.get_xlabel() == "R$^2$ of the fit")
+    ref_lines = [line.get_xdata()[0] for line in r2_ax.lines if line.get_linestyle() == ":"]
+    assert ref_lines == [settings.min_r2]
 
     drawn = render_band_choice(project, streams=["dss"], settings=settings)
     assert sorted(p.name for p in drawn.outputs) == [
