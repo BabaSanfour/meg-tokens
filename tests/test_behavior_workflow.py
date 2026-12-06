@@ -1,7 +1,7 @@
 
 from meg_tokens.core import ProjectConfig
 from meg_tokens.io import DerivativeLayout
-from meg_tokens.workflows import analyze_behavior
+from meg_tokens.workflows.behavior_analysis import analyze_behavior
 from meg_tokens.workflows.behavior_characterization import (
     analyze_behavior_characterization,
 )
