@@ -12,9 +12,14 @@ by whichever analysis needs it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+import importlib.metadata
+import json
 from pathlib import Path
 import subprocess
+from typing import Any
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 import mne
 import numpy as np
@@ -57,6 +62,18 @@ GHOST_CHUNK = 1024
 _GIT_DIR = Path(__file__).resolve().parent
 
 
+def _run_git(cwd: Path, *args: str) -> tuple[str | None, str | None]:
+    """Run ``git`` in ``cwd``; return ``(stdout, None)`` or ``(None, error_detail)``."""
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(cwd), *args], stderr=subprocess.PIPE, text=True,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
+        return None, detail or f"git {' '.join(args)} failed"
+    return out, None
+
+
 def provenance_metadata(*, hdf5: bool = False) -> dict[str, str | bool | None]:
     """Commit, dirty flag, and MNE version stored on every source-space output.
 
@@ -64,16 +81,9 @@ def provenance_metadata(*, hdf5: bool = False) -> dict[str, str | bool | None]:
     stored: an unavailable commit is written as ``""`` and ``git_dirty`` is
     omitted when git is unavailable.
     """
-    def _git(*args: str) -> str | None:
-        try:
-            return subprocess.check_output(
-                ["git", *args], cwd=_GIT_DIR, stderr=subprocess.DEVNULL, text=True,
-            ).strip()
-        except Exception:
-            return None
-
-    commit = _git("rev-parse", "HEAD") or None
-    dirty = None if commit is None else _git("status", "--porcelain", "--untracked-files=no")
+    commit, _ = _run_git(_GIT_DIR, "rev-parse", "HEAD")
+    commit = commit or None
+    dirty, _ = (None, None) if commit is None else _run_git(_GIT_DIR, "status", "--porcelain", "--untracked-files=no")
     record: dict[str, str | bool | None] = {
         "git_commit": "" if hdf5 and commit is None else commit,
         "mne_version": mne.__version__,
@@ -81,6 +91,85 @@ def provenance_metadata(*, hdf5: bool = False) -> dict[str, str | bool | None]:
     if dirty is not None:
         record["git_dirty"] = bool(dirty)
     return record
+
+
+def package_provenance(dist_name: str, repo_dir: Path) -> dict[str, Any]:
+    """Commit, branch, and dirty state for an editable checkout or installed package.
+
+    Checks ``git rev-parse --show-toplevel == repo_dir`` first so a nested
+    ``.venv/.../site-packages`` cannot inherit an enclosing checkout's commit,
+    then falls back to the distribution's PEP 610 ``direct_url.json``.
+    """
+    resolved = repo_dir.resolve()
+
+    def _fail(reason: str, path: Path) -> dict[str, Any]:
+        return {"commit": None, "branch": None, "dirty": None, "source": None, "reason": reason, "path": str(path)}
+
+    def _git_checkout(target: Path) -> dict[str, Any]:
+        top, err = _run_git(target, "rev-parse", "--show-toplevel")
+        if top is None:
+            return _fail(err or "git rev-parse failed", target)
+        toplevel = Path(top).resolve()
+        if toplevel != target:
+            return _fail(f"{target} is not a git checkout root (enclosing repo: {toplevel})", target)
+        commit, err = _run_git(target, "rev-parse", "HEAD")
+        if commit is None:
+            return _fail(err or "git rev-parse failed", target)
+        branch, err = _run_git(target, "rev-parse", "--abbrev-ref", "HEAD")
+        if branch is None:
+            return _fail(err or "git rev-parse failed", target)
+        status, err = _run_git(target, "status", "--porcelain")
+        if status is None:
+            return _fail(err or "git status failed", target)
+        return {
+            "commit": commit,
+            "branch": branch,
+            "dirty": bool(status),
+            "source": "git",
+            "reason": None,
+            "path": str(target),
+        }
+
+    git_info = _git_checkout(resolved)
+    if git_info["commit"] is not None:
+        return git_info
+
+    try:
+        raw = importlib.metadata.distribution(dist_name).read_text("direct_url.json")
+    except importlib.metadata.PackageNotFoundError:
+        raw, direct_reason = None, f"distribution {dist_name!r} is not installed"
+    else:
+        direct_reason = f"distribution {dist_name!r} has no direct_url.json" if not raw else ""
+
+    if raw:
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            direct_reason = f"invalid direct_url.json for {dist_name!r}: {exc}"
+        else:
+            vcs_info = data.get("vcs_info")
+            commit = vcs_info.get("commit_id") if isinstance(vcs_info, Mapping) else None
+            if commit:
+                return {
+                    "commit": str(commit),
+                    "branch": None,
+                    "dirty": False,
+                    "source": "direct_url.json",
+                    "reason": None,
+                    "path": str(resolved),
+                }
+            url = data.get("url")
+            if isinstance(url, str) and url.startswith("file://"):
+                src_dir = Path(url2pathname(urlparse(url).path)).resolve()
+                file_info = _git_checkout(src_dir)
+                if file_info["commit"] is not None:
+                    return file_info
+                direct_reason = str(file_info["reason"])
+            else:
+                direct_reason = f"direct_url.json for {dist_name!r} has no vcs_info.commit_id"
+
+    git_info["reason"] = f"{git_info['reason']}; {direct_reason}"
+    return git_info
 
 
 def preprocess_emptyroom(path: str | Path) -> tuple[mne.io.BaseRaw, dict]:
