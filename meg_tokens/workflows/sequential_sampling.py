@@ -326,7 +326,6 @@ def fit_subject_sequential_sampling(
             outputs.append(output_path)
     return WorkflowResult(
         stage="behavior_sequential_sampling_fit",
-        inputs=(features_path,),
         outputs=tuple(outputs),
         settings={
             "subjects": sorted(fits["subject"].astype(str).unique()),
@@ -399,7 +398,6 @@ def predict_subject_sequential_sampling(
                 outputs.append(output_path)
     return WorkflowResult(
         stage="behavior_sequential_sampling_predict",
-        inputs=(features_path,),
         outputs=tuple(outputs),
         settings={"subjects": selected},
     )
@@ -579,7 +577,6 @@ def evaluate_thura2012(
         )
     return WorkflowResult(
         stage="thura2012_mechanistic_evaluation",
-        inputs=(features_path, fit_path),
         outputs=tuple(outputs),
         settings={
             "subjects": selected_subjects,
@@ -660,7 +657,6 @@ def aggregate_mechanistic_evaluation(
     ]
     return WorkflowResult(
         stage="thura2012_mechanistic_evaluation_aggregation",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={
             "subjects": subjects,
@@ -825,7 +821,6 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
     ))
     return WorkflowResult(
         stage="thura2012_mechanistic_fit_aggregation",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={
             "subjects": subjects,
@@ -909,7 +904,6 @@ def run_recovery_stage(
     ]
     return WorkflowResult(
         stage="thura2012_recovery",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={
             "repetitions": repetitions,
@@ -973,7 +967,6 @@ def aggregate_recovery_stage(
     ]
     return WorkflowResult(
         stage="thura2012_recovery_aggregation",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={
             "repetitions": repetitions,
@@ -1030,7 +1023,6 @@ def run_robustness_stage(
     )
     return WorkflowResult(
         stage="thura2012_robustness",
-        inputs=(features_path,),
         outputs=(output,),
         settings={
             "n_jobs": n_jobs,
@@ -1078,7 +1070,6 @@ def aggregate_robustness_stage(project: ProjectConfig) -> WorkflowResult:
     stats_output = write("ssmrobustnessstats", robustness_statistics(merged))
     return WorkflowResult(
         stage="thura2012_robustness_aggregation",
-        inputs=tuple(inputs),
         outputs=(output, stats_output),
         settings={
             "subjects": subjects,

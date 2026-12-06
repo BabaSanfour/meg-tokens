@@ -5,7 +5,7 @@ import mne
 import numpy as np
 
 from meg_tokens.analysis.bands import band_at, bands_above, line_sweep, peak_shares, resampled_bands
-from meg_tokens.core import BandChoiceConfig, ProjectConfig, SpectralConfig
+from meg_tokens.core import BandChoiceConfig, ProjectConfig
 from meg_tokens.io import DerivativeLayout
 
 
@@ -51,7 +51,7 @@ def test_sensor_spectra_average_every_kept_epoch_of_the_subjects_runs(tmp_path):
         mne.EpochsArray(data, info, tmin=times[0], verbose=False).save(path, verbose=False)
         path.with_suffix(".json").write_text(json.dumps({"n_epochs": n}))
 
-    result = sensor_spectra(project, "H01", stream="dss", settings=SpectralConfig())
+    result = sensor_spectra(project, "H01", stream="dss")
 
     with h5py.File(result.outputs[0], "r") as handle:
         freqs, psd = handle["freqs"][:], handle["psd"][:]
@@ -80,8 +80,8 @@ def test_band_choice_finds_the_cohorts_bands_and_draws_them(tmp_path):
         with h5py.File(path, "w") as handle:
             handle["psd"], handle["freqs"] = 10 ** logged, freqs
 
-    settings = BandChoiceConfig(n_resamples=50, min_r2=0.85)
-    result = band_choice(project, stream="dss", settings=settings, subjects=subjects)
+    settings = BandChoiceConfig()
+    result = band_choice(project, stream="dss", settings=settings, subjects=subjects, n_resamples=50, min_r2=0.85)
 
     model, bands = result.outputs
     assert model.name == "sub-group_task-tokens_proc-dss_desc-enter_specparam.json" and model.is_file()
@@ -102,12 +102,12 @@ def test_band_choice_finds_the_cohorts_bands_and_draws_them(tmp_path):
     assert sidecar["bands"]["alpha"]["lower_edge_95"] == intervals["alpha"][0].round(1).tolist()
     assert sidecar["bands"]["alpha"]["upper_edge_95"] == intervals["alpha"][1].round(1).tolist()
 
-    figure = plot_band_choice(bands, min_r2=settings.min_r2)
+    figure = plot_band_choice(bands, min_r2=0.85)
     r2_ax = next(ax for ax in figure.axes if ax.get_xlabel() == "R$^2$ of the fit")
     ref_lines = [line.get_xdata()[0] for line in r2_ax.lines if line.get_linestyle() == ":"]
-    assert ref_lines == [settings.min_r2]
+    assert ref_lines == [0.85]
 
-    drawn = render_band_choice(project, streams=["dss"], settings=settings)
+    drawn = render_band_choice(project, streams=["dss"], settings=settings, min_r2=0.85)
     assert sorted(p.name for p in drawn.outputs) == [
         "sub-group_task-tokens_proc-dss_desc-enter_bands.pdf",
         "sub-group_task-tokens_proc-dss_desc-enter_bands.png",

@@ -24,22 +24,19 @@ from mne_bids.read import events_file_to_annotation_kwargs
 
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 from meg_tokens.behavior.trials import started_trials
-from meg_tokens.core import ProjectConfig, RunSpec
+from meg_tokens.core import WINDOWS, ProjectConfig, RunSpec
 from meg_tokens.io import save_sidecar
 from meg_tokens.meg.meg_bids import raw_meg_path
 from meg_tokens.meg.preprocessing import magnetometer_names
 
 
-# Analysis windows in seconds, the paper's: -500/+1000 ms around the first
-# token jump, -1500/+2000 ms around press, feedback and decision, paired with
-# each lock's offset from the go cue in milliseconds.
-_LOCKS = {
-    "go": ((-0.5, 1.0), lambda m: np.zeros(len(m))),
-    "enter": ((-1.5, 2.0), lambda m: m["rawRT"].to_numpy(dtype=float)),
-    "feedback": ((-1.5, 2.0), lambda m: (m["tTrialEnd"] - m["tGO"]).to_numpy(dtype=float)),
-    "decision": ((-1.5, 2.0), lambda m: m["dt_ms"].to_numpy(dtype=float)),
+# Each lock's offset from the go cue in milliseconds (windows live in core/settings.py).
+_OFFSETS = {
+    "go": lambda m: np.zeros(len(m)),
+    "enter": lambda m: m["rawRT"].to_numpy(dtype=float),
+    "feedback": lambda m: (m["tTrialEnd"] - m["tGO"]).to_numpy(dtype=float),
+    "decision": lambda m: m["dt_ms"].to_numpy(dtype=float),
 }
-WINDOWS = {lock: window for lock, (window, _) in _LOCKS.items()}
 
 # An epoch is an outlier when the log peak-to-peak of any magnetometer over its
 # analysis window exceeds that sensor's cohort median by this many robust
@@ -224,7 +221,7 @@ def lock_offset(metadata: pd.DataFrame, lock: str) -> np.ndarray:
     """Seconds from the go cue to the lock event; NaN where the trial has none."""
     if lock not in WINDOWS:
         raise ValueError(f"unknown lock {lock!r}; expected one of {list(WINDOWS)}")
-    return _LOCKS[lock][1](metadata) / 1000.0
+    return _OFFSETS[lock](metadata) / 1000.0
 
 
 def epoch(raw: mne.io.BaseRaw, go: np.ndarray, metadata: pd.DataFrame, lock: str) -> mne.Epochs:

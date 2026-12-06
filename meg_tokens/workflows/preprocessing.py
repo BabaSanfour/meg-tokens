@@ -10,15 +10,14 @@ import pandas as pd
 
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import (
+    STREAMS,
     EpochingConfig,
-    PreprocessingConfig,
     ProjectConfig,
     RunSpec,
     WorkflowResult,
 )
 from meg_tokens.io import DerivativeLayout, load_table, save_table
 from meg_tokens.meg.epoching import (
-    EPOCH_CONDITIONS,
     OUTLIER_SD,
     amplitudes,
     drop_outliers,
@@ -30,13 +29,10 @@ from meg_tokens.meg.epoching import (
 )
 from meg_tokens.meg.meg_bids import (
     raw_meg_path,
-    raw_meg_sessions,
     staged_subjects,
+    task_meg_sessions,
 )
 from meg_tokens.meg.preprocessing import (
-    HIGH_PASS,
-    LOW_PASS,
-    STREAMS,
     artifact_events,
     build_trunk,
     read_staged_raw,
@@ -48,14 +44,11 @@ from meg_tokens.meg.preprocessing import (
 def preprocess_run(
     project: ProjectConfig,
     run: RunSpec,
-    *,
-    settings: PreprocessingConfig = PreprocessingConfig(),
 ) -> WorkflowResult:
     """Preprocess one staged CTF recording through every stream.
 
-    The single-run primitive Snakemake parallelizes over. It resolves its own
-    input from the run's identity rather than being handed a path, so exactly
-    one place knows where Stage 0 puts a recording.
+    Resolves its own input from the run's identity rather than being handed a
+    path, so exactly one place knows where Stage 0 puts a recording.
     """
     if not run.condition:
         raise ValueError(
@@ -81,14 +74,9 @@ def preprocess_run(
     trunk, trunk_record = build_trunk(raw, source_grade)
     events = artifact_events(trunk)
 
-    streams = tuple(settings.streams or STREAMS)
-    unknown = [name for name in streams if name not in STREAMS]
-    if unknown:
-        raise ValueError(f"unknown stream(s) {unknown}; expected from {list(STREAMS)}")
-
     outputs: list[Path] = []
     ranks: dict[str, int] = {}
-    for stream in streams:
+    for stream in STREAMS:
         cleaned, artifact, stream_record = run_stream(trunk, events, stream)
         paths = save_stream(
             cleaned, artifact, stream_record, trunk_record,
@@ -102,13 +90,12 @@ def preprocess_run(
 
     return WorkflowResult(
         stage="meg_preprocessing",
-        inputs=(input_path,),
         outputs=tuple(outputs),
         settings={
             "subject": run.subject,
             "run": run.run,
             "condition": run.condition,
-            "streams": list(streams),
+            "streams": list(STREAMS),
             "compensation_applied": trunk_record["compensation_applied"],
             "annotated_seconds": trunk_record["trunk_annotated_seconds"],
             "rank": ranks,
@@ -116,58 +103,7 @@ def preprocess_run(
     )
 
 
-def preprocess_subjects(
-    project: ProjectConfig,
-    *,
-    subjects: Optional[Sequence[str]] = None,
-    settings: PreprocessingConfig = PreprocessingConfig(),
-) -> WorkflowResult:
-    """Preprocess every staged run of selected subjects, defaulting to all.
-
-    Raises ``FileNotFoundError`` when a requested subject has no staged MEG:
-    that is a missing prerequisite, not an empty result, and quietly producing
-    nothing would look identical to success.
-    """
-    bids_root = project.bids_root
-    if not bids_root.is_dir():
-        raise FileNotFoundError(
-            f"BIDS root does not exist: {bids_root}. Run `meg-tokens meg stage-raw` "
-            "and `meg-tokens meg apply-raw-staging` before preprocessing."
-        )
-
-    selected = list(subjects or staged_subjects(bids_root))
-    if not selected:
-        raise FileNotFoundError(f"No staged subject MEG was found under {bids_root}")
-
-    inputs: list[Path] = []
-    outputs: list[Path] = []
-    for subject in selected:
-        sessions = raw_meg_sessions(bids_root, subject, task=project.task)
-        if not sessions:
-            raise FileNotFoundError(
-                f"No staged raw MEG for {subject} under {bids_root}. "
-                "Run `meg-tokens meg apply-raw-staging` first."
-            )
-        for run, _ in sessions:
-            result = preprocess_run(project, run, settings=settings)
-            inputs.extend(result.inputs)
-            outputs.extend(result.outputs)
-
-    return WorkflowResult(
-        stage="meg_preprocessing",
-        inputs=tuple(inputs),
-        outputs=tuple(outputs),
-        settings={
-            "subjects": selected,
-            "n_runs": len(inputs),
-            "high_pass": HIGH_PASS,
-            "low_pass": LOW_PASS,
-            "streams": list(settings.streams or STREAMS),
-        },
-    )
-
-
-def _cut_epochs(project: ProjectConfig, subject: str, settings: EpochingConfig, inputs: list[Path]):
+def _cut_epochs(project: ProjectConfig, subject: str, settings: EpochingConfig):
     """Every stream and lock of one subject's Fast and Slow runs, as the marks leave them.
 
     The go cues are paired with the behavioral log once per run; every stream
@@ -177,12 +113,10 @@ def _cut_epochs(project: ProjectConfig, subject: str, settings: EpochingConfig, 
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
     features = read_trial_features(layout.behavior_trial_features())
-    sessions = raw_meg_sessions(project.bids_root, subject, task=project.task)
+    sessions = task_meg_sessions(project.bids_root, subject, task=project.task)
     if not sessions:
         raise FileNotFoundError(f"No staged raw MEG for {subject} under {project.bids_root}")
     for run, _ in sessions:
-        if run.condition not in EPOCH_CONDITIONS:
-            continue
         go, trials, alignment = paired_trials(project, run, return_alignment=True)
         this_run = features[
             (features["subject"] == run.subject)
@@ -190,13 +124,11 @@ def _cut_epochs(project: ProjectConfig, subject: str, settings: EpochingConfig, 
             & (features["run"].astype(str) == str(run.run))
         ]
         metadata = trial_metadata(trials, this_run)
-        inputs.append(layout.find_behavior(subject=run.subject, run=run.run, condition=run.condition))
         for stream in settings.streams:
             raw_path = layout.preprocessed_raw(
                 subject=run.subject, run=run.run, condition=run.condition, processing=stream
             )
             raw = mne.io.read_raw_fif(raw_path, preload=True, verbose=False)
-            inputs.append(raw_path)
             for lock in settings.locks:
                 record = {
                     "subject": run.subject, "condition": run.condition.lower(),
@@ -218,11 +150,10 @@ def epoch_amplitude_subjects(
     computed from these tables, before any epoch is dropped as an outlier.
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    inputs: list[Path] = [layout.behavior_trial_features()]
     outputs: list[Path] = []
     for subject in subjects:
         tables: dict[str, list[pd.DataFrame]] = {stream: [] for stream in settings.streams}
-        for run, stream, lock, epochs, _ in _cut_epochs(project, subject, settings, inputs):
+        for run, stream, lock, epochs, _ in _cut_epochs(project, subject, settings):
             table = amplitudes(epochs)
             table.insert(0, "trial", epochs.metadata["nTrialIndex"].to_numpy())
             table.insert(0, "lock", lock)
@@ -237,7 +168,6 @@ def epoch_amplitude_subjects(
             ))
     return WorkflowResult(
         stage="meg_epoch_amplitudes",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={"subjects": list(subjects), "locks": list(settings.locks), "streams": list(settings.streams)},
     )
@@ -256,12 +186,10 @@ def epoch_thresholds(
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
     selected = list(subjects or staged_subjects(project.bids_root))
-    inputs: list[Path] = []
     outputs: list[Path] = []
     for stream in settings.streams:
         paths = [layout.epoch_amplitudes(subject=subject, stream=stream) for subject in selected]
         pooled = pd.concat([load_table(path) for path in paths], ignore_index=True)
-        inputs.extend(paths)
         sensors = [column for column in pooled.columns if column not in ("condition", "run", "lock", "trial")]
         rows = []
         for lock in settings.locks:
@@ -280,7 +208,6 @@ def epoch_thresholds(
         ))
     return WorkflowResult(
         stage="meg_epoch_thresholds",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={"subjects": selected, "locks": list(settings.locks), "streams": list(settings.streams)},
     )
@@ -300,14 +227,13 @@ def epoch_subjects(
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
-    threshold_paths = {stream: layout.epoch_thresholds(stream=stream) for stream in settings.streams}
     thresholds = {
-        stream: load_table(path).set_index("lock") for stream, path in threshold_paths.items()
+        stream: load_table(layout.epoch_thresholds(stream=stream)).set_index("lock")
+        for stream in settings.streams
     }
-    inputs: list[Path] = [layout.behavior_trial_features(), *threshold_paths.values()]
     outputs: list[Path] = []
     for subject in subjects:
-        for run, stream, lock, epochs, record in _cut_epochs(project, subject, settings, inputs):
+        for run, stream, lock, epochs, record in _cut_epochs(project, subject, settings):
             path = destination.epochs(
                 subject=run.subject, run=run.run, condition=run.condition, alignment=lock, stream=stream,
             )
@@ -315,7 +241,6 @@ def epoch_subjects(
 
     return WorkflowResult(
         stage="meg_epoching",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={
             "subjects": list(subjects),

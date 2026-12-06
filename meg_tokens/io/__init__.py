@@ -3,7 +3,6 @@
 from .contract import (
     derivative_path,
     ensure_dir,
-    load_array,
     load_table,
     save_table,
     save_sidecar,
@@ -17,7 +16,6 @@ __all__ = [
     "DerivativeLayout",
     "StateSpaceLayout",
     "ensure_dir",
-    "load_array",
     "load_table",
     "save_table",
     "save_sidecar",

@@ -155,7 +155,6 @@ def ingest_behavior(
         )
     return WorkflowResult(
         stage="behavior_ingestion",
-        inputs=tuple(Path(record["input"]) for record in records),
         outputs=tuple(Path(record["output"]) for record in records),
         settings={
             "subjects": [subject for subject in selected],

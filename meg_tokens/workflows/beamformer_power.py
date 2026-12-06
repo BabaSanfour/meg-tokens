@@ -16,21 +16,20 @@ The parts are written with the variant ``lcmv``; ``band_power_merge`` and
 ``band_power_means`` with ``variant="lcmv"`` assemble them exactly as they
 assemble the minimum-norm parts.
 
-    python -m meg_tokens.workflows.beamformer_power --config tokens.toml --subject H01 --stream dss --band beta
+    meg-tokens --config tokens.toml meg beamformer-power --subjects H01 --stream dss --band beta
 """
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
 from typing import Optional, Sequence
 
 import mne
 import numpy as np
 
-from meg_tokens.core import EPOCH_LOCKS, ProjectConfig, RunSpec, WorkflowResult
+from meg_tokens.core import ProjectConfig, RunSpec, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file
-from meg_tokens.meg.band_power import BANDS, LOCKS, PARCELLATION
+from meg_tokens.meg.band_power import LOCKS, PARCELLATION
 from meg_tokens.meg.meg_bids import task_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
@@ -158,27 +157,5 @@ def subject_band(
             if written is not None:
                 outputs.append(written)
                 print("wrote", written, flush=True)
-    return WorkflowResult(stage="beamformer_power", inputs=(), outputs=tuple(outputs),
+    return WorkflowResult(stage="beamformer_power", outputs=tuple(outputs),
                           settings={"subject": subject, "stream": stream, "band": band, "variant": VARIANT})
-
-
-def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--subject", required=True)
-    parser.add_argument("--stream", required=True)
-    parser.add_argument("--band", required=True, choices=list(BANDS))
-    parser.add_argument("--source-root", help="where source models and forwards are; defaults to bids_root")
-    parser.add_argument("--output-root")
-    parser.add_argument("--n-jobs", type=int, default=1)
-    parser.add_argument("--overwrite", action="store_true")
-    parser.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
-    args = parser.parse_args(argv)
-    project = ProjectConfig.from_toml(args.config)
-    subject_band(project, args.subject, stream=args.stream, band=args.band,
-                 source_root=args.source_root, output_root=args.output_root,
-                 n_jobs=args.n_jobs, overwrite=args.overwrite, locks=args.locks or LOCKS)
-
-
-if __name__ == "__main__":
-    main()

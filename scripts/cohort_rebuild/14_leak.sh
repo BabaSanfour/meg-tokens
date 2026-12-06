@@ -38,5 +38,5 @@ MAN="${MAN:-/home/hamza97/meg-scratch/cohort_rebuild/manifests}"
 
 SUB=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/subjects.txt")
 echo "[$(date -Is)] rb-leak task=${SLURM_ARRAY_TASK_ID} ${SUB} commit=$(git -C "$REPO" rev-parse --short HEAD)"
-"$PY" -m meg_tokens.workflows.leakage --config "$CFG" --subject "$SUB" --bands theta alpha beta gamma highgamma --per-run --out "$NEW_LEAK"
+"$PY" -m meg_tokens.cli.main --config "$CFG" meg leakage --subjects "$SUB" --bands theta alpha beta gamma highgamma --per-run --out "$NEW_LEAK"
 echo "[$(date -Is)] DONE rb-leak ${SUB}"

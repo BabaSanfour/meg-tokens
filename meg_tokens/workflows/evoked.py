@@ -46,7 +46,7 @@ def evoked_subject(
     layout = DerivativeLayout(project.bids_root, task=project.task)
     sources_layout = DerivativeLayout(source_root or project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
-    inputs, outputs, labels, deep, morph = [], [], None, None, None
+    outputs, labels, deep, morph = [], None, None, None
     for lock in locks:
         totals, counts, times = {}, dict.fromkeys(CONDITIONS, 0), None
         for run, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream):
@@ -54,7 +54,6 @@ def evoked_subject(
                 sources_layout.inverse(subject=run.subject, run=run.run, condition=run.condition, stream=stream),
                 purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
             )
-            inputs.extend([path, inv_path])
             epochs = mne.read_epochs(path, preload=True, verbose=False)
             inv = mne.minimum_norm.read_inverse_operator(inv_path, verbose=False)
             if labels is None:
@@ -131,7 +130,6 @@ def evoked_subject(
         outputs.extend([path, fsaverage_path])
     return WorkflowResult(
         stage="evoked",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
         settings={"subject": subject, "stream": stream, "locks": list(locks)},
     )

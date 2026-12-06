@@ -600,22 +600,12 @@ def run_stream(
 def stream_paths(
     layout, subject: str, condition: str, run: int | str, stream: str
 ) -> dict[str, Path]:
-    """Where one stream's three outputs live, via the layout that owns the contract.
-
-    The ``proc`` entity carries the stream. ``desc`` keeps the condition and
-    grows the artifact tag onto it, per the hyphen-joined tag list in
-    ``docs/data_contract.md``.
-    """
+    """Where one stream's three outputs live, via the layout that owns the contract."""
     cleaned = layout.preprocessed_raw(
         subject=subject, run=str(run), condition=condition, processing=stream
     )
-    artifact = layout.path(
-        subject=subject,
-        run=str(run),
-        processing=stream,
-        description=f"{condition.lower()}-artifact",
-        suffix="raw",
-        extension=".fif",
+    artifact = layout.artifact_raw(
+        subject=subject, run=str(run), condition=condition, processing=stream
     )
     return {
         "cleaned": cleaned,

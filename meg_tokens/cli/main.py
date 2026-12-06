@@ -14,9 +14,7 @@ from meg_tokens.core import (
     EPOCH_LOCKS,
     STREAMS,
     BandChoiceConfig,
-    CoregistrationConfig,
     EpochingConfig,
-    PreprocessingConfig,
     ProjectConfig,
     RunSpec,
     StateSpaceConfig,
@@ -152,7 +150,6 @@ def build_parser() -> argparse.ArgumentParser:
     preprocess.add_argument("--subjects", nargs="+")
     preprocess.add_argument("--run")
     preprocess.add_argument("--condition")
-    preprocess.add_argument("--streams", dest="streams", nargs="+", choices=STREAMS)
 
     amplitudes = meg_commands.add_parser(
         "epoch-amplitudes", help="Per-epoch peak-to-peak on every magnetometer."
@@ -179,9 +176,6 @@ def build_parser() -> argparse.ArgumentParser:
     coreg.add_argument("--subjects", nargs="+")
     coreg.add_argument("--subjects-dir")
     coreg.add_argument("--output-root")
-    coreg.add_argument("--template-subject", dest="template_subject", default="fsaverage")
-    coreg.add_argument("--no-scale-template", dest="scale_template", action="store_false")
-    coreg.add_argument("--omit-distance", dest="omit_distance", type=float, default=0.005)
 
     source_models = meg_commands.add_parser(
         "source-models", help="Noise covariance, BEM and source space for selected subjects."
@@ -206,18 +200,42 @@ def build_parser() -> argparse.ArgumentParser:
     band_power.add_argument("--condition", required=True)
     band_power.add_argument("--stream", choices=STREAMS, required=True)
     band_power.add_argument("--band", help="single band (theta, alpha, beta, gamma or highgamma)")
-    band_power.add_argument("--bands", nargs="+", help="one or more bands (default: all five bands)")
     band_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
     band_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering (default: 1)")
     band_power.add_argument("--induced", action="store_true",
                             help="take every task event's response out first and write the second copy")
-    band_power.add_argument("--source-root", help="read inverse operators from this root (default: --output-root or bids_root)")
+    band_power.add_argument("--source-root", help="read inverse operators from this root (default: bids_root)")
     band_power.add_argument("--output-root", help="write the region part under this root instead of the BIDS root")
     band_power.add_argument(
         "--fsaverage-root",
         help="also write every trial's power on fsaverage under this root (about 24 TB for the cohort); "
         "empty for none",
     )
+
+    beamformer_power = meg_commands.add_parser(
+        "beamformer-power",
+        help="Single-trial band power through band LCMV beamformers, for one subject, stream and band.",
+    )
+    beamformer_power.add_argument("--subjects", nargs=1, required=True)
+    beamformer_power.add_argument("--stream", choices=STREAMS, required=True)
+    beamformer_power.add_argument("--band", required=True)
+    beamformer_power.add_argument("--source-root", help="read source models and forwards from this root (default: bids_root)")
+    beamformer_power.add_argument("--output-root")
+    beamformer_power.add_argument("--n-jobs", type=int, default=1)
+    beamformer_power.add_argument("--overwrite", action="store_true")
+    beamformer_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
+
+    leakage = meg_commands.add_parser(
+        "leakage",
+        help="Deep-structure cross-talk and point-spread leakage per run and stream, or cohort summary.",
+    )
+    leakage.add_argument("--subjects", nargs=1)
+    leakage.add_argument("--summary", help="directory of leakage_*.json files to summarise into --out")
+    leakage.add_argument("--out", required=True)
+    leakage.add_argument("--source-root", help="read source models, forwards and inverses from this root (default: bids_root)")
+    leakage.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
+    leakage.add_argument("--bands", nargs="+", default=["beta"])
+    leakage.add_argument("--per-run", action="store_true")
 
     checks = meg_commands.add_parser(
         "checks",
@@ -248,7 +266,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     band_power_tasks.add_argument("--subjects", nargs="+")
     band_power_tasks.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
-    band_power_tasks.add_argument("--per-run", action="store_true")
 
     erp = meg_commands.add_parser(
         "erp", help="Event-related fields per condition, in sensors and in source regions."
@@ -325,14 +342,6 @@ def build_parser() -> argparse.ArgumentParser:
     coreg_report.add_argument("--subjects", nargs="+")
     coreg_report.add_argument("--output-root")
     coreg_report.add_argument("--subjects-dir")
-
-    # --- validate ------------------------------------------------------------
-    validate = domains.add_parser("validate", help="Validate staged derivatives.")
-    validation_commands = validate.add_subparsers(dest="validation_command", required=True)
-    golden = validation_commands.add_parser("golden", help="Compare derivatives with real references.")
-    golden.add_argument("--comparison-config", required=True)
-    golden.add_argument("--out-tsv", required=True)
-    golden.add_argument("--allow-failures", action="store_true")
     return parser
 
 
@@ -349,7 +358,6 @@ _COMMAND_DEST: dict[str, str] = {
     "meg": "meg_command",
     "analyze": "analysis_command",
     "report": "report_command",
-    "validate": "validation_command",
 }
 
 
@@ -504,15 +512,12 @@ def _meg_apply_raw_staging(project: ProjectConfig, args: argparse.Namespace) -> 
 
 
 def _meg_preprocess(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.workflows.preprocessing import preprocess_run, preprocess_subjects
+    from meg_tokens.workflows.preprocessing import preprocess_run
 
-    settings = PreprocessingConfig(streams=tuple(args.streams) if args.streams else None)
-    if args.run is None:
-        return preprocess_subjects(project, subjects=args.subjects, settings=settings)
-    if not args.subjects or len(args.subjects) != 1:
-        raise SystemExit("--run narrows to a single recording, so it needs exactly one --subjects.")
+    if args.run is None or not args.subjects or len(args.subjects) != 1:
+        raise SystemExit("meg preprocess requires --subjects <one> --run <run>")
     return preprocess_run(
-        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition), settings=settings
+        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition)
     )
 
 
@@ -552,11 +557,6 @@ def _meg_coreg(project: ProjectConfig, args: argparse.Namespace) -> object:
     return coregister_subjects(
         project,
         subjects=args.subjects,
-        settings=CoregistrationConfig(
-            omit_distance=args.omit_distance,
-            template_subject=args.template_subject,
-            scale_template=args.scale_template,
-        ),
         output_root=args.output_root,
     )
 
@@ -588,12 +588,9 @@ def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.meg.band_power import BANDS, LOCKS
     from meg_tokens.workflows.band_power import band_power_run
 
-    if args.band and args.bands:
-        raise SystemExit("pass either --band or --bands, not both")
-    bands = [args.band] if args.band else (args.bands or list(BANDS))
-    unknown = sorted(set(bands) - set(BANDS))
-    if unknown:
-        raise SystemExit(f"--band/--bands must be among {', '.join(BANDS)}; got {', '.join(unknown)}")
+    if args.band and args.band not in BANDS:
+        raise SystemExit(f"--band must be among {', '.join(BANDS)}; got {args.band}")
+    bands = [args.band] if args.band else list(BANDS)
     return band_power_run(
         project,
         RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
@@ -605,6 +602,45 @@ def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
         output_root=args.output_root,
         n_jobs=args.n_jobs,
         induced=args.induced,
+    )
+
+
+def _meg_beamformer_power(project: ProjectConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.meg.band_power import BANDS, LOCKS
+    from meg_tokens.workflows.beamformer_power import subject_band
+
+    if args.band not in BANDS:
+        raise SystemExit(f"--band must be among {', '.join(BANDS)}; got {args.band}")
+    return subject_band(
+        project,
+        args.subjects[0],
+        stream=args.stream,
+        band=args.band,
+        source_root=args.source_root,
+        output_root=args.output_root,
+        n_jobs=args.n_jobs,
+        overwrite=args.overwrite,
+        locks=args.locks or LOCKS,
+    )
+
+
+def _meg_leakage(project: ProjectConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.io import save_sidecar
+    from meg_tokens.workflows.leakage import subject, summary
+
+    if args.summary:
+        save_sidecar(args.out, summary(Path(args.summary)))
+        return Path(args.out)
+    if not args.subjects:
+        raise SystemExit("--subjects is required unless --summary is given")
+    return subject(
+        project,
+        args.subjects[0],
+        Path(args.out),
+        streams=args.streams,
+        bands=args.bands,
+        per_run=args.per_run,
+        source_root=args.source_root,
     )
 
 
@@ -649,19 +685,13 @@ def _meg_band_power_prepare(project: ProjectConfig, args: argparse.Namespace) ->
 
 def _meg_band_power_tasks(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.meg.band_power import BANDS
-    from meg_tokens.meg.epoching import EPOCH_CONDITIONS
-    from meg_tokens.meg.meg_bids import raw_meg_sessions, staged_subjects
+    from meg_tokens.meg.meg_bids import staged_subjects, task_meg_sessions
 
     for subject in args.subjects or staged_subjects(project.bids_root):
-        for run, _ in raw_meg_sessions(project.bids_root, subject, task=project.task):
-            if run.condition not in EPOCH_CONDITIONS:
-                continue
+        for run, _ in task_meg_sessions(project.bids_root, subject, task=project.task):
             for stream in args.streams:
-                if args.per_run:
-                    print(subject, run.run, run.condition.lower(), stream)
-                else:
-                    for band in BANDS:
-                        print(subject, run.run, run.condition.lower(), stream, band)
+                for band in BANDS:
+                    print(subject, run.run, run.condition.lower(), stream, band)
     return None
 
 
@@ -721,7 +751,7 @@ def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> o
     ]
 
 
-# --- analyze / report / validate handlers ------------------------------------
+# --- analyze / report handlers -----------------------------------------------
 
 
 def _analyze_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
@@ -783,19 +813,6 @@ def _report_coreg(project: ProjectConfig, args: argparse.Namespace) -> object:
     )
 
 
-def _validate_golden(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.validation import run_golden_validation
-
-    result = run_golden_validation(args.comparison_config, out_tsv=args.out_tsv)
-    failed = result[result["status"] != "pass"]
-    print(f"Comparisons: {len(result)}; failed: {len(failed)}")
-    if len(failed) and not args.allow_failures:
-        names = ", ".join(failed["name"].astype(str).tolist())
-        raise SystemExit(f"Golden validation failed for: {names}")
-    print(args.out_tsv)
-    return None
-
-
 _HANDLERS: dict[tuple[str, str], Handler] = {
     ("state-space", "trial-tables"): _state_space_trial_tables,
     ("state-space", "pca"): _state_space_pca,
@@ -823,6 +840,8 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("meg", "source-models"): _meg_source_models,
     ("meg", "source"): _meg_source,
     ("meg", "band-power"): _meg_band_power,
+    ("meg", "beamformer-power"): _meg_beamformer_power,
+    ("meg", "leakage"): _meg_leakage,
     ("meg", "band-power-merge"): _meg_band_power_merge,
     ("meg", "band-power-tasks"): _meg_band_power_tasks,
     ("meg", "erp"): _meg_erp,
@@ -835,7 +854,6 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("report", "band-choice"): _report_band_choice,
     ("report", "checks"): _report_checks,
     ("report", "coreg"): _report_coreg,
-    ("validate", "golden"): _validate_golden,
 }
 
 

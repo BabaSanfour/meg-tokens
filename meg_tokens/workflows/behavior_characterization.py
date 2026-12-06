@@ -301,7 +301,6 @@ def analyze_behavior_characterization(
 
     return WorkflowResult(
         stage="behavior_characterization_analysis",
-        inputs=(features_path, summary_path),
         outputs=tuple(outputs),
         settings={
             "subjects": analysis_subjects,

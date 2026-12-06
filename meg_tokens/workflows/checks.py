@@ -93,7 +93,7 @@ def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Option
     partial.replace(path)
     save_sidecar(path, {"stage": "cleaning_checks", "subject": subject, "runs": runs,
                         "inputs": [str(p) for p in inputs]})
-    return WorkflowResult(stage="cleaning_checks", inputs=tuple(inputs), outputs=(path,), settings={"subject": subject})
+    return WorkflowResult(stage="cleaning_checks", outputs=(path,), settings={"subject": subject})
 
 
 def _finite(value):
@@ -186,5 +186,5 @@ def checks_group(
     save_sidecar(cleaning, {"stage": "cleaning_checks_group", "subjects": selected, "n_recordings": int(owners.size),
                             "tonic_muscle_subjects": tonic_subjects, "numbers": _finite(numbers),
                             "inputs": [str(p) for p in inputs]})
-    return WorkflowResult(stage="checks_group", inputs=tuple(inputs), outputs=(cleaning,),
+    return WorkflowResult(stage="checks_group", outputs=(cleaning,),
                           settings={"subjects": selected})
