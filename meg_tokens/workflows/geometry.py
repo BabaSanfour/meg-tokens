@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from functools import partial
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,23 +19,29 @@ from meg_tokens.analysis.trials import build_condition_groups
 from meg_tokens.core import StateSpaceConfig, WorkflowResult
 from meg_tokens.io import StateSpaceLayout, require_file
 from meg_tokens.workflows._state_space import (
+    _band_indices,
     _collect_git_info,
-    _decode_str,
-    _init_worker,
-    _mp_context,
+    _map_tasks,
     _n_workers,
     _write_provenance,
 )
 
 
-def _geometry_band_worker(task: dict[str, Any]) -> tuple[str, dict[str, object]]:
-    config: StateSpaceConfig = task["config"]
+def _geometry_band_worker(
+    item: tuple[str, list[np.ndarray], list[dict[str, np.ndarray]]],
+    *,
+    subjects: list[str],
+    group_names: list[str],
+    times: np.ndarray,
+    config: StateSpaceConfig,
+) -> tuple[str, dict[str, object]]:
+    band, scores, trial_groups = item
     geom = compute_band_geometry(
-        task["scores"],
-        task["trial_groups"],
-        task["subjects"],
-        task["group_names"],
-        task["times"],
+        scores,
+        trial_groups,
+        subjects,
+        group_names,
+        times,
         summary_window_s=config.fit_window_s,
         smooth_sigma_ms=config.smooth_sigma_ms,
         smooth_checks_ms=config.smooth_checks_ms,
@@ -49,7 +55,7 @@ def _geometry_band_worker(task: dict[str, Any]) -> tuple[str, dict[str, object]]
         angular_min_speed_fraction=config.angular_min_speed_fraction,
         top_k=config.top_k_check,
     )
-    return task["band"], geom
+    return band, geom
 
 
 def compute_state_space_geometry(
@@ -76,8 +82,8 @@ def compute_state_space_geometry(
         purpose=f"{bands[0]} PCA output; run `state-space pca` first",
     )
     with h5py.File(first_pca, "r") as handle:
-        subjects = _decode_str(handle["subjects"][:])
-        group_names = _decode_str(handle["fit_groups"][:])
+        subjects = handle["subjects"].asstr()[:].tolist()
+        group_names = handle["fit_groups"].asstr()[:].tolist()
 
     n_subjects = len(subjects)
     n_groups = len(group_names)
@@ -122,15 +128,13 @@ def compute_state_space_geometry(
                 raise ValueError(
                     f"{subject} {lock} single-trial times disagree with {subjects[0]}"
                 )
-            st_bands = _decode_str(handle["bands"][:])
-            b_lookup = {name: i for i, name in enumerate(st_bands)}
-            missing = [b for b in bands if b not in b_lookup]
-            if missing:
-                raise ValueError(
-                    f"{subject} {lock} single-trial scores missing band(s): {missing}"
-                )
-            for b_pos, band in enumerate(bands):
-                arr_win = handle["scores"][b_lookup[band], :, :, : config.top_k_check][
+            band_idx = _band_indices(
+                handle["bands"].asstr()[:].tolist(),
+                bands,
+                context=f"{subject} {lock} single-trial scores",
+            )
+            for b_pos, (band, file_b) in enumerate(zip(bands, band_idx, strict=True)):
+                arr_win = handle["scores"][file_b, :, :, : config.top_k_check][
                     :, win_mask, :
                 ]
                 if arr_win.shape[0] != len(trials):
@@ -157,27 +161,22 @@ def compute_state_space_geometry(
     health_rows: list[dict[str, Any]] = []
     dropped_rows: list[dict[str, Any]] = []
 
-    g_tasks = [
-        {
-            "band": band,
-            "scores": scores_by_band[b_pos],
-            "trial_groups": trial_groups_by_band[b_pos],
-            "subjects": subjects,
-            "group_names": group_names,
-            "times": times,
-            "config": config,
-        }
-        for b_pos, band in enumerate(bands)
-    ]
-    n_gw = _n_workers(len(g_tasks), cap=5)
+    g_items = list(zip(bands, scores_by_band, trial_groups_by_band, strict=True))
+    n_gw = _n_workers(len(g_items), cap=5)
     print(f"[geometry] {len(bands)} bands with {n_gw} worker(s)", file=sys.stderr, flush=True)
-    if n_gw > 1:
-        with ProcessPoolExecutor(
-            max_workers=n_gw, mp_context=_mp_context(), initializer=_init_worker
-        ) as pool:
-            geom_pairs = list(pool.map(_geometry_band_worker, g_tasks))
-    else:
-        geom_pairs = [_geometry_band_worker(t) for t in g_tasks]
+    geom_pairs = list(
+        _map_tasks(
+            partial(
+                _geometry_band_worker,
+                subjects=subjects,
+                group_names=group_names,
+                times=times,
+                config=config,
+            ),
+            g_items,
+            n_gw,
+        )
+    )
 
     dropped_by_band_subj_cond: dict[str, dict[str, dict[str, int]]] = {}
     for b_pos, (band, geom) in enumerate(geom_pairs):
@@ -248,14 +247,6 @@ def compute_state_space_geometry(
         for space_name in geom["spaces"]:
             cm = geom["condition_metrics"][space_name]
             pm = geom["pair_metrics"][space_name]
-            n_nan_speed = int(np.isnan(cm[f"speed_timecourse_{main_tag}"]).sum())
-            n_nan_turn = int(np.isnan(cm[f"turn_time_hinge_{main_tag}"]).sum())
-            n_nan_sep = int(
-                sum(np.isnan(p["centroid_separation"]).sum() for p in pm.values())
-            )
-            n_nan_mahal = int(
-                sum(np.isnan(p["mahalanobis_separation"]).sum() for p in pm.values())
-            )
             health_rows.append(
                 {
                     "band": band,
@@ -265,10 +256,14 @@ def compute_state_space_geometry(
                     "n_pairs": len(pm),
                     "n_times": int(times.size),
                     "n_trials_dropped_nan": band_dropped_total,
-                    "nan_speed_main": n_nan_speed,
-                    "nan_turn_main": n_nan_turn,
-                    "nan_centroid_sep": n_nan_sep,
-                    "nan_mahalanobis_sep": n_nan_mahal,
+                    "nan_speed_main": int(np.isnan(cm[f"speed_timecourse_{main_tag}"]).sum()),
+                    "nan_turn_main": int(np.isnan(cm[f"turn_time_hinge_{main_tag}"]).sum()),
+                    "nan_centroid_sep": int(
+                        sum(np.isnan(p["centroid_separation"]).sum() for p in pm.values())
+                    ),
+                    "nan_mahalanobis_sep": int(
+                        sum(np.isnan(p["mahalanobis_separation"]).sum() for p in pm.values())
+                    ),
                 }
             )
 
@@ -277,9 +272,8 @@ def compute_state_space_geometry(
     summary_df.to_csv(summary_path, sep="\t", index=False)
     outputs.append(summary_path)
 
-    dropped_df = pd.DataFrame(dropped_rows)
     dropped_path = run_layout.geometry_dropped_trials()
-    dropped_df.to_csv(dropped_path, sep="\t", index=False)
+    pd.DataFrame(dropped_rows).to_csv(dropped_path, sep="\t", index=False)
     outputs.append(dropped_path)
 
     prov = _write_provenance(
