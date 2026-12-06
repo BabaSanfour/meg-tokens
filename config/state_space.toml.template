@@ -4,7 +4,7 @@
 # cortical regions, 4 groups, dB against per-run pre-go reference, grand-average fit).
 
 [paths]
-bids_root = "/scratch/hamza97/meg-rebuild/BIDS"
+bids_root = "/scratch/hamza97/meg-tokens/BIDS"
 behavior_root = "/scratch/hamza97/meg-tokens-recheck3/BIDS"
 output_root = "/scratch/hamza97/state-space/main_dss_sloreta"
 task = "tokens"
@@ -13,7 +13,7 @@ task = "tokens"
 
 [data]
 stream = "dss"                                        # "dss" | "ica"
-source_method = "sloreta"                             # "sloreta" | "induced" | "lcmv" | "lcmv-normal"
+source_method = "sloreta"                             # "sloreta" | "induced" | "lcmv"
 bands = ["theta", "alpha", "beta", "gamma", "highgamma"]
 fit_lock = "enter"                                    # "enter" | "go" | "decision" | "feedback"
 project_locks = ["go", "decision", "enter", "feedback"]
