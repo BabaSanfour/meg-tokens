@@ -38,9 +38,6 @@ CTF_FIDUCIAL_CODES = {"NZ": "nasion", "OG": "lpa", "OD": "rpa"}
 #: Fiducial order used for every point-correspondence array in this module.
 FIDUCIAL_ORDER = ("lpa", "nasion", "rpa")
 
-#: MNE dig identifiers for the cardinal landmarks.
-_CARDINAL_IDENTS = {1: "lpa", 2: "nasion", 3: "rpa"}
-
 
 def _ordered(fiducials: Mapping[str, np.ndarray]) -> np.ndarray:
     """Three landmarks as a ``(3, 3)`` array in :data:`FIDUCIAL_ORDER`."""
@@ -53,7 +50,6 @@ class HeadShape:
 
     fiducials: Mapping[str, np.ndarray]
     points: np.ndarray
-    source: Path
 
 
 @dataclass(frozen=True)
@@ -125,17 +121,17 @@ def read_ctf_headshape(path: str | Path) -> HeadShape:
     return HeadShape(
         fiducials=fiducials,
         points=_ctf_als_cm_to_head_ras_m(np.asarray(points, dtype=float)),
-        source=source,
     )
 
 
 def head_fiducials(info: mne.Info) -> dict[str, np.ndarray]:
     """The cardinal landmarks a recording localized, in its head frame."""
+    montage = info.get_montage()
+    positions = montage.get_positions() if montage is not None else {}
     found = {
-        _CARDINAL_IDENTS[point["ident"]]: np.asarray(point["r"], dtype=float)
-        for point in info["dig"] or ()
-        if point["kind"] == mne.io.constants.FIFF.FIFFV_POINT_CARDINAL
-        and point["ident"] in _CARDINAL_IDENTS
+        name: np.asarray(positions[name], dtype=float)
+        for name in FIDUCIAL_ORDER
+        if positions.get(name) is not None
     }
     missing = sorted(set(FIDUCIAL_ORDER) - set(found))
     if missing:
@@ -204,39 +200,6 @@ def headshape_in_head_frame(
     return apply_rigid(transform, headshape.points), residual_mm
 
 
-def info_with_headshape(info: mne.Info, points: np.ndarray) -> mne.Info:
-    """A copy of ``info`` whose digitization carries the dense head shape.
-
-    The recording's own landmarks are kept; only the extra points are added.
-    """
-    recorded = head_fiducials(info)
-    montage = mne.channels.make_dig_montage(
-        nasion=recorded["nasion"],
-        lpa=recorded["lpa"],
-        rpa=recorded["rpa"],
-        hsp=np.asarray(points, dtype=float),
-        coord_frame="head",
-    )
-    info = info.copy()
-    with info._unlock():
-        info["dig"] = montage.dig
-    return info
-
-
-def head_to_mri(trans: mne.transforms.Transform) -> mne.transforms.Transform:
-    """Normalize a MEG-MRI transform to the head-to-MRI direction.
-
-    Both directions are in circulation -- ``Coregistration.trans`` and the
-    ``-trans.fif`` convention are head-to-MRI, while several MNE functions want
-    the inverse -- and applying one where the other is meant produces a plausible
-    number rather than an error. Normalizing at the boundary keeps the direction
-    out of the arithmetic.
-    """
-    if trans["from"] == mne.io.constants.FIFF.FIFFV_COORD_MRI:
-        return mne.transforms.invert_transform(trans)
-    return trans
-
-
 def scalp_surface(fs_subject: str, subjects_dir: str | Path) -> np.ndarray:
     """An anatomy's scalp vertices in MRI coordinates, in metres.
 
@@ -268,7 +231,7 @@ def scalp_distances(
     """
     from scipy.spatial import cKDTree
 
-    in_mri = mne.transforms.apply_trans(head_to_mri(trans), np.atleast_2d(points))
+    in_mri = mne.transforms.apply_trans(trans, np.atleast_2d(points))
     return cKDTree(scalp).query(in_mri)[0]
 
 
@@ -303,16 +266,14 @@ def session_alignment(
     reference_info: mne.Info,
     session_info: mne.Info,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The rigid map from one recording's head frame into another's.
+    """Rigid alignment between two recordings' three head-coil landmarks.
 
-    Head coordinates are *defined* by the head coils, and the coils are placed
-    afresh for each recording, so a subject's ten sessions do not all share one
-    head frame. Most agree to well under a millimetre; some do not.
-
-    Because both frames are anchored to the same three physical landmarks, the
-    map between them is closed-form -- which is what makes fitting ICP once per
-    subject and correcting each session exactly the cheap option, rather than
-    re-running ICP ten times or absorbing the drift as error.
+    MNE builds each CTF recording's head frame from that recording's own three
+    coils (``mne/io/ctf/trans.py``, ``_make_transform_card``), so the two head
+    frames already place those landmarks on the same canonical axes. Aligning
+    the three coil-triangle coordinates between sessions therefore absorbs
+    differences in triangle shape and cannot see rigid repositioning of the
+    coils on the head.
 
     Returns the transform and its per-landmark residual in millimetres.
     """
@@ -330,7 +291,6 @@ def compose_trans(
     ``alignment`` maps the reference head frame onto the session's, so reaching
     the MRI from the session means undoing it first.
     """
-    trans = head_to_mri(trans)
     return mne.transforms.Transform(
         "head", "mri", trans["trans"] @ np.linalg.inv(alignment)
     )
@@ -341,7 +301,7 @@ def coregister(
     fs_subject: str,
     subjects_dir: str | Path,
     *,
-    headshape: Optional[HeadShape] = None,
+    headshape: HeadShape,
     coarse_iterations: int = 6,
     fine_iterations: int = 20,
     omit_distance: float = 0.005,
@@ -349,14 +309,10 @@ def coregister(
 ) -> CoregistrationResult:
     """Fit one MEG-MRI transform for a recording.
 
-    With a head shape, this is the standard MNE sequence: fit the landmarks,
+    Runs the standard MNE sequence against ``headshape``: fit the landmarks,
     run a coarse ICP, drop points further than ``omit_distance`` from the scalp
     (they are face and neck traces the FreeSurfer surface does not model), then
     run a fine ICP weighted toward the nasion.
-
-    Without a head shape there is nothing for ICP to work on, so the fit stops
-    at the landmarks and the result is markedly less accurate -- it is reported
-    with ``n_points`` of zero so downstream QC can see that.
 
     ``fs_subject`` names a FreeSurfer anatomy, not a cohort subject: the two
     coincide for the 30 reconstructed subjects, but H07 and H10 have no anatomy
@@ -371,28 +327,29 @@ def coregister(
     """
     subjects_dir = Path(subjects_dir)
 
-    residual_mm = np.zeros(len(FIDUCIAL_ORDER))
-    if headshape is not None:
-        points, residual_mm = headshape_in_head_frame(headshape, info)
-        info = info_with_headshape(info, points)
-        n_points = len(points)
-    else:
-        n_points = 0
+    points, residual_mm = headshape_in_head_frame(headshape, info)
+    recorded = head_fiducials(info)
+    montage = mne.channels.make_dig_montage(
+        nasion=recorded["nasion"],
+        lpa=recorded["lpa"],
+        rpa=recorded["rpa"],
+        hsp=np.asarray(points, dtype=float),
+        coord_frame="head",
+    )
+    info = info.copy().set_montage(montage, on_missing="ignore", verbose=False)
+    n_points = len(points)
 
     fit = Coregistration(info, fs_subject, subjects_dir, fiducials="auto")
     if scale_mode is not None:
         fit.set_scale_mode(scale_mode)
     fit.fit_fiducials(verbose=False)
-    if n_points:
-        fit.fit_icp(n_iterations=coarse_iterations, nasion_weight=2.0, verbose=False)
-        fit.omit_head_shape_points(distance=omit_distance)
-        fit.fit_icp(n_iterations=fine_iterations, nasion_weight=10.0, verbose=False)
+    fit.fit_icp(n_iterations=coarse_iterations, nasion_weight=2.0, verbose=False)
+    fit.omit_head_shape_points(distance=omit_distance)
+    fit.fit_icp(n_iterations=fine_iterations, nasion_weight=10.0, verbose=False)
 
-    n_fitted = 0
-    if n_points:
-        # `compute_dig_mri_distances` scores the three fiducials alongside the
-        # head shape, so the surviving points are three fewer than it returns.
-        n_fitted = len(fit.compute_dig_mri_distances()) - len(FIDUCIAL_ORDER)
+    # `compute_dig_mri_distances` scores the three fiducials alongside the
+    # head shape, so the surviving points are three fewer than it returns.
+    n_fitted = len(fit.compute_dig_mri_distances()) - len(FIDUCIAL_ORDER)
 
     # Score every digitized point, not just the survivors: those were selected
     # for being within ``omit_distance``, so their median is near-constant
@@ -401,7 +358,7 @@ def coregister(
     # head, and the caller re-fits against the materialized one.
     distances_mm = 1000 * (
         scalp_distances(points, fit.trans, scalp_surface(fs_subject, subjects_dir))
-        if n_points and scale_mode is None
+        if scale_mode is None
         else fit.compute_dig_mri_distances()
     )
 

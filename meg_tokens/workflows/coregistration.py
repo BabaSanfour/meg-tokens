@@ -40,7 +40,6 @@ from meg_tokens.io import (
     sidecar_path,
 )
 from meg_tokens.meg.coregistration import (
-    HeadShape,
     compose_trans,
     coregister,
     has_own_anatomy,
@@ -55,7 +54,7 @@ from meg_tokens.meg.meg_bids import (
 )
 
 
-def qc_table(layout: DerivativeLayout, *, task: str = "tokens") -> pd.DataFrame:
+def qc_table(layout: DerivativeLayout) -> pd.DataFrame:
     """Every persisted transform's QC record, read back from its sidecar.
 
     Built from disk rather than from the rows this run happened to produce, so
@@ -65,8 +64,6 @@ def qc_table(layout: DerivativeLayout, *, task: str = "tokens") -> pd.DataFrame:
     rows = []
     for path in sorted(Path(layout.root).glob("derivatives/sub-*/meg/*_trans.fif")):
         metadata = json.loads(sidecar_path(path).read_text())
-        if metadata.get("kind") != "meg_mri_transform":
-            continue
         rows.append(
             {
                 key: metadata[key]
@@ -77,49 +74,9 @@ def qc_table(layout: DerivativeLayout, *, task: str = "tokens") -> pd.DataFrame:
                     "dig_mri_p95_mm", "dig_mri_max_mm", "points_used", "points_omitted",
                     "flagged",
                 )
-                if key in metadata
             }
         )
     return pd.DataFrame(rows)
-
-
-def _scaled_anatomy(
-    subject: str,
-    info: mne.Info,
-    headshape: Optional[HeadShape],
-    *,
-    subjects_dir: Path,
-    settings: CoregistrationConfig,
-) -> str:
-    """Materialize a template anatomy scaled to one subject's head shape."""
-    sized = coregister(
-        info,
-        settings.template_subject,
-        subjects_dir,
-        headshape=headshape,
-        coarse_iterations=settings.coarse_iterations,
-        fine_iterations=settings.fine_iterations,
-        omit_distance=settings.omit_distance,
-        scale_mode="3-axis",
-    )
-    mne.scale_mri(
-        settings.template_subject,
-        subject,
-        sized.scale,
-        subjects_dir=subjects_dir,
-        overwrite=True,
-        labels=True,
-        annot=True,
-        verbose=False,
-    )
-
-    # scale_mri faithfully rescales every source space it finds in the
-    # template's bem/, and fsaverage ships several large prebuilt ones -- 1.2 of
-    # the 1.5 GB a scaled anatomy would otherwise occupy. This project uses none
-    # of them: source reconstruction builds its own source space and stores it as a derivative.
-    for source_space in (subjects_dir / subject / "bem").glob("*-src.fif"):
-        source_space.unlink()
-    return subject
 
 
 def coregister_subjects(
@@ -149,7 +106,7 @@ def coregister_subjects(
     destination = Path(output_root or bids_root)
     layout = DerivativeLayout(destination, task=project.task)
 
-    selected = [s for s in (subjects or staged_subjects(bids_root))]
+    selected = list(subjects) if subjects else staged_subjects(bids_root)
     if not selected:
         raise FileNotFoundError(f"No staged subject MEG was found under {bids_root}")
 
@@ -164,26 +121,46 @@ def coregister_subjects(
                 "Run `meg-tokens meg apply-raw-staging` first."
             )
         infos = [
-            mne.io.read_raw_ctf(str(path), preload=False).info for _, path in sessions
+            mne.io.read_raw_ctf(str(path), preload=False, verbose=False).info
+            for _, path in sessions
         ]
 
         shape_path = headshape_path(bids_root, subject)
-        headshape = read_ctf_headshape(shape_path) if shape_path.is_file() else None
-        if headshape is not None:
-            inputs.append(shape_path)
+        headshape = read_ctf_headshape(shape_path)
+        inputs.append(shape_path)
 
         reference = reference_session(infos)
         own_anatomy = has_own_anatomy(subjects_dir, subject)
         if own_anatomy:
             fs_subject = subject
         elif settings.scale_template:
-            fs_subject = _scaled_anatomy(
-                subject,
+            sized = coregister(
                 infos[reference],
-                headshape,
-                subjects_dir=subjects_dir,
-                settings=settings,
+                settings.template_subject,
+                subjects_dir,
+                headshape=headshape,
+                coarse_iterations=settings.coarse_iterations,
+                fine_iterations=settings.fine_iterations,
+                omit_distance=settings.omit_distance,
+                scale_mode="3-axis",
             )
+            mne.scale_mri(
+                settings.template_subject,
+                subject,
+                sized.scale,
+                subjects_dir=subjects_dir,
+                overwrite=True,
+                labels=True,
+                annot=True,
+                verbose=False,
+            )
+            # scale_mri faithfully rescales every source space it finds in the
+            # template's bem/, and fsaverage ships several large prebuilt ones -- 1.2 of
+            # the 1.5 GB a scaled anatomy would otherwise occupy. This project uses none
+            # of them: source reconstruction builds its own source space and stores it as a derivative.
+            for source_space in (subjects_dir / subject / "bem").glob("*-src.fif"):
+                source_space.unlink()
+            fs_subject = subject
         else:
             fs_subject = settings.template_subject
 
@@ -205,13 +182,7 @@ def coregister_subjects(
         for (run, path), info in zip(sessions, infos):
             alignment, drift_mm = session_alignment(infos[reference], info)
             trans = compose_trans(fit.trans, alignment)
-            trans_path = layout.source(
-                subject=subject,
-                run=run.run,
-                condition=run.condition,
-                suffix="trans",
-                extension=".fif",
-            )
+            trans_path = layout.trans(subject=subject, run=run.run, condition=run.condition)
             ensure_dir(trans_path.parent)
             mne.write_trans(str(trans_path), trans, overwrite=True)
             save_sidecar(
@@ -226,7 +197,7 @@ def coregister_subjects(
                     "condition": run.condition,
                     "fs_subject": fs_subject,
                     "template_anatomy": not own_anatomy,
-                    "headshape": shape_path.name if headshape else None,
+                    "headshape": shape_path.name,
                     "mri_fiducials": fit.fiducial_source,
                     "reference_session": sessions[reference][1].name,
                     "session_drift_max_mm": round(float(drift_mm.max()), 4),
@@ -238,7 +209,7 @@ def coregister_subjects(
             inputs.append(path)
             outputs.append(trans_path)
 
-    table = qc_table(layout, task=project.task)
+    table = qc_table(layout)
     summary_path = layout.path(
         subject="group",
         description="coreg",
@@ -262,15 +233,4 @@ def coregister_subjects(
         stage="coregistration",
         inputs=tuple(inputs),
         outputs=tuple(outputs),
-        settings={
-            "subjects": selected,
-            "n_transforms": len(table),
-            "flagged_subjects": sorted(
-                set(table.loc[table["flagged"], "subject"])
-            ) if len(table) else [],
-            "template_subjects": sorted(
-                set(table.loc[table["template_anatomy"], "subject"])
-            ) if len(table) else [],
-            "scale_template": settings.scale_template,
-        },
     )

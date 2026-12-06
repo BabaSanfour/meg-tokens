@@ -21,7 +21,7 @@ from meg_tokens.behavior.tdms_bids import write_beh_bids
 from meg_tokens.core import ProjectConfig, RawStagingConfig, WorkflowResult
 from meg_tokens.io import DerivativeLayout, ensure_dir, save_table
 from meg_tokens.meg.anat_bids import write_anat_bids
-from meg_tokens.meg.meg_bids import write_emptyroom_bids, write_meg_bids
+from meg_tokens.meg.meg_bids import headshape_path, write_emptyroom_bids, write_meg_bids
 from meg_tokens.meg.raw_staging import MatchResult, match_raw_to_behavior
 
 # The manifest's columns are MatchResult's fields, in its field order --
@@ -59,17 +59,6 @@ def _notable_message(result: MatchResult) -> Optional[str]:
     called out, so the printed plan stays short enough that the exceptions
     are visible rather than buried in a per-run log.
     """
-    if "DISAGREES with KNOWN_SESSION_OVERRIDES" in result.note:
-        return (
-            "the inter-trial-interval fingerprint contradicts KNOWN_SESSION_OVERRIDES "
-            "-- flagged for review, NOT staged. See the manifest note."
-        )
-    if result.match_method == "known_override":
-        return (
-            "fingerprint did not resolve this run; matched via the documented session "
-            "mapping (KNOWN_SESSION_OVERRIDES -- see docs/data_contract.md "
-            "'H01 and H05')"
-        )
     if result.count_agreement == "mismatch" and result.action == "stage":
         return (
             "staging despite a Start-pulse-count mismatch -- documented "
@@ -96,10 +85,9 @@ def plan_raw_staging(
     (optionally hand-edited first) to materialize the raw BIDS layers.
     """
     root = project.raw_meg_root
-    normalized_subjects = [subject for subject in subjects]
 
     rows = []
-    for subject in normalized_subjects:
+    for subject in subjects:
         results = match_raw_to_behavior(
             root,
             project.behavior_root,
@@ -124,7 +112,7 @@ def plan_raw_staging(
         metadata={
             "stage": "raw_staging_plan",
             "raw_root": str(root),
-            "subjects": normalized_subjects,
+            "subjects": list(subjects),
             **asdict(settings),
         },
     )
@@ -137,7 +125,7 @@ def plan_raw_staging(
             action: int(count)
             for action, count in table[table["subject"] == subject]["action"].value_counts().items()
         }
-        for subject in normalized_subjects
+        for subject in subjects
     }
     review_rows = table[table["action"] == "review"].to_dict(orient="records")
 
@@ -146,8 +134,6 @@ def plan_raw_staging(
         inputs=(root,),
         outputs=(manifest_path,),
         settings={
-            "subjects": normalized_subjects,
-            "raw_root": str(root),
             "summary_by_subject": summary_by_subject,
             "review_rows": review_rows,
         },
@@ -157,11 +143,9 @@ def plan_raw_staging(
 def _matching_tdms_files(project: ProjectConfig, subject: str) -> list[Path]:
     """Every TDMS run file for one subject, or a refusal to guess.
 
-    This is the only gate between the raw logs and the dataset: Stage 1 now
+    This is the only gate between the raw logs and the dataset: Stage 1
     reads the staged BIDS tables rather than the ``.tdms`` files, so a log
-    dropped here is a log that never reaches any analysis. Both guards that
-    used to live in ``behavior ingest`` therefore apply at this boundary
-    instead of downstream of it.
+    dropped here is a log that never reaches any analysis.
 
     A filename not matching the project's TDMS contract
     (``meg_tokens.behavior.tdms.FILENAME_RE``) raises rather than being
@@ -211,9 +195,7 @@ def _write_headshape(project: ProjectConfig, subject: str, eeg_path: Path) -> Pa
     digitizer's own format, so the native CTF Polhemus export *is* the
     standard-compliant thing to stage -- and re-deriving it can only lose.
     """
-    destination = (
-        Path(project.bids_root) / f"sub-{subject}" / "meg" / f"sub-{subject}_headshape.eeg"
-    )
+    destination = headshape_path(project.bids_root, subject)
     ensure_dir(destination.parent)
     shutil.copyfile(eeg_path, destination)
     return destination
@@ -243,9 +225,7 @@ def apply_raw_staging(
         )
     table = pd.read_csv(path, sep="\t", dtype={"condition": str, "date": str})
 
-    subject_filter = (
-        {subject for subject in subjects} if subjects else None
-    )
+    subject_filter = set(subjects) if subjects else None
     staged = table[table["action"] == "stage"]
     if subject_filter is not None:
         staged = staged[staged["subject"].isin(subject_filter)]
@@ -257,7 +237,7 @@ def apply_raw_staging(
     for _, row in staged[staged["kind"] == "noise"].iterrows():
         source_path = Path(row["source_path"])
         bids_path = write_emptyroom_bids(
-            source_path, date=str(row["date"]), bids_root=project.bids_root, overwrite=True
+            source_path, date=str(row["date"]), bids_root=project.bids_root
         )
         empty_room_by_subject[row["subject"]] = bids_path
         outputs.append(bids_path.fpath)
@@ -265,14 +245,6 @@ def apply_raw_staging(
 
     for _, row in staged[staged["kind"] == "run"].iterrows():
         subject = row["subject"]
-        # overwrite=True: real CTF head digitization varies by a
-        # sub-millimeter, run-to-run fitting noise (confirmed against real
-        # data), but BIDS's coordsystem.json is subject+acquisition-scoped,
-        # not per-run, so mne_bids refuses on the second run of the same
-        # acq unless told to overwrite. Harmless here -- this project's own
-        # coregistration uses a separately-managed -trans.fif, never
-        # coordsystem.json -- and the manifest review step already is this
-        # workflow's safety checkpoint, not a second implicit one here.
         bids_path = write_meg_bids(
             row["source_path"],
             subject=subject,
@@ -281,7 +253,6 @@ def apply_raw_staging(
             bids_root=project.bids_root,
             task=project.task,
             empty_room_bids_path=empty_room_by_subject.get(subject),
-            overwrite=True,
         )
         outputs.append(bids_path.fpath)
         inputs.append(Path(row["source_path"]))
@@ -292,14 +263,10 @@ def apply_raw_staging(
         inputs.append(Path(row["source_path"]))
 
     for _, row in staged[staged["kind"] == "anat"].iterrows():
-        # overwrite=True is unconditionally safe here: BIDS-anat holds exactly
-        # one T1w per subject (no acq/run entities), so there is none of the
-        # per-run coordsystem.json conflict the MEG rows have to reason about.
         anat_path = write_anat_bids(
             row["subject"],
             row["source_path"],
             bids_root=project.bids_root,
-            overwrite=True,
         )
         outputs.append(anat_path.fpath)
         inputs.append(Path(row["source_path"]))
@@ -315,5 +282,4 @@ def apply_raw_staging(
         stage="raw_staging_apply",
         inputs=tuple(inputs),
         outputs=tuple(outputs),
-        settings={"manifest": str(path)},
     )

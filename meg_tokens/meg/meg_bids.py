@@ -48,13 +48,19 @@ def raw_meg_path(
     run: int | str,
     *,
     task: str = "tokens",
-) -> Path:
-    """Where Stage 0 stages one recording."""
-    return (
-        Path(bids_root)
-        / f"sub-{subject}"
-        / "meg"
-        / f"sub-{subject}_task-{task}_acq-{condition.lower()}_run-{run}_meg.ds"
+    suffix: Optional[str] = "meg",
+    extension: Optional[str] = ".ds",
+) -> BIDSPath:
+    """Where Stage 0 stages one recording (or one of its sidecars)."""
+    return BIDSPath(
+        subject=subject,
+        task=task,
+        acquisition=condition.lower(),
+        run=str(run),
+        suffix=suffix,
+        extension=extension,
+        datatype="meg",
+        root=Path(bids_root),
     )
 
 
@@ -73,7 +79,21 @@ def raw_meg_sessions(
     return [
         (RunSpec(subject=subject, run=str(run), condition=condition), path)
         for condition, run in RAW_MEG_RUNS
-        if (path := raw_meg_path(bids_root, subject, condition, run, task=task)).is_dir()
+        if (path := raw_meg_path(bids_root, subject, condition, run, task=task).fpath).is_dir()
+    ]
+
+
+def task_meg_sessions(
+    bids_root: str | Path,
+    subject: str,
+    *,
+    task: str = "tokens",
+) -> list[tuple[RunSpec, Path]]:
+    """Every staged Fast or Slow recording for one subject, in protocol order."""
+    return [
+        (run, path)
+        for run, path in raw_meg_sessions(bids_root, subject, task=task)
+        if run.condition in ("Fast", "Slow")
     ]
 
 
@@ -190,7 +210,6 @@ def write_meg_bids(
     bids_root: str | Path,
     task: str = "tokens",
     empty_room_bids_path: Optional[BIDSPath] = None,
-    overwrite: bool = False,
 ) -> BIDSPath:
     """Copy one matched raw session into the BIDS-MEG raw layer.
 
@@ -217,20 +236,14 @@ def write_meg_bids(
     field, so a subject whose recording day has no noise session still
     stages.
 
-    ``overwrite`` defaults to ``False`` but the workflow always passes
-    ``True``: ``coordsystem.json`` is subject+``acq``-scoped while real head
-    digitization varies run to run by sub-millimeter fitting noise, so the
-    second run of an ``acq`` would otherwise be refused over a difference
-    that means nothing here (this project coregisters from a
+    Writes with ``overwrite=True``: ``coordsystem.json`` is subject+``acq``-scoped
+    while real head digitization varies run to run by sub-millimeter fitting
+    noise, so the second run of an ``acq`` would otherwise be refused over a
+    difference that means nothing here (this project coregisters from a
     separately-managed ``-trans.fif``, never from ``coordsystem.json``).
     """
-    bids_path = BIDSPath(
-        subject=subject,
-        task=task,
-        acquisition=condition.lower(),
-        run=str(run),
-        datatype="meg",
-        root=Path(bids_root),
+    bids_path = raw_meg_path(
+        bids_root, subject, condition, run, task=task, suffix=None, extension=None
     )
     raw = mne.io.read_raw_ctf(str(raw_path), preload=False, verbose=False)
     events = mne.find_events(raw, verbose=False)
@@ -242,7 +255,7 @@ def write_meg_bids(
     # mne_bids' own documented fix for this. Without this
     # line H02's acq-slow run-1 wrote each Start/Go pulse twice; with it the
     # table is the trigger channel exactly (111 rows, 56 Start / 55 Go, no
-    # duplicated sample+trial_type) -- pinned in tests/test_meg_bids.py.
+    # duplicated sample+trial_type).
     raw.set_annotations(None)
     write_raw_bids(
         raw,
@@ -250,7 +263,7 @@ def write_meg_bids(
         events=events,
         event_id=trigger_codes(subject),
         empty_room=empty_room_bids_path,
-        overwrite=overwrite,
+        overwrite=True,
         verbose=False,
     )
     return bids_path
@@ -261,8 +274,6 @@ def write_emptyroom_bids(
     *,
     date: str,
     bids_root: str | Path,
-    task: str = "noise",
-    overwrite: bool = False,
 ) -> BIDSPath:
     """Copy one empty-room recording under the standard BIDS ``sub-emptyroom`` tree.
 
@@ -288,7 +299,7 @@ def write_emptyroom_bids(
     bids_path = BIDSPath(
         subject="emptyroom",
         session=date,
-        task=task,
+        task="noise",
         datatype="meg",
         root=Path(bids_root),
     )
@@ -296,7 +307,7 @@ def write_emptyroom_bids(
     write_raw_bids(
         raw,
         bids_path=bids_path,
-        overwrite=overwrite,
+        overwrite=True,
         verbose=False,
     )
     return bids_path
