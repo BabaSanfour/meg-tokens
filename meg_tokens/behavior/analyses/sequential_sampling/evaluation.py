@@ -332,6 +332,8 @@ def fitted_distribution_check_statistics(checks: pd.DataFrame) -> pd.DataFrame:
 
 def robustness_settings(configuration: str) -> FitSettings:
     """Fit settings for one named robustness configuration."""
+    if configuration not in ROBUSTNESS_CONFIGURATIONS:
+        raise ValueError(f"unknown robustness configuration: {configuration!r}")
     ranges = dict(PARAMETER_RANGES)
     if configuration == "expanded_bounds":
         for parameter in _EXPANDED_UPPER_PARAMETERS:
@@ -374,11 +376,7 @@ def robustness_grid(
     return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
 
 
-def robustness_statistics(
-    robustness: pd.DataFrame,
-    *,
-    baseline_configuration: str = "baseline",
-) -> pd.DataFrame:
+def robustness_statistics(robustness: pd.DataFrame) -> pd.DataFrame:
     """Summarize the robustness refits.
 
     Returns
@@ -386,11 +384,10 @@ def robustness_statistics(
     pandas.DataFrame
         ``ssm_robustness_summary``: per configuration, condition and model,
         convergence and limit counts and the one-sample test of
-        ``delta_bic``. ``ssm_robustness_paired_sensitivity``: the per-subject
-        change of ``delta_bic`` from the baseline configuration.
-        ``ssm_robustness_parameter_contrast``: the Fast-minus-Slow urgency
-        parameter contrast under each configuration, with the number of cells
-        at the upper limit (``expanded_bounds`` removes that censoring).
+        ``delta_bic``. ``ssm_robustness_parameter_contrast``: the
+        Fast-minus-Slow urgency parameter contrast under each configuration
+        (``model == "urgency"`` only), with the number of cells at the upper
+        limit (``expanded_bounds`` removes that censoring).
     """
     require_columns(
         robustness,
@@ -423,34 +420,6 @@ def robustness_statistics(
             "nondecision_s_near_lower": int(near_limit(group, "nondecision_s", "lower").sum()),
             "n_subjects_favoring_candidate": contrast.pop("n_subjects_favoring_b"),
             "n_subjects_favoring_ddm": contrast.pop("n_subjects_favoring_a"),
-            **contrast,
-        })
-    keys = ["subject", "condition", "model"]
-    baseline = robustness.loc[
-        robustness["configuration"] == baseline_configuration, [*keys, "delta_bic"]
-    ]
-    paired = robustness.loc[
-        robustness["configuration"] != baseline_configuration, ["configuration", *keys, "delta_bic"]
-    ].merge(baseline, on=keys, suffixes=("", "_baseline"))
-    for (configuration, condition, model), group in paired.groupby(
-        ["configuration", "condition", "model"], sort=True
-    ):
-        differences = (
-            pd.to_numeric(group["delta_bic"], errors="coerce")
-            - pd.to_numeric(group["delta_bic_baseline"], errors="coerce")
-        ).replace([np.inf, -np.inf], np.nan).dropna()
-        contrast = _paired_contrast_from_differences(differences)
-        rows.append({
-            "analysis": "ssm_robustness_paired_sensitivity",
-            "configuration": configuration,
-            "condition": condition,
-            "model": model,
-            "criterion": "delta_bic_change_vs_baseline",
-            "n_subjects": int(len(differences)),
-            # Sign of the change in delta_bic: negative means the candidate
-            # gains against ddm under this configuration.
-            "n_subjects_change_negative": contrast.pop("n_subjects_favoring_b"),
-            "n_subjects_change_positive": contrast.pop("n_subjects_favoring_a"),
             **contrast,
         })
     # A table without the urgency parameters (criterion columns only) has no

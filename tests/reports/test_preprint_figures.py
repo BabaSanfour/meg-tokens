@@ -119,7 +119,7 @@ def test_robustness_vertical_panel_filters_by_model_and_parameter():
                 return pd.DataFrame([
                     {
                         "analysis": "ssm_robustness_parameter_contrast",
-                        "configuration": "baseline",
+                        "configuration": "solver_20ms",
                         "model": "urgency",
                         "parameter": "urgency_scale",
                         "mean_difference": -0.18,
@@ -129,7 +129,27 @@ def test_robustness_vertical_panel_filters_by_model_and_parameter():
                     },
                     {
                         "analysis": "ssm_robustness_parameter_contrast",
-                        "configuration": "baseline",
+                        "configuration": "nondecision_below_zero",
+                        "model": "urgency",
+                        "parameter": "urgency_scale",
+                        "mean_difference": -0.16,
+                        "ci95_low": -0.21,
+                        "ci95_high": -0.11,
+                        "p": 2e-4,
+                    },
+                    {
+                        "analysis": "ssm_robustness_parameter_contrast",
+                        "configuration": "expanded_bounds",
+                        "model": "urgency",
+                        "parameter": "urgency_scale",
+                        "mean_difference": -0.24,
+                        "ci95_low": -0.30,
+                        "ci95_high": -0.18,
+                        "p": 5e-5,
+                    },
+                    {
+                        "analysis": "ssm_robustness_parameter_contrast",
+                        "configuration": "solver_20ms",
                         "model": "urgency_logodds",
                         "parameter": "urgency_scale",
                         "mean_difference": -0.99,
@@ -144,7 +164,9 @@ def test_robustness_vertical_panel_filters_by_model_and_parameter():
     ax = fig.add_subplot(111)
     robustness_vertical_panel(ax, _FakeTables())
     plotted_y = [float(line.get_ydata()[0]) for line in ax.lines if line.get_marker() == "o"]
-    assert plotted_y == pytest.approx([-0.20, -0.18])
+    assert plotted_y == pytest.approx([-0.20, -0.18, -0.16, -0.24])
+    labels = [tick.get_text() for tick in ax.get_xticklabels()]
+    assert labels == ["Main fit", "Solver 20 ms", "Delay to −0.3 s", "Limits doubled"]
 
 
 def test_single_model_name_table_covers_every_mechanistic_model():

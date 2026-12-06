@@ -31,6 +31,7 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     MECHANISTIC_MODELS,
     MODEL_PARAMETERS,
     PARAMETER_RANGES,
+    ROBUSTNESS_CONFIGURATIONS,
     TOKEN_INTERVAL_S,
     fit_sequential_sampling_models,
     heldout_model_statistics,
@@ -812,6 +813,15 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
     """
     import meg_tokens.behavior.analyses.sequential_sampling as ss
     from meg_tokens.behavior.analyses.sequential_sampling import fitting
+    from meg_tokens.behavior.analyses.sequential_sampling.evaluation import (
+        robustness_settings,
+    )
+
+    assert ROBUSTNESS_CONFIGURATIONS == (
+        "solver_20ms",
+        "expanded_bounds",
+        "nondecision_below_zero",
+    )
 
     received = []
 
@@ -824,20 +834,32 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
 
     monkeypatch.setattr(fitting, "_fit_one", _record)
     features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
-    table = robustness_grid(
-        features, configurations=("solver_20ms", "nondecision_below_zero")
-    )
+    table = robustness_grid(features)
 
     assert len(received) == int(table["converged"].sum()) > 0
+    assert set(table["configuration"]) == set(ROBUSTNESS_CONFIGURATIONS)
     assert {
-        (settings.solver_step_s, settings.parameter_ranges["nondecision_s"])
+        (
+            settings.solver_step_s,
+            settings.parameter_ranges["nondecision_s"],
+            settings.parameter_ranges["urgency_scale"],
+        )
         for settings in received
-    } == {(0.02, (0.0, 1.0)), (0.01, (-0.3, 1.0))}
+    } == {
+        (0.02, (0.0, 1.0), (0.01, 2.0)),
+        (0.01, (0.0, 1.0), (0.01, 4.0)),
+        (0.01, (-0.3, 1.0), (0.01, 2.0)),
+    }
     floors = table.groupby("configuration")["nondecision_s_lower_bound"].unique()
     assert list(floors["nondecision_below_zero"]) == [-0.3]
     assert ss.DEFAULT_SETTINGS == FitSettings()
     assert ss.DEFAULT_SETTINGS.parameter_ranges["nondecision_s"] == (0.0, 1.0)
     assert pickle.loads(pickle.dumps(received[-1])) == received[-1]
+
+    with pytest.raises(ValueError, match="unknown robustness configuration"):
+        robustness_settings("baseline")
+    with pytest.raises(ValueError, match="unknown robustness configurations"):
+        robustness_grid(features, configurations=("baseline",))
 
 
 def test_distribution_check_means_use_only_participants_with_that_outcome():
@@ -877,10 +899,10 @@ def test_urgency_contrast_covers_both_urgency_models_and_only_converged_fits():
 
 
 def test_robustness_statistics_restricts_parameter_contrast_to_urgency_only():
-    """Fast - Slow parameter contrasts in ``robustness_statistics`` cover
-    ``model == "urgency"`` only, even when ``urgency_logodds`` is present."""
+    """``robustness_statistics`` emits summary and ``model == "urgency"``
+    Fast - Slow parameter contrasts for the robustness configurations only."""
     rows = []
-    for configuration in ("baseline", "expanded_bounds"):
+    for configuration in ROBUSTNESS_CONFIGURATIONS:
         for index in range(4):
             for condition, offset in (("all", 0.0), ("fast", -0.1), ("slow", 0.1)):
                 for model in ("ddm", "urgency", "urgency_logodds"):
@@ -898,9 +920,14 @@ def test_robustness_statistics_restricts_parameter_contrast_to_urgency_only():
                         "nondecision_s": 0.1 + 0.01 * index,
                     })
     summary = robustness_statistics(pd.DataFrame(rows))
+    assert set(summary["analysis"]) == {
+        "ssm_robustness_summary",
+        "ssm_robustness_parameter_contrast",
+    }
+    assert set(summary["configuration"]) == set(ROBUSTNESS_CONFIGURATIONS)
     contrast = summary.loc[summary["analysis"] == "ssm_robustness_parameter_contrast"]
     assert set(contrast["model"]) == {"urgency"}
-    assert len(contrast) == 2 * len(MODEL_PARAMETERS["urgency"])
+    assert len(contrast) == len(ROBUSTNESS_CONFIGURATIONS) * len(MODEL_PARAMETERS["urgency"])
 
 
 def test_workflow_stages_omit_per_subject_and_per_rep_stats_and_record_robustness_settings(
@@ -995,5 +1022,8 @@ def test_workflow_stages_omit_per_subject_and_per_rep_stats_and_record_robustnes
     meta_bounds = json.loads(sidecar_path(rob_bounds.outputs[0]).read_text())["metadata"]
     assert meta_bounds["parameter_ranges"]["urgency_scale"] == [0.01, 4.0]
     assert meta_bounds["solver"]["dt_s"] == 0.01
+
+    with pytest.raises(ValueError, match="subject-scoped robustness"):
+        wf.run_robustness_stage(project, subject="H01", configuration="baseline")
 
     assert all(starts == FIT_N_STARTS for _, starts in seen_starts)
