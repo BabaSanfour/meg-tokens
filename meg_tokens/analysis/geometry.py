@@ -156,7 +156,7 @@ def compute_band_geometry(
     n_times = times_arr.size
     speed_times = times_arr[:-1]
     k_dims = min(top_k, min(arr.shape[-1] for arr in single_trial_scores))
-    spaces: list[tuple[str, slice]] = [("top4", slice(0, k_dims))] + [
+    spaces: list[tuple[str, slice]] = [(f"top{k_dims}", slice(0, k_dims))] + [
         (f"pc{i + 1}", slice(i, i + 1)) for i in range(k_dims)
     ]
     sigmas_ms = [float(smooth_sigma_ms)] + [
@@ -269,8 +269,7 @@ def compute_band_geometry(
                     space_out["peak_angular_speed"] = peak_ang
 
                     # Exploratory metrics on smoothed multidimensional trajectories.
-                    # Strict bounds match TrajectoryResult.slice_time (kept for v2 identity).
-                    exp_mask = (times_arr >= summary_window_s[0]) & (times_arr <= summary_window_s[1])
+                    exp_mask = window_mask(times_arr, summary_window_s)
                     if not np.any(exp_mask):
                         raise ValueError(
                             f"No timepoints found in window [{summary_window_s[0]}, {summary_window_s[1]}]."

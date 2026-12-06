@@ -26,7 +26,8 @@ from meg_tokens.behavior.math.probability import success_probability_profile
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.meg.evoked import SIDES, condition_masks
 
-LATENT_MODELS: tuple[str, ...] = ("urgency", "urgency_logodds")
+MAIN_LATENT_MODEL: str = "urgency"
+LATENT_MODELS: tuple[str, ...] = (MAIN_LATENT_MODEL, "urgency_logodds")
 
 
 def _side_label(values: pd.Series) -> pd.Series:
@@ -265,7 +266,8 @@ def trial_latent_time_courses(
 
     out: dict[str, np.ndarray] = {"times_s": times_s}
 
-    # Running success probability per trial, truncated at models[0]'s commitment sample.
+    # Running success probability per trial, truncated at the main model's ('urgency') commitment sample.
+    cutoff_model = MAIN_LATENT_MODEL if MAIN_LATENT_MODEL in models else models[0]
     sp_correct = np.full((n_trials, n_times), np.nan, dtype=np.float32)
     sp_chosen = np.full((n_trials, n_times), np.nan, dtype=np.float32)
     sp_cache: dict[tuple[str, int], np.ndarray] = {}
@@ -320,7 +322,7 @@ def trial_latent_time_courses(
             urg_df = urgency_time_course(fit_rows, model=model_name, times_s=solver_times)
             u_course = urg_df["urgency"].to_numpy(dtype=np.float64)
             delay = values["nondecision_s"]
-            if model_name == models[0]:
+            if model_name == cutoff_model:
                 sp_jumps = np.floor(solver_times / TOKEN_INTERVAL_S + 1e-9).astype(int)
                 sp_seen = sp_jumps >= 1
 
@@ -362,7 +364,7 @@ def trial_latent_time_courses(
                 dv_correct[idx, :end] = dv_slice
                 dv_chosen[idx, :end] = sign * dv_slice
 
-                if model_name == models[0]:
+                if model_name == cutoff_model:
                     sp_key = (directions_col[idx], target_int)
                     if sp_key not in sp_cache:
                         prof_arr = np.asarray(
@@ -456,6 +458,7 @@ def build_error_groups(trials: pd.DataFrame) -> dict[str, dict[str, np.ndarray]]
 
 __all__ = [
     "LATENT_MODELS",
+    "MAIN_LATENT_MODEL",
     "build_condition_groups",
     "build_error_groups",
     "join_trial_table",
