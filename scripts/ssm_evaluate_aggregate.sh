@@ -1,7 +1,6 @@
 #!/bin/bash
-# Merge subject-scoped held-out/matched/distribution diagnostics after the
-# evaluation array. This validates that every selected subject produced all
-# required tables before writing group derivatives.
+# Merge subject-scoped held-out evaluation tables and compute group-level
+# boundary audit and held-out comparison statistics.
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=ssm-eval-merge
