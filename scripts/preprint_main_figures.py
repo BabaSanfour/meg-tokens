@@ -239,11 +239,11 @@ PRESS_S = 1.50            # ... at 1.5 s
 SIMPLE_RT_S = 0.45        # close to the cohort's mean simple reaction time
 
 # Example token sequences of the three trial classes (+1 = jump to the correct
-# right target). The first 3 jumps give 2, 1 and 0 tokens to the correct target.
+# right target). The first 3 jumps give 2, 1 and 1 tokens to the correct target.
 CLASS_EXAMPLES = {
     "easy": [+1, +1, -1, +1, +1, +1, -1, +1, +1, +1, +1, +1],
     "ambiguous": [+1, -1, -1, +1, -1, +1, +1, +1, +1, +1, +1, +1],
-    "misleading": [-1, -1, -1, -1, +1, +1, +1, +1, +1, +1, +1, +1],
+    "misleading": [-1, -1, +1, -1, -1, +1, +1, +1, +1, +1, +1, +1],
 }
 FEEDBACK = {"correct": "#3a9a3a", "incorrect": "#c62828"}
 STATE_CONTRASTS = {0.387: "ambiguous_vs_misleading", 0.613: "ambiguous_vs_easy"}
@@ -417,30 +417,40 @@ def early_state_panel(ax, tables: BehaviorTableSet, measure: str, ylabel: str) -
     """Trials in the same state after 3 tokens, by class, with paired class contrasts."""
     profile = tables.analysis("continuousevidenceprofile")
     profile = profile.loc[profile["condition"] == "all"]
+    n_subjects = profile["subject"].nunique()
     scale = 1e-3 if measure == "mean_dt_ms" else 1.0
     offsets = {"easy": -0.012, "ambiguous": 0.0, "misleading": 0.012}
     tops: dict[float, float] = {}
     for name in CLASS:
         rows = profile.loc[profile["trial_class_name"] == name]
-        levels = sorted(rows["sp_design_early"].unique())
+        values = pd.to_numeric(rows[measure], errors="coerce")
+        counts = rows.loc[np.isfinite(values)].groupby("sp_design_early")["subject"].nunique()
+        levels = sorted(float(level) for level in counts[counts == n_subjects].index)
+        if not levels:
+            continue
         stats = [_ci(scale * rows.loc[rows["sp_design_early"] == level, measure]) for level in levels]
         x = np.array(levels, dtype=float) + offsets[name]
         mean = np.array([m for m, _ in stats])
         half = np.array([h for _, h in stats])
         for level, top in zip(levels, mean + np.nan_to_num(half)):
             tops[round(float(level), 3)] = max(tops.get(round(float(level), 3), -np.inf), top)
-        ax.plot(x, mean, color=CLASS[name], lw=0.9, alpha=0.6)
+        if len(x) > 1:
+            ax.plot(x, mean, color=CLASS[name], lw=0.9, alpha=0.6)
         ax.errorbar(x, mean, yerr=half, fmt="o", color=CLASS[name], ms=3.5, capsize=0, elinewidth=0.9)
     tests = tables.analysis("continuousevidencestats")
     tests = tests.loc[(tests["term"] == "class_contrast_at_level") & (tests["measure"] == measure)]
     span = 0.06 * (1.05 if measure == "accuracy" else 1.2)
     for level, contrast in STATE_CONTRASTS.items():
         row = tests.loc[(tests["trial_class_name"] == contrast) & (tests["sp_design_early"].round(3) == level)]
-        if len(row):
+        if len(row) and level in tops:
             ax.text(level, tops[level] + span, significance_marker(float(row["p"].iloc[0])), ha="center",
                     va="bottom", fontsize=7)
-    ticks = [success_probability(k, 3 - k, TOTAL_TOKENS - 3) for k in range(4)]
-    ax.set_xticks(ticks, ["0", "1", "2", "3"])
+    all_ticks = [(success_probability(k, 3 - k, TOTAL_TOKENS - 3), str(k)) for k in range(4)]
+    shown = [(pos, label) for pos, label in all_ticks if round(pos, 3) in tops]
+    if shown:
+        positions, labels = zip(*shown)
+        ax.set_xticks(positions, labels)
+        ax.set_xlim(positions[0] - 0.06, positions[-1] + 0.06)
     ax.set_ylabel(ylabel)
     if measure == "accuracy":
         ax.axhline(0.5, color=LIGHT, lw=0.6, zorder=0)
