@@ -134,23 +134,6 @@ deliberately keeps only the merged tables, so the command fails naming the
 missing repetition instead of producing a plausible wrong answer. Run the merge
 where the repetitions are.
 
-### Proving a refactor changed nothing
-
-The behavioral stages re-run end to end on the real data in about two minutes,
-so a change to them can be *measured* rather than argued:
-
-```bash
-python -m scripts.equivalence.harness prepare        # copy the fixed inputs once
-python -m scripts.equivalence.harness run baseline   # before the change
-python -m scripts.equivalence.harness run candidate  # after it
-python -m scripts.equivalence.harness compare baseline candidate
-```
-
-It diffs every derivative table, every figure PNG (rendering is deterministic,
-so they compare byte for byte) and every sidecar. It does not cover the
-per-subject model fitting or the recovery merge, whose outputs it consumes;
-those still have to be verified on the cluster.
-
 ### Verifying the write-up against the derivatives
 
 `scripts/verify/` holds eight scripts that assert every number
@@ -279,32 +262,3 @@ Checks); on `fir` through `scripts/checks_array.sh` and `scripts/checks.sh`.
 means through coco-pipe, fitted on their grand average or on every subject's
 means pooled (`docs/meg.md` §2, Analyses). It runs on `fir` as a Slurm array,
 `scripts/trajectories_array.sh`, one task per analysis, stream and lock.
-
-## Workflow Orchestration
-
-Snakemake owns local and Slurm execution. Edit `workflow/config.yaml` to list
-the real subjects, runs, raw-data template, and analysis settings; keep path
-roots in the referenced `config/tokens.toml`.
-
-```bash
-pip install -e '.[workflow]'
-
-# Inspect the complete DAG without running data.
-snakemake --snakefile workflow/Snakefile \
-  --configfile workflow/config.yaml \
-  --profile workflow/profiles/local \
-  --dry-run
-
-# Run locally.
-./cluster/run_workflow_local.sh workflow/config.yaml
-
-# Submit jobs through the Snakemake Slurm executor.
-./cluster/submit_workflow.sh workflow/config.yaml
-
-# Preprocess every staged recording, RT included, without the later stages.
-./cluster/submit_workflow.sh workflow/config.yaml preprocess_all
-```
-
-Shared covariance, BEM, and source-space models are separate subject-level
-rules. Run-level forward/inverse/source estimates depend on those models, so
-parallel execution does not rebuild or overwrite shared files.

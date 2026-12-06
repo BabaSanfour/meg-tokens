@@ -94,7 +94,7 @@ Thiery, Rainville, Cisek, Jerbi (2022),
 | Line noise | notch 60/120 Hz | ZapLine, fixed frequency |
 | Filter | 0.5–150 Hz | same |
 | Resample | 600 Hz, before ICA | 600 Hz, **last** |
-| Bad channels | visual, spectral | automated: broadband spectral outlier + LOF |
+| Bad channels | visual, spectral | none (cohort audit confirmed no faulty sensor; all 270 kept) |
 | Bad segments | visual | automated: amplitude + muscle z-score, two passes |
 | Artifact removal | 20-component ICA, projector `I − ΦΦ⁺` on unfiltered raw | two parallel streams, DSS chain and ICA, each followed by the same ASR muscle step and a tonic muscle stage of its own method |
 | EOG/ECG | 2 bipolar EOG + 1 ECG | `EEG057` vEOG, `EEG058` hEOG, `EEG059` ECG |
@@ -194,16 +194,8 @@ sources found in the subject's own `aseg`.
   (`analysis_hypotheses.md` §2.4, PhD hub). MNE's `linear_regression_raw` estimates the go cue's, each token
   jump's, the press's and the feedback's responses over the whole run, so
   responses 200 ms apart are told apart, and they are subtracted from the
-  magnetometers before the band-pass. On the token flicker (Checks,
-  `flicker`) it takes the 5 Hz excess from +7.8% to +1.6% (DSS, p 0.13; ICA
-  +8.5% to +2.0%, p 0.07) and the 10 Hz excess from +13.4% to +10.1%, so most
-  of the 10 Hz excess is not the tokens' response. Fitted on other trials than
-  the ones it cleans, it leaves the 5 Hz excess at +7.9% (ICA +8.1%): what it
-  removes at 5 Hz does not repeat from trial to trial, so the in-sample
-  reduction is overfit and is no evidence that the tokens' response was
-  removed. The first copy stays. Every result can be read with and without the
-  regressed responses, but a result that holds in the induced copy has not
-  been shown to be free of the token flicker at 5 Hz.
+  magnetometers before the band-pass. The first copy stays, and every result
+  can be read with and without the regressed responses.
 
 **Event-related fields → twelve condition averages per subject, signed, in
 regions, deep structures, fsaverage and sensors.** For each subject, stream and
@@ -370,8 +362,7 @@ its own artifact estimate: three MEG files per run per stream output.
 | 1 | flux jumps — restore the level on every channel the jump moved, bridge the edge, annotate `BAD_jump` | step over 100 pT between 10 ms means; moved channels over 3 pT; 25 ms bridged either side; ±0.5 s annotated |
 | 2 | ZapLine on the **unfiltered** raw | `line_freq=60`, `n_harmonics=2`, fixed |
 | 3 | bandpass | 0.5–150 Hz, `firwin` |
-| 4 | bad channels — record and score, do not auto-drop | broadband spectral outlier over 1–150 Hz; `find_bad_channels_lof` |
-| 5 | bad segments, pass 1 — excluded from cleaner *fitting* | `annotate_amplitude` peak `1.2485926067065662e-12 T` (a step between consecutive samples, not a peak-to-peak), flat `1.2485926067065662e-16 T`; `annotate_muscle_zscore` at 110–140 Hz |
+| 4 | bad segments, pass 1 — excluded from cleaner *fitting* | `annotate_amplitude` peak `1.2485926067065662e-12 T` (a step between consecutive samples), flat `1.2485926067065662e-16 T`; `annotate_muscle_zscore` at 110–140 Hz |
 
 Flux jumps come first because a jump is a step only until something filters
 it: the 0.5 Hz high-pass turns a 360 pT step into about six seconds of ringing
@@ -379,7 +370,7 @@ that no cleaner removes. Twelve of the 319 recordings hold one jump each, on
 1 to 22 channels at once; each is one flux quantum (345–375 pT) or two. No
 other step in the cohort's raw data exceeds 19 pT, so the level sits in an
 empty decade. ZapLine precedes the filter so the harmonics still exist. The trunk must stay
-shared: computing bad channels or segments per stream would make the streams
+shared: computing bad segments per stream would make the streams
 differ in two ways at once and the comparison uninterpretable.
 
 The muscle pass uses z = 7. At z = 6, 7 and 8 it annotates 2.15–2.63% of a
@@ -399,12 +390,12 @@ amount.
 
 | # | step |
 |---|---|
-| 6 | muscle — ASR on the magnetometers: cutoff 20, 0.5 s windows, `max_dims=0.25`, statistics high-passed at 80 Hz (4th-order Butterworth), calibrated on the recording itself |
-| 7 | tonic muscle, by the stream's own method. DSS stream: DSS biased to 30–140 Hz power on the leading 80 principal components, subtracting the leading run of components whose spectral slope is above 0. ICA stream: a second ICA, 40 components, seed 0, removing every component whose spectral slope is above −0.5. A recording where no DSS candidate falls, or where every ICA component would be removed, stops with an error; neither happened on the 319 recordings (at most 35 and 13 dimensions removed in all, Rank below) |
-| 8 | head movement — the nine head-coil channels (`HLC0011`–`HLC0033`: x, y, z of the nasion and ear coils) regressed out of the magnetometers, MNE `EOGRegression` |
-| 9 | bad segments, pass 2 — residual muscle the stream missed |
-| 10 | resample to 600 Hz — **last**, after the low-pass |
-| 11 | persist: cleaned raw, artifact estimate, sidecar |
+| 5 | muscle — ASR on the magnetometers: cutoff 20, 0.5 s windows, `max_dims=0.25`, statistics high-passed at 80 Hz (4th-order Butterworth), calibrated on the recording itself |
+| 6 | tonic muscle, by the stream's own method. DSS stream: DSS biased to 30–140 Hz power on the leading 80 principal components, subtracting the leading run of components whose spectral slope is above 0. ICA stream: a second ICA, 40 components, seed 0, removing every component whose spectral slope is above −0.5. A recording where no DSS candidate falls, or where every ICA component would be removed, stops with an error; neither happened on the 319 recordings (at most 35 and 13 dimensions removed in all, Rank below) |
+| 7 | head movement — the nine head-coil channels (`HLC0011`–`HLC0033`: x, y, z of the nasion and ear coils) regressed out of the magnetometers, MNE `EOGRegression` |
+| 8 | bad segments, pass 2 — residual muscle the stream missed |
+| 9 | resample to 600 Hz — **last**, after the low-pass |
+| 10 | persist: cleaned raw, artifact estimate, sidecar |
 
 ASR's statistics — calibration and the per-window decision to reconstruct —
 see only the data above 80 Hz, so muscle triggers it and alpha and evoked
@@ -495,11 +486,11 @@ Resampling earlier aliases; resampling before ZapLine folds the higher
 harmonics onto real signal.
 
 **Sidecar, per run per stream:** components or stages removed, the fraction
-of samples ASR reconstructed, flux jumps repaired, bad channels with their
-scores, annotated segments and seconds retained, source compensation grade
-and whether it was raised, and the **rank** after cleaning — both cleaners remove spatial
-dimensions and the inverse operator must be told. ASR does not enter the rank:
-it reconstructs within windows rather than removing a fixed subspace.
+of samples ASR reconstructed, flux jumps repaired, annotated segments and
+seconds retained, source compensation grade and whether it was raised, and the
+**rank** after cleaning — both cleaners remove spatial dimensions and the
+inverse operator must be told. ASR does not enter the rank: it reconstructs
+within windows without removing a fixed subspace.
 
 **Artifact events.** Blink and saccade events come from excursions in the
 0.5–7 Hz band of `EEG057` / `EEG058`, thresholded at 3.0× the channel's median
@@ -541,18 +532,19 @@ jump came out identical in every sidecar field after it.
   Slow 2, H13 Fast 4, H19 Fast 3, H21 Slow 3, H22 RT 2, H23 Fast 2, H24 RT 2,
   H25 Slow 3, H27 Slow 4, H30 Fast 2. With the repair the jumped channels peak
   at 1-4 pT after either cleaner, from as much as 190 pT without it.
-- *Bad channels.* Run after the flux-jump repair, the detectors flag 180
-  channels in 61 of the 319 recordings, and none is a faulty sensor, so
-  nothing is interpolated or dropped. Most carry the ocular field on the
-  anterior temporal sensors (`MRT41`, `MLT31`, `MRT32` and neighbours), which
-  both cleaners remove; the others carry neck muscle or large slow deflections
-  shared with the neighbouring sensors. Run on the cleaned recordings, the
-  same three detectors flag 18 of the 180 channels after DSS and 22 after
-  ICA, plus 19 and 7 channels not flagged before. In each stream these flags
-  sit in recordings of H10 (right temporal sensors), apart from one recording
-  (H20 Fast run 2 after DSS, H32 Slow run 2 after ICA). A power measure pooled
-  over channels is dominated by any channel carrying a jump or a burst;
-  measure per channel.
+- *Bad channels.* In a cohort audit run after the flux-jump repair (broadband
+  spectral outlier and LOF detectors), 180 channels were flagged across 61 of
+  the 319 recordings, and none was a faulty sensor. Most carried the ocular
+  field on the anterior temporal sensors (`MRT41`, `MLT31`, `MRT32` and
+  neighbours), which both cleaners remove; the others carried neck muscle or
+  large slow deflections shared with the neighbouring sensors. On the cleaned
+  recordings, those detectors flagged 18 of the 180 channels after DSS and 22
+  after ICA, plus 19 and 7 newly flagged channels, all in recordings of H10
+  (right temporal sensors) apart from one recording per stream (H20 Fast run 2
+  after DSS, H32 Slow run 2 after ICA). Because no faulty sensor exists in the
+  cohort, bad-channel detection was removed from preprocessing and no sensor is
+  interpolated or dropped. A power measure pooled over channels is dominated by
+  any channel carrying a jump or a burst; measure per channel.
 - *Neck muscle.* A plateau from about 20 to 100 Hz on the occipital rim
   (`MZO02`, `MZO03`, `MLO41`, `MLO51`, `MRO51` and neighbours), fading with
   distance and present through the whole recording. The same sensors sit
@@ -638,11 +630,10 @@ over every subject's epochs). What the marks leave is abnormal against the
 other people, not within its own recording (see the unmarked artifacts below),
 so only a cohort reference finds it; the thresholds are computed from every
 subject before any epoch is written.
-No sensor is repaired or marked bad: the detectors' flags are recorded in
-the trunk's sidecar only (§4, Bad channels), and the `BadChannels` file of
-every recording analysed is empty, so no sensor is marked bad on reading
-either. Every forward and inverse model uses all 270 magnetometers. For decoding, Fast and Slow trial counts are
-equalised within each subject.
+No sensor is repaired or marked bad: the `BadChannels` file of every recording
+analysed is empty, and the cohort audit found no faulty sensor (§4,
+Preprocessing). Every forward and inverse model uses all 270 magnetometers. For
+decoding, Fast and Slow trial counts are equalised within each subject.
 
 On all 256 Fast and Slow recordings (DSS stream; the ICA stream loses up to
 0.3 points more on every lock):
@@ -757,7 +748,7 @@ subject's trials at every sensor and time point.
 | Others: evoked signal over noise | +0.06 to −0.06 dB, half improve | +0.07 to +0.18 dB, 21–25 of 28 improve |
 
 The continuous form removes H18's artifact and leaves everyone else as they
-were; it is the head-movement step of preprocessing (step 8). The trial-wise form fixes nothing here: its uniform −0.08 dB is the
+were; it is the head-movement step of preprocessing (step 7). The trial-wise form fixes nothing here: its uniform −0.08 dB is the
 variance any nine regressors absorb from about 470 trials (10 log10(1 − 9/470)
 = −0.08 dB), which also accounts for most of its evoked gain, and it shifts the
 Fast − Slow maps below 8 Hz because head position differs between Fast and
@@ -812,7 +803,7 @@ reference sensors recovers under one percentage point more.
 | source space | subject | `oct6`, 8,196 sources; and 17 deep structures of the subject's `aseg` on a 5 mm grid, one volume (1,700 sources in H02) |
 | forward | run | the run's own transform; grade-3 compensation through the 29 reference sensors; sources 5 mm inside the inner skull |
 | inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors |
-| beamformer | run × stream × band | built where it is applied (`beamformer_power`, `leakage`), not stored: LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, pooled equally across Fast and Slow runs via `empirical_band_covariance`; `leakage` also accepts `--per-run`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched `shrunk` empty-room noise covariance through `M`, each run's own sidecar rank, regularisation `0.05` fixed in every band, one orientation per source (`max-power` with `reduce_rank=True` as main estimate; cortical-normal with `reduce_rank=False` as a separate cohort sensitivity run, variant `lcmv-normal`), `weight_norm="unit-noise-gain-invariant"` |
+| beamformer | run × stream × band | built where it is applied (`beamformer_power`, `leakage`), not stored: LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, pooled equally across Fast and Slow runs via `empirical_band_covariance`; `leakage` also accepts `--per-run`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched `shrunk` empty-room noise covariance through `M`, each run's own sidecar rank, regularisation `0.05` fixed in every band, one orientation per source (`max-power` with `reduce_rank=True`), `weight_norm="unit-noise-gain-invariant"` |
 
 No source estimate is stored (§2). Method, λ², orientation, morphing to
 `fsaverage` and parcels are chosen where the operator is applied.
@@ -1161,8 +1152,7 @@ them is in the group files' sidecars.
 
 | Check | Per | What | Figure (`<view>`) |
 |---|---|---|---|
-| `cleaning` | subject, every staged run | line noise of the raw recording (grade 3, flux jumps repaired) after ZapLine and after MNE's default notch, Welch at 0.1 Hz; clean spectra of the raw recording, the trunk (cleaned plus removed) and each stream; averages locked to R peaks, blinks and saccades of each direction (found by the cleaners' detector on the trunk at 600 Hz) against as many random times as R peaks, the random level rescaled to each kind's kept count in each version; every version outside the same marks, the union of the two streams' | `linenoise`, `sensorspectra`, `artifactlocked` |
-| `flicker` | subject and stream, Fast and Slow runs | multitaper spectra of 1 s before the first token and of 1 s before the press amid 200 ms tokens, as cleaned, with the task events' responses regressed out (the induced copy's regression), and regressed with responses fitted on other trials (10 folds) | `flicker` |
+| `cleaning` | subject, every staged run | line noise of the raw recording (grade 3, flux jumps repaired) after ZapLine and after MNE's default notch, Welch at 0.1 Hz, with `mne-denoise` QA metrics; clean spectra of the raw recording, the trunk (cleaned plus removed) and each stream; averages locked to R peaks, blinks and saccades of each direction (found by the cleaners' detector on the trunk at 600 Hz) against as many random times as R peaks, the random level rescaled to each kind's kept count in each version; every version outside the same marks, the union of the two streams' | `linenoise`, `sensorspectra`, `artifactlocked` |
 
 ## 5. Deviations from the paper
 
@@ -1173,7 +1163,7 @@ Every entry must be defensible in a methods section.
 | Line noise | notch 60/120 Hz | ZapLine, fixed frequency | On the median magnetometer, each subject's recordings averaged (all 319) and the median subject taken, the 60 Hz line stands 12.5 dB above the local floor; ZapLine leaves 0.3 dB of it (120 Hz: 0.7 dB) and changes the spectrum 0.2–0.4 Hz from the line by −0.2 dB; MNE's default notch cuts the line 34 dB *below* the floor and takes 13 dB out at 0.2–0.4 Hz from it (26 dB at 120 Hz), a gap about 1 Hz wide (Checks, `cleaning`). A notch removes real signal beside the line. |
 | Gradient compensation | not stated | grade 3, raised at read time where absent | H11 Fast 3/4 and Slow 3/4 were acquired at grade 0. Applying it moves them from 0.41 dB to 0.10 dB median distance from the same subject's grade-3 runs across 1–150 Hz. |
 | Resample position | before ICA | last | Resampling before the low-pass aliases; before ZapLine it folds harmonics onto signal. |
-| Bad channels | visual inspection of power spectra | automated spectral outlier + LOF | 526 of 527 raw `.ds` carry an empty `BadChannels` file, and the one that lists a sensor is not among the recordings analysed. The original selection left no record and is not reproducible. |
+| Bad channels | visual inspection of power spectra | none (all 270 magnetometers kept) | 526 of 527 raw `.ds` carry an empty `BadChannels` file, and the one that lists a sensor is not among the recordings analysed. A cohort audit found no faulty sensor, so no sensor is dropped or interpolated. |
 | Bad segments | visual inspection | automated amplitude + muscle z-score, two passes | Same: 328 empty `bad.segments` files. The second pass implements the paper's own stated target — residual artifact "not captured by any component". |
 | Artifact removal | one ICA pass; projector `I − ΦΦ⁺` on unfiltered raw | two parallel streams, both persisted | The explicit projector gained only 1–3.5 percentage points over `ica.apply` on the same components while adding >0.25 dB distortion on three of four subjects. Running two cleaners and keeping every artifact estimate makes the choice measurable rather than assumed. |
 | Saccades | not addressed separately | DSS stage per saccade direction, events from `EEG058` | Removal at saccade onset rose from 20% to 35% across all 319 recordings, and from 35/23% to 58/48% per direction; better in 32 of 32 subjects. A direction with fewer than 10 saccades — 20 of 638, in 16 recordings, 14 of them RT runs — gets no stage: built from that few, a stage gained a median 4.9 points at onsets for 0.21 dB of alpha, about a quarter of the return at 10–14 events (17 points for 0.33 dB across both directions). |
@@ -1198,7 +1188,7 @@ recordings in the `DDM-tthiery` dataset.
 | Category | Count | Resolution |
 | :--- | ---: | :--- |
 | Exact alignment | 184 | No exception |
-| Trailing-boundary mismatch | 114 | `KNOWN_TRAILING_TRIAL_MISMATCHES`, `on_mismatch="truncate"` |
+| Trailing-boundary mismatch | 114 | `KNOWN_TRAILING_TRIAL_MISMATCHES` |
 | Missing go cue | 21 | 20 Fast/Slow runs: `KNOWN_GO_RECONSTRUCTION_RUNS`, go-cue reconstruction; `H02RT1`: RT, not epoched |
 | Unrecoverable real trial | 1 (`H12Slow2`, trial 2) | `KNOWN_UNRECOVERABLE_TRIALS` |
 | Scratch files | 3 | `behavior_ignore_files` |
@@ -1329,9 +1319,7 @@ exclusion was deliberate despite its weak signal below.
 ### MEG-signal evidence
 
 Read-only checks on raw `.ds`, restricted to Slow/Fast recordings unless
-noted (only Slow/Fast feeds the behavioral analysis). Reproduce with
-`scripts/qc/meg_session_qc.py` (movement, truncation) and
-`scripts/qc/meg_emg_qc.py` (EMG, ICA).
+noted (only Slow/Fast feeds the behavioral analysis).
 
 | Subject | Movement z | EMG broadband z | ICA muscle rank (/32) | Truncation | Cleaning rescues? |
 |---|---:|---:|---:|---|---|

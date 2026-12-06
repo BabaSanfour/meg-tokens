@@ -68,10 +68,9 @@ derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_desc-fast_raw.json
 
 Sidecar carries `stream`, `rank` and `n_dimensions_removed` (both cleaners
 reduce rank and the inverse operator needs it), `compensation_grade_source` and
-`compensation_applied`, the bad channels per detector with every channel's
-spectral outlier score (`channel_scores`), annotated seconds before and after
-cleaning, the per-cleaner detail, and the share of each magnetometer's
-variance the head-movement regression removed (`head_movement_variance_removed_median`,
+`compensation_applied`, annotated seconds before and after cleaning, the
+per-cleaner detail, and the share of each magnetometer's variance the
+head-movement regression removed (`head_movement_variance_removed_median`,
 `head_movement_variance_removed_max`).
 
 Every path below preprocessing names its stream (`proc`): the cleaners are
@@ -227,16 +226,13 @@ cohort): `condition_<measure>` (12 x sources x times), `quantile_<measure>`,
 `vertices_lh`, `vertices_rh`. They equal the region means' computation on
 the same trials.
 
-**Band LCMV copies (`lcmv` and `lcmv-normal`).** `beamformer_power` computes
-two pooled band-specific LCMV copies across the same four locks (`go`,
-`decision`, `enter`, `feedback`) using band-matched `shrunk` empty-room noise
-covariances and `reg = 0.05`: `variant="lcmv"` (`--orientation max-power`,
-`reduce_rank=True`, all 377 regions/structures: `..._desc-<lock>-lcmv_power.h5`
-and `..._desc-<lock>-lcmv_powermeans.h5`) and the cortical sensitivity copy
-`variant="lcmv-normal"` (`--orientation normal`, `reduce_rank=False`, 360
-cortical HCP-MMP1 regions only: `..._desc-<lock>-lcmv-normal_power.h5` and
-`..._desc-<lock>-lcmv-normal_powermeans.h5`). Runs with zero kept epochs write
-no LCMV part and are skipped cleanly during merge and means assembly.
+**Band LCMV copy (`lcmv`).** `beamformer_power` computes a pooled band-specific
+LCMV copy across the same four locks (`go`, `decision`, `enter`, `feedback`)
+using band-matched `shrunk` empty-room noise covariances, `reg = 0.05`,
+`max-power` orientation, and `reduce_rank=True` across all 377
+regions/structures (`..._desc-<lock>-lcmv_power.h5` and
+`..._desc-<lock>-lcmv_powermeans.h5`). Runs with zero kept epochs write no LCMV
+part and are skipped cleanly during merge and means assembly.
 
 ## Event-related-field derivatives
 
@@ -269,8 +265,7 @@ What the cleaning does, for the report's MEG figures
 
 ```
 derivatives/sub-H01/meg/sub-H01_task-tokens_desc-cleaning_checks.h5
-derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-flicker_checks.h5
-derivatives/sub-group/meg/sub-group_task-tokens_desc-{cleaning,flicker}_checks.h5
+derivatives/sub-group/meg/sub-group_task-tokens_desc-cleaning_checks.h5
 derivatives/sub-group/fig/sub-group_task-tokens_desc-checks-<view>_meg.{pdf,png}
 ```
 
@@ -278,13 +273,11 @@ derivatives/sub-group/fig/sub-group_task-tokens_desc-checks-<view>_meg.{pdf,png}
 line spectra (`line_{raw,zapline,notch}`, `line_freqs`), clean spectra
 (`spectrum_{raw,trunk,dss,ica}`, `freqs`), the rim sensors' positions (`rim`)
 and the artifact-locked root mean squares (`locked/<kind>/<version>`,
-`locked_times`), with event and kept counts as attributes. `flicker` holds
-`<version>/<window>` spectra (`original`, `regression`, `crossfit`; `tokens`,
-`no_tokens`), each the mean over every window of the subject's Fast and Slow
-runs pooled (the windows' summed spectra over their total count), with that
-count. The group `cleaning` file holds one entry per subject, its runs
-averaged, and the group `flicker` file one per subject from its pooled
-windows. The sidecars hold the numbers the report quotes.
+`locked_times`), with event counts, kept counts, and `mne-denoise` line-noise
+QA metrics as attributes. The group `cleaning` file holds one entry per
+subject, its runs averaged. The sidecar holds the numbers the report quotes
+(including `tonic_muscle_subjects`, derived from the stored rim and median
+spectra).
 
 ## Trajectory derivatives
 
@@ -342,10 +335,8 @@ A fingerprint match is accepted only when **all three** hold:
 - beats the runner-up by at least `fingerprint_min_separation` (20x)
 - no other run claims the same session
 
-Fallback order, then: `KNOWN_SESSION_OVERRIDES` (H01/H05) -> chronological 1:1
-pairing when candidate and run counts are equal -> flagged `ambiguous` for
-hand-resolution. Every accepted pair is cross-checked against the
-trigger-pulse count.
+Unmatched runs are flagged `ambiguous` for hand-resolution. Every accepted pair
+is cross-checked against the trigger-pulse count.
 
 ### Known dataset gaps
 
@@ -360,7 +351,7 @@ Permanent, not resolvable by re-running Stage 0:
 | H11 | runs Fast3/4, Slow3/4 | acquired at gradient compensation grade 0; the other 315 task runs are grade 3 |
 
 `KNOWN_NOISE_OVERRIDES` (`meg_tokens/meg/raw_staging.py`) redirects H26/H27's
-noise date to `_02.ds`, same pattern as `KNOWN_SESSION_OVERRIDES`.
+noise date to `_02.ds`.
 
 H11's grade cannot be corrected when staging: CTF keeps it in the `.res4`
 header and applies compensation on read, so an in-memory correction is not
@@ -381,12 +372,12 @@ single definition and the workflow derives the header from it.
 | `kind` | `run` \| `noise` \| `headshape` \| `anat` |
 | `condition`, `run`, `date` | blank where the kind has none (`anat` carries no `date`) |
 | `source_path` | edit this to resolve a `review` row |
-| `match_method` | `fingerprint` \| `known_override` \| `fast_path` \| `ambiguous` \| `found` \| `not_found` |
+| `match_method` | `fingerprint` \| `ambiguous` \| `found` \| `not_found` |
 | `meg_start_pulse_count`, `behavior_trial_count` | |
 | `count_agreement` | `exact` \| `within_tolerance` \| `mismatch` \| `not_applicable` \| `not_checked`; `not_checked` for `ambiguous` rows, which have no candidate to count on |
 | `action` | `stage` \| `review`; only `stage` rows are materialized |
 | `note` | for `review` rows, every real candidate with its Start-pulse count |
-| `fingerprint_error_ms`, `fingerprint_separation` | recorded for every scored row including `fast_path`, so a chronological match is auditable on the same evidence; blank where no score exists, `separation` is `inf` when a duration class held one candidate |
+| `fingerprint_error_ms`, `fingerprint_separation` | recorded for every scored row; blank where no score exists, `separation` is `inf` when a duration class held one candidate |
 
 To resolve a `review` row: set `source_path` and `action = stage`, save, re-run
 `apply-raw-staging`. It applies the manifest exactly as saved and never

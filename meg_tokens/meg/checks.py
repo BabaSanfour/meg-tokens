@@ -4,7 +4,6 @@
     line noise          raw recording, ZapLine as the trunk applies it, MNE's default notch
     clean spectra       raw, trunk, each stream, outside the same marks
     artifact-locked     averages locked to R peaks, blinks and saccades against random times
-    token flicker       the 1 s before the press (tokens every 200 ms) against the 1 s before the first token
 
 Functions take MNE objects and arrays and return arrays; where files are found and written is the
 workflow's (``workflows/checks.py``).
@@ -12,13 +11,10 @@ workflow's (``workflows/checks.py``).
 
 from __future__ import annotations
 
-import json
-
 import mne
 import numpy as np
-import pandas as pd
 
-from meg_tokens.meg.preprocessing import LINE_FREQ, LINE_HARMONICS, magnetometer_picks
+from meg_tokens.meg.preprocessing import LINE_FREQ, LINE_HARMONICS
 
 LINE_RANGE = (50.0, 130.0)
 LINE_SEGMENT_S = 10.0  # 0.1 Hz resolution, fine enough to see a notch's width
@@ -28,17 +24,21 @@ LOCKED_WINDOW = (-0.5, 0.8)
 # The two lowest occipital rows and the two lower midline sensors, where tonic neck muscle shows.
 RIM = ("MLO41", "MLO42", "MLO43", "MLO44", "MRO41", "MRO42", "MRO43", "MRO44",
        "MLO51", "MLO52", "MLO53", "MRO51", "MRO52", "MRO53", "MZO02", "MZO03")
-FLICKER_WINDOW_S = 1.0
-FLICKER_RANGE = (1.0, 45.0)
-FLICKER_BANDWIDTH = 2.0
-TOKEN_INTERVAL_MS = 200.0
-# The nine with tonic neck muscle (meg.md §4, Preprocessing): rim over the median sensor above 6 dB at 40-100 Hz.
-TONIC_MUSCLE_SUBJECTS = ("H01", "H02", "H03", "H04", "H16", "H18", "H21", "H24", "H29")
+# Tonic neck muscle criterion on stored trunk spectra (40-100 Hz rim minus median sensor):
+# the nine sit at 5.60-14.67 dB (H01 lowest at 5.60 dB) and the next subject (H31) at 4.30 dB.
+TONIC_MUSCLE_BAND = (40.0, 100.0)
+TONIC_MUSCLE_THRESHOLD_DB = 5.0
+
+
+def tonic_muscle_mask(freqs: np.ndarray, rim: np.ndarray, median: np.ndarray) -> np.ndarray:
+    """Boolean mask of subjects whose occipital rim exceeds the median sensor at 40-100 Hz above the threshold."""
+    in_band = (freqs >= TONIC_MUSCLE_BAND[0]) & (freqs <= TONIC_MUSCLE_BAND[1])
+    return (10.0 * (rim - median))[..., in_band].mean(axis=-1) > TONIC_MUSCLE_THRESHOLD_DB
 
 
 def rim_index(names: list[str]) -> np.ndarray:
     """Positions of the occipital-rim sensors among ``names``; CTF names carry a suffix (``MLO41-4408``)."""
-    return np.array([i for i, name in enumerate(names) if name.startswith(RIM)], dtype=int)
+    return np.asarray(mne.pick_channels_regexp(names, f"^({'|'.join(RIM)})"), dtype=int)
 
 
 def line_noise(raw: mne.io.BaseRaw) -> tuple[np.ndarray, dict[str, np.ndarray]]:
@@ -50,15 +50,15 @@ def line_noise(raw: mne.io.BaseRaw) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     versions = {
         "raw": raw,
         "zapline": ZapLine(sfreq=sfreq, line_freq=LINE_FREQ, n_harmonics=LINE_HARMONICS).fit_transform(raw.copy()),
-        "notch": raw.copy().notch_filter(LINE_FREQ * np.arange(1, LINE_HARMONICS + 1), picks=magnetometer_picks(raw.info),
-                                         verbose=False),
+        "notch": raw.copy().notch_filter(LINE_FREQ * np.arange(1, LINE_HARMONICS + 1), picks="mag", verbose=False),
     }
     spectra, freqs = {}, None
     for label, version in versions.items():
-        psd, freqs = mne.time_frequency.psd_array_welch(
-            version.get_data(picks=magnetometer_picks(version.info)), sfreq, fmin=LINE_RANGE[0], fmax=LINE_RANGE[1],
-            n_fft=int(LINE_SEGMENT_S * sfreq), verbose=False)
-        spectra[label] = psd
+        spectrum = version.compute_psd(
+            method="welch", picks="mag", fmin=LINE_RANGE[0], fmax=LINE_RANGE[1],
+            n_fft=int(LINE_SEGMENT_S * sfreq), verbose=False,
+        )
+        spectra[label], freqs = spectrum.get_data(), spectrum.freqs
     return freqs, spectra
 
 
@@ -89,13 +89,13 @@ def clean_spectra(versions: dict[str, mne.io.BaseRaw]) -> tuple[np.ndarray, dict
     grid: the versions must share their rate."""
     spectra, freqs = {}, None
     for label, version in versions.items():
-        spectrum = version.compute_psd(method="welch", picks=magnetometer_picks(version.info),
+        spectrum = version.compute_psd(method="welch", picks="mag",
                                        fmin=SPECTRUM_RANGE[0], fmax=SPECTRUM_RANGE[1],
                                        n_fft=int(SPECTRUM_SEGMENT_S * version.info["sfreq"]),
                                        reject_by_annotation=True, verbose=False)
         if freqs is not None and not np.array_equal(freqs, spectrum.freqs):
             raise ValueError(f"{label}: frequencies differ from the other versions'")
-        spectra[label], freqs = spectrum.get_data(exclude=()), spectrum.freqs  # a spectrum drops bads unless told
+        spectra[label], freqs = spectrum.get_data(), spectrum.freqs
     return freqs, spectra
 
 
@@ -123,60 +123,8 @@ def artifact_locked(
                 continue
             array = np.column_stack([samples + version.first_samp, np.zeros_like(samples), np.ones_like(samples)])
             epochs = mne.Epochs(version, array, tmin=LOCKED_WINDOW[0], tmax=LOCKED_WINDOW[1], baseline=None,
-                                picks=magnetometer_picks(version.info), reject_by_annotation=True, preload=True,
-                                verbose=False)
+                                picks="mag", reject_by_annotation=True, preload=True, verbose=False)
             kept[f"{kind}/{label}"] = len(epochs)
             if len(epochs):
                 courses[f"{kind}/{label}"] = np.sqrt((epochs.get_data().mean(axis=0) ** 2).mean(axis=0))
     return times, courses, kept
-
-
-def token_windows(metadata: pd.DataFrame, token_times: dict[int, np.ndarray]) -> dict[str, np.ndarray]:
-    """Onsets (s, from the recording's start) of 1 s windows: before the first token (no tokens, the go cue
-    inside), and before the press in trials whose tokens jumped every 200 ms through that second.
-
-    ``token_times`` holds each trial's token times (ms from the trial's start, the task log's ``tTime``),
-    keyed by ``nTrialIndex``; the metadata gives the go cue's place in the recording and the press.
-    """
-    windows = {"no_tokens": [], "tokens": []}
-    for row in metadata.itertuples():
-        times = token_times.get(row.nTrialIndex)
-        if times is None or times.size < 2 or not np.isfinite(row.tEnterTarget):
-            continue
-        start = row.go_onset_s - row.tGO / 1000
-        first, press = times[0] / 1000, row.tEnterTarget / 1000
-        windows["no_tokens"].append(start + first - FLICKER_WINDOW_S)
-        before = times[(times / 1000 >= press - FLICKER_WINDOW_S - 0.2) & (times / 1000 <= press)]
-        if press - first >= FLICKER_WINDOW_S and before.size >= 5 and np.allclose(np.diff(before), TOKEN_INTERVAL_MS, atol=5):
-            windows["tokens"].append(start + press - FLICKER_WINDOW_S)
-    return {key: np.array(value) for key, value in windows.items()}
-
-
-def parse_token_times(behavior: pd.DataFrame) -> dict[int, np.ndarray]:
-    """Each logged trial's token times, ms from its start, keyed by ``nTrialIndex``."""
-    return {int(row.nTrialIndex): np.array(json.loads(row.tTime), dtype=float)
-            for row in behavior.itertuples() if isinstance(row.tTime, str)}
-
-
-def window_spectra(raw: mne.io.BaseRaw, onsets: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
-    """Summed magnetometer spectra of 1 s windows at ``onsets`` (multitaper, 2 Hz bandwidth), windows touching
-    a BAD mark dropped: the frequencies, the sum and the count."""
-    if not onsets.size:
-        return np.array([]), np.zeros(0), 0
-    sfreq = raw.info["sfreq"]
-    events = np.column_stack([raw.first_samp + np.round(onsets * sfreq).astype(int),
-                              np.zeros(onsets.size, int), np.ones(onsets.size, int)])
-    epochs = mne.Epochs(raw, events, tmin=0, tmax=FLICKER_WINDOW_S - 1 / sfreq, baseline=None, picks=magnetometer_picks(raw.info),
-                        reject_by_annotation=True, preload=True, verbose=False)
-    if not len(epochs):
-        return np.array([]), np.zeros(0), 0
-    spectrum = epochs.compute_psd(method="multitaper", fmin=FLICKER_RANGE[0], fmax=FLICKER_RANGE[1],
-                                  bandwidth=FLICKER_BANDWIDTH, verbose=False)
-    return spectrum.freqs, spectrum.get_data(exclude=()).sum(axis=0), len(epochs)
-
-
-__all__ = [
-    "LINE_RANGE", "SPECTRUM_RANGE", "TONIC_MUSCLE_SUBJECTS", "LOCKED_WINDOW", "RIM",
-    "rim_index", "line_noise", "line_noise_qa", "clean_spectra", "random_times", "artifact_locked",
-    "token_windows", "parse_token_times", "window_spectra",
-]

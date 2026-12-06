@@ -1,8 +1,9 @@
 #!/bin/bash
-# The cohort's checks and the report's MEG figures (meg.md, Checks). One job,
-# after every task of scripts/checks_array.sh for the two checks. Never run
-# this command directly on a login node.
+# The cohort's cleaning checks and the report's MEG figures (meg.md, Checks).
+# One job, after every task of scripts/checks_array.sh. Never run this command
+# directly on a login node.
 #
+#   mkdir -p logs
 #   sbatch scripts/checks.sh tokens.toml
 
 #SBATCH --account=rrg-kjerbi_cpu

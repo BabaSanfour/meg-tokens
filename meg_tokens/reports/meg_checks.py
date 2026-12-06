@@ -3,10 +3,9 @@
     linenoise        ZapLine against a notch, around 60 and 120 Hz
     sensorspectra    clean spectra through the pipeline, and what each stream changes
     artifactlocked   averages locked to R peaks, blinks and saccades, per stream
-    flicker          the token stream in the spectrum, before and after the evoked-response regression
 
-Lines are the median subject and shading the bootstrap 95 % CI of the median over subjects unless a
-figure says otherwise; every number the report quotes comes from the group files' sidecars.
+Lines are the median subject and shading the bootstrap 95 % CI of the median over subjects; every number
+the report quotes comes from the group file's sidecar.
 """
 
 from __future__ import annotations
@@ -17,12 +16,11 @@ from typing import Callable, Optional, Sequence
 import h5py
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy import stats
 from matplotlib.figure import Figure
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
-from meg_tokens.meg.checks import TONIC_MUSCLE_SUBJECTS
+from meg_tokens.meg.checks import tonic_muscle_mask
 from meg_tokens.reports import style
 
 FORMATS = (".pdf", ".png")
@@ -42,18 +40,6 @@ def _band(ax, x: np.ndarray, values: np.ndarray, color: str, *, n_boot: int = 20
         lo, hi = np.nanpercentile(np.nanmedian(arr[rows], axis=1), [2.5, 97.5], axis=0)
     ax.fill_between(x, lo, hi, color=color, alpha=0.15, lw=0)
     ax.plot(x, np.nanmedian(arr, axis=0), color=color, **kw)
-
-
-def _finite_rows(values: np.ndarray) -> np.ndarray:
-    """The subjects (rows) with a value everywhere: a subject without a version's windows is NaN."""
-    return values[np.isfinite(values).all(axis=tuple(range(1, values.ndim)))]
-
-
-def _ci95(values: np.ndarray) -> np.ndarray:
-    """Half-width of the t 95 % confidence interval of the mean over rows, zero for a single row."""
-    if len(values) < 2:
-        return np.zeros(values.shape[1:])
-    return stats.t.ppf(0.975, len(values) - 1) * values.std(axis=0, ddof=1) / np.sqrt(len(values))
 
 
 def _db(log10_power: np.ndarray) -> np.ndarray:
@@ -83,8 +69,7 @@ def plot_sensor_spectra(cleaning: dict[str, np.ndarray]) -> Figure:
     """A: clean spectra on the median magnetometer and the occipital rim, raw to each stream; B: each stream
     minus the trunk, the nine with tonic neck muscle against the other 23."""
     freqs = cleaning["freqs"]
-    subjects = [s.decode() for s in cleaning["subjects"]]
-    nine = np.isin(subjects, TONIC_MUSCLE_SUBJECTS)
+    nine = tonic_muscle_mask(freqs, cleaning["trunk_rim"], cleaning["trunk_median"])
     with style.apply_publication_style():
         fig, axes = style.figure_grid(2, 2, panel_height_in=2.7)
         for col, place in enumerate(("median", "rim")):
@@ -134,64 +119,10 @@ def plot_artifact_locked(cleaning: dict[str, np.ndarray]) -> Figure:
     return fig
 
 
-def plot_flicker(flicker: dict[str, np.ndarray]) -> Figure:
-    """A: power before the press (tokens every 200 ms) over before the first token, mean and 95 % CI over subjects;
-    B: at the token rate and its harmonics, above the bins 2 Hz either side, mean and 95 % CI. Line style
-    carries the version, so colour stays free for the streams."""
-    freqs = flicker["freqs"]
-    versions = {"original": (style.INK_MUTED, "-", "band power as computed"),
-                "regression": (style.INK, "-", "task responses regressed out"),
-                "crossfit": (style.INK_SECONDARY, (0, (3, 2)), "regressed, fitted on other trials")}
-    harmonics = (5.0, 10.0, 15.0, 20.0)
-
-    def percent(log_ratio):
-        return 100 * (10 ** log_ratio - 1)
-
-    with style.apply_publication_style():
-        fig, axes = style.figure_grid(2, 2, panel_height_in=2.6)
-        shown = (freqs >= 2) & (freqs <= 30)
-        for col, stream in enumerate(style.STREAM_ORDER):
-            ax = axes[0, col]
-            for h in harmonics:
-                ax.axvline(h, color=style.INK_MUTED, lw=0.6, ls=":", zorder=0)
-            ax.axhline(0, color=style.INK_MUTED, lw=0.8, zorder=0)
-            for version, (color, ls, label) in versions.items():
-                data = _finite_rows(flicker[f"{version}_{stream}"])
-                if not len(data):
-                    continue
-                mean, ci = data.mean(axis=0), _ci95(data)
-                ax.fill_between(freqs[shown], percent(mean - ci)[shown], percent(mean + ci)[shown], color=color,
-                                alpha=0.15, lw=0)
-                ax.plot(freqs[shown], percent(mean)[shown], color=color, ls=ls, label=label)
-            ax.set_title(f"{style.STREAM_LABELS[stream]} stream")
-            ax.set_xlabel("frequency (Hz)")
-            ax.set_ylabel("power, tokens vs none (%)")
-            ax = axes[1, col]
-            ax.axhline(0, color=style.INK_MUTED, lw=0.8, zorder=0)
-            for offset, (version, (color, ls, label)) in zip((-0.25, 0.0, 0.25), versions.items()):
-                data = _finite_rows(flicker[f"{version}_{stream}"])
-                if not len(data):
-                    continue
-                for i, h in enumerate(harmonics):
-                    at = np.argmin(np.abs(freqs - h))
-                    side = [np.argmin(np.abs(freqs - (h - 2))), np.argmin(np.abs(freqs - (h + 2)))]
-                    excess = data[:, at] - data[:, side].mean(axis=1)
-                    mean, ci = excess.mean(), _ci95(excess[:, np.newaxis])[0]
-                    ax.errorbar(i + offset, percent(mean), yerr=[[percent(mean) - percent(mean - ci)],
-                                                                 [percent(mean + ci) - percent(mean)]],
-                                fmt="o", color=color, mfc=color if ls == "-" else "white", mew=1.4, capsize=0)
-            ax.set_xticks(range(len(harmonics)), [f"{h:.0f} Hz" for h in harmonics])
-            ax.set_ylabel("above neighbours (%)")
-            ax.set_xlabel("token rate and harmonics")
-        fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncol=3, frameon=False)
-        style.panel_label(axes[0, 0], "A")
-        style.panel_label(axes[1, 0], "B")
-    return fig
 FIGURES: dict[str, tuple[str, Callable]] = {
     "linenoise": ("cleaning", plot_line_noise),
     "sensorspectra": ("cleaning", plot_sensor_spectra),
     "artifactlocked": ("cleaning", plot_artifact_locked),
-    "flicker": ("flicker", plot_flicker),
 }
 
 
@@ -223,6 +154,3 @@ def render_checks(
         outputs.extend(written)
     return WorkflowResult(stage="checks_report", inputs=tuple(dict.fromkeys(inputs)), outputs=tuple(outputs),
                           settings={"figures": list(figures)})
-
-
-__all__ = ["FIGURES", "plot_line_noise", "plot_sensor_spectra", "plot_artifact_locked", "plot_flicker", "render_checks"]

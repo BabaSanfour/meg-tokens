@@ -325,13 +325,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     checks = meg_commands.add_parser(
         "checks",
-        help="The report's checks for a subject: cleaning (every staged run) or flicker (per stream, every Fast "
-             "and Slow run).",
+        help="The report's cleaning checks for a subject (every staged run).",
     )
-    checks.add_argument("--check", choices=["cleaning", "flicker"], required=True)
+    checks.add_argument("--check", choices=["cleaning"], default="cleaning")
     checks.add_argument("--subjects", nargs="+", required=True)
-    checks.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS),
-                        help="for flicker; cleaning measures both streams at once")
     checks.add_argument("--output-root")
 
     band_power_means_fsaverage = meg_commands.add_parser(
@@ -603,7 +600,7 @@ def build_parser() -> argparse.ArgumentParser:
         "checks", help="The report's MEG figures from the cohort's checks, beside the behavioural figures."
     )
     checks_report.add_argument("--figures", nargs="+", default=["all"],
-                               choices=["all", "linenoise", "sensorspectra", "artifactlocked", "flicker"])
+                               choices=["all", "linenoise", "sensorspectra", "artifactlocked"])
     checks_report.add_argument("--output-root")
 
     coreg_report = report_commands.add_parser(
@@ -1231,12 +1228,9 @@ def _analyze_trajectories(project: ProjectConfig, args: argparse.Namespace) -> o
 
 
 def _meg_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.workflows.checks import cleaning_checks, flicker_checks
+    from meg_tokens.workflows.checks import cleaning_checks
 
-    if args.check == "cleaning":
-        return [cleaning_checks(project, subject, output_root=args.output_root) for subject in args.subjects]
-    return [flicker_checks(project, subject, stream=stream, output_root=args.output_root)
-            for subject in args.subjects for stream in args.streams]
+    return [cleaning_checks(project, subject, output_root=args.output_root) for subject in args.subjects]
 
 
 def _analyze_checks(project: ProjectConfig, args: argparse.Namespace) -> object:

@@ -4,7 +4,7 @@
 # login node.
 #
 #   sbatch --dependency=afterok:<prepare job> --array=0-2559%400 \
-#       scripts/band_power_array.sh tokens.toml [fsaverage_root] [--induced]
+#       scripts/band_power_array.sh tokens.toml [fsaverage_root] [--source-root <dir>] [--induced]
 #
 # Run scripts/band_power_prepare.sh first: every task reads the morph maps it
 # builds. Task i takes line i of `meg band-power-tasks`. A task writes its
@@ -25,10 +25,20 @@
 
 set -euo pipefail
 
-CONFIG="${1:?usage: sbatch --array=0-N scripts/band_power_array.sh <config.toml> [fsaverage_root]}"
+CONFIG="${1:?usage: sbatch --array=0-N scripts/band_power_array.sh <config.toml> [fsaverage_root] [--source-root <dir>] [--induced]}"
 FSAVERAGE_ROOT="${2:-}"
-# Further options go to `meg band-power`: `--induced` writes the second copy.
-EXTRA=("${@:3}")
+shift $(($# >= 2 ? 2 : $#))
+BIDS_ROOT="$(./.venv/bin/python -c "from meg_tokens.core import ProjectConfig; print(ProjectConfig.from_toml('$CONFIG').bids_root)")"
+# Operators live under --source-root (defaults to bids_root so they are never looked up on $LOCAL_REGIONS).
+SOURCE_ROOT="$BIDS_ROOT"
+EXTRA=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --source-root) SOURCE_ROOT="${2:?--source-root requires a path}"; shift 2 ;;
+        --source-root=*) SOURCE_ROOT="${1#--source-root=}"; shift ;;
+        *) EXTRA+=("$1"); shift ;;
+    esac
+done
 
 mapfile -t TASKS < <(./.venv/bin/meg-tokens --config "$CONFIG" meg band-power-tasks)
 if [ "${SLURM_ARRAY_TASK_ID}" -ge "${#TASKS[@]}" ]; then
@@ -36,7 +46,6 @@ if [ "${SLURM_ARRAY_TASK_ID}" -ge "${#TASKS[@]}" ]; then
     exit 0
 fi
 read -r SUBJECT RUN CONDITION STREAM BAND <<< "${TASKS[$SLURM_ARRAY_TASK_ID]}"
-BIDS_ROOT="$(./.venv/bin/python -c "from meg_tokens.core import ProjectConfig; print(ProjectConfig.from_toml('$CONFIG').bids_root)")"
 LOCAL="${SLURM_TMPDIR}/band-power"
 LOCAL_REGIONS="${LOCAL}/regions"
 LOCAL_FSAVERAGE=""
@@ -55,9 +64,10 @@ echo "commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';')
     --stream "$STREAM" \
     --band "$BAND" \
     --n-jobs "${SLURM_CPUS_PER_TASK}" \
+    --source-root "$SOURCE_ROOT" \
     --output-root "$LOCAL_REGIONS" \
     --fsaverage-root "$LOCAL_FSAVERAGE" \
-    "${EXTRA[@]}"
+    ${EXTRA[@]+"${EXTRA[@]}"}
 echo "computed=$(date --iso-8601=seconds)"
 
 # Copy each file into place under a temporary name, then rename it.
