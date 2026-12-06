@@ -9,7 +9,7 @@ import mne
 import numpy as np
 
 from meg_tokens.meg import sources as sources_domain
-from meg_tokens.meg.sources import provenance_metadata
+from meg_tokens.meg.sources import package_provenance, provenance_metadata
 
 
 def test_provenance_metadata_git_states(tmp_path, monkeypatch):
@@ -49,3 +49,26 @@ def test_provenance_metadata_git_states(tmp_path, monkeypatch):
     monkeypatch.setattr(sources_domain, "_GIT_DIR", tmp_path)
     assert provenance_metadata() == {"git_commit": None, "mne_version": mne.__version__}
     assert provenance_metadata(hdf5=True) == {"git_commit": "", "mne_version": mne.__version__}
+
+
+def test_package_provenance_rejects_nested_directory(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "tracked.txt").write_text("v1\n", encoding="utf-8")
+    for args in (
+        ("init",),
+        ("config", "user.name", "Test"),
+        ("config", "user.email", "test@example.com"),
+        ("add", "tracked.txt"),
+        ("commit", "-m", "init"),
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    assert package_provenance("not-installed-dist", repo)["commit"] == sha
+
+    nested = repo / ".venv" / "site-packages"
+    nested.mkdir(parents=True)
+    info = package_provenance("not-installed-dist", nested)
+    assert info["commit"] is None
+    assert "not a git checkout root" in info["reason"]
