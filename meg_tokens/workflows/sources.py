@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 import mne
+import numpy as np
 
 from meg_tokens.core import STREAMS, ProjectConfig, RunSpec, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
-from meg_tokens.meg.epoching import EPOCH_CONDITIONS
-from meg_tokens.meg.meg_bids import nearest_emptyroom, raw_meg_sessions
+from meg_tokens.meg.meg_bids import nearest_emptyroom, task_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
     COVARIANCE_METHOD,
@@ -88,6 +88,27 @@ def source_models(
     )
 
 
+def load_cleaning_map(
+    layout: DerivativeLayout,
+    run: RunSpec,
+    stream: str,
+) -> tuple[mne.io.BaseRaw, np.ndarray, int, dict]:
+    """Read a stream's cleaned run, artifact estimate, and rank, and fit its linear cleaning map."""
+    paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
+    raw = mne.io.read_raw_fif(
+        require_file(paths["cleaned"], purpose=f"{run.subject} {run.condition} {run.run} {stream} cleaned"),
+        preload=True, verbose=False,
+    )
+    artifact = mne.io.read_raw_fif(
+        require_file(paths["artifact"], purpose=f"{run.subject} {run.condition} {run.run} {stream} artifact"),
+        preload=True, verbose=False,
+    )
+    sidecar = require_file(paths["sidecar"], purpose=f"{run.subject} {run.condition} {run.run} {stream} sidecar")
+    rank = json.loads(sidecar.read_text(encoding="utf-8"))["rank"]
+    operator, record = cleaning_operator(raw, artifact, rank)
+    return raw, operator, rank, record
+
+
 def source_operators(
     project: ProjectConfig,
     run: RunSpec,
@@ -138,11 +159,8 @@ def source_operators(
     outputs = [fwd_path]
 
     cov = mne.read_cov(models["cov"], verbose=False)
-    for stream, paths in recordings.items():
-        raw = mne.io.read_raw_fif(paths["cleaned"], preload=True, verbose=False)
-        artifact = mne.io.read_raw_fif(paths["artifact"], preload=True, verbose=False)
-        rank = json.loads(paths["sidecar"].read_text(encoding="utf-8"))["rank"]
-        cleaning, record = cleaning_operator(raw, artifact, rank)
+    for stream in streams:
+        raw, cleaning, rank, record = load_cleaning_map(layout, run, stream)
         operator = inverse(raw.info, fwd, cov, cleaning, rank)
         inv_path = destination.inverse(**entities, stream=stream)
         mne.minimum_norm.write_inverse_operator(inv_path, operator, overwrite=True, verbose=False)
@@ -170,8 +188,7 @@ def source_operator_subjects(
     results = [
         source_operators(project, run, streams=streams, output_root=output_root)
         for subject in subjects
-        for run, _ in raw_meg_sessions(project.bids_root, subject, task=project.task)
-        if run.condition in EPOCH_CONDITIONS
+        for run, _ in task_meg_sessions(project.bids_root, subject, task=project.task)
     ]
     return WorkflowResult(
         stage="source_operators",

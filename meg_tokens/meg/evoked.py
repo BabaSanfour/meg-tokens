@@ -78,6 +78,3 @@ def source_time_courses(
         estimate.volume(), deep, src[2:], mode="mean", mri_resolution=False, verbose=False,
     )
     return regions, structures, morph.apply(normal).data
-
-
-__all__ = ["CLASSES", "SIDES", "CONDITIONS", "condition_masks", "source_time_courses"]

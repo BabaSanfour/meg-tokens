@@ -27,14 +27,10 @@ import mne
 import numpy as np
 
 from meg_tokens.core import STREAMS, ProjectConfig, RunSpec
-from meg_tokens.io import DerivativeLayout, require_file
-from meg_tokens.meg.epoching import EPOCH_CONDITIONS
-from meg_tokens.meg.meg_bids import raw_meg_sessions
-from meg_tokens.meg.preprocessing import stream_paths
+from meg_tokens.io import DerivativeLayout, save_sidecar
+from meg_tokens.meg.meg_bids import task_meg_sessions
 from meg_tokens.meg.sources import (
-    BEAMFORMER_REG,
     beamformer,
-    cleaning_operator,
     deep_structures,
     empirical_band_covariance,
     leakage_from_resolution,
@@ -43,6 +39,7 @@ from meg_tokens.meg.sources import (
     resolution_matrix,
 )
 from meg_tokens.workflows.beamformer_power import pooled_covariances
+from meg_tokens.workflows.sources import load_cleaning_map
 
 SHARES = ("own", "cortex", "other_deep", "unassigned_volume", "found", "found_in_cortex", "ghosts")
 
@@ -50,19 +47,13 @@ SHARES = ("own", "cortex", "other_deep", "unassigned_volume", "found", "found_in
 def recording(
     project: ProjectConfig, run: RunSpec, stream: str, *, bands: Sequence[str], pooled: dict[str, mne.Covariance],
     per_run: bool = False, source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
-    reg: float = BEAMFORMER_REG,
 ) -> dict:
     """One run and stream: sLORETA leakage, and band LCMV leakage per band (pooled, and per-run if asked)."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
     sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition)
-    paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
-    raw = mne.io.read_raw_fif(require_file(paths["cleaned"], purpose="cleaned recording"), preload=True, verbose=False)
-    artifact = mne.io.read_raw_fif(require_file(paths["artifact"], purpose="artifact estimate"), preload=True, verbose=False)
-    rank = json.loads(paths["sidecar"].read_text(encoding="utf-8"))["rank"]
-    operator, _ = cleaning_operator(raw, artifact, rank)
-    del artifact
+    raw, operator, rank, _ = load_cleaning_map(layout, run, stream)
     fwd = mne.read_forward_solution(require_rebuilt_operator(sources_layout.forward(**entities), purpose="forward"), verbose=False)
     inv = mne.minimum_norm.read_inverse_operator(
         require_rebuilt_operator(sources_layout.inverse(**entities, stream=stream), purpose="inverse"), verbose=False,
@@ -73,11 +64,7 @@ def recording(
         assigned[where] = True
 
     def _audit(estimator, src):
-        resmat = resolution_matrix(raw.info, estimator, fwd, operator)
-        try:
-            return leakage_from_resolution(resmat, src, structures)
-        finally:
-            del resmat
+        return leakage_from_resolution(resolution_matrix(raw.info, estimator, fwd, operator), src, structures)
 
     record = {
         **provenance_metadata(),
@@ -97,7 +84,7 @@ def recording(
         if per_run:
             covariances["per_run"] = empirical_band_covariance(raw, band, n_jobs=1)[0]
         record["lcmv"][band] = {
-            label: _audit(beamformer(raw.info, fwd, noise, data_cov, operator, rank, reg=reg), fwd["src"])
+            label: _audit(beamformer(raw.info, fwd, noise, data_cov, operator, rank), fwd["src"])
             for label, data_cov in covariances.items()
         }
     return record
@@ -110,8 +97,7 @@ def subject(
 ) -> list[Path]:
     """Every Fast and Slow run of one participant, both streams; a file already written is kept."""
     out.mkdir(parents=True, exist_ok=True)
-    runs = [run for run, _ in raw_meg_sessions(project.bids_root, subject_id, task=project.task)
-            if run.condition in EPOCH_CONDITIONS]
+    runs = [run for run, _ in task_meg_sessions(project.bids_root, subject_id, task=project.task)]
     written = []
     for stream in streams:
         targets = {run: out / f"leakage_{run.subject}_{run.condition}{run.run}_{stream}.json" for run in runs}
@@ -120,7 +106,7 @@ def subject(
         for run in todo:
             record = recording(project, run, stream, bands=bands, pooled=pooled, per_run=per_run,
                                source_root=source_root, output_root=output_root)
-            targets[run].write_text(json.dumps(record, indent=1), encoding="utf-8")
+            save_sidecar(targets[run], record)
             print("wrote", targets[run], flush=True)
         written.extend(targets.values())
     return written
@@ -169,7 +155,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--per-run", action="store_true", help="also filters from each run's own band covariance")
     args = parser.parse_args(argv)
     if args.summary:
-        Path(args.out).write_text(json.dumps(summary(Path(args.summary)), indent=1), encoding="utf-8")
+        save_sidecar(args.out, summary(Path(args.summary)))
         return
     if not (args.config and args.subject):
         parser.error("--config and --subject are required unless --summary is given")

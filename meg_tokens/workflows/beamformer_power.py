@@ -22,49 +22,28 @@ assemble the minimum-norm parts.
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 from typing import Optional, Sequence
 
-import h5py
 import mne
 import numpy as np
 
 from meg_tokens.core import EPOCH_LOCKS, ProjectConfig, RunSpec, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file
-from meg_tokens.meg.band_power import (
-    BANDS,
-    LOCKS,
-    PARCELLATION,
-    analytic,
-    averaging_matrix,
-    half_length,
-    hcp_labels,
-    invalid_samples,
-    matrix_power,
-    morph_map,
-    validated_epoch_samples,
-    window,
-)
-from meg_tokens.meg.epoching import EPOCH_CONDITIONS
-from meg_tokens.meg.meg_bids import raw_meg_sessions
+from meg_tokens.meg.band_power import BANDS, LOCKS, PARCELLATION
+from meg_tokens.meg.meg_bids import task_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
     BEAMFORMER_REG,
-    VOLUME_LABELS,
     beamformer,
-    cleaning_operator,
     beamformer_matrix,
-    cortical_normal_beamformer,
-    deep_structures,
     empirical_band_covariance,
-    provenance_metadata,
     require_rebuilt_operator,
 )
+from meg_tokens.workflows.band_power import band_power_run
+from meg_tokens.workflows.sources import load_cleaning_map
 
 VARIANT = "lcmv"
-VARIANT_NORMAL = "lcmv-normal"
-ORIENTATIONS = ("max-power", "normal")
 # Samples passed through the filters at once: sources x CHUNK complex values in memory.
 CHUNK = 6000
 
@@ -108,35 +87,23 @@ def run_part(
     source_root: Optional[str | Path] = None,
     output_root: Optional[str | Path] = None,
     n_jobs: int = 1,
-    reg: float = BEAMFORMER_REG,
-    pick_ori: str = "max-power",
 ) -> Path | None:
     """One run's LCMV band power in one band, every lock with kept epochs; returns the part's path."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
     sources_layout = DerivativeLayout(source_root or output_root or project.bids_root, task=project.task)
-    destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
-    subjects_dir = Path(project.subjects_dir)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition)
-    kept = {}
-    for lock in locks:
-        path = layout.epochs(**entities, alignment=lock, stream=stream)
-        if path.is_file():
-            epochs = mne.read_epochs(path, preload=False, verbose=False)
-            if len(epochs):
-                kept[lock] = epochs
-    if not kept:
+    has_epochs = any(
+        (path := layout.epochs(**entities, alignment=lock, stream=stream)).is_file()
+        and len(mne.read_epochs(path, preload=False, verbose=False))
+        for lock in locks
+    )
+    if not has_epochs:
         return None
 
-    paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
-    raw = mne.io.read_raw_fif(require_file(paths["cleaned"], purpose="cleaned recording"), preload=True, verbose=False)
-    artifact = mne.io.read_raw_fif(require_file(paths["artifact"], purpose="artifact estimate"), preload=True, verbose=False)
-    rank = json.loads(paths["sidecar"].read_text(encoding="utf-8"))["rank"]
-    operator, _ = cleaning_operator(raw, artifact, rank)
-    del artifact
-    band_cov_path = sources_layout.band_noise_cov(subject=run.subject, band=band)
+    raw, operator, rank, _ = load_cleaning_map(layout, run, stream)
     cov = mne.read_cov(
         require_rebuilt_operator(
-            band_cov_path,
+            sources_layout.band_noise_cov(subject=run.subject, band=band),
             purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first",
             require_gain_fix=False,
         ),
@@ -145,103 +112,56 @@ def run_part(
     fwd = mne.read_forward_solution(
         require_rebuilt_operator(sources_layout.forward(**entities), purpose="forward"), verbose=False,
     )
-    if pick_ori not in ORIENTATIONS:
-        raise ValueError(f"pick_ori must be one of {ORIENTATIONS}, got {pick_ori!r}")
-    if pick_ori == "normal":
-        filters = cortical_normal_beamformer(raw.info, fwd, cov, shared, operator, rank, reg=reg)
-        variant = VARIANT_NORMAL
-    else:
-        filters = beamformer(raw.info, fwd, cov, shared, operator, rank, reg=reg)
-        variant = VARIANT
+    filters = beamformer(raw.info, fwd, cov, shared, operator, rank)
     names = list(filters["ch_names"])
     white = np.asarray(filters["whitener"])
     order = [shared.ch_names.index(name) for name in names]
     cm_w = white @ shared.data[np.ix_(order, order)] @ white.T
     cm_w = 0.5 * (cm_w + cm_w.T)
     eig = np.linalg.eigvalsh(cm_w)[::-1]
-    loading_over_median_kept = float(reg * np.mean(eig) / np.median(eig[:rank]))
-    weights, imaginary = beamformer_matrix(raw.info, filters, names)
+    loading_over_median_kept = float(BEAMFORMER_REG * np.mean(eig) / np.median(eig[:rank]))
+    weights, imaginary = beamformer_matrix(filters)
+    n_cortex = int(fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"])
 
-    src = fwd["src"]
-    anatomy = src[0]["subject_his_id"]
-    morph_map(anatomy, subjects_dir)
-    labels = hcp_labels(anatomy, subjects_dir)
-    if pick_ori == "normal":
-        cortex_src = mne.SourceSpaces([src[0], src[1]])
-        matrix, counts = averaging_matrix(cortex_src, labels, {})
-        matrix = matrix[: len(labels)].tocsr()
-        counts = counts[: len(labels)]
-        source_names = [label.name for label in labels]
-        ori_label = "cortical normal (sensitivity)"
-    else:
-        structures = deep_structures(src, subjects_dir)
-        matrix, counts = averaging_matrix(src, labels, structures)
-        source_names = [label.name for label in labels] + list(VOLUME_LABELS)
-        ori_label = f"{pick_ori} per source"
-    assert matrix.shape[0] == counts.size == len(source_names)
-
-    sfreq = raw.info["sfreq"]
-    invalid = invalid_samples(raw, half_length(sfreq, band))
-    signal = analytic(raw, band, n_jobs=n_jobs).get_data(picks=names)
-    power = matrix_power(weights, signal, matrix, chunk=CHUNK, dtype=np.float32)
-    del signal
-    power[counts == 0] = np.nan
-    power[:, invalid] = np.nan
-
-    out = destination.band_power_part(**entities, stream=stream, band=band, space=PARCELLATION, variant=variant)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    partial = out.with_name(out.name + ".partial")
-    with h5py.File(partial, "w") as handle:
-        handle.attrs.update({
-            "subject": run.subject, "run": run.run, "condition": run.condition, "stream": stream, "band": band,
-            "method": "LCMV", "parcellation": PARCELLATION, "sfreq": sfreq, "event_responses": "kept",
-            "orientation": ori_label, "covariance": "band, pooled over Fast and Slow runs, conditions equal",
-            "noise_covariance": "band-matched empty room", "rank": rank, "reg": reg,
+    result = band_power_run(
+        project, run, stream=stream, bands=(band,), locks=locks,
+        source_root=source_root, output_root=output_root, n_jobs=n_jobs,
+        variant=VARIANT, raw=raw, operator=(fwd["src"], names, weights, n_cortex, 0),
+        attrs={
+            "method": "LCMV", "event_responses": "kept",
+            "orientation": "max-power per source",
+            "covariance": "band, pooled over Fast and Slow runs, conditions equal",
+            "noise_covariance": "band-matched empty room", "rank": rank, "reg": BEAMFORMER_REG,
             "loading_over_median_kept": loading_over_median_kept,
             "filter_imaginary_ratio": imaginary,
-            **provenance_metadata(hdf5=True),
-        })
-        handle.create_dataset("sources", data=np.array(source_names, dtype="S"))
-        handle.create_dataset("n_sources", data=counts)
-        for lock, epochs in kept.items():
-            offsets = window(sfreq, lock)
-            samples = validated_epoch_samples(epochs.events, raw.first_samp, offsets, raw.n_times)
-            handle.create_dataset(f"{lock}/power", data=power[:, samples].transpose(1, 0, 2), dtype="float32",
-                                  chunks=(1, counts.size, offsets.size))
-            handle.create_dataset(f"{lock}/times", data=offsets / sfreq)
-    partial.replace(out)
-    return out
+        },
+        dtype=np.float32, chunk=CHUNK,
+    )
+    return result.outputs[0]
 
 
 def subject_band(
     project: ProjectConfig, subject: str, *, stream: str, band: str,
     source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
     n_jobs: int = 1, overwrite: bool = False, locks: Sequence[str] = LOCKS,
-    reg: float = BEAMFORMER_REG, pick_ori: str = "max-power",
 ) -> WorkflowResult:
     """Every Fast and Slow run of one subject in one stream and band, through band LCMV filters."""
-    if pick_ori not in ORIENTATIONS:
-        raise ValueError(f"pick_ori must be one of {ORIENTATIONS}, got {pick_ori!r}")
-    variant = VARIANT_NORMAL if pick_ori == "normal" else VARIANT
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
-    runs = [run for run, _ in raw_meg_sessions(project.bids_root, subject, task=project.task)
-            if run.condition in EPOCH_CONDITIONS]
+    runs = [run for run, _ in task_meg_sessions(project.bids_root, subject, task=project.task)]
     todo = [run for run in runs if overwrite or not destination.band_power_part(
         subject=subject, run=run.run, condition=run.condition, stream=stream, band=band, space=PARCELLATION,
-        variant=variant).is_file()]
+        variant=VARIANT).is_file()]
     outputs = []
     if todo:
         shared = pooled_covariances(project, runs, stream, [band])[band]
         for run in todo:
             written = run_part(project, run, stream=stream, band=band, shared=shared, locks=locks,
-                               source_root=source_root, output_root=output_root, n_jobs=n_jobs,
-                               reg=reg, pick_ori=pick_ori)
+                               source_root=source_root, output_root=output_root, n_jobs=n_jobs)
             if written is not None:
                 outputs.append(written)
                 print("wrote", written, flush=True)
     return WorkflowResult(stage="beamformer_power", inputs=(), outputs=tuple(outputs),
-                          settings={"subject": subject, "stream": stream, "band": band, "reg": reg,
-                                    "pick_ori": pick_ori, "variant": variant})
+                          settings={"subject": subject, "stream": stream, "band": band, "variant": VARIANT})
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -253,17 +173,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--source-root", help="where source models and forwards are; defaults to --output-root or bids_root")
     parser.add_argument("--output-root")
     parser.add_argument("--n-jobs", type=int, default=1)
-    parser.add_argument("--reg", type=float, default=BEAMFORMER_REG)
-    parser.add_argument("--orientation", choices=ORIENTATIONS, default="max-power",
-                        help="max-power (main mixed-space LCMV) or normal (cortical-normal sensitivity run)")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
     args = parser.parse_args(argv)
     project = ProjectConfig.from_toml(args.config)
     subject_band(project, args.subject, stream=args.stream, band=args.band,
                  source_root=args.source_root, output_root=args.output_root,
-                 n_jobs=args.n_jobs, overwrite=args.overwrite, locks=args.locks or LOCKS,
-                 reg=args.reg, pick_ori=args.orientation)
+                 n_jobs=args.n_jobs, overwrite=args.overwrite, locks=args.locks or LOCKS)
 
 
 if __name__ == "__main__":

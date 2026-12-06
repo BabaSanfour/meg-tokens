@@ -23,7 +23,7 @@ import numpy as np
 from scipy import sparse
 
 from meg_tokens.meg.epoching import WINDOWS
-from meg_tokens.meg.sources import VOLUME_LABELS
+from meg_tokens.meg.sources import SPACING, VOLUME_LABELS
 
 BANDS = {
     "theta": (5.0, 8.0),
@@ -44,7 +44,7 @@ TRANSITIONS = {
     "gamma": (4.0, 2.0),
     "highgamma": (2.0, 5.0),
 }
-LOCKS = ("go", "decision", "enter")
+LOCKS = tuple(WINDOWS)
 PARCELLATION = "HCPMMP1"
 # Steps the filter spreads into the samples around them; the trunk repairs
 # flux jumps, but what is left of one is still a step.
@@ -54,10 +54,7 @@ INVALID_NEAR = ("BAD_jump",)
 def _filter_kwargs(band: str) -> dict:
     low, high = BANDS[band]
     l_trans, h_trans = TRANSITIONS[band]
-    return dict(
-        l_freq=low, h_freq=high, l_trans_bandwidth=l_trans, h_trans_bandwidth=h_trans,
-        filter_length="auto", phase="zero", fir_window="hamming", fir_design="firwin",
-    )
+    return dict(l_freq=low, h_freq=high, l_trans_bandwidth=l_trans, h_trans_bandwidth=h_trans)
 
 
 def half_length(sfreq: float, band: str) -> int:
@@ -67,12 +64,12 @@ def half_length(sfreq: float, band: str) -> int:
 
 def band_passed(raw: mne.io.BaseRaw, band: str, *, n_jobs: int = 1) -> mne.io.BaseRaw:
     """The magnetometers band-passed with the band's filter, as band power filters them."""
-    return raw.copy().pick("mag").filter(**_filter_kwargs(band), pad="reflect_limited", n_jobs=n_jobs, verbose=False)
+    return raw.copy().pick("mag").filter(**_filter_kwargs(band), n_jobs=n_jobs, verbose=False)
 
 
 def analytic(raw: mne.io.BaseRaw, band: str, *, n_jobs: int = 1) -> mne.io.BaseRaw:
     """The magnetometers' band-passed analytic signal, as a complex Raw."""
-    return band_passed(raw, band, n_jobs=n_jobs).apply_hilbert(envelope=False, n_jobs=n_jobs, verbose=False)
+    return band_passed(raw, band, n_jobs=n_jobs).apply_hilbert(n_jobs=n_jobs, verbose=False)
 
 
 def invalid_samples(raw: mne.io.BaseRaw, half: int) -> np.ndarray:
@@ -133,24 +130,21 @@ def hcp_labels(subject: str, subjects_dir: str | Path) -> list[mne.Label]:
         label for label in mne.read_labels_from_annot("fsaverage", PARCELLATION, subjects_dir=subjects_dir, verbose=False)
         if not label.name.startswith("???")
     ]
-    if subject == "fsaverage":
-        return labels
     return mne.morph_labels(labels, subject, "fsaverage", subjects_dir, verbose=False)
 
 
-def deep_labels(subject: str, subjects_dir: str | Path) -> tuple[str, list[str]]:
-    """The deep structures as MNE's volume labels: the subject's ``aseg`` and the structures' names."""
-    return str(Path(subjects_dir) / subject / "mri" / "aseg.mgz"), list(VOLUME_LABELS)
+def _fsaverage_source_space(subjects_dir: str | Path) -> mne.SourceSpaces:
+    """The ``fsaverage`` ``oct6`` cortical source space."""
+    return mne.setup_source_space("fsaverage", SPACING, subjects_dir=subjects_dir, add_dist=False, verbose=False)
 
 
 def fsaverage_morph(src: mne.SourceSpaces, subjects_dir: str | Path) -> mne.SourceMorph:
     """The morph of the subject's cortex onto ``fsaverage`` ``oct6``.
 
-    MNE cannot morph the mixed source space (its volume has no interpolator);
-    the cortex alone morphs, and is applied here to power, never to signed
-    time courses.
+    MNE cannot morph the mixed source space (its volume has no interpolator),
+    so only the cortical hemispheres are morphed.
     """
-    target = mne.setup_source_space("fsaverage", "oct6", subjects_dir=subjects_dir, add_dist=False, verbose=False)
+    target = _fsaverage_source_space(subjects_dir)
     return mne.compute_source_morph(
         mne.SourceSpaces(list(src[:2])), src[0]["subject_his_id"], "fsaverage", subjects_dir=subjects_dir,
         src_to=target, verbose=False,
@@ -243,17 +237,7 @@ def validated_epoch_samples(
 
 def fsaverage_vertices(subjects_dir: str | Path) -> list[np.ndarray]:
     """The ``fsaverage`` ``oct6`` vertices the fsaverage power is on, left then right."""
-    target = mne.setup_source_space("fsaverage", "oct6", subjects_dir=subjects_dir, add_dist=False, verbose=False)
-    return [hemisphere["vertno"] for hemisphere in target]
-
-
-__all__ = [
-    "BANDS", "TRANSITIONS", "LOCKS", "PARCELLATION", "INVALID_NEAR",
-    "half_length", "band_passed", "analytic", "invalid_samples", "window",
-    "morph_map", "prepare_morph_map", "hcp_labels", "deep_labels", "fsaverage_morph",
-    "averaging_matrix", "matrix_power",
-    "validated_epoch_samples", "fsaverage_vertices", "RESPONSE_WINDOW", "remove_event_responses",
-]
+    return [hemisphere["vertno"] for hemisphere in _fsaverage_source_space(subjects_dir)]
 
 
 # The span of each event's response the regression estimates, seconds from the event.
