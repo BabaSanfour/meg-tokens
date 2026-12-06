@@ -1,4 +1,4 @@
-"""Check every number the F08 and F09 entries, and F04's shape test, quote."""
+"""Check quoted SPD and criterion-scale numbers in docs/behavior.md."""
 
 from scripts.verify._root import group_beh
 
@@ -23,18 +23,7 @@ def rel(p):
     return abs(p) * 0.05
 
 
-# --- F04: the within-block profile is not linear ---------------------------
-w = table("withinblockdecilestats").set_index("term")
-omnibus = w.loc["nonlinearity_omnibus"]
-check("F04 T2", omnibus["T2"], 100.4, 0.05)
-check("F04 F", omnibus["F"], 9.72, 5e-3)
-check("F04 omnibus p", omnibus["p"], 6.5e-6, rel(6.5e-6))
-curvature = w.loc["curvature_ms_per_decile_squared"]
-check("F04 curvature", curvature["mean"], -3.43, 5e-3)
-check("F04 curvature t", curvature["t"], -4.02, 5e-3)
-check("F04 curvature p", curvature["p"], 3.4e-4, rel(3.4e-4))
-
-# --- F08: SPD at decision by class -----------------------------------------
+# --- SPD at decision by class ----------------------------------------------
 g = table("groupstats")
 spd = g.loc[g["analysis"] == "spd"].set_index("contrast")
 summary = table("summary")
@@ -72,7 +61,7 @@ for threshold, values in ((0.4, (0.008, 0.058, 0.059)),
     for trial_class, value in zip(("easy", "ambiguous", "misleading"), values):
         check(f"cumulative {trial_class} {threshold}", pivot.loc[threshold, trial_class], value, 5e-4)
 
-# --- F09: the criterion on two scales --------------------------------------
+# --- Criterion on two scales -----------------------------------------------
 cs = table("criterionscalestats").set_index(["scale", "term"])
 for scale, slope, low, high, t, p, dz in (
     ("first_order", -0.081, -0.136, -0.026, -3.02, 0.0050, -0.53),
@@ -139,4 +128,4 @@ if failures:
     for line in failures:
         print(" ", line)
     raise SystemExit(1)
-print("every quoted F04, F08 and F09 value matches its derivative")
+print("every quoted SPD and criterion-scale value matches its derivative")

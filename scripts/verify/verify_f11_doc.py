@@ -1,4 +1,4 @@
-"""Assert every number the F11 section quotes against its derivatives."""
+"""Check quoted early-evidence numbers in docs/behavior.md."""
 
 from scripts.verify._root import group_beh
 
@@ -214,4 +214,4 @@ if failures:
     for line in failures:
         print(" ", line)
     raise SystemExit(1)
-print("every quoted F11 value matches its derivative")
+print("every quoted early-evidence value matches its derivative")

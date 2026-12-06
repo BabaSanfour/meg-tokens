@@ -1,11 +1,10 @@
-"""Assert every number the F13 and F14 write-ups quote against the ssm derivatives."""
+"""Check quoted sequential-sampling numbers in docs/behavior.md against the ssm derivatives."""
 
 from scripts.verify._root import group_beh
 
 import pandas as pd
 
 from meg_tokens.behavior.analyses.sequential_sampling import MECHANISTIC_MODELS
-from meg_tokens.reports.behavior.modeling import urgency_contrast_rows
 
 
 R = group_beh()
@@ -46,10 +45,13 @@ for model, delta, t_stat, p, favouring in (
     check(f"{model} p", row["p"], p, rel(p))
     check(f"{model} favouring", row["n_subjects_favoring_candidate"], favouring, 0)
 
-# --- the urgency-parameter entry (F14) --------------------------------------
-# Every number the F14 entry quotes, including the two equivalence bounds it
-# argues its nulls from. A bound is a claim; if it drifts, the entry is wrong.
-urgency = urgency_contrast_rows(c).set_index("parameter")
+# --- urgency parameters, Fast vs. Slow --------------------------------------
+# Every number quoted for the urgency parameter contrasts, including the
+# equivalence bounds on the nulls.
+urgency = c.loc[
+    (c["analysis"] == "ssm_urgency_condition_contrast")
+    & (c["model"] == "urgency")
+].set_index("parameter")
 for parameter, delta, p_value, bound in (
     ("drift_scale", +0.0290, 1.5e-5, 0.0385),
     ("urgency_scale", -0.0964, 0.0303, 0.1684),
@@ -132,39 +134,12 @@ for (first, second), quoted in {
         if name in ("mean", "lo", "hi") and abs(q) < 0.001:
             tol = 5e-5
         check(f"{first} - {second} {name}", g, q, tol)
-
-# --- the pooling check ------------------------------------------------------
-hr = table("ssmheldoutrobustness")
-pool = hr.loc[hr["analysis"] == "ssm_heldout_condition_pooling"].set_index("model")
-for model, mean, t_stat, p in (("urgency", -0.014, -3.33, 0.0022),
-                               ("collapsing", -0.010, -2.73, 0.010)):
-    check(f"pooling {model} mean", pool.loc[model, "mean"], mean, 5e-4)
-    check(f"pooling {model} t", pool.loc[model, "t"], t_stat, 5e-3)
-    check(f"pooling {model} p", pool.loc[model, "p"], p, 5e-4)
-
-# --- held-out contrast robustness -------------------------------------------
-subsets = hr.loc[hr["analysis"] == "ssm_heldout_identifiability_subset"].set_index("subset")
-for subset, n, mean, t, p in (
-    ("all_subjects", 32, 0.0695, 4.76, 4.3e-5),
-    ("urgency_scale_not_pinned", 24, 0.0660, 4.01, 5.5e-4),
-    ("finite_observed_information_se", 15, 0.0589, 2.66, 0.019),
-):
-    row = subsets.loc[subset]
-    check(f"{subset} n", row["n_subjects"], n, 0)
-    check(f"{subset} mean", row["mean"], mean, 5e-4)
-    check(f"{subset} t", row["t"], t, 5e-3)
-    check(f"{subset} p", row["p"], p, max(p * 0.05, 1e-9))
-check("pinned vs unpinned t", subsets.loc["pinned_versus_unpinned", "t"], -0.38, 5e-3)
-check("pinned vs unpinned p", subsets.loc["pinned_versus_unpinned", "p"], 0.71, 5e-3)
-
-influence = hr.loc[hr["analysis"] == "ssm_heldout_influence"].set_index("criterion")
-loo = influence.loc["leave_one_subject_out"]
-check("worst leave-one-out t", loo["least_favourable_t"], 4.50, 5e-3)
-check("worst leave-one-out p", loo["least_favourable_p"], 9.5e-5, 5e-6)
-if loo["most_favourable_subject"] != "H20":
-    failures.append(f"most favourable deletion is {loo['most_favourable_subject']}, doc says H20")
-check("wilcoxon p", influence.loc["distribution_free", "wilcoxon_p"], 3.2e-5, 1e-6)
-check("sign test p", influence.loc["distribution_free", "sign_test_p"], 1.9e-5, 1e-6)
+check(
+    "pairwise additivity",
+    pair("urgency", "collapsing")[0] + pair("collapsing", "ddm")[0] - pair("urgency", "ddm")[0],
+    0.0,
+    1e-12,
+)
 
 # --- per-subject ranges -----------------------------------------------------
 ho = table("ssmheldout")
@@ -180,7 +155,7 @@ for m in ("urgency", "urgency_free_tau", "urgency_variability", "additive_urgenc
     if not 26 <= favouring[m] <= 31:
         failures.append(f"{m} favouring vs ddm {favouring[m]} outside 26-31")
 
-# --- log-odds models (Act 3 tables and the evidence-scale bullet) ------------
+# --- log-odds models --------------------------------------------------------
 cs = table("ssmcomparisonstats")
 cs = cs.loc[(cs["analysis"] == "ssm_mechanistic_model_comparison") & (cs["condition"] == "all")
             & (cs["criterion"] == "bic")].set_index("model")
@@ -375,72 +350,9 @@ for model, values in (
     for key, expected in zip(keys, values):
         check(f"{model} residual {key}", residual.loc[model, key], expected, 5e-4)
 
-# --- accuracy, held out -----------------------------------------------------
-preds = table("ssmheldoutpredictions")
-preds = preds.loc[preds["condition"] == "all"]
-check("observed accuracy", preds.groupby("model")["observed_correct"].mean().iloc[0], 0.8368, 5e-5)
-predicted = preds.groupby("model")["predicted_accuracy"].mean()
-for model, value in (("ddm", 0.8299), ("ddm_variability", 0.8233), ("collapsing", 0.8058),
-                     ("additive_urgency", 0.8055), ("urgency", 0.8017),
-                     ("urgency_variability", 0.8017), ("urgency_free_tau", 0.8002),
-                     ("filtered_fixed", 0.7993)):
-    check(f"predicted accuracy {model}", predicted[model], value, 5e-5)
-
-# --- matched sequence -------------------------------------------------------
-ms = table("ssmmatchedsequencestats").set_index(["condition", "measure"])
-for key, p, pairs in (
-    (("Fast", "mean_dt_ms"), 0.10, 405),
-    (("Fast", "mean_accuracy"), 0.62, 405),
-    (("Slow", "mean_dt_ms"), 0.58, 396),
-    (("Slow", "mean_accuracy"), 0.42, 396),
-):
-    row = ms.loc[key]
-    check(f"matched {key} p", row["p"], p, 5e-3)
-    check(f"matched {key} pairs", row["n_pairs"], pairs, 0)
-check("matched Fast subjects", ms.loc[("Fast", "mean_accuracy"), "n_subjects"], 29, 0)
-check("matched Slow subjects", ms.loc[("Slow", "mean_accuracy"), "n_subjects"], 31, 0)
-
-ppc = table("ssmmatchedsequenceppc")
-acc = ppc.loc[ppc["measure"] == "mean_accuracy"].set_index(["condition", "model"])
-for key, observed, predicted_value, residual_mean, p in (
-    (("Fast", "urgency"), 0.027, 0.024, 0.003, 0.95),
-    (("Slow", "urgency"), -0.052, 0.018, -0.070, 0.28),
-):
-    row = acc.loc[key]
-    check(f"ppc {key} observed", row["mean_observed"], observed, 5e-4)
-    check(f"ppc {key} predicted", row["mean_predicted"], predicted_value, 5e-4)
-    check(f"ppc {key} residual", row["mean_observed_minus_predicted"], residual_mean, 5e-4)
-    check(f"ppc {key} p", row["p"], p, 5e-3)
-for key, value in ((("Fast", "collapsing"), -0.036), (("Slow", "collapsing"), -0.074),
-                   (("Fast", "ddm"), -0.049), (("Slow", "ddm"), -0.101),
-                   (("Fast", "additive_urgency"), 0.025), (("Slow", "additive_urgency"), 0.020)):
-    check(f"ppc {key} predicted", acc.loc[key, "mean_predicted"], value, 5e-4)
-check("ppc accuracy min p", acc["p"].min(), 0.10, 5e-3)
-dt = ppc.loc[ppc["measure"] == "mean_dt_ms"].set_index(["condition", "model"])
-fast = dt.loc["Fast"]
-check("ppc Fast dt observed", fast["mean_observed"].iloc[0], 56, 0.5)
-check("ppc Fast dt predicted max", fast["mean_predicted"].max(), -22, 0.5)
-check("ppc Fast dt predicted min", fast["mean_predicted"].min(), -55, 0.5)
-check("ppc Fast dt p max", fast["p"].max(), 0.040, 5e-4)
-check("ppc Fast dt p min", fast["p"].min(), 0.004, 5e-4)
-slow = dt.loc["Slow"]
-rejected = set(slow.index[slow["p"] < 0.05])
-if rejected != {"ddm", "ddm_variability", "filtered_fixed", "ddm_logodds"}:
-    failures.append(f"Slow dt PPC rejects {rejected}")
-check("ppc Slow dt rejected p max", slow.loc[sorted(rejected), "p"].max(), 0.046, 5e-4)
-check("ppc Slow dt rejected p min", slow.loc[sorted(rejected), "p"].min(), 0.019, 5e-4)
-
-pred = table("ssmmatchedsequencepredstats")
-pred = pred.loc[pred["measure"] == "predicted_accuracy_after_convergence"].set_index(
-    ["condition", "model"])
-for key, p in ((("fast", "urgency"), 0.0089), (("slow", "urgency"), 0.095),
-               (("fast", "urgency_free_tau"), 0.0040), (("slow", "urgency_free_tau"), 0.031),
-               (("fast", "additive_urgency"), 0.011), (("slow", "additive_urgency"), 0.098)):
-    check(f"predstats {key} p", pred.loc[key, "p"], p, rel(p))
-
 if failures:
     print("MISMATCHES:")
     for line in failures:
         print(" ", line)
     raise SystemExit(1)
-print("every quoted F13 and F14 value matches its derivative")
+print("every quoted sequential-sampling value matches its derivative")

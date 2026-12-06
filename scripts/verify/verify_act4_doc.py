@@ -1,4 +1,4 @@
-"""Check every number the F16 and F17 entries in docs/behavior.md quote."""
+"""Check quoted post-error slowing and choice-history numbers in docs/behavior.md."""
 
 from scripts.verify._root import group_beh
 import math
@@ -25,7 +25,7 @@ def check(name: str, derivative: float, doc: float, tol: float) -> None:
         failures.append(f"{name}: derivative {derivative} vs doc {doc}")
 
 
-# --- F16: post-error slowing, decomposed -------------------------------------
+# --- Post-error slowing, decomposed ------------------------------------------
 pe = pd.read_csv(root / "sub-group_task-tokens_desc-posterrorstats_beh.tsv", sep="\t")
 pooled = pe[pe.condition == "all"].set_index("measure")
 
@@ -66,17 +66,14 @@ check("error pairs min", subjects["n_error_pairs"].min(), 47, 0)
 check("error pairs max", subjects["n_error_pairs"].max(), 109, 0)
 check("error pairs median", subjects["n_error_pairs"].median(), 81.5, 0)
 
-# The measure agreement is a registered row, not arithmetic this script does.
-# It used to be recomputed here, which made three implementations of the same
-# number -- this script, the figure's sidecar, and the doc -- with nothing
-# holding them together.
+# The measure agreement is read directly from the registered row.
 agreement = pooled.loc["robust_vs_classical_agreement"]
 check("measure agreement r", agreement["pearson_r"], 0.82, 0.005)
 check("local pair positive", agreement["robust_positive"], 32, 0)
 check("classical positive", agreement["classical_positive"], 29, 0)
 check("agreement subjects", agreement["n_subjects"], 32, 0)
 
-# --- F17: choice history -----------------------------------------------------
+# --- Choice history ----------------------------------------------------------
 ch = pd.read_csv(
     root / "sub-group_task-tokens_desc-choicehistorystats_beh.tsv", sep="\t"
 )
@@ -114,4 +111,4 @@ if failures:
     for line in failures:
         print(" ", line)
     raise SystemExit(1)
-print("every quoted F16 and F17 value matches its derivative")
+print("every quoted post-error and choice-history value matches its derivative")
