@@ -25,24 +25,6 @@ from meg_tokens.workflows._state_space import (
 )
 
 
-def _load_subject_ssm_tables(
-    beh_layout: DerivativeLayout, subject: str
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    fit_frames, pred_frames = [], []
-    for speed in ("fast", "slow"):
-        fit_path = require_file(
-            beh_layout.behavior_subject_analysis(subject, f"ssmcomparison{speed}"),
-            purpose=f"{subject} {speed} SSM comparison fits",
-        )
-        pred_path = require_file(
-            beh_layout.behavior_subject_analysis(subject, f"ssmtrialpredictions{speed}"),
-            purpose=f"{subject} {speed} SSM trial predictions",
-        )
-        fit_frames.append(pd.read_csv(fit_path, sep="\t"))
-        pred_frames.append(pd.read_csv(pred_path, sep="\t"))
-    return pd.concat(fit_frames, ignore_index=True), pd.concat(pred_frames, ignore_index=True)
-
-
 def build_trial_tables(
     config: StateSpaceConfig,
     *,
@@ -69,8 +51,21 @@ def build_trial_tables(
     summary_rows: list[dict[str, Any]] = []
 
     for subject in subjects:
-        subj_features = all_features.loc[all_features["subject"].astype(str) == subject].copy()
-        ssm_fits, ssm_preds = _load_subject_ssm_tables(beh_layout, subject)
+        subj_features = all_features.loc[all_features["subject"].astype(str) == subject]
+        fit_frames, pred_frames = [], []
+        for speed in ("fast", "slow"):
+            fit_path = require_file(
+                beh_layout.behavior_subject_analysis(subject, f"ssmcomparison{speed}"),
+                purpose=f"{subject} {speed} SSM comparison fits",
+            )
+            pred_path = require_file(
+                beh_layout.behavior_subject_analysis(subject, f"ssmtrialpredictions{speed}"),
+                purpose=f"{subject} {speed} SSM trial predictions",
+            )
+            fit_frames.append(pd.read_csv(fit_path, sep="\t"))
+            pred_frames.append(pd.read_csv(pred_path, sep="\t"))
+        ssm_fits = pd.concat(fit_frames, ignore_index=True)
+        ssm_preds = pd.concat(pred_frames, ignore_index=True)
         pred_by_model = {m: ssm_preds for m in LATENT_MODELS}
 
         for lock in locks:

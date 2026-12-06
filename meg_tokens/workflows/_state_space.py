@@ -9,41 +9,35 @@ import os
 import platform
 import shutil
 import subprocess
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, TypeVar
 from urllib.parse import urlparse
 from urllib.request import url2pathname
-
-import numpy as np
 
 from meg_tokens.core import StateSpaceConfig
 from meg_tokens.io import DerivativeLayout, StateSpaceLayout
 
-
-def _mp_context() -> multiprocessing.context.BaseContext:
-    return multiprocessing.get_context("spawn")
-
-
-def _parse_positive_int_env(name: str) -> int | None:
-    raw = os.environ.get(name)
-    if raw is None:
-        return None
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
-    if value < 1:
-        raise ValueError(f"{name} must be a positive integer, got {raw!r}")
-    return value
+T = TypeVar("T")
+R = TypeVar("R")
 
 
-def _n_workers(n_tasks: int, *, cap: int = 8) -> int:
-    requested = _parse_positive_int_env("MEG_TOKENS_NUM_WORKERS")
-    if requested is None:
-        requested = _parse_positive_int_env("SLURM_CPUS_PER_TASK")
-    if requested is None:
-        requested = 1
+def _n_workers(n_tasks: int, *, cap: int) -> int:
+    requested = 1
+    for name in ("MEG_TOKENS_NUM_WORKERS", "SLURM_CPUS_PER_TASK"):
+        raw = os.environ.get(name)
+        if raw is None:
+            continue
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise ValueError(f"{name} must be a positive integer, got {raw!r}") from exc
+        if value < 1:
+            raise ValueError(f"{name} must be a positive integer, got {raw!r}")
+        requested = value
+        break
     return max(1, min(requested, int(n_tasks), cap))
 
 
@@ -55,6 +49,40 @@ def _init_worker() -> None:
     except ImportError:
         return
     threadpool_limits(1)
+
+
+def _map_tasks(
+    worker: Callable[[T], R],
+    items: Sequence[T],
+    n_workers: int,
+    *,
+    batch_size: int | None = None,
+) -> Iterator[R]:
+    """Run ``worker`` over ``items`` serially or in a spawned process pool."""
+    if n_workers <= 1:
+        for item in items:
+            yield worker(item)
+        return
+    with ProcessPoolExecutor(
+        max_workers=n_workers,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=_init_worker,
+    ) as pool:
+        if batch_size is None:
+            yield from pool.map(worker, items)
+        else:
+            for start in range(0, len(items), batch_size):
+                yield from pool.map(worker, items[start : start + batch_size])
+
+
+def _band_indices(
+    file_bands: Sequence[str], wanted: Sequence[str], *, context: str
+) -> list[int]:
+    lookup = {name: idx for idx, name in enumerate(file_bands)}
+    missing = [b for b in wanted if b not in lookup]
+    if missing:
+        raise ValueError(f"Requested band(s) missing from {context}: {missing}")
+    return [lookup[b] for b in wanted]
 
 
 def _git_info(repo_dir: Path) -> dict[str, Any]:
@@ -208,27 +236,6 @@ def _collect_git_info() -> dict[str, dict[str, Any]]:
     }
 
 
-def _package_versions() -> dict[str, str | None]:
-    names = (
-        "numpy",
-        "scipy",
-        "pandas",
-        "scikit-learn",
-        "mne",
-        "h5py",
-        "pyddm",
-        "coco-pipe",
-        "meg-tokens",
-    )
-    versions: dict[str, str | None] = {"python": platform.python_version()}
-    for name in names:
-        try:
-            versions[name] = importlib.metadata.version(name)
-        except importlib.metadata.PackageNotFoundError:
-            versions[name] = None
-    return versions
-
-
 def _write_provenance(
     run_layout: StateSpaceLayout,
     *,
@@ -247,13 +254,22 @@ def _write_provenance(
         if src.is_file() and src.resolve() != dst.resolve():
             shutil.copy2(src, dst)
 
+    versions: dict[str, str | None] = {"python": platform.python_version()}
+    for name in (
+        "numpy", "scipy", "pandas", "scikit-learn", "mne", "h5py", "pyddm", "coco-pipe", "meg-tokens",
+    ):
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            versions[name] = None
+
     payload = {
         "step": step,
         "started_utc": started_utc,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "elapsed_s": round(float(elapsed_s), 3),
         "host": platform.node(),
-        "versions": _package_versions(),
+        "versions": versions,
         "git": dict(git_at_start),
         "config": config.to_dict(),
         "health": dict(health),
@@ -284,7 +300,3 @@ def _discover_subjects(
             f"No trial tables matched {pattern!r} under {meg_layout.root}"
         )
     return found
-
-
-def _decode_str(values: np.ndarray) -> list[str]:
-    return [v.decode("utf-8") if isinstance(v, (bytes, np.bytes_)) else str(v) for v in values]
