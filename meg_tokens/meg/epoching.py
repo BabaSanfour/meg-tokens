@@ -15,29 +15,31 @@ abnormal against the other people, not within its own recording.
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 from pathlib import Path
 import mne
 import numpy as np
 import pandas as pd
-from mne_bids import BIDSPath
 from mne_bids.read import events_file_to_annotation_kwargs
 
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 from meg_tokens.behavior.trials import started_trials
-from meg_tokens.core import normalize_subject_id
-from meg_tokens.io import sidecar_path
+from meg_tokens.core import ProjectConfig, RunSpec
+from meg_tokens.io import save_sidecar
+from meg_tokens.meg.meg_bids import raw_meg_path
+from meg_tokens.meg.preprocessing import magnetometer_names
 
 
 # Analysis windows in seconds, the paper's: -500/+1000 ms around the first
-# token jump, -1500/+2000 ms around press, feedback and decision.
-WINDOWS = {
-    "go": (-0.5, 1.0),
-    "enter": (-1.5, 2.0),
-    "feedback": (-1.5, 2.0),
-    "decision": (-1.5, 2.0),
+# token jump, -1500/+2000 ms around press, feedback and decision, paired with
+# each lock's offset from the go cue in milliseconds.
+_LOCKS = {
+    "go": ((-0.5, 1.0), lambda m: np.zeros(len(m))),
+    "enter": ((-1.5, 2.0), lambda m: m["rawRT"].to_numpy(dtype=float)),
+    "feedback": ((-1.5, 2.0), lambda m: (m["tTrialEnd"] - m["tGO"]).to_numpy(dtype=float)),
+    "decision": ((-1.5, 2.0), lambda m: m["dt_ms"].to_numpy(dtype=float)),
 }
+WINDOWS = {lock: window for lock, (window, _) in _LOCKS.items()}
 
 # An epoch is an outlier when the log peak-to-peak of any magnetometer over its
 # analysis window exceeds that sensor's cohort median by this many robust
@@ -52,11 +54,6 @@ EPOCH_CONDITIONS = ("Fast", "Slow")
 
 # Stage 1 timing columns carried next to the trial features.
 TIMING_COLUMNS = ["tGO", "tEnterTarget", "tTrialEnd"]
-
-
-# The three lookups below normalize the subject, unlike the rest of the
-# pipeline, because a miss here is silent: an unmatched key means a known-bad
-# run is quietly treated as ordinary rather than raising.
 
 # Runs whose MEG and behavioral trial sequences agree throughout and differ
 # only at the trailing boundary: extra MEG trial-start pulses with no logged
@@ -111,27 +108,22 @@ KNOWN_GO_RECONSTRUCTION_RUNS = {
 }
 
 
-def _key(subject: str, condition: str, run) -> tuple[str, str, str]:
-    return normalize_subject_id(subject), condition, str(run)
-
-
 def read_triggers(bids_root: str | Path, subject: str, condition: str, run, *, task: str = "tokens") -> dict[str, np.ndarray]:
     """Trigger onsets in seconds from the first sample, by name, from the raw BIDS ``events.tsv``.
 
     Staging writes that file from the trigger channel with each subject's own
     codes (H06 swaps Start and Go), so the names here are already resolved.
     """
-    path = BIDSPath(
-        root=Path(bids_root), subject=subject, task=task, acquisition=condition.lower(),
-        run=str(run), datatype="meg", suffix="events", extension=".tsv",
-    )
-    events = events_file_to_annotation_kwargs(path.fpath, verbose=False)
+    path = raw_meg_path(
+        bids_root, subject, condition, run, task=task, suffix="events", extension=".tsv",
+    ).fpath
+    events = events_file_to_annotation_kwargs(path, verbose=False)
     onsets, names = events["onset"], np.asarray(events["description"])
     return {name: np.sort(onsets[names == name]) for name in np.unique(names)}
 
 
 def reconstruct_missing_go(
-    starts: np.ndarray, gos: np.ndarray, behavior: pd.DataFrame, tolerance_s: float = 0.5,
+    starts: np.ndarray, gos: np.ndarray, behavior: pd.DataFrame,
 ) -> np.ndarray:
     """Place a go cue at ``start + tGO + lag`` for every started trial without one.
 
@@ -152,7 +144,7 @@ def reconstruct_missing_go(
 
     matched = np.full(n_trials, np.nan)
     for i in np.flatnonzero(~never_started):
-        window = gos[(gos > starts[i]) & (gos < expected[i] + tolerance_s)]
+        window = gos[(gos > starts[i]) & (gos < expected[i] + 0.5)]
         if len(window):
             matched[i] = window[np.argmin(np.abs(window - expected[i]))]
     have = ~np.isnan(matched)
@@ -171,7 +163,7 @@ def align_go(
     Returns the onsets, the matching trials and what the known-issue tables
     changed. A count mismatch outside KNOWN_TRAILING_TRIAL_MISMATCHES raises.
     """
-    key = _key(subject, condition, run)
+    key = (subject, condition, str(run))
     gos = triggers.get("Go", np.array([]))
     n_real = len(gos)
     if key in KNOWN_GO_RECONSTRUCTION_RUNS:
@@ -198,6 +190,25 @@ def align_go(
     }
 
 
+def paired_trials(
+    project: ProjectConfig,
+    run: RunSpec,
+    *,
+    return_alignment: bool = False,
+) -> tuple[np.ndarray, pd.DataFrame] | tuple[np.ndarray, pd.DataFrame, dict]:
+    """The run's go cues and their started trials, paired as the epoching pairs them (``align_go``)."""
+    from meg_tokens.behavior.tables import read_behavior_table
+    from meg_tokens.io import DerivativeLayout
+
+    layout = DerivativeLayout(project.bids_root, task=project.task)
+    behavior = read_behavior_table(layout.find_behavior(subject=run.subject, run=run.run, condition=run.condition))
+    triggers = read_triggers(project.bids_root, run.subject, run.condition, run.run, task=project.task)
+    go, trials, alignment = align_go(triggers, behavior, run.subject, run.condition, run.run)
+    if return_alignment:
+        return go, trials, alignment
+    return go, trials
+
+
 def trial_metadata(trials: pd.DataFrame, features: pd.DataFrame) -> pd.DataFrame:
     """The trial features of these trials, in their order, with the Stage 1 timings."""
     merged = trials[["nTrialIndex", *TIMING_COLUMNS]].merge(
@@ -211,17 +222,9 @@ def trial_metadata(trials: pd.DataFrame, features: pd.DataFrame) -> pd.DataFrame
 
 def lock_offset(metadata: pd.DataFrame, lock: str) -> np.ndarray:
     """Seconds from the go cue to the lock event; NaN where the trial has none."""
-    if lock == "go":
-        offset_ms = np.zeros(len(metadata))
-    elif lock == "enter":
-        offset_ms = metadata["rawRT"].to_numpy(dtype=float)
-    elif lock == "feedback":
-        offset_ms = (metadata["tTrialEnd"] - metadata["tGO"]).to_numpy(dtype=float)
-    elif lock == "decision":
-        offset_ms = metadata["dt_ms"].to_numpy(dtype=float)
-    else:
+    if lock not in WINDOWS:
         raise ValueError(f"unknown lock {lock!r}; expected one of {list(WINDOWS)}")
-    return offset_ms / 1000.0
+    return _LOCKS[lock][1](metadata) / 1000.0
 
 
 def epoch(raw: mne.io.BaseRaw, go: np.ndarray, metadata: pd.DataFrame, lock: str) -> mne.Epochs:
@@ -249,9 +252,8 @@ def amplitudes(epochs: mne.BaseEpochs) -> pd.DataFrame:
     One row per epoch, one column per magnetometer, named without its
     system suffix so that recordings and people line up.
     """
-    window = epochs.copy().pick("mag")
-    names = [name.split("-")[0] for name in window.ch_names]
-    return pd.DataFrame(np.log10(np.ptp(window.get_data(), axis=2)), columns=names)
+    names = [name.split("-")[0] for name in magnetometer_names(epochs.info)]
+    return pd.DataFrame(np.log10(np.ptp(epochs.get_data(picks="mag"), axis=2)), columns=names)
 
 
 def outlier_thresholds(table: pd.DataFrame) -> pd.Series:
@@ -288,16 +290,8 @@ def save_epochs(epochs: mne.Epochs, path: Path, record: dict) -> Path:
         "n_epochs": len(epochs),
         "dropped": dict(sorted(reasons.items())),
     }
-    with sidecar_path(path).open("w", encoding="utf-8") as handle:
-        json.dump(sidecar, handle, indent=1, sort_keys=True)
+    save_sidecar(path, sidecar)
     return path
-
-
-__all__ = [
-    "WINDOWS", "OUTLIER_SD", "OUTLIER_REASON", "EPOCH_CONDITIONS", "KNOWN_TRAILING_TRIAL_MISMATCHES", "KNOWN_UNRECOVERABLE_TRIALS",
-    "KNOWN_GO_RECONSTRUCTION_RUNS", "read_triggers", "reconstruct_missing_go", "align_go",
-    "trial_metadata", "lock_offset", "epoch", "amplitudes", "outlier_thresholds", "drop_outliers", "save_epochs",
-]
 
 
 # Event types of a run for the regression of event responses (meg/band_power.py).
