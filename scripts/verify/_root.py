@@ -18,8 +18,8 @@ CONFIG = Path(__file__).resolve().parents[2] / "tokens.toml"
 def group_beh() -> Path:
     """The group behavioural derivative directory.
 
-    ``MEG_TOKENS_GROUP_BEH`` overrides it, to check the doc against a copy of a
-    run's derivatives (for example the v3 tables synced from the cluster).
+    ``MEG_TOKENS_GROUP_BEH`` overrides it, to check the doc against a local copy
+    of group derivatives.
     """
     override = os.environ.get("MEG_TOKENS_GROUP_BEH")
     if override:
