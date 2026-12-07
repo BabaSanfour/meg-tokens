@@ -1303,3 +1303,98 @@ def test_no_forbidden_methods_or_private_mne_attrs():
                     hits.append(f"{token} in {text!r} (line {getattr(node, 'lineno', '?')})")
 
     assert not hits, f"Forbidden tokens found in active code of {source_path.name}: {hits}"
+
+
+def test_threshold_comparisons_use_1e9_tolerance(tmp_path: Path):
+    """Criterion comparisons apply 1e-9 absolute tolerance in evaluate_decision_rule and Table 1 pass_criterion2."""
+    from meg_tokens.workflows.deep_validation import (
+        ALL_SUBJECTS,
+        DEEP_VAL_BANDS,
+        STREAMS,
+        THRESHOLD_ATOL,
+        aggregate_and_decide,
+        evaluate_decision_rule,
+    )
+
+    assert THRESHOLD_ATOL == pytest.approx(1e-9, rel=0.0, abs=0.0)
+
+    # Exact values on every criterion threshold (and IEEE-754 drift such as (0.14 + 0.16) / 2 = 0.15000000000000002).
+    exact_on_thresholds = {
+        "cohort_auc_db": 0.80,
+        "single_win_auc_db_med": 0.70,
+        "single_win_auc_db_q25": 0.65,
+        "leakage_gain_med": 0.10,
+        "n_valid_gain": 16,
+        "dle_excess_mm_med": 15.0,
+        "peak_in_target_n": 16,
+        "max_incoming_fpr": 0.15,
+        "coreg_auc": 0.75,
+        "coreg_peak_in_n": 13,
+    }
+    ieee_drift_on_thresholds = {
+        "cohort_auc_db": 0.80 - 5e-16,
+        "single_win_auc_db_med": 0.70 - 5e-16,
+        "single_win_auc_db_q25": 0.65 - 5e-16,
+        "leakage_gain_med": 0.10 + 5e-16,
+        "n_valid_gain": 16,
+        "dle_excess_mm_med": 15.0 + 5e-16,
+        "peak_in_target_n": 16,
+        "max_incoming_fpr": (0.14 + 0.16) / 2.0,  # 0.15000000000000002 in float64
+        "coreg_auc": 0.75 - 5e-16,
+        "coreg_peak_in_n": 13,
+    }
+    cases = [
+        ("EXACT_THRESHOLDS", exact_on_thresholds, exact_on_thresholds),
+        ("IEEE_DRIFT_THRESHOLDS", ieee_drift_on_thresholds, ieee_drift_on_thresholds),
+        ("FAIL_C1_BEYOND_TOL", {"cohort_auc_db": 0.80 - 1e-6}, {"cohort_auc_db": 0.80}),
+        ("FAIL_C2_BEYOND_TOL", {"leakage_gain_med": 0.10 + 1e-6}, {"leakage_gain_med": 0.10}),
+        ("FAIL_C3_BEYOND_TOL", {"dle_excess_mm_med": 15.0 + 1e-6}, {"dle_excess_mm_med": 15.0}),
+        ("FAIL_C4_BEYOND_TOL", {"max_incoming_fpr": 0.15 + 1e-6}, {"max_incoming_fpr": 0.15}),
+        ("FAIL_C5_BEYOND_TOL", {"coreg_auc": 0.75 - 1e-6}, {"coreg_auc": 0.75}),
+    ]
+    t1_all, t2_all, t5_all = [], [], []
+    for name, dss_ov, ica_ov in cases:
+        r1, r2, r5 = _make_decision_cell(name, dss_overrides=dss_ov, ica_overrides=ica_ov)
+        t1_all.extend(r1)
+        t2_all.extend(r2)
+        t5_all.extend(r5)
+
+    verdicts = {row["structure"]: row for row in _to_records(evaluate_decision_rule(t1_all, t2_all, t5_all))}
+    assert verdicts["EXACT_THRESHOLDS"]["verdict"] == "INTERPRETABLE"
+    assert verdicts["EXACT_THRESHOLDS"]["failing_criteria"] == "none"
+    assert verdicts["IEEE_DRIFT_THRESHOLDS"]["verdict"] == "INTERPRETABLE"
+    assert verdicts["IEEE_DRIFT_THRESHOLDS"]["failing_criteria"] == "none"
+
+    for name, expected_code in (
+        ("FAIL_C1_BEYOND_TOL", "C1"),
+        ("FAIL_C2_BEYOND_TOL", "C2"),
+        ("FAIL_C3_BEYOND_TOL", "C3"),
+        ("FAIL_C4_BEYOND_TOL", "C4"),
+        ("FAIL_C5_BEYOND_TOL", "C5"),
+    ):
+        assert verdicts[name]["verdict"] == "LEAKAGE_CONTROL_ONLY"
+        assert verdicts[name]["failing_criteria"] == expected_code
+
+    # End-to-end Table 1 pass_criterion2 tolerance check through aggregate_and_decide.
+    osc_dir = tmp_path / "osc"
+    osc_dir.mkdir(parents=True, exist_ok=True)
+    for sub in ALL_SUBJECTS:
+        for stream in STREAMS:
+            for band in DEEP_VAL_BANDS:
+                rec = _make_synth_osc_record(sub, stream, band)
+                # Set Right-Cerebellum-Cortex (index -1) to 0.10 + 5e-16 (within 1e-9 -> pass)
+                # and Left-Cerebellum-Cortex (index 7) to 0.10 + 1e-6 (outside 1e-9 -> fail).
+                r_idx = VOLUME_LABELS.index("Right-Cerebellum-Cortex")
+                l_idx = VOLUME_LABELS.index("Left-Cerebellum-Cortex")
+                for method in ("sloreta", "lcmv"):
+                    rec["null"][method]["leakage_gain"][r_idx] = 0.10 + 5e-16
+                    rec["null"][method]["leakage_gain"][l_idx] = 0.10 + 1e-6
+                (osc_dir / f"sub-{sub}_proc-{stream}_band-{band}_osc.json").write_text(
+                    json.dumps(rec), encoding="utf-8"
+                )
+
+    aggregate_and_decide(tmp_path, tmp_path, require_full_cohort=True)
+    t1_payload = json.loads((tmp_path / "report" / "table1_cortex_only_null.json").read_text(encoding="utf-8"))
+    by_key = {(r["structure"], r["method"], r["stream"], r["band"]): r for r in t1_payload["rows"]}
+    assert by_key[("Right-Cerebellum-Cortex", "lcmv", "dss", "beta")]["pass_criterion2"] is True
+    assert by_key[("Left-Cerebellum-Cortex", "lcmv", "dss", "beta")]["pass_criterion2"] is False

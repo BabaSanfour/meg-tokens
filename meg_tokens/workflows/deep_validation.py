@@ -95,6 +95,9 @@ FROZEN_RULE: dict[str, float | int] = {
     "c5_coreg_min_peak_in_target_frac": 0.40,
 }
 
+# Absolute tolerance for floating-point criterion comparisons (e.g. median of k/50 = 0.15 -> 0.15000000000000002).
+THRESHOLD_ATOL: float = 1e-9
+
 CEREBELLAR_LATERAL_STRUCTURES: tuple[str, ...] = (
     "Right-Cerebellum-Cortex",
     "Left-Cerebellum-Cortex",
@@ -2873,9 +2876,9 @@ def evaluate_decision_rule(
             np.isfinite(auc_c)
             and np.isfinite(sw_med)
             and np.isfinite(sw_q25)
-            and auc_c >= float(FROZEN_RULE["c1_cohort_auc"])
-            and sw_med >= float(FROZEN_RULE["c1_sw_auc_med"])
-            and sw_q25 >= float(FROZEN_RULE["c1_sw_auc_q25"])
+            and auc_c >= float(FROZEN_RULE["c1_cohort_auc"]) - THRESHOLD_ATOL
+            and sw_med >= float(FROZEN_RULE["c1_sw_auc_med"]) - THRESHOLD_ATOL
+            and sw_q25 >= float(FROZEN_RULE["c1_sw_auc_q25"]) - THRESHOLD_ATOL
         )
 
     def _pass_c2(r1: dict[str, Any] | None) -> bool:
@@ -2888,7 +2891,7 @@ def evaluate_decision_rule(
         return bool(
             n_valid >= int(FROZEN_RULE["c2_min_valid_gain"])
             and np.isfinite(gain)
-            and gain <= float(FROZEN_RULE["c2_leakage_gain_med"])
+            and gain <= float(FROZEN_RULE["c2_leakage_gain_med"]) + THRESHOLD_ATOL
         )
 
     def _pass_c3(r2: dict[str, Any] | None) -> bool:
@@ -2901,9 +2904,9 @@ def evaluate_decision_rule(
             return False
         return bool(
             np.isfinite(dle)
-            and dle <= float(FROZEN_RULE["c3_dle_mm_med"])
+            and dle <= float(FROZEN_RULE["c3_dle_mm_med"]) + THRESHOLD_ATOL
             and peak_n >= int(FROZEN_RULE["c3_min_peak_in_target_n"])
-            and peak_frac >= float(FROZEN_RULE["c3_min_peak_in_target_frac"])
+            and peak_frac >= float(FROZEN_RULE["c3_min_peak_in_target_frac"]) - THRESHOLD_ATOL
         )
 
     def _pass_c4(r2: dict[str, Any] | None) -> bool:
@@ -2912,7 +2915,7 @@ def evaluate_decision_rule(
         max_in = _fval(r2, "max_incoming_fpr")
         if max_in is None:
             return False
-        return bool(np.isfinite(max_in) and max_in <= float(FROZEN_RULE["c4_max_incoming_fpr"]))
+        return bool(np.isfinite(max_in) and max_in <= float(FROZEN_RULE["c4_max_incoming_fpr"]) + THRESHOLD_ATOL)
 
     def _pass_c5_stream(rc: dict[str, Any] | None) -> bool:
         if rc is None:
@@ -2926,9 +2929,9 @@ def evaluate_decision_rule(
             return False
         return bool(
             np.isfinite(float(auc_c))
-            and float(auc_c) >= float(FROZEN_RULE["c5_coreg_cohort_auc"])
+            and float(auc_c) >= float(FROZEN_RULE["c5_coreg_cohort_auc"]) - THRESHOLD_ATOL
             and int(peak_n) >= int(FROZEN_RULE["c5_coreg_min_peak_in_target_n"])
-            and float(peak_frac) >= float(FROZEN_RULE["c5_coreg_min_peak_in_target_frac"])
+            and float(peak_frac) >= float(FROZEN_RULE["c5_coreg_min_peak_in_target_frac"]) - THRESHOLD_ATOL
         )
 
     verdicts: list[dict[str, Any]] = []
@@ -3575,7 +3578,7 @@ def aggregate_and_decide(
                     pass_c2 = bool(
                         n_valid >= int(FROZEN_RULE["c2_min_valid_gain"])
                         and np.isfinite(gain_med)
-                        and gain_med <= float(FROZEN_RULE["c2_leakage_gain_med"])
+                        and gain_med <= float(FROZEN_RULE["c2_leakage_gain_med"]) + THRESHOLD_ATOL
                     )
                     table1_rows.append(
                         {
