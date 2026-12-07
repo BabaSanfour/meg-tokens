@@ -2837,6 +2837,8 @@ def evaluate_decision_rule(
     *,
     n_subjects: int = 32,
     rule: Mapping[str, float | int] | None = None,
+    pass_label: str = "INTERPRETABLE",
+    fail_label: str = "LEAKAGE_CONTROL_ONLY",
 ) -> list[dict[str, Any]]:
     """Evaluate a Checkpoint 4 decision rule (Criteria 1-5 + D8, D9, D11) at the rule's moment."""
     active_rule = FROZEN_RULE if rule is None else rule
@@ -3025,7 +3027,7 @@ def evaluate_decision_rule(
                 "c5_coreg_auc_ica": c5_auc_i,
                 "c5_coreg_peak_in_n_dss": _ival(rc_d, "peak_in_target_n"),
                 "c5_coreg_peak_in_n_ica": _ival(rc_i, "peak_in_target_n"),
-                "verdict": "INTERPRETABLE" if not failing else "LEAKAGE_CONTROL_ONLY",
+                "verdict": pass_label if not failing else fail_label,
                 "failing_criteria": ";".join(failing) if failing else "none",
             }
         )
@@ -4044,7 +4046,13 @@ def aggregate_and_decide(
         table1_rows, table2_rows, table5_coreg_rows, n_subjects=n_subjects_obs, rule=FROZEN_RULE,
     )
     table6b_rows = evaluate_decision_rule(
-        table1_rows, table2_rows, table5_coreg_rows, n_subjects=n_subjects_obs, rule=EXPLORATORY_RULE,
+        table1_rows,
+        table2_rows,
+        table5_coreg_rows,
+        n_subjects=n_subjects_obs,
+        rule=EXPLORATORY_RULE,
+        pass_label="EXPLORATORY_PASS",
+        fail_label="EXPLORATORY_FAIL",
     )
 
     # ------------------------------------------------------------------
@@ -4208,14 +4216,14 @@ def aggregate_and_decide(
                 for r in table6_rows
                 if r["verdict"] == "INTERPRETABLE"
             ],
-            "exploratory_interpretable_cells": [
+            "exploratory_pass_cells": [
                 {
                     "structure": r["structure"],
                     "method": r["method"],
                     "band": r["band"],
                 }
                 for r in table6b_rows
-                if r["verdict"] == "INTERPRETABLE"
+                if r["verdict"] == "EXPLORATORY_PASS"
             ],
             "passing_criteria1_to_4_union": union_passing_criteria1_to_4(
                 passing_frozen, passing_exploratory

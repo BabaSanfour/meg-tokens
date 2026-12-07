@@ -1496,7 +1496,16 @@ def test_exploratory_rule_thresholds_and_tolerance():
 
     exp_verdicts = {
         row["structure"]: row
-        for row in _to_records(evaluate_decision_rule(t1_all, t2_all, t5_all, rule=EXPLORATORY_RULE))
+        for row in _to_records(
+            evaluate_decision_rule(
+                t1_all,
+                t2_all,
+                t5_all,
+                rule=EXPLORATORY_RULE,
+                pass_label="EXPLORATORY_PASS",
+                fail_label="EXPLORATORY_FAIL",
+            )
+        )
     }
     frozen_verdicts = {
         row["structure"]: row
@@ -1505,29 +1514,29 @@ def test_exploratory_rule_thresholds_and_tolerance():
 
     # Exact thresholds and IEEE-754 ±5e-16 drift both pass under EXPLORATORY_RULE.
     for name in ("EXACT_EXPLORATORY", "IEEE_DRIFT_EXPLORATORY"):
-        assert exp_verdicts[name]["verdict"] == "INTERPRETABLE"
+        assert exp_verdicts[name]["verdict"] == "EXPLORATORY_PASS"
         assert exp_verdicts[name]["failing_criteria"] == "none"
 
     # Every individual failure beyond 1e-9 fails under EXPLORATORY_RULE with the exact criterion code.
     for name, _, expected_code in individual_failures:
-        assert exp_verdicts[name]["verdict"] == "LEAKAGE_CONTROL_ONLY"
+        assert exp_verdicts[name]["verdict"] == "EXPLORATORY_FAIL"
         assert exp_verdicts[name]["failing_criteria"] == expected_code
 
     # Cell passing EXPLORATORY_RULE while failing FROZEN_RULE across C1-C5.
     assert frozen_verdicts["EXACT_EXPLORATORY"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
     assert frozen_verdicts["EXACT_EXPLORATORY"]["failing_criteria"] == "C1;C2;C3;C4;C5"
-    assert exp_verdicts["EXACT_EXPLORATORY"]["verdict"] == "INTERPRETABLE"
+    assert exp_verdicts["EXACT_EXPLORATORY"]["verdict"] == "EXPLORATORY_PASS"
     assert exp_verdicts["EXACT_EXPLORATORY"]["failing_criteria"] == "none"
 
     # C5 judged independently per rule.
     assert frozen_verdicts["FROZEN_C14_EXP_C5_ONLY"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
     assert frozen_verdicts["FROZEN_C14_EXP_C5_ONLY"]["failing_criteria"] == "C5"
-    assert exp_verdicts["FROZEN_C14_EXP_C5_ONLY"]["verdict"] == "INTERPRETABLE"
+    assert exp_verdicts["FROZEN_C14_EXP_C5_ONLY"]["verdict"] == "EXPLORATORY_PASS"
     assert exp_verdicts["FROZEN_C14_EXP_C5_ONLY"]["failing_criteria"] == "none"
 
     assert frozen_verdicts["EXP_C14_FAIL_BOTH_C5"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
     assert frozen_verdicts["EXP_C14_FAIL_BOTH_C5"]["failing_criteria"] == "C1;C2;C3;C4;C5"
-    assert exp_verdicts["EXP_C14_FAIL_BOTH_C5"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
+    assert exp_verdicts["EXP_C14_FAIL_BOTH_C5"]["verdict"] == "EXPLORATORY_FAIL"
     assert exp_verdicts["EXP_C14_FAIL_BOTH_C5"]["failing_criteria"] == "C5"
 
 
@@ -1637,9 +1646,17 @@ def test_new_bands_carriers_cli_and_five_band_aggregation(tmp_path: Path):
     assert set(df_t6["band"]) == set(DEEP_VAL_BANDS)
     assert set(df_t6b["band"]) == set(DEEP_VAL_BANDS)
 
+    # G1: Table 6 keeps frozen labels; Table 6b uses EXPLORATORY_PASS / EXPLORATORY_FAIL only.
+    assert set(df_t6["verdict"]) <= {"INTERPRETABLE", "LEAKAGE_CONTROL_ONLY"}
+    assert set(df_t6b["verdict"]) <= {"EXPLORATORY_PASS", "EXPLORATORY_FAIL"}
+    assert "INTERPRETABLE" not in set(df_t6b["verdict"])
+    assert "LEAKAGE_CONTROL_ONLY" not in set(df_t6b["verdict"])
+
     passing_frozen = json.loads(passing_frozen_path.read_text(encoding="utf-8"))
     passing_exp = json.loads(passing_exp_path.read_text(encoding="utf-8"))
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert "exploratory_pass_cells" in manifest
+    assert "exploratory_interpretable_cells" not in manifest
 
     assert "passing_criteria1_to_4_union" in manifest
     for band in DEEP_VAL_BANDS:
@@ -1704,3 +1721,91 @@ def test_new_bands_carriers_cli_and_five_band_aggregation(tmp_path: Path):
     with patch("meg_tokens.workflows.deep_validation.run_coreg_perturbation", side_effect=_fake_coreg):
         _meg_deep_validation(SimpleNamespace(), coreg_args_custom)
     assert captured[-1] == ["Right-Cerebellum-Cortex", "Left-Thalamus-Proper", "Right-Putamen"]
+
+
+def test_table6b_exploratory_pass_and_fail_labels_end_to_end(tmp_path: Path):
+    """G1: End-to-end aggregation writes EXPLORATORY_PASS / EXPLORATORY_FAIL in table6b and exploratory_pass_cells in manifest."""
+    from meg_tokens.workflows.deep_validation import (
+        ALL_SUBJECTS,
+        DEEP_VAL_BANDS,
+        STREAMS,
+        aggregate_and_decide,
+    )
+
+    in_dir = tmp_path / "in_g1"
+    osc_dir = in_dir / "osc"
+    coreg_dir = in_dir / "coreg"
+    osc_dir.mkdir(parents=True)
+    coreg_dir.mkdir(parents=True)
+
+    l_cb_idx = VOLUME_LABELS.index("Left-Cerebellum-Cortex")
+    for stream in STREAMS:
+        for band in DEEP_VAL_BANDS:
+            for sub in ALL_SUBJECTS:
+                rec = _make_synth_osc_record(
+                    sub,
+                    stream,
+                    band,
+                    structures=("Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"),
+                    methods=("sloreta",),
+                    moment_nam=20.0,
+                )
+                rec["null"]["sloreta"]["leakage_gain"][l_cb_idx] = 0.30
+                (osc_dir / f"sub-{sub}_proc-{stream}_band-{band}_osc.json").write_text(
+                    json.dumps(rec), encoding="utf-8"
+                )
+
+    for stream in STREAMS:
+        for sub in ALL_SUBJECTS:
+            sub_num = int(sub[1:])
+            crec = {
+                "subject": sub,
+                "stream": stream,
+                "band": "beta",
+                "elapsed_s": 5.0,
+                "git_commit": "deadbee",
+                "mne_version": mne.__version__,
+                "perturbation": {"sd_mm": 3.0, "mean_disp_mm": 4.8},
+                "records": [
+                    {
+                        "structure": struct,
+                        "method": "sloreta",
+                        "inj_db_mean": 2.0 + 0.01 * sub_num,
+                        "null_db_mean": 0.02 + 0.0001 * sub_num,
+                        "fpr_at_p95": 0.04,
+                        "dle_excess_mm": 8.0,
+                        "peak_in_target": True,
+                    }
+                    for struct in ("Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex")
+                ],
+            }
+            (coreg_dir / f"sub-{sub}_proc-{stream}_band-beta_coreg.json").write_text(
+                json.dumps(crec), encoding="utf-8"
+            )
+
+    out_dir = tmp_path / "out_g1"
+    aggregate_and_decide(in_dir, out_dir, require_full_cohort=True)
+
+    report_dir = out_dir / "report"
+    df_t6 = pd.read_csv(report_dir / "table6_decision_verdict.tsv", sep="\t")
+    df_t6b = pd.read_csv(report_dir / "table6b_exploratory_verdict.tsv", sep="\t")
+    manifest = json.loads((report_dir / "manifest.json").read_text(encoding="utf-8"))
+
+    # Frozen table6 keeps INTERPRETABLE / LEAKAGE_CONTROL_ONLY.
+    assert set(df_t6["verdict"]) == {"INTERPRETABLE", "LEAKAGE_CONTROL_ONLY"}
+    # Exploratory table6b uses ONLY EXPLORATORY_PASS / EXPLORATORY_FAIL.
+    assert set(df_t6b["verdict"]) == {"EXPLORATORY_PASS", "EXPLORATORY_FAIL"}
+    assert "INTERPRETABLE" not in set(df_t6b["verdict"])
+    assert "LEAKAGE_CONTROL_ONLY" not in set(df_t6b["verdict"])
+
+    # Left-Cerebellum-Cortex beta passes exploratory (leakage_gain=0.30) while failing frozen.
+    r_f = df_t6[(df_t6["structure"] == "Left-Cerebellum-Cortex") & (df_t6["band"] == "beta") & (df_t6["method"] == "sloreta")].iloc[0]
+    r_e = df_t6b[(df_t6b["structure"] == "Left-Cerebellum-Cortex") & (df_t6b["band"] == "beta") & (df_t6b["method"] == "sloreta")].iloc[0]
+    assert r_f["verdict"] == "LEAKAGE_CONTROL_ONLY"
+    assert r_e["verdict"] == "EXPLORATORY_PASS"
+
+    assert "exploratory_pass_cells" in manifest
+    assert "exploratory_interpretable_cells" not in manifest
+    exp_structs = {(c["structure"], c["band"], c["method"]) for c in manifest["exploratory_pass_cells"]}
+    assert ("Left-Cerebellum-Cortex", "beta", "sloreta") in exp_structs
+    assert ("Right-Cerebellum-Cortex", "beta", "sloreta") in exp_structs
