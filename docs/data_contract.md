@@ -158,7 +158,7 @@ sidecar the stream, `rank`, `operator_residual`, `operator_rank_gap`, `loose`
 merged-power, means, evoked, and leakage output records `mne_version`,
 40-character `git_commit`, and `git_dirty` (`sources.provenance_metadata`).
 
-Deep leakage (`python -m meg_tokens.workflows.leakage`) writes one JSON file per
+Deep leakage (`meg leakage`) writes one JSON file per
 run and stream into the directory it is given
 (`leakage_<subject>_<condition><run>_<stream>.json`): per deep structure and per
 method (`sloreta`; `lcmv` per band, `pooled` and, with `--per-run`,
