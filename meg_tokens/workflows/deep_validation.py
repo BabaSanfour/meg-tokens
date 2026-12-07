@@ -3304,17 +3304,31 @@ def _plot_fig4_gamma_map_evoked(
     ax_a.invert_yaxis()
     ax_a.set_xlim(0.0, 1.05)
     ax_a.set_xlabel("Fraction of participants")
-    ax_a.set_title("(A) Null Active & Convergence (alpha=0.5)")
-    ax_a.legend(fontsize=7.5)
+    ax_a.set_title("(A) Null Active & Convergence (alpha=0.5)", pad=22)
+    ax_a.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.005),
+        ncol=2,
+        frameon=False,
+        fontsize=7.5,
+    )
     ax_a.grid(axis="x", alpha=0.3)
 
     # Panel B: Cohort ROC-AUC vs moment by tier at alpha=0.5 and 1.0
     ax_b = axes[1]
     moments = list(DEEP_VAL_MOMENTS_NAM)
-    for (tier_name, tier_structs), color in zip(
-        STRUCTURE_TIERS.items(), ("#1f77b4", "#ff7f0e", "#2ca02c")
+    tier_styles = (
+        ("#1f77b4", "-o", 1.8, 5.5, 3),
+        ("#ff7f0e", "-o", 2.4, 7.0, 3),
+        ("#2ca02c", ":^", 1.8, 5.5, 4),
+    )
+    for (tier_name, tier_structs), (color, ls_p5, lw_p5, ms_p5, z_p5) in zip(
+        STRUCTURE_TIERS.items(), tier_styles
     ):
-        for alpha_val, ls in ((0.5, "-o"), (1.0, "--s")):
+        for alpha_val, ls, lw, ms, zord in (
+            (0.5, ls_p5, lw_p5, ms_p5, z_p5),
+            (1.0, "--s", 1.6, 5.0, 3),
+        ):
             aucs = []
             for mom in moments:
                 sub = [
@@ -3327,14 +3341,23 @@ def _plot_fig4_gamma_map_evoked(
                 ]
                 aucs.append(float(np.median(sub)) if sub else np.nan)
             if any(np.isfinite(aucs)):
-                ax_b.plot(moments, aucs, ls, color=color, label=f"{tier_name.split(':')[0]} a={alpha_val:g}")
+                ax_b.plot(
+                    moments,
+                    aucs,
+                    ls,
+                    color=color,
+                    linewidth=lw,
+                    markersize=ms,
+                    zorder=zord,
+                    label=f"{tier_name.split(':')[0]} a={alpha_val:g}",
+                )
     ax_b.set_xticks(moments)
     ax_b.set_ylim(0.45, 1.02)
     ax_b.set_xlabel("Injected moment (nAm)")
     ax_b.set_ylabel("Cohort ROC-AUC (energy)")
-    ax_b.set_title("(B) Evoked Detection Curves")
+    ax_b.set_title("(B) Evoked Detection Curves", pad=12)
     if ax_b.get_legend_handles_labels()[0]:
-        ax_b.legend(fontsize=7)
+        ax_b.legend(loc="upper left", fontsize=7.5)
     ax_b.grid(alpha=0.3)
 
     # Panel C: DLE all (mm) & active_in_target_frac at 20 nAm
@@ -3351,7 +3374,7 @@ def _plot_fig4_gamma_map_evoked(
     ax_c.set_yticklabels(TIERED_STRUCTURES, fontsize=7.5)
     ax_c.invert_yaxis()
     ax_c.set_xlabel("Median DLE overall (mm)")
-    ax_c.set_title("(C) 20 nAm DLE & Active-in-Target")
+    ax_c.set_title("(C) 20 nAm DLE & Active-in-Target (alpha=0.5)", pad=12)
     ax_c.grid(axis="x", alpha=0.3)
     for y_idx, frac in enumerate(act_targ):
         ax_c.text(
@@ -3364,7 +3387,7 @@ def _plot_fig4_gamma_map_evoked(
         )
 
     fig.suptitle("Part (c): Gamma-MAP Averaged Button-Press Evoked Summary (Descriptive Only)", fontsize=12.5)
-    fig.subplots_adjust(left=0.14, right=0.92, top=0.88, bottom=0.12, wspace=0.45)
+    fig.subplots_adjust(left=0.14, right=0.92, top=0.84, bottom=0.12, wspace=0.45)
     paths = _save_fig_pair(fig, report_dir, "fig4_gamma_map_evoked")
     plt.close(fig)
     return paths
