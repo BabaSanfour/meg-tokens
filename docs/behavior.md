@@ -1094,33 +1094,33 @@ the quantity tested.
 
 | Model | Δ per-trial LL vs. `ddm` | 95% CI | p | subjects favouring |
 | :--- | ---: | :--- | ---: | ---: |
-| `urgency_free_tau` | **+0.261** | [+0.194, +0.327] | 5.2e-9 | 30/32 |
-| `urgency` | **+0.245** | [+0.182, +0.308] | 5.8e-9 | 30/32 |
-| `urgency_variability` | **+0.245** | [+0.181, +0.308] | 7.2e-9 | 30/32 |
-| `additive_urgency` | **+0.237** | [+0.181, +0.294] | 1.1e-9 | 31/32 |
-| `collapsing` | **+0.176** | [+0.140, +0.211] | 3.1e-11 | 31/32 |
-| `ddm_variability` | −0.003 | [−0.011, +0.004] | .36 | 9/32 |
-| `filtered_fixed` | −0.096 | [−0.116, −0.076] | 4.4e-11 | 1/32 |
-| `urgency_free_tau_logodds` | +0.215 | [+0.152, +0.278] | 8.8e-8 | 29/32 |
-| `urgency_logodds` | +0.211 | [+0.148, +0.275] | 1.3e-7 | 29/32 |
-| `additive_urgency_logodds` | +0.199 | [+0.141, +0.256] | 6.1e-8 | 29/32 |
-| `collapsing_logodds` | +0.167 | [+0.124, +0.209] | 4.5e-9 | 29/32 |
-| `ddm_logodds` | +0.014 | [−0.001, +0.028] | .061 | 19/32 |
-| `filtered_fixed_logodds` | −0.070 | [−0.089, −0.052] | 1.1e-8 | 4/32 |
+| `urgency_free_tau` | **+0.264** | [+0.197, +0.331] | 4.1e-9 | 30/32 |
+| `urgency` | **+0.246** | [+0.182, +0.309] | 6.9e-9 | 30/32 |
+| `urgency_variability` | **+0.245** | [+0.182, +0.309] | 7.0e-9 | 30/32 |
+| `additive_urgency` | **+0.238** | [+0.181, +0.295] | 1.25e-9 | 31/32 |
+| `collapsing` | **+0.177** | [+0.141, +0.213] | 3.2e-11 | 31/32 |
+| `ddm_variability` | +0.002 | [−0.002, +0.006] | .26 | 13/32 |
+| `filtered_fixed` | −0.090 | [−0.109, −0.071] | 7.3e-11 | 1/32 |
+| `urgency_free_tau_logodds` | +0.217 | [+0.153, +0.281] | 8.7e-8 | 29/32 |
+| `urgency_logodds` | +0.212 | [+0.148, +0.275] | 1.2e-7 | 29/32 |
+| `additive_urgency_logodds` | +0.199 | [+0.142, +0.257] | 6.3e-8 | 29/32 |
+| `collapsing_logodds` | +0.167 | [+0.125, +0.210] | 4.8e-9 | 29/32 |
+| `ddm_logodds` | +0.014 | [−0.0001, +0.0291] | .052 | 18/32 |
+| `filtered_fixed_logodds` | −0.066 | [−0.083, −0.049] | 7.9e-9 | 4/32 |
 
 - **The evidence is the token lead, under urgency.** Each model's token-lead
   version against its log-odds version, held out (`ssmheldoutpairwise`,
   positive favours the token lead): `urgency` +0.034 [+0.024, +0.044],
-  p = 4.5e-8, `urgency_free_tau` +0.045 [+0.033, +0.058], p = 1.3e-8, and
-  `additive_urgency` +0.039 [+0.028, +0.050], p = 5.5e-8, each in 32 of 32
+  p = 6.9e-8, `urgency_free_tau` +0.047 [+0.034, +0.059], p = 1.6e-8, and
+  `additive_urgency` +0.039 [+0.027, +0.050], p = 7.7e-8, each in 32 of 32
   subjects. Without urgency the evidence scale is not settled: `collapsing`
-  +0.009 (p = .053, 20 of 32), `ddm` −0.014 (p = .061, 13 of 32) and
-  `filtered_fixed` −0.026 (p = .020, 12 of 32).
+  +0.009 (p = .053, 20 of 32), `ddm` −0.014 (p = .052, 14 of 32) and
+  `filtered_fixed` −0.024 (p = .024, 12 of 32).
 
 - The time-dependent accounts are therefore all real, and **the direct
   contrast separates urgency from the collapsing threshold**: urgency beats it
-  out of sample by +0.070 per-trial log-likelihood, 95% CI [+0.040, +0.099],
-  t(31) = 4.76, p = 4.3e-5, in 28 of 32 subjects (`ssmheldoutpairwise`). This
+  out of sample by +0.069 per-trial log-likelihood, 95% CI [+0.039, +0.100],
+  t(31) = 4.64, p = 6.0e-5, in 28 of 32 subjects (`ssmheldoutpairwise`). This
   is the comparison that matters, because a collapsing threshold can mimic a
   declining behavioral criterion just as well as urgency gating can.
 - **Among the urgency models the differences are small**
@@ -1129,13 +1129,13 @@ the quantity tested.
 
 | Contrast | Δ per-trial LL | 95% CI | t(31) | p | dz | subjects favouring |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: |
-| urgency − collapsing | **+0.070** | [+0.040, +0.099] | 4.76 | 4.3e-5 | 0.84 | 28/32 |
-| additive − collapsing | **+0.062** | [+0.036, +0.088] | 4.87 | 3.1e-5 | 0.86 | 26/32 |
-| urgency − additive | +0.008 | [−0.009, +0.025] | 0.94 | .35 | 0.17 | 24/32 |
-| `urgency_free_tau` − urgency | **+0.015** | [+0.009, +0.022] | 4.73 | 4.6e-5 | 0.84 | 24/32 |
-| `urgency_free_tau` − additive | +0.023 | [+0.006, +0.040] | 2.75 | .0098 | 0.49 | 28/32 |
-| `urgency_variability` − urgency | −0.0003 | [−0.0017, +0.0010] | −0.54 | .59 | −0.10 | 16/32 |
-| `ddm_variability` − `ddm` | −0.003 | [−0.011, +0.004] | −0.94 | .36 | −0.17 | 9/32 |
+| urgency − collapsing | **+0.069** | [+0.039, +0.100] | 4.64 | 6.0e-5 | 0.82 | 28/32 |
+| additive − collapsing | **+0.061** | [+0.035, +0.087] | 4.79 | 3.9e-5 | 0.85 | 25/32 |
+| urgency − additive | +0.008 | [−0.009, +0.025] | 0.93 | .36 | 0.16 | 24/32 |
+| `urgency_free_tau` − urgency | **+0.018** | [+0.012, +0.025] | 5.71 | 2.8e-6 | 1.01 | 28/32 |
+| `urgency_free_tau` − additive | +0.026 | [+0.009, +0.043] | 3.07 | .0044 | 0.54 | 28/32 |
+| `urgency_variability` − urgency | −0.0002 | [−0.0008, +0.0003] | −0.95 | .35 | −0.17 | 15/32 |
+| `ddm_variability` − `ddm` | +0.002 | [−0.002, +0.006] | 1.14 | .26 | 0.20 | 13/32 |
 
   The pairwise means are exactly additive (urgency − collapsing plus
   collapsing − `ddm` equals urgency − `ddm`, to the last digit), so they are
@@ -1144,9 +1144,9 @@ the quantity tested.
   they are not independent evidence: fourteen models yield thirteen
   independent held-out differences, not the 91 pairs in the table.
 - **These margins are group effects, not per-subject constants.** The
-  urgency-minus-collapsing difference ranges from −0.170 to +0.201 across
+  urgency-minus-collapsing difference ranges from −0.182 to +0.202 across
   subjects, and absolute held-out fit varies about seven-fold (−1.288 to
-  −0.193 per trial for `urgency`). The ordering is consistent — 26 to 31 of 32
+  −0.194 per trial for `urgency`). The ordering is consistent — 25 to 31 of 32
   subjects in every contrast against `ddm` or `collapsing` — but no individual
   subject's margin is a measurement, for the same reason the fitted urgency
   parameters are not (below).
@@ -1155,10 +1155,10 @@ the quantity tested.
   combines with it: added, a threshold falling linearly with time;
   multiplied, a threshold falling as `1 / (t + onset)`. Their held-out
   contrast is the test between the two (see "Model specification"), and it
-  does not separate them: +0.008 per trial, p = .35.
+  does not separate them: +0.008 per trial, p = .36.
 - **Trial-to-trial variability adds nothing.** `ddm_variability` and
   `urgency_variability` fit no better than the models they extend, held out
-  (p = .36 and .59) or in sample (`ddm_variability` ΔBIC +11.1 against `ddm`;
+  (p = .26 and .35) or in sample (`ddm_variability` ΔBIC +11.1 against `ddm`;
   `urgency_variability` −227.4 against `urgency`'s −239.6).
 - **Model selection and parameter recovery are tested in the region the fits
   actually occupy** (`ssmparameterrecoverystats`, `ssmmodelrecoverystats`).
@@ -1213,7 +1213,7 @@ the quantity tested.
   urgency onset, collapse rate, starting threshold (`bound`), drift scale and
   leak gain (`expanded_bounds`), and an extra delay allowed down to −0.3 s
   (`nondecision_below_zero`). In every configuration `urgency_free_tau` has
-  the most negative mean ΔBIC (−251.4 to −273.8), the urgency models stay
+  the most negative mean ΔBIC (−252.5 to −274.5), the urgency models stay
   ahead of `collapsing`, and `collapsing` stays ahead of `ddm`; each log-odds
   model stays behind its token-lead version under urgency. `expanded_bounds`
   did not change the ranking, although many urgency-scale and onset estimates
@@ -1225,10 +1225,10 @@ the quantity tested.
   subject's simple RT for the responding hand, so `nondecision_s` is the
   residual delay beyond that correction. When it may go below zero
   (`nondecision_below_zero`), the fitted value moves to a median of −0.07 to
-  −0.13 s across the other thirteen models (−0.17 s for
+  −0.12 s across the other thirteen models (−0.16 s for
   `urgency_variability`), while the model ranking is unchanged: mean ΔBIC
-  against `ddm` reaches −273.8 for `urgency_free_tau`, −271.8 for `urgency`,
-  −260.1 for `urgency_variability`, −257.3 for `additive_urgency`, and −193.5
+  against `ddm` reaches −274.5 for `urgency_free_tau`, −272.1 for `urgency`,
+  −260.3 for `urgency_variability`, −257.2 for `additive_urgency`, and −193.8
   for `collapsing` (30 to 31 of 32 subjects favouring each), so the urgency
   models stay ahead of `collapsing`, and `collapsing` ahead of `ddm`.
 - **Censoring at the limit attenuates the Fast/Slow urgency contrast rather
@@ -1236,7 +1236,7 @@ the quantity tested.
   contrast is that estimates pinned at the upper limit manufacture it.
   Relaxing the limit makes it **larger**, not smaller: Fast-minus-Slow goes
   from −0.0964 s (t(31) = −2.27, p = .0303) in the main fit
-  (`ssmcomparisonstats`) to −0.195 s (t(31) = −2.77, p = .0095) under
+  (`ssmcomparisonstats`) to −0.182 s (t(31) = −2.63, p = .0131) under
   `expanded_bounds`, where no cell is censored (`ssmrobustnessstats`,
   `analysis = ssm_robustness_parameter_contrast`, computed for
   `model == "urgency"`). This bounds the censoring objection, and
@@ -1251,28 +1251,28 @@ the quantity tested.
 
 | Model | correct q10 | correct q50 | correct q90 | error q10 | error q50 | error q90 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `urgency` | −0.021 | −0.001 | +0.045 | +0.086 | +0.041 | −0.033 |
-| `urgency_free_tau` | −0.024 | −0.017 | +0.050 | +0.082 | +0.036 | −0.015 |
-| `urgency_variability` | −0.020 | 0.000 | +0.047 | +0.088 | +0.043 | −0.030 |
-| `additive_urgency` | +0.027 | −0.018 | +0.010 | +0.164 | +0.014 | −0.059 |
-| `collapsing` | +0.012 | +0.041 | −0.069 | +0.167 | +0.171 | −0.150 |
-| `ddm` | +0.118 | +0.025 | **−0.492** | **+0.383** | **+0.324** | −0.326 |
-| `ddm_variability` | +0.109 | +0.025 | −0.468 | +0.372 | +0.325 | −0.298 |
-| `filtered_fixed` | +0.232 | +0.087 | −0.500 | **+0.564** | **+0.507** | −0.179 |
-| `urgency_logodds` | −0.033 | −0.017 | +0.068 | +0.118 | +0.081 | +0.054 |
-| `urgency_free_tau_logodds` | −0.036 | −0.023 | +0.073 | +0.113 | +0.081 | +0.062 |
-| `additive_urgency_logodds` | +0.013 | −0.035 | +0.036 | +0.213 | +0.063 | +0.014 |
-| `collapsing_logodds` | −0.001 | +0.016 | −0.031 | +0.179 | +0.203 | +0.005 |
-| `ddm_logodds` | +0.113 | −0.003 | −0.320 | +0.405 | +0.343 | −0.126 |
-| `filtered_fixed_logodds` | +0.226 | +0.036 | −0.323 | +0.580 | +0.508 | −0.048 |
+| `urgency` | −0.025 | −0.006 | +0.040 | +0.081 | +0.036 | −0.038 |
+| `urgency_free_tau` | −0.029 | −0.022 | +0.045 | +0.077 | +0.031 | −0.020 |
+| `urgency_variability` | −0.025 | −0.005 | +0.042 | +0.083 | +0.038 | −0.035 |
+| `additive_urgency` | +0.022 | −0.023 | +0.005 | +0.159 | +0.009 | −0.064 |
+| `collapsing` | +0.007 | +0.036 | −0.074 | +0.162 | +0.166 | −0.156 |
+| `ddm` | +0.113 | +0.020 | **−0.497** | **+0.378** | **+0.319** | −0.331 |
+| `ddm_variability` | +0.104 | +0.020 | −0.473 | +0.367 | +0.320 | −0.303 |
+| `filtered_fixed` | +0.228 | +0.082 | −0.505 | **+0.559** | **+0.502** | −0.184 |
+| `urgency_logodds` | −0.037 | −0.022 | +0.063 | +0.114 | +0.076 | +0.049 |
+| `urgency_free_tau_logodds` | −0.041 | −0.028 | +0.068 | +0.108 | +0.076 | +0.057 |
+| `additive_urgency_logodds` | +0.008 | −0.040 | +0.031 | +0.208 | +0.058 | +0.009 |
+| `collapsing_logodds` | −0.006 | +0.011 | −0.037 | +0.174 | +0.198 | 0.000 |
+| `ddm_logodds` | +0.109 | −0.008 | −0.325 | +0.400 | +0.338 | −0.131 |
+| `filtered_fixed_logodds` | +0.221 | +0.031 | −0.328 | +0.575 | +0.503 | −0.053 |
 
   The fixed threshold fails **qualitatively**, not marginally: it overshoots
-  the 90th correct percentile by 492 ms and misses the fast errors by 383 ms.
-  The three multiplicative urgency models are within 90 ms everywhere and
-  within 17 ms at the correct median; `additive_urgency` matches the correct
-  distribution as closely but misses the fast errors by 164 ms. With the log
+  the 90th correct percentile by 497 ms and misses the fast errors by 378 ms.
+  The three multiplicative urgency models are within 85 ms everywhere and
+  within 22 ms at the correct median; `additive_urgency` matches the correct
+  distribution as closely but misses the fast errors by 159 ms. With the log
   odds as evidence, multiplicative urgency still tracks the correct
-  distribution (within 73 ms) but misses the fast errors by up to 118 ms. This is an
+  distribution (within 68 ms) but misses the fast errors by up to 114 ms. This is an
   absolute-fit argument and is stronger than the BIC table, because it does
   not depend on the model set being complete.
 
@@ -1299,7 +1299,7 @@ the quantity tested.
   the effect: 5 cells in Fast vs. 9 in Slow sit within 1% of the upper limit
   (`ssmboundaryaudit`, `model = urgency`). As noted above, relaxing the upper
   limits (`expanded_bounds`) eliminates censoring and enlarges the contrast
-  from −0.0964 to −0.195 s (p = .0095).
+  from −0.0964 to −0.182 s (p = .0131).
 
 **What is identified, and what is not.**
 
@@ -1324,7 +1324,7 @@ the quantity tested.
   at 2.0 is still censored.
 - **Not identified: `urgency_free_tau` against `urgency`.** Its own
   simulations select it in 4 of 12 cases and `urgency` in 3, so its lead over
-  `urgency` in the real data (+0.015 per trial held out) is a better fit, not
+  `urgency` in the real data (+0.018 per trial held out) is a better fit, not
   a demonstration that the filter time constant differs from 200 ms. Its
   `urgency_onset_s` recovers at only r = 0.746 [+0.30, +0.92].
 - **Not identified: trial-to-trial variability.** The variability models are
@@ -1352,7 +1352,7 @@ the quantity tested.
   `urgency`, `additive_urgency` and `collapsing` all implement a criterion
   that falls with time. The held-out contrasts prefer the multiplicative form
   to the collapsing threshold, but not to additive urgency (+0.008 per trial,
-  p = .35), so "urgency-like time dependence" is what the data establish, not
+  p = .36), so "urgency-like time dependence" is what the data establish, not
   "a growing urgency signal multiplying a leaky evidence trace." The
   first-order criterion in the criterion-scale analysis points the same way: in
   simulation, only the models whose threshold falls with time produce its
