@@ -197,6 +197,29 @@ def test_criterion_scale_recovers_scale_divergence_sign_flip_and_nonlinearity():
     assert diff["p"] < 0.001
 
 
+def test_criterion_scale_excludes_unaligned_trials():
+    """Trials with design_time_alignment_valid=False are excluded from criterion
+    slopes and time profiles even when primary_analysis_eligible and post-first-token."""
+    features = trial_features(
+        run_trial_index=[1, 2, 3, 4],
+        dt_ms=[500.0, 700.0, 900.0, 1500.0],
+        decision_token_index=[3, 4, 5, 7],
+        token_lead_at_decision=[2.0, 2.0, 2.0, 100.0],
+        isCorrect=[True, True, True, True],
+        spd_log_odds=[1.0, 1.0, 1.0, 100.0],
+        design_time_alignment_valid=[True, True, True, False],
+    )
+
+    fits = _pooled(criterion_scale_comparison(features)).set_index("scale")
+    profile = criterion_time_profile(features)
+
+    assert (fits["n_trials"] == 3).all()
+    assert fits.loc["first_order", "slope"] == pytest.approx(0.0, abs=1e-12)
+    assert fits.loc["exact_log_odds", "slope"] == pytest.approx(0.0, abs=1e-12)
+    assert sorted(profile["time_bin_center_s"].unique()) == pytest.approx([0.5, 0.7, 0.9])
+    assert (profile["n_trials"] == 1).all()
+
+
 # --- continuous early evidence ------------------------------------------------
 
 

@@ -58,7 +58,13 @@ from meg_tokens.behavior.analyses.sequential import (
 )
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import ProjectConfig, WorkflowResult
-from meg_tokens.io import DerivativeLayout, load_table, require_file, save_table
+from meg_tokens.io import (
+    DerivativeLayout,
+    git_provenance,
+    load_table,
+    require_file,
+    save_table,
+)
 
 
 def analyze_behavior_characterization(
@@ -167,6 +173,7 @@ def analyze_behavior_characterization(
     }
 
     analysis_subjects = sorted(features["subject"].unique())
+    provenance = git_provenance()
     outputs = []
     for name, table in tables.items():
         output_path = layout.behavior_analysis(name)
@@ -183,6 +190,7 @@ def analyze_behavior_characterization(
                     "values (two-stage summary statistics)"
                 ),
                 "input_files": [str(features_path), str(summary_path)],
+                **provenance,
             },
         )
         outputs.append(output_path)

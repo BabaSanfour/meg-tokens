@@ -5,6 +5,11 @@ from scripts.verify._root import group_beh
 import numpy as np
 import pandas as pd
 
+from meg_tokens.behavior.analyses.evidence import (
+    DISPLAY_BIN_SUBJECT_FRACTION,
+    TEST_BIN_SUBJECT_FRACTION,
+)
+
 
 root = group_beh()
 failures: list[str] = []
@@ -27,6 +32,9 @@ def rel(p):
 g = table("groupstats")
 spd = g.loc[g["analysis"] == "spd"].set_index("contrast")
 summary = table("summary")
+check("motor baseline min", summary["motor_baseline_ms"].min(), 367, 0.5)
+check("motor baseline max", summary["motor_baseline_ms"].max(), 574, 0.5)
+check("motor baseline mean", summary["motor_baseline_ms"].mean(), 449, 0.5)
 for column, mean, sem in (("mean_easy_spd", 0.792, 0.011),
                           ("mean_ambiguous_spd", 0.664, 0.013),
                           ("mean_misleading_spd", 0.647, 0.006)):
@@ -111,8 +119,10 @@ profile = table("criterionscaleprofile")
 profile = profile.loc[profile["scale"] == "first_order"]
 wide = profile.pivot_table(index="subject", columns="time_bin_center_s", values="criterion")
 counts = profile.pivot_table(index="subject", columns="time_bin_center_s", values="n_trials").fillna(0)
-for fraction, n_bins, low, high, subjects, share in ((0.5, 14, None, None, 10, None),
-                                                     (0.9, 10, 0.5, 2.3, 28, 0.92)):
+for fraction, n_bins, low, high, subjects, share in (
+    (DISPLAY_BIN_SUBJECT_FRACTION, 14, None, None, 10, None),
+    (TEST_BIN_SUBJECT_FRACTION, 10, 0.5, 2.3, 28, 0.92),
+):
     threshold = int(np.ceil(fraction * wide.shape[0]))
     kept = wide.columns[wide.notna().sum() >= threshold]
     check(f"bins at {fraction}", len(kept), n_bins, 0)

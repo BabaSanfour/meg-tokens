@@ -153,10 +153,18 @@ check("urgency - collapsing min", d.min(), -0.182, 5e-4)
 check("urgency - collapsing max", d.max(), 0.202, 5e-4)
 check("urgency absolute min", w["urgency"].min(), -1.288, 5e-4)
 check("urgency absolute max", w["urgency"].max(), -0.194, 5e-4)
-favouring = {m: int((w[m] - w["ddm"] > 0).sum()) for m in w.columns if m != "ddm"}
-for m in ("urgency", "urgency_free_tau", "urgency_variability", "additive_urgency", "collapsing"):
-    if not 25 <= favouring[m] <= 31:
-        failures.append(f"{m} favouring vs ddm {favouring[m]} outside 25-31")
+counts = []
+for reference, candidates in (
+    ("ddm", ("urgency", "urgency_free_tau", "urgency_variability", "additive_urgency", "collapsing")),
+    ("collapsing", ("urgency", "urgency_free_tau", "urgency_variability", "additive_urgency")),
+):
+    for model in candidates:
+        n_favouring = int((w[model] - w[reference] > 0).sum())
+        counts.append(n_favouring)
+        if not 25 <= n_favouring <= 31:
+            failures.append(f"{model} favouring vs {reference} {n_favouring} outside 25-31")
+check("favouring vs ddm/collapsing min", min(counts), 25, 0)
+check("favouring vs ddm/collapsing max", max(counts), 31, 0)
 
 # --- log-odds models --------------------------------------------------------
 cs = table("ssmcomparisonstats")
@@ -288,9 +296,11 @@ summary = rb.loc[
     (rb["analysis"] == "ssm_robustness_summary")
     & (rb["condition"] == "all")
     & (rb["criterion"] == "delta_bic")
-    & rb["configuration"].isin(ROBUSTNESS_CONFIGURATIONS)
 ]
-check("robustness configurations", summary["configuration"].nunique(), len(ROBUSTNESS_CONFIGURATIONS), 0)
+assert set(summary["configuration"]) == set(ROBUSTNESS_CONFIGURATIONS), (
+    sorted(set(summary["configuration"])),
+    sorted(ROBUSTNESS_CONFIGURATIONS),
+)
 for configuration, rows in summary.groupby("configuration"):
     rows = rows.set_index("model")["mean"]
     if rows.idxmin() != "urgency_free_tau":
@@ -324,8 +334,11 @@ check("ndt below zero median urgency_variability", medians["urgency_variability"
 contrast = rb.loc[
     (rb["analysis"] == "ssm_robustness_parameter_contrast")
     & (rb["parameter"] == "urgency_scale")
-    & rb["configuration"].isin(ROBUSTNESS_CONFIGURATIONS)
 ].set_index("configuration")
+assert set(contrast.index) == set(ROBUSTNESS_CONFIGURATIONS), (
+    sorted(set(contrast.index)),
+    sorted(ROBUSTNESS_CONFIGURATIONS),
+)
 row = contrast.loc["expanded_bounds"]
 check("expanded_bounds urgency_scale contrast", row["mean_difference"], -0.182, 5e-4)
 check("expanded_bounds urgency_scale t", row["t"], -2.63, 5e-3)

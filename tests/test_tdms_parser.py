@@ -82,4 +82,3 @@ def test_parse_single_trial_rejects_desynced_token_fields(events_str):
 
     with pytest.raises(ValueError, match="Tokens.Data field lengths differ"):
         parse_single_trial(text)
-

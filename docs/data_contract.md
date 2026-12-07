@@ -11,6 +11,9 @@ BIDS/MNE-BIDS-style derivatives, and explicit analysis tensors.
   preserve the same scientific behavior.
 - MEG in MNE-native formats under a BIDS derivatives root; behavior as `.tsv`
   with JSON sidecars. No `.mat`, `.h5`, or undocumented pickles.
+- Tables are read with pandas' default parser, which can change the last bit of
+  a float when a table is read back from disk; byte equality holds for the same
+  code path.
 
 ## Behavioral module boundaries
 
@@ -426,10 +429,10 @@ derivatives/sub-H01/beh/sub-H01_task-tokens_run-1_desc-slow_beh.tsv
 
 Columns: `subject`, `condition`, `run`, `source_file`, `nTrialIndex`,
 `sTrialClass`, `sTrialClassRaw`, `trial_class_source`, `trial_class_rule`,
-`sp_design_correct`, `nChoiceMade`, `nCorrectChoice`, `tGO`,
-`tEnterCenter`, `tExitCenter`, `tEnterTarget`, `tTrialEnd`, `sTokenDirs`,
-`nTokenNum`, `nTokenDir`, `tTime`, `nProb`, `token_log_rows`,
-`token_log_short`, `nOutcome`, `rawRT`, `isCorrect`.
+`sp_design_correct`, `nInitialTime`, `nChoiceMade`, `nCorrectChoice`, `tGO`,
+`tExitCenter`, `tEnterTarget`, `tTrialEnd`, `sTokenDirs`, `nTokenDir`,
+`tTime`, `token_log_rows`, `token_log_short`, `nOutcome`, `rawRT`,
+`isCorrect`.
 
 | Column(s) | Rule |
 | :--- | :--- |
@@ -439,15 +442,14 @@ Columns: `subject`, `condition`, `run`, `source_file`, `nTrialIndex`,
 | `infer_random_classes=false` | `'x'` left unclassified, `trial_class_rule="inference_disabled"` (`docs/behavior.md`, Findings) |
 | `sp_design_correct` | absent when LabVIEW records no correct target |
 | `sTokenDirs` vs `nTokenDir` | designed sequence vs runtime-recorded |
-| `sp_design_correct`, `nTokenNum`, `nTokenDir`, `tTime`, `nProb` | deserialized to numeric sequences on load; empty token logs -> empty sequences |
-| `nProb` | logged chosen-target success probability, copied as written; not used downstream (the success probability at decision, `spd`, is computed from `sTokenDirs`, Stage 2) |
+| `sp_design_correct`, `nTokenDir`, `tTime` | deserialized to numeric sequences on load; empty token logs -> empty sequences |
 | `token_log_rows`, `token_log_short` | number of rows in the runtime token log; `token_log_short` marks a log that ends before the 15th token |
-| `tEnterCenter`/`tExitCenter` | center-hold timestamps; `tEnterTarget - tExitCenter` is the only recorded movement duration, ~0 on most trials (`docs/meg.md`, Alignment QC) |
+| `tExitCenter` | center-exit timestamp (`tEnterCenter` is not parsed since LabVIEW logged the same event as `tExitCenter`); `tEnterTarget - tExitCenter` is the only recorded movement duration, ~0 on most trials (`docs/meg.md`, Alignment QC) |
 | `nOutcome == 7003` | never-started; requires `tGO==0`, `nChoiceMade==0` |
 
 Validation: sequential `nTrialIndex`; `tGO <= tExitCenter <= tEnterTarget <=
-tTrialEnd` on chosen trials; equal-length `nTokenNum`/`nTokenDir`/`tTime`/
-`nProb`. Subject IDs normalized to `H01` style.
+tTrialEnd` on chosen trials; equal-length `nTokenDir`/`tTime` (matching
+`token_log_rows`). Subject IDs normalized to `H01` style.
 
 ## Stage 2: Behavioral Metrics Extraction
 
@@ -543,11 +545,10 @@ primary trial with a finite `spd`; it has no `view` column.
 Every sidecar records the analysis name, the subjects included and excluded,
 and both source table paths.
 
-Two analyses join optional inputs:
+One analysis joins an optional input:
 
 | Analysis | Optional input | When absent |
 | :--- | :--- | :--- |
-| `speciescomparison` | `ssmcomparison` | omits `urgency_minus_integrator_bic`, `urgency_scale_criterion_seconds`, `urgency_scale_fast_minus_slow` -- each one one-sample test against zero, sharing that table's row shape |
 | `individual_profile` (source of `individualprofile`, `individualcorrelations`) | `--neural-metrics`, a TSV/CSV with a `subject` column | those columns are absent, not backfilled |
 
 ### Sequential-sampling derivatives
@@ -562,10 +563,7 @@ shares a path. `behavior ssm-aggregate` pools a subject's whole-subject table,
 or its three condition tables when there is none, checks that every
 condition × model row is present and that the parts come from one source
 tree, and is the only writer of the `ssm*` group tables. `behavior
-characterization` fits nothing and writes no `ssm*` table: for
-`speciescomparison` it pools each subject's whole-subject `ssmcomparison`
-table, or all three condition tables when there is none, and names any subject
-without a complete set in `sequential_sampling_subjects_missing`. `behavior subjects` prints the subject list the
+characterization` neither reads nor writes any `ssm*` table. `behavior subjects` prints the subject list the
 steps agree on. Every model needs the optional `pyddm` dependency
 (`pip install meg-tokens[modeling]`). The code is the package
 `meg_tokens/behavior/analyses/sequential_sampling/` (`models`, `fitting`,
@@ -583,14 +581,14 @@ derivatives/sub-H01/beh/sub-H01_task-tokens_desc-ssmcomparisonfast_beh.tsv
 | `ssmtimecourse` | subject, condition, model, trial class, time point (20 ms grid) | `criterion`, `mean_decision_variable`, `predicted_density_correct`/`_error`, `observed_density_correct`/`_error` |
 | `ssmtrialpredictions` | trial, model, keyed by `trial_id` | `criterion_at_decision`, `decision_variable_at_decision`, `predicted_accuracy` |
 | `ssmdistributionchecks`, `ssmdistributioncheckstats` | subject, condition, model, trial class, outcome, quantile / condition, model, trial class, outcome, quantile | observed and fitted decision-time quantiles (10th, 50th, 90th) from the full-resolution first-passage densities, and their subject-level residual statistics |
-| `ssmrobustness<configuration>` | subject, configuration, condition, model | one subject's refit under one robustness configuration (`ssmrobustnessbaseline`, `ssmrobustnesssolver20ms`, `ssmrobustnessexpandedbounds`, `ssmrobustnessnondecisionbelowzero`), written by `behavior ssm-robustness --subjects <id> --configuration <name>` |
+| `ssmrobustness<configuration>` | subject, configuration, condition, model | one subject's refit under one robustness configuration (`ssmrobustnesssolver20ms`, `ssmrobustnessexpandedbounds`, `ssmrobustnessnondecisionbelowzero`), written by `behavior ssm-robustness --subjects <id> --configuration <name>` |
 | `ssmrobustness`, `ssmrobustnessstats` | configuration, condition, model (per subject) / analysis | the merged refits and their group statistics, written by `behavior ssm-robustness-aggregate` |
 
 `ssmtimecourse`, `ssmtrialpredictions` and `ssmdistributionchecks` are
 written by `ssm-fit` from the same fitted models, because refitting to draw a
 curve costs half an hour; `ssm-aggregate` pools them and writes
-`ssmdistributioncheckstats`. `ssm-evaluate` (held-out folds, matched
-sequences) and `ssm-recovery` take `--n-jobs`; the number of workers changes the wall time
+`ssmdistributioncheckstats`. `ssm-evaluate` (held-out folds) and
+`ssm-recovery` take `--n-jobs`; the number of workers changes the wall time
 only, and the results are the same.
 
 | Model | Parameters |
@@ -605,10 +603,10 @@ only, and the results are the same.
 | `urgency_variability` | `urgency`'s, plus `start_fraction`, `nondecision_spread_s` |
 
 Every parameter column is present in the table and missing where a model does
-not use it. Robustness configurations: `baseline`, `solver_20ms` (20 ms solver
-step), `expanded_bounds` (upper limits of `urgency_scale`, `urgency_onset_s` and
-`collapse_rate` doubled) and `nondecision_below_zero`
-(`nondecision_s` may go down to -0.3 s).
+not use it. Robustness configurations: `solver_20ms` (20 ms solver step),
+`expanded_bounds` (upper limits of `urgency_scale`, `urgency_onset_s`,
+`collapse_rate`, `bound`, `drift_scale`, and `leak_gain` doubled), and
+`nondecision_below_zero` (`nondecision_s` may go down to -0.3 s).
 
 
 A subject-condition cell with fewer than 50 scorable trials is written with

@@ -599,12 +599,22 @@ TEST_BIN_SUBJECT_FRACTION: Final[float] = 0.9
 
 
 def _matched_criterion_trials(features: pd.DataFrame) -> pd.DataFrame:
-    """Eligible post-first-token trials with chosen-target first-order SumLogLR."""
+    """Eligible post-first-token aligned trials with chosen-target first-order SumLogLR."""
     trials = task_trials(features)
     require_columns(
-        trials, ["decision_token_index", "token_lead_at_decision", "isCorrect"]
+        trials,
+        [
+            "decision_token_index",
+            "token_lead_at_decision",
+            "isCorrect",
+            "design_time_alignment_valid",
+        ],
     )
     validate_boolean_values(trials["isCorrect"], field="isCorrect", optional=True)
+    validate_boolean_values(
+        trials["design_time_alignment_valid"],
+        field="design_time_alignment_valid",
+    )
     lead = pd.to_numeric(trials["token_lead_at_decision"], errors="coerce")
     correct = trials["isCorrect"].astype("boolean")
     sign = pd.Series(np.nan, index=trials.index, dtype=float)
@@ -616,7 +626,8 @@ def _matched_criterion_trials(features: pd.DataFrame) -> pd.DataFrame:
         .gt(0)
         .fillna(False)
     )
-    return trials.loc[post_first_token]
+    aligned = trials["design_time_alignment_valid"].astype(bool)
+    return trials.loc[post_first_token & aligned]
 
 
 def criterion_scale_comparison(features: pd.DataFrame) -> pd.DataFrame:

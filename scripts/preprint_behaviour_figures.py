@@ -27,7 +27,8 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 from matplotlib.transforms import offset_copy
 
-from meg_tokens.behavior.analyses.design_effects import _session_block_order
+from meg_tokens.behavior.analyses.design_effects import session_block_order
+from meg_tokens.behavior.analyses.evidence import DISPLAY_BIN_SUBJECT_FRACTION
 from meg_tokens.behavior.math.inference import confidence_interval
 from meg_tokens.io import DerivativeLayout
 from meg_tokens.reports import style
@@ -168,9 +169,10 @@ def _pairwise_contrast(pairwise: pd.DataFrame, first: str, second: str) -> dict[
 
 def urgency_contrast_rows(stats_table: pd.DataFrame, model: str = "urgency") -> pd.DataFrame:
     """Fast-minus-Slow parameter contrasts of one multiplicative-urgency model in ``ssmcomparisonstats``."""
-    rows = stats_table.loc[stats_table["analysis"] == "ssm_urgency_condition_contrast"]
-    names = rows["model"].fillna("urgency") if "model" in rows else pd.Series("urgency", index=rows.index)
-    return rows.loc[names.astype(str).replace("", "urgency") == model]
+    return stats_table.loc[
+        (stats_table["analysis"] == "ssm_urgency_condition_contrast")
+        & (stats_table["model"] == model)
+    ]
 
 
 def _ci_includes_zero(low: float, high: float) -> bool:
@@ -292,7 +294,7 @@ def _side_panel(
 def _block_panel(ax, trials: pd.DataFrame) -> None:
     """Decision time over the four blocks of each condition."""
     trials = trials.copy()
-    trials["block_position"] = _session_block_order(trials)
+    trials["block_position"] = session_block_order(trials)
     trials["nth_block"] = trials.groupby(["subject", "condition"])["block_position"].transform(
         lambda values: values.rank(method="dense")
     )
@@ -491,7 +493,7 @@ def predictive_profile_panel(ax, profile: pd.DataFrame, scale: str, ylabel: str)
     observed = profile.loc[(profile["source"] == "observed") & (profile["scale"] == scale)]
     n_subjects = observed["subject"].nunique()
     counts = observed.groupby("time_bin_center_s")["subject"].nunique()
-    keep = counts[counts >= n_subjects / 2].index
+    keep = counts[counts >= DISPLAY_BIN_SUBJECT_FRACTION * n_subjects].index
     for source, dashes in PREDICTED:
         rows = profile.loc[(profile["source"] == source) & (profile["scale"] == scale)
                            & profile["time_bin_center_s"].isin(keep)]

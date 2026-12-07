@@ -82,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Stage 2b, sequential-sampling fit only: fit the models and "
             "write one table per subject. Split out because it is the whole "
-            "runtime of the stage; 'behavior characterization' pools the "
+            "runtime of the stage; 'behavior ssm-aggregate' pools the "
             "tables it writes."
         ),
     )
@@ -110,7 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ssm_evaluate = behavior_commands.add_parser(
         "ssm-evaluate",
-        help="Evaluate complete Thura et al. mechanistic fits (held-out, matching, diagnostics).",
+        help="Evaluate complete Thura et al. mechanistic fits (held-out cross-validation, diagnostics).",
     )
     ssm_evaluate.add_argument("--subjects", nargs="+")
     ssm_evaluate.add_argument("--folds", type=int, default=3)
@@ -120,7 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ssm_evaluate_aggregate = behavior_commands.add_parser(
         "ssm-evaluate-aggregate",
-        help="Validate and merge subject-array held-out/matching/distribution diagnostics.",
+        help="Validate and merge subject-array held-out evaluation diagnostics.",
     )
     ssm_evaluate_aggregate.add_argument("--folds", type=int, default=3)
     behavior_commands.add_parser(

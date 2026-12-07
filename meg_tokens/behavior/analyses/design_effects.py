@@ -207,7 +207,7 @@ def choice_side_statistics(summary: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _session_block_order(trials: pd.DataFrame) -> pd.Series:
+def session_block_order(trials: pd.DataFrame) -> pd.Series:
     """Rank each subject's task blocks chronologically using ``initial_time_ms``."""
     keys = trials[["subject", "condition", "run"]]
     first_index = (
@@ -389,7 +389,7 @@ def within_block_decile_profile(features: pd.DataFrame) -> pd.DataFrame:
         ["dt_ms", "run_trial_index", "initial_time_ms", "condition", "run",
          "trial_class_name"],
     )
-    trials = trials.assign(block_position=_session_block_order(trials))
+    trials = trials.assign(block_position=session_block_order(trials))
     trials["dt_ms"] = pd.to_numeric(trials["dt_ms"], errors="coerce")
     trials = trials.loc[np.isfinite(trials["dt_ms"])].copy()
     trials["decile"] = trials.groupby(["subject", "block_position"])[
@@ -435,7 +435,7 @@ def condition_order_effects(features: pd.DataFrame) -> pd.DataFrame:
     """Summarize each subject's first chronological condition and Slow - Fast DT."""
     trials = task_trials(features)
     require_columns(trials, ["dt_ms", "condition", "initial_time_ms"])
-    trials = trials.assign(block_position=_session_block_order(trials))
+    trials = trials.assign(block_position=session_block_order(trials))
     condition = trials["condition"].astype(str).str.lower()
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):

@@ -180,10 +180,11 @@ derivatives by three scripts in `scripts/`:
 - **Trial selection and case normalisation.** Trial-level layers select
   `primary_analysis_eligible == True` and finite `dt_ms`, normalize condition
   labels to lowercase at joins, and exclude `RT` rows.
-- **95% confidence intervals throughout.** Repeated-measures comparisons draw
-  within-participant Cousineau–Morey 95% confidence intervals; single
-  per-participant quantities and between-group comparisons draw across-participant
-  t intervals.
+- **95% confidence intervals throughout.** Across-participant Student-t 95%
+  confidence intervals (`df = n − 1`) are used throughout (including Figure 1e,
+  1f, 1i and Supplementary Figure S1g); Cousineau–Morey within-participant 95%
+  confidence intervals are drawn only on the bands in S1e, S1f, S1h, and S1i
+  and the group-mean error bars in S2e.
 - **Downstream tables without paper figures.** `posterror`, `posterrorstats`,
   `choicehistory`, `choicehistorystats`, `individualprofile`,
   `individualcorrelations`, and `ssmtrialpredictions` are computed and
@@ -200,7 +201,7 @@ how each was handled, and its impact.
 | Issue | Handling | Impact |
 | :--- | :--- | :--- |
 | 3 non-standard `.tdms` filenames (scratch fragments: H03 `temp_180214.tdms`, H18 `temp_181024.tdms`, H23 `temp_181121.tdms`) | Explicit `behavior_ignore_files` allowlist; any other non-matching file still errors | 320/323 retained runs |
-| H01, H05 raw-session duration counts don't match 8-Slow/Fast + 2-RT | `KNOWN_SESSION_OVERRIDES`, cross-referenced against the acquisition notebook (H01 labeled `Pilot01` there); fingerprint independently reproduces all 17 entries | H05 RT1 confirmed unmatched — real gap, not ambiguity |
+| H01, H05 raw-session duration counts don't match 8-Slow/Fast + 2-RT | Inter-trial-interval fingerprint matching (`meg_tokens/meg/raw_staging.py`), cross-referenced against the acquisition notebook (H01 labeled `Pilot01` there) | H05 RT1 confirmed unmatched — real gap, not ambiguity |
 | H01 Slow3, H06 Slow2, H10 Fast2: Start-pulse count mismatch at the trailing boundary | `KNOWN_TRAILING_TRIAL_MISMATCHES`, staged with a note instead of sent to review | 3 runs recovered |
 | H06 Start/Go trigger codes swapped vs. every other subject | `SUBJECT_TRIGGER_CODES` in `meg_bids.py` (event code `524288` is Start for H06, `262144` elsewhere) | H06 matches and epochs correctly |
 
@@ -247,7 +248,7 @@ Ordered as a scientific argument:
 - Difficulty composition: easy 4,098 (25.1%), ambiguous 3,483 (21.3%),
   misleading 1,718 (10.5%), **unclassified 7,025 (43.0%)**, 198–237 per
   subject. Class-keyed analyses run on the 57% that carry a class.
-- Accuracy 78.5–90.1% (mean 83.7); motor baseline 367–575 ms (mean 449,
+- Accuracy 78.5–90.1% (mean 83.7); motor baseline 367–574 ms (mean 449,
   averaged per subject in `summary` over `primary_analysis_eligible` trials
   only). Motor baseline does not track accuracy across subjects (r = +0.24,
   p = .19), so subtracting it does not import a performance confound into
@@ -400,8 +401,9 @@ else:
 The chosen-frame rows below, and the 53.7%, 41.3% and 25.8% figures under
 "Interpretation" and "Supporting evidence", apply the preprint's rule to the
 logged `nProb`. They are kept as the record of the preprint's method; TDMS
-ingestion does not parse `nProb`, and the implemented classification reads
-`sTokenDirs` only.
+ingestion does not parse `nProb`, and the implemented classification reads no
+`nProb`; recorded labels (`e`/`a`/`m`) are preserved verbatim and inferred
+classes for random (`x`) trials come from the `sTokenDirs` design profile.
 
 **Result.** Real dataset counts (32 subjects, 16,324 started-and-chosen
 trials):
@@ -470,12 +472,14 @@ preprint's exclusions):
 
 - Both factors act strongly and independently on decision time
   (`conditionclassstats`; 2 × 3 repeated-measures ANOVA, n = 32):
-  condition ηp² = .51, difficulty ηp² = .90, both p < .001. **These are the
-  log-scale effects**, the scale the interaction is judged on below; on raw
-  milliseconds they are .50 and .86. For every effect with more than one
-  numerator degree of freedom (`trial_class` and `condition_x_trial_class`),
-  `conditionclassstats` also reports Greenhouse–Geisser sphericity corrections
-  (`gg_epsilon` and `p_gg`) alongside the uncorrected `p` values quoted below.
+  condition ηp² = .51 (`p = 3.0e-6`), difficulty ηp² = .90 (`ε = 0.86`,
+  `p_gg = 9.8e-28`). **These are the log-scale effects**, the scale the
+  interaction is judged on below; on raw milliseconds they are .50
+  (`p = 3.6e-6`) and .86 (`ε = 0.72`, `p_gg = 5.8e-20`). For every effect with
+  more than one numerator degree of freedom (`trial_class` and
+  `condition_x_trial_class`), `conditionclassstats` reports Greenhouse–Geisser
+  sphericity corrections (`gg_epsilon` and `p_gg`), and `p_gg` with `ε` are
+  quoted below.
 - Decision time is **non-monotonic in difficulty**: ambiguous is the slowest
   class, slower than misleading by 63 ms (Fast) and 91 ms (Slow), even though
   misleading is by far the least accurate. Time-to-decide and
@@ -484,10 +488,10 @@ preprint's exclusions):
 - The interaction depends entirely on the scale it is tested on, and only one
   scale asks the right question:
 
-| Interaction tested on | F(2, 62) | p (uncorrected) | ηp² |
-| :--- | ---: | ---: | ---: |
-| decision time in ms | 1.20 | .307 | **.037** |
-| **log decision time** | 0.06 | .938 | **.0021** |
+| Interaction tested on | F(2, 62) | ε | p_gg | ηp² |
+| :--- | ---: | ---: | ---: | ---: |
+| decision time in ms | 1.20 | 0.92 | .305 | **.037** |
+| **log decision time** | 0.06 | 0.96 | .932 | **.0021** |
 
 - Condition shifts decision time by a *factor*, not by a constant (see "Fast
   vs. Slow stretches decision time proportionally," below), so
@@ -512,9 +516,11 @@ preprint's exclusions):
   difference-of-differences = −9.3 ms, 90% CI [−54.1, +35.5] ms
   (`conditionclasscontrasts`, term `additive_interaction_ms`). Quote it as a bound on an
   effect argued to be absent, never as evidence for the null.
-- **Accuracy shows no condition effect** (ηp² = .04, p = .26), and no
-  interaction (ηp² = .06, p = .15). Difficulty dominates it (ηp² = .95,
-  p < .001), as designed: easy ≈ 0.99, ambiguous ≈ 0.77, misleading ≈ 0.37.
+- **Accuracy shows no condition effect** (`F(1, 31) = 1.32`, ηp² = .04,
+  p = .26), and no interaction (`F(2, 62) = 1.94`, ηp² = .06, ε = 0.62,
+  `p_gg = .170`). Difficulty dominates it (`F(2, 62) = 602.4`, ηp² = .95,
+  ε = 0.69, `p_gg = 3.0e-29`), as designed: easy ≈ 0.99, ambiguous ≈ 0.77,
+  misleading ≈ 0.37.
 - Misleading accuracy is **significantly below chance** (0.375, 95% CI
   [0.331, 0.418], t(31) = −5.83, p = 2.0e-6; `conditionclasscontrasts`, term
   `accuracy_vs_chance`, pooled over Fast and Slow since the class definition
@@ -1554,8 +1560,10 @@ silently applied.
   reported `motor_baseline_ms` is the mean across `primary_analysis_eligible`
   task trials.
 - **Trial classification uses the correct-target design frame** instead of the
-  recorded chosen-target `nProb`. TDMS ingestion does not parse `nProb`;
-  classification reads `sTokenDirs` only. This is the deviation that turns the
+  recorded chosen-target `nProb`. TDMS ingestion does not parse `nProb`, and
+  classification reads no `nProb`; recorded labels (`e`/`a`/`m`) are preserved
+  verbatim and inferred classes for random (`x`) trials come from the
+  `sTokenDirs` design profile. This is the deviation that turns the
   published ambiguous-vs-misleading null into a reliable difference; mechanism
   and evidence in "Trial-classification reference frame," above.
 
@@ -1649,7 +1657,12 @@ for every fit, held-out score, simulation and prediction (the longest decision
 time is shorter; a decision time within one solver step of it is an error);
 predicted decision-time quantiles (`_density_quantiles`) evaluate the
 cumulative first-passage density at bin centres, matching PyDDM's
-`LossLikelihood` nearest-bin rounding; 2% uniform contaminant/lapse mixture
+`LossLikelihood` nearest-bin rounding (while `ssmtimecourse`'s observed
+decision-time histogram and `ssmtrialpredictions`'s criterion and decision
+variable, evaluated at `floor((rt − delay) / dt)`, retain the left-edge time
+convention — half a bin, 5 ms at `dt = 0.01 s`, from the bin-centre quantiles
+— and were kept byte-identical on purpose since downstream MEG analyses consume
+`ssmtrialpredictions`); 2% uniform contaminant/lapse mixture
 over that horizon; hand-specific motor-corrected nondecision time per subject
 x condition x model; the canonical `primary_analysis_eligible` trial set;
 maximum-likelihood fitting with three seeded starts (`FIT_N_STARTS = 3`) across

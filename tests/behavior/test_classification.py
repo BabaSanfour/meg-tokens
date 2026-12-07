@@ -49,6 +49,7 @@ def test_random_trial_class_inference_and_fallbacks():
 
 def test_recorded_and_repeat_labels():
     assert classify_trial("e", None, infer_random_classes=False) == (1, "design", "recorded_label")
+    assert classify_trial("a", None, infer_random_classes=False) == (2, "design", "recorded_label")
     assert classify_trial("m", None, infer_random_classes=False) == (3, "design", "recorded_label")
     for infer_random_classes in (True, False):
         assert classify_trial(
@@ -56,6 +57,15 @@ def test_recorded_and_repeat_labels():
         ) == (0, "not_applicable", "not_applicable")
     with pytest.raises(ValueError, match="Unrecognized sTrialClassRaw"):
         classify_trial("bad", None, infer_random_classes=True)
+
+
+def test_recorded_numeric_labels():
+    assert classify_trial("1", None, infer_random_classes=False) == (1, "design", "recorded_numeric_label")
+    assert classify_trial(1, None, infer_random_classes=False) == (1, "design", "recorded_numeric_label")
+    assert classify_trial("2", None, infer_random_classes=False) == (2, "design", "recorded_numeric_label")
+    assert classify_trial("3", None, infer_random_classes=False) == (3, "design", "recorded_numeric_label")
+    assert classify_trial("0", None, infer_random_classes=False) == (0, "unclassified", "recorded_numeric_label")
+    assert classify_trial(9, None, infer_random_classes=False) == (9, "unclassified", "recorded_numeric_label")
 
 
 def test_real_run_classifies_and_round_trips_from_raw_bids(tmp_path, behavior_logs):

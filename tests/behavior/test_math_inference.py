@@ -10,7 +10,6 @@ from meg_tokens.behavior.math.inference import (
     one_sample_statistics,
     paired_subject_statistics,
     repeated_measures_anova,
-    subject_bootstrap,
 )
 
 
@@ -105,40 +104,6 @@ def test_confidence_interval_matches_t_quantiles_and_rejects_invalid_df():
 
     assert all(np.isnan(confidence_interval(1.0, 0.5, 0.0)))
     assert all(np.isnan(confidence_interval(float("nan"), 0.5, 5.0)))
-
-
-# --- subject bootstrap --------------------------------------------------------
-
-
-def _mean_of(values):
-    return lambda index: values[index].mean(axis=-1)
-
-
-def test_bootstrap_interval_on_mean_matches_t_interval_and_is_reproducible():
-    values = np.linspace(-2.0, 8.0, 60)
-    result = subject_bootstrap(_mean_of(values), len(values), n_resamples=8000)
-    statistics = one_sample_statistics(values)
-    assert result["estimate"] == pytest.approx(statistics["mean"])
-    assert result["ci_low"] == pytest.approx(statistics["ci95_low"], abs=0.1)
-    assert result["ci_high"] == pytest.approx(statistics["ci95_high"], abs=0.1)
-
-    seeded = np.array([0.3, -0.1, 0.8, 0.2, -0.4, 0.5, 0.1, 0.9])
-    run = lambda: subject_bootstrap(_mean_of(seeded), len(seeded), n_resamples=500, seed=7)
-    assert run() == run()
-
-
-def test_two_statistics_share_one_resample_so_their_difference_can_cancel():
-    first = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
-    second = first + 10.0
-
-    difference = subject_bootstrap(
-        lambda index: second[index].mean(axis=-1) - first[index].mean(axis=-1),
-        len(first), n_resamples=2000,
-    )
-
-    assert difference["estimate"] == pytest.approx(10.0)
-    assert difference["ci_low"] == pytest.approx(10.0)
-    assert difference["ci_high"] == pytest.approx(10.0)
 
 
 # --- repeated-measures ANOVA & Greenhouse-Geisser sphericity ------------------

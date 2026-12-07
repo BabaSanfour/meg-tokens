@@ -1027,3 +1027,357 @@ def test_workflow_stages_omit_per_subject_and_per_rep_stats_and_record_robustnes
         wf.run_robustness_stage(project, subject="H01", configuration="baseline")
 
     assert all(starts == FIT_N_STARTS for _, starts in seen_starts)
+
+
+def _valid_fit_diagnostics(n_starts: int = FIT_N_STARTS) -> dict[str, object]:
+    """Minimal diagnostic columns accepted by ``_validate_primary_fit_diagnostics``."""
+    return {
+        "n_starts": n_starts,
+        "optimizer_success": True,
+        "boundary_hit": False,
+        "boundary_parameters": "",
+        "start_objectives": json.dumps({str(i): 10.0 - 0.1 * i for i in range(n_starts)}),
+        "start_converged": json.dumps({str(i): True for i in range(n_starts)}),
+        "fit_error": "",
+    }
+
+
+def test_provenance_reads_repo_git_outside_cwd(tmp_path, monkeypatch):
+    """``git_provenance`` and ``_model_provenance`` resolve the repo commit even
+    when invoked from a working directory outside the checkout."""
+    from meg_tokens.io import git_provenance
+    from meg_tokens.workflows.sequential_sampling import _model_provenance
+
+    monkeypatch.chdir(tmp_path)
+    repo_meta = git_provenance()
+    provenance = _model_provenance()
+    commit = provenance["git_commit"]
+    assert repo_meta["git_commit"] == commit
+    assert isinstance(commit, str) and len(commit) == 40
+    assert all(ch in "0123456789abcdef" for ch in commit)
+    assert isinstance(provenance["source_tree_sha256"], str)
+    assert len(provenance["source_tree_sha256"]) == 64
+
+
+def test_evaluate_thura2012_checks_complete_fits_before_running_heldout(
+    tmp_path, monkeypatch
+):
+    """Group ``evaluate_thura2012(project, subjects=None)`` validates the
+    pooled ``ssmcomparison`` table before launching held-out fits."""
+    from meg_tokens.core import ProjectConfig
+    from meg_tokens.io import DerivativeLayout, save_table
+    from meg_tokens.workflows import sequential_sampling as wf
+
+    project = ProjectConfig(data_root=tmp_path)
+    layout = DerivativeLayout(project.bids_root, task=project.task)
+    save_table(
+        layout.behavior_trial_features(),
+        trial_features(subject=["H01"] * 4, isCorrect=[True, False] * 2),
+    )
+
+    called = False
+
+    def _forbid_heldout(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("heldout_model_evaluation ran before _complete_fits")
+
+    monkeypatch.setattr(wf, "heldout_model_evaluation", _forbid_heldout)
+
+    with pytest.raises(FileNotFoundError, match="complete mechanistic model fits"):
+        wf.evaluate_thura2012(project, subjects=None, folds=2)
+    assert not called
+
+    # An incomplete ssmcomparison table must also fail before fitting starts.
+    save_table(
+        layout.behavior_analysis("ssmcomparison"),
+        pd.DataFrame([{"subject": "H01", "condition": "all", "model": "ddm"}]),
+    )
+    with pytest.raises(ValueError, match="complete fit rows"):
+        wf.evaluate_thura2012(project, subjects=None, folds=2)
+    assert not called
+
+
+def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_path):
+    """``aggregate_mechanistic_evaluation`` writes all four group tables with
+    provenance, tolerates an empty canary commit on a matching source hash,
+    and rejects 1-start contamination, hash mismatches, commit conflicts, and
+    empty subject tables."""
+    from meg_tokens.core import ProjectConfig
+    from meg_tokens.io import DerivativeLayout, load_table, save_table, sidecar_path
+    from meg_tokens.workflows import sequential_sampling as wf
+
+    project = ProjectConfig(data_root=tmp_path)
+    layout = DerivativeLayout(project.bids_root, task=project.task)
+    subjects = ("H01", "H02")
+    features = pd.concat(
+        [trial_features(subject=[subject] * 4, isCorrect=[True, False] * 2) for subject in subjects],
+        ignore_index=True,
+    )
+    save_table(layout.behavior_trial_features(), features)
+
+    all_params = sorted({p for params in MODEL_PARAMETERS.values() for p in params})
+    fits = pd.DataFrame([
+        {
+            "subject": subject,
+            "condition": condition,
+            "model": model,
+            "converged": True,
+            "boundary_hit": False,
+            **{name: sum(PARAMETER_RANGES[name]) / 2 for name in all_params},
+            **{f"{name}_se": 0.05 for name in all_params},
+        }
+        for subject in subjects
+        for condition in ("all", "fast", "slow")
+        for model in MECHANISTIC_MODELS
+    ])
+    save_table(layout.behavior_analysis("ssmcomparison"), fits)
+
+    def _subject_heldout(subject: str, subj_index: int, *, n_starts: int = FIT_N_STARTS) -> pd.DataFrame:
+        diag = _valid_fit_diagnostics(n_starts=n_starts)
+        rows = []
+        for condition in ("all", "fast", "slow"):
+            for m_idx, model in enumerate(MECHANISTIC_MODELS):
+                for fold in range(2):
+                    score = -1.5 + 0.05 * m_idx + 0.02 * subj_index + 0.01 * fold
+                    rows.append({
+                        "subject": subject,
+                        "condition": condition,
+                        "model": model,
+                        "fold": fold,
+                        "n_train": 20,
+                        "n_test": 10,
+                        "heldout_log_likelihood": score * 10.0,
+                        "heldout_log_likelihood_per_trial": score,
+                        "converged": True,
+                        **diag,
+                    })
+        return pd.DataFrame(rows)
+
+    shared_hash = "a" * 64
+    commit = "1" * 40
+    save_table(
+        layout.behavior_subject_analysis("H01", "ssmheldout"),
+        _subject_heldout("H01", 0),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": ""},
+    )
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmheldout"),
+        _subject_heldout("H02", 1),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+    )
+
+    result = wf.aggregate_mechanistic_evaluation(project, folds=2)
+    expected_names = {
+        "ssmheldout",
+        "ssmboundaryaudit",
+        "ssmheldoutstats",
+        "ssmheldoutpairwise",
+    }
+    assert {p.name for p in result.outputs} == {
+        layout.behavior_analysis(name).name for name in expected_names
+    }
+    assert len(load_table(layout.behavior_analysis("ssmheldout"))) == (
+        len(subjects) * 3 * len(MECHANISTIC_MODELS) * 2
+    )
+    assert len(load_table(layout.behavior_analysis("ssmboundaryaudit"))) == (
+        3 * len(MECHANISTIC_MODELS)
+    )
+    assert len(load_table(layout.behavior_analysis("ssmheldoutstats"))) == (
+        3 * (len(MECHANISTIC_MODELS) - 1)
+    )
+    assert len(load_table(layout.behavior_analysis("ssmheldoutpairwise"))) == (
+        3 * (len(MECHANISTIC_MODELS) * (len(MECHANISTIC_MODELS) - 1) // 2)
+    )
+
+    for path in result.outputs:
+        meta = json.loads(sidecar_path(path).read_text())["metadata"]
+        assert meta["accepted_subject_count"] == 2
+        assert meta["accepted_subject_source_tree_sha256"] == shared_hash
+        assert meta["accepted_subject_git_commit"] == commit
+        assert meta["required_n_starts"] == FIT_N_STARTS
+        assert len(meta["git_commit"]) == 40
+
+    # 1-start v3 contamination is rejected.
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmheldout"),
+        _subject_heldout("H02", 1, n_starts=1),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+    )
+    with pytest.raises(ValueError, match="n_starts=3"):
+        wf.aggregate_mechanistic_evaluation(project, folds=2)
+
+    # Mismatched source_tree_sha256 is rejected.
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmheldout"),
+        _subject_heldout("H02", 1),
+        metadata={"source_tree_sha256": "b" * 64, "git_commit": commit},
+    )
+    with pytest.raises(ValueError, match="different source trees"):
+        wf.aggregate_mechanistic_evaluation(project, folds=2)
+
+    # Conflicting non-empty git commits are rejected even with the same hash.
+    save_table(
+        layout.behavior_subject_analysis("H01", "ssmheldout"),
+        _subject_heldout("H01", 0),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": "2" * 40},
+    )
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmheldout"),
+        _subject_heldout("H02", 1),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+    )
+    with pytest.raises(ValueError, match="different git commits"):
+        wf.aggregate_mechanistic_evaluation(project, folds=2)
+
+    # Empty subject held-out table is rejected.
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmheldout"),
+        _subject_heldout("H02", 1).iloc[:0],
+        metadata={"source_tree_sha256": shared_hash, "git_commit": "2" * 40},
+    )
+    with pytest.raises(ValueError, match="empty ssmheldout"):
+        wf.aggregate_mechanistic_evaluation(project, folds=2)
+
+
+def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_gates(
+    tmp_path, monkeypatch
+):
+    """``aggregate_robustness_stage`` writes pooled robustness tables with
+    per-configuration settings (no misleading default top-level solver or
+    parameter ranges), records repo provenance from any cwd, tolerates an
+    empty canary commit on a matching hash, and enforces diagnostics and hash
+    consistency."""
+    from meg_tokens.behavior.analyses.sequential_sampling.evaluation import (
+        robustness_settings,
+    )
+    from meg_tokens.core import ProjectConfig
+    from meg_tokens.io import DerivativeLayout, load_table, save_table, sidecar_path
+    from meg_tokens.workflows import sequential_sampling as wf
+
+    project = ProjectConfig(data_root=tmp_path)
+    layout = DerivativeLayout(project.bids_root, task=project.task)
+    subjects = ("H01", "H02")
+    features = pd.concat(
+        [trial_features(subject=[subject] * 4, isCorrect=[True, False] * 2) for subject in subjects],
+        ignore_index=True,
+    )
+    save_table(layout.behavior_trial_features(), features)
+
+    all_params = sorted({p for params in MODEL_PARAMETERS.values() for p in params})
+
+    def _subject_robustness(
+        subject: str,
+        subj_index: int,
+        configuration: str,
+        *,
+        n_starts: int = FIT_N_STARTS,
+    ) -> pd.DataFrame:
+        cfg_settings = robustness_settings(configuration)
+        diag = _valid_fit_diagnostics(n_starts=n_starts)
+        rows = []
+        for condition, offset in (("all", 0.0), ("fast", -0.05), ("slow", 0.05)):
+            for m_idx, model in enumerate(MECHANISTIC_MODELS):
+                row: dict[str, object] = {
+                    "analysis": "ssm_robustness_grid",
+                    "configuration": configuration,
+                    "subject": subject,
+                    "condition": condition,
+                    "model": model,
+                    "delta_bic": 0.0 if model == "ddm" else -10.0 - m_idx - subj_index,
+                    "converged": True,
+                    "solver_step_s": cfg_settings.solver_step_s,
+                    **diag,
+                }
+                for param in all_params:
+                    lower, upper = cfg_settings.parameter_ranges[param]
+                    mid = 0.5 * (lower + upper)
+                    row[param] = mid + offset + 0.01 * subj_index
+                    row[f"{param}_lower_bound"] = lower
+                    row[f"{param}_upper_bound"] = upper
+                rows.append(row)
+        return pd.DataFrame(rows)
+
+    shared_hash = "c" * 64
+    commit = "3" * 40
+    for s_idx, subject in enumerate(subjects):
+        for configuration in ROBUSTNESS_CONFIGURATIONS:
+            name = "ssmrobustness" + configuration.replace("_", "")
+            # Mirror the real v4 canary: sub-H01 solver_20ms has empty git_commit.
+            row_commit = "" if (subject == "H01" and configuration == "solver_20ms") else commit
+            save_table(
+                layout.behavior_subject_analysis(subject, name),
+                _subject_robustness(subject, s_idx, configuration),
+                metadata={"source_tree_sha256": shared_hash, "git_commit": row_commit},
+            )
+
+    monkeypatch.chdir(tmp_path)
+    result = wf.aggregate_robustness_stage(project)
+    assert [p.name for p in result.outputs] == [
+        layout.behavior_analysis("ssmrobustness").name,
+        layout.behavior_analysis("ssmrobustnessstats").name,
+    ]
+    merged = load_table(layout.behavior_analysis("ssmrobustness"))
+    assert len(merged) == (
+        len(subjects) * len(ROBUSTNESS_CONFIGURATIONS) * 3 * len(MECHANISTIC_MODELS)
+    )
+    stats = load_table(layout.behavior_analysis("ssmrobustnessstats"))
+    assert set(stats["analysis"]) == {
+        "ssm_robustness_summary",
+        "ssm_robustness_parameter_contrast",
+    }
+    assert set(stats["configuration"]) == set(ROBUSTNESS_CONFIGURATIONS)
+
+    for path in result.outputs:
+        meta = json.loads(sidecar_path(path).read_text())["metadata"]
+        assert "solver" not in meta
+        assert "parameter_ranges" not in meta
+        assert "filter_tau_s" not in meta
+        cfg_meta = meta["configuration_settings"]
+        assert set(cfg_meta) == set(ROBUSTNESS_CONFIGURATIONS)
+        assert cfg_meta["solver_20ms"]["solver"]["dt_s"] == 0.02
+        assert cfg_meta["solver_20ms"]["solver"]["state_grid_step"] == 0.02
+        assert cfg_meta["expanded_bounds"]["parameter_ranges"]["urgency_scale"] == [0.01, 4.0]
+        assert cfg_meta["nondecision_below_zero"]["parameter_ranges"]["nondecision_s"] == [-0.3, 1.0]
+        assert isinstance(meta["git_commit"], str) and len(meta["git_commit"]) == 40
+        assert meta["accepted_subject_count"] == 2
+        assert meta["accepted_subject_source_tree_sha256"] == shared_hash
+        assert meta["accepted_subject_git_commit"] == commit
+        assert meta["required_n_starts"] == FIT_N_STARTS
+
+    # Multi-configuration run_robustness_stage(configuration=None) also writes configuration_settings.
+    monkeypatch.setattr(
+        wf,
+        "robustness_grid",
+        lambda df, *, n_jobs, n_starts, configurations: pd.concat(
+            [
+                _subject_robustness("H01", 0, cfg)
+                for cfg in (configurations or ROBUSTNESS_CONFIGURATIONS)
+            ],
+            ignore_index=True,
+        ),
+    )
+    all_cfg_run = wf.run_robustness_stage(project, configuration=None)
+    all_cfg_meta = json.loads(sidecar_path(all_cfg_run.outputs[0]).read_text())["metadata"]
+    assert "solver" not in all_cfg_meta
+    assert "parameter_ranges" not in all_cfg_meta
+    assert "filter_tau_s" not in all_cfg_meta
+    assert set(all_cfg_meta["configuration_settings"]) == set(ROBUSTNESS_CONFIGURATIONS)
+
+    # 1-start contamination is rejected.
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmrobustnesssolver20ms"),
+        _subject_robustness("H02", 1, "solver_20ms", n_starts=1),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+    )
+    with pytest.raises(ValueError, match="n_starts=3"):
+        wf.aggregate_robustness_stage(project)
+
+    # Mismatched source_tree_sha256 is rejected.
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmrobustnesssolver20ms"),
+        _subject_robustness("H02", 1, "solver_20ms"),
+        metadata={"source_tree_sha256": "d" * 64, "git_commit": commit},
+    )
+    with pytest.raises(ValueError, match="different source trees"):
+        wf.aggregate_robustness_stage(project)

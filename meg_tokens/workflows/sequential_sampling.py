@@ -10,7 +10,6 @@ from pathlib import Path
 import hashlib
 import json
 from importlib.metadata import PackageNotFoundError, version
-import subprocess
 import sys
 from typing import Any, Mapping, Optional, Sequence
 
@@ -54,6 +53,7 @@ from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import (
     DerivativeLayout,
+    git_provenance,
     load_table,
     require_file,
     save_table,
@@ -61,31 +61,33 @@ from meg_tokens.io import (
 )
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
 def _source_tree_sha256() -> str:
     """Hash the Python and shell sources that define this analysis."""
-    root = Path(__file__).resolve().parents[2]
     paths = sorted(
         path
-        for base in (root / "meg_tokens", root / "scripts")
+        for base in (_REPO_ROOT / "meg_tokens", _REPO_ROOT / "scripts")
         if base.exists()
         for path in base.rglob("*")
         if path.is_file() and path.suffix in {".py", ".sh"}
     )
     digest = hashlib.sha256()
     for path in paths:
-        digest.update(str(path.relative_to(root)).encode("utf-8"))
+        digest.update(str(path.relative_to(_REPO_ROOT)).encode("utf-8"))
         digest.update(b"\0")
         digest.update(path.read_bytes())
         digest.update(b"\0")
     return digest.hexdigest()
 
 
-def _model_provenance(
+def _solver_metadata(
+    settings: FitSettings,
     *,
-    settings: FitSettings = DEFAULT_SETTINGS,
     timecourse_dt_s: float | None = None,
 ) -> dict[str, object]:
-    """Shared model, solver, likelihood, and software provenance."""
+    """Solver configuration recorded in a model provenance sidecar."""
     solver: dict[str, object] = {
         "t_dur_s": settings.t_dur_s,
         "dt_s": settings.solver_step_s,
@@ -96,15 +98,48 @@ def _model_provenance(
     }
     if timecourse_dt_s is not None:
         solver["timecourse_dt_s"] = timecourse_dt_s
+    return solver
+
+
+def _settings_metadata(
+    settings: FitSettings,
+    *,
+    timecourse_dt_s: float | None = None,
+) -> dict[str, object]:
+    """Filter, solver, and parameter-range metadata for one FitSettings."""
+    return {
+        "filter_tau_s": settings.filter_tau_s,
+        "solver": _solver_metadata(settings, timecourse_dt_s=timecourse_dt_s),
+        "parameter_ranges": {
+            name: list(bounds) for name, bounds in settings.parameter_ranges.items()
+        },
+    }
+
+
+def _robustness_configuration_settings(
+    configurations: Sequence[str] = ROBUSTNESS_CONFIGURATIONS,
+) -> dict[str, FitSettings]:
+    """Map each robustness configuration name to its FitSettings."""
+    return {name: robustness_settings(name) for name in configurations}
+
+
+def _model_provenance(
+    *,
+    settings: FitSettings | None = None,
+    configuration_settings: Mapping[str, FitSettings] | None = None,
+    timecourse_dt_s: float | None = None,
+) -> dict[str, object]:
+    """Shared model, solver, likelihood, and software provenance."""
+    if settings is not None and configuration_settings is not None:
+        raise ValueError("pass either settings or configuration_settings, not both")
     software = {}
     for name in ("pyddm", "numpy", "pandas", "scipy"):
         try:
             software[name] = version(name)
         except PackageNotFoundError:
             software[name] = "unavailable"
-    return {
+    provenance: dict[str, object] = {
         "model_parameters": {model: list(names) for model, names in MODEL_PARAMETERS.items()},
-        "parameter_ranges": {name: list(bounds) for name, bounds in settings.parameter_ranges.items()},
         "condition_parameterization": (
             "parameters are fit separately within each subject × condition × "
             "model cell; pooled statistics are subject-level"
@@ -115,8 +150,6 @@ def _model_provenance(
             "evidence_step_k_at_s": "0.2 * k (first token about 0.214 s after the go cue)",
             "evidence_after_last_token": "hold",
         },
-        "filter_tau_s": settings.filter_tau_s,
-        "solver": solver,
         "likelihood": {
             "loss": "PyDDM LossLikelihood",
             "mixture_coef": MIXTURE_COEF,
@@ -128,16 +161,20 @@ def _model_provenance(
             "maxiter": FIT_MAXITER,
             "converged": "finite best objective and no iteration-limit stop",
         },
-        "git_commit": subprocess.run(
-            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
-        ).stdout.strip(),
-        "git_dirty": bool(subprocess.run(
-            ["git", "status", "--porcelain"], capture_output=True, text=True, check=False
-        ).stdout.strip()),
+        **git_provenance(),
         "source_tree_sha256": _source_tree_sha256(),
         "python": sys.version,
         "software": software,
     }
+    if configuration_settings is not None:
+        provenance["configuration_settings"] = {
+            name: _settings_metadata(cfg_settings, timecourse_dt_s=timecourse_dt_s)
+            for name, cfg_settings in configuration_settings.items()
+        }
+    else:
+        resolved_settings = DEFAULT_SETTINGS if settings is None else settings
+        provenance.update(_settings_metadata(resolved_settings, timecourse_dt_s=timecourse_dt_s))
+    return provenance
 
 
 def _selected_features(
@@ -287,7 +324,8 @@ def _write(
     excluded: list[str] | None = None,
     subject_level: bool = False,
     provenance: Mapping[str, Any] | None = None,
-    settings: FitSettings = DEFAULT_SETTINGS,
+    settings: FitSettings | None = None,
+    configuration_settings: Mapping[str, FitSettings] | None = None,
 ):
     path = (
         layout.behavior_subject_analysis(subjects[0], name)
@@ -315,7 +353,10 @@ def _write(
         "excluded_subjects": excluded or [],
         "input_files": [str(value) for value in inputs],
         "models": list(MECHANISTIC_MODELS),
-        **_model_provenance(settings=settings),
+        **_model_provenance(
+            settings=settings,
+            configuration_settings=configuration_settings,
+        ),
         "n_starts": values("n_starts"),
         "simulation_seeds": values("simulation_seed"),
         "recovery_repetition_indices": values("repetition"),
@@ -397,6 +438,10 @@ def evaluate_thura2012(
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
     features, features_path, selected_subjects, excluded = _selected_features(project, subjects)
+    fits: pd.DataFrame | None = None
+    fit_path: Path | None = None
+    if subjects is None:
+        fits, fit_path = _complete_fits(layout, selected_subjects)
     aggregate = heldout_model_evaluation(
         features,
         models=MECHANISTIC_MODELS,
@@ -409,7 +454,7 @@ def evaluate_thura2012(
         inputs = [features_path]
         tables = {"ssmheldout": aggregate}
     else:
-        fits, fit_path = _complete_fits(layout, selected_subjects)
+        assert fits is not None and fit_path is not None
         inputs = [features_path, fit_path]
         tables = {
             "ssmheldout": aggregate,
@@ -455,6 +500,7 @@ def aggregate_mechanistic_evaluation(
     _, features_path, subjects, excluded = _selected_features(project, None)
     fits, fit_path = _complete_fits(layout, subjects)
     pooled: dict[str, list[pd.DataFrame]] = {name: [] for name in _EVALUATION_TABLES}
+    paths_by_subject: dict[str, list[Path]] = {subject: [] for subject in subjects}
     inputs = [features_path, fit_path]
     for subject in subjects:
         for name in _EVALUATION_TABLES:
@@ -464,11 +510,18 @@ def aggregate_mechanistic_evaluation(
             )
             table = load_table(path)
             inputs.append(path)
+            paths_by_subject[subject].append(path)
             if table.empty:
-                continue
+                raise ValueError(f"empty {name} derivative for {subject}: {path}")
+            _validate_primary_fit_diagnostics(
+                table, subject=subject, required_n_starts=FIT_N_STARTS
+            )
             if "subject" not in table:
                 table.insert(0, "subject", subject)
             pooled[name].append(table)
+    accepted_provenance = _validate_subject_provenance(
+        paths_by_subject, require_commit=False
+    )
     tables = {
         name: pd.concat(values, ignore_index=True) if values else pd.DataFrame()
         for name, values in pooled.items()
@@ -481,7 +534,15 @@ def aggregate_mechanistic_evaluation(
         "ssmheldoutpairwise": heldout_pairwise_model_statistics(heldout),
     })
     outputs = [
-        _write(layout, name, table, inputs=inputs, subjects=subjects, excluded=excluded)
+        _write(
+            layout,
+            name,
+            table,
+            inputs=inputs,
+            subjects=subjects,
+            excluded=excluded,
+            provenance=accepted_provenance,
+        )
         for name, table in tables.items()
     ]
     return WorkflowResult(
@@ -493,6 +554,7 @@ def aggregate_mechanistic_evaluation(
             "tables": list(tables),
             "models": list(MECHANISTIC_MODELS),
             "folds": folds,
+            **accepted_provenance,
         },
     )
 
@@ -547,7 +609,12 @@ def _validate_primary_fit_diagnostics(
                 )
 
 
-def _subject_fit_provenance(path: Path, *, subject: str) -> tuple[str, str]:
+def _subject_fit_provenance(
+    path: Path,
+    *,
+    subject: str,
+    require_commit: bool = True,
+) -> tuple[str, str]:
     """Read and validate the source identity stored beside one fit table."""
     metadata_path = sidecar_path(path)
     if not metadata_path.is_file():
@@ -555,15 +622,69 @@ def _subject_fit_provenance(path: Path, *, subject: str) -> tuple[str, str]:
     try:
         payload = json.loads(metadata_path.read_text(encoding="utf-8"))
         metadata = payload.get("metadata", {})
-    except (OSError, TypeError, ValueError, json.JSONDecodeError) as error:
+    except (AttributeError, OSError, TypeError, ValueError, json.JSONDecodeError) as error:
         raise ValueError(f"invalid fit provenance sidecar for {subject}: {metadata_path}") from error
+    if not isinstance(metadata, Mapping):
+        raise ValueError(f"invalid fit provenance sidecar for {subject}: {metadata_path}")
     source_hash = metadata.get("source_tree_sha256")
     commit = metadata.get("git_commit")
     if not isinstance(source_hash, str) or not source_hash:
         raise ValueError(f"fit provenance sidecar for {subject} has no source_tree_sha256")
-    if not isinstance(commit, str) or not commit:
-        raise ValueError(f"fit provenance sidecar for {subject} has no git_commit")
+    if require_commit:
+        if not isinstance(commit, str) or not commit:
+            raise ValueError(f"fit provenance sidecar for {subject} has no git_commit")
+    else:
+        if commit is None:
+            commit = ""
+        elif not isinstance(commit, str):
+            raise ValueError(f"fit provenance sidecar for {subject} has invalid git_commit")
     return source_hash, commit
+
+
+def _validate_subject_provenance(
+    paths_by_subject: Mapping[str, Sequence[Path]],
+    *,
+    require_commit: bool = True,
+) -> dict[str, object]:
+    """Validate that every per-subject derivative comes from one source tree."""
+    hashes: dict[str, set[str]] = {}
+    commits: set[str] = set()
+    for subject, paths in paths_by_subject.items():
+        if not paths:
+            raise ValueError(f"no provenance files recorded for {subject}")
+        subject_hashes: set[str] = set()
+        for path in paths:
+            source_hash, commit = _subject_fit_provenance(
+                path, subject=subject, require_commit=require_commit
+            )
+            subject_hashes.add(source_hash)
+            if commit:
+                commits.add(commit)
+        if len(subject_hashes) != 1:
+            raise ValueError(
+                f"per-subject derivatives for {subject} come from different source trees: "
+                f"{sorted(subject_hashes)}"
+            )
+        hashes[subject] = subject_hashes
+    all_hashes = {value for values in hashes.values() for value in values}
+    if len(all_hashes) != 1:
+        raise ValueError(
+            "subject derivatives were generated by different source trees: "
+            f"{ {subject: next(iter(values)) for subject, values in hashes.items()} }"
+        )
+    if len(commits) > 1:
+        raise ValueError(
+            "subject derivatives were generated from different git commits: "
+            f"{sorted(commits)}"
+        )
+    accepted_hash = next(iter(all_hashes))
+    accepted_commit = next(iter(commits)) if commits else ""
+    return {
+        "accepted_subject_count": len(paths_by_subject),
+        "accepted_subject_source_tree_sha256": accepted_hash,
+        "accepted_subject_git_commit": accepted_commit,
+        "required_n_starts": FIT_N_STARTS,
+    }
 
 
 def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
@@ -830,7 +951,12 @@ def run_robustness_stage(
     else:
         name = "ssmrobustness"
         output_subject_level = False
-    fit_settings = robustness_settings(configuration) if configuration else DEFAULT_SETTINGS
+    if configuration is not None:
+        fit_settings: FitSettings | None = robustness_settings(configuration)
+        config_settings: Mapping[str, FitSettings] | None = None
+    else:
+        fit_settings = None
+        config_settings = _robustness_configuration_settings()
     output = _write(
         layout,
         name,
@@ -840,6 +966,7 @@ def run_robustness_stage(
         excluded=excluded,
         subject_level=output_subject_level,
         settings=fit_settings,
+        configuration_settings=config_settings,
     )
     return WorkflowResult(
         stage="thura2012_robustness",
@@ -860,6 +987,7 @@ def aggregate_robustness_stage(project: ProjectConfig) -> WorkflowResult:
     layout = DerivativeLayout(project.bids_root, task=project.task)
     _, features_path, subjects, excluded = _selected_features(project, None)
     tables = []
+    paths_by_subject: dict[str, list[Path]] = {subject: [] for subject in subjects}
     inputs = [features_path]
     for subject in subjects:
         for configuration in ROBUSTNESS_CONFIGURATIONS:
@@ -868,9 +996,23 @@ def aggregate_robustness_stage(project: ProjectConfig) -> WorkflowResult:
             if not path.is_file():
                 raise FileNotFoundError(f"missing robustness array output: {path}")
             table = load_table(path)
-            table.insert(0, "subject", subject) if "subject" not in table else None
+            if table.empty:
+                raise ValueError(
+                    f"empty robustness derivative for {subject} ({configuration}): {path}"
+                )
+            _validate_primary_fit_diagnostics(
+                table,
+                subject=f"{subject} ({configuration})",
+                required_n_starts=FIT_N_STARTS,
+            )
+            if "subject" not in table:
+                table.insert(0, "subject", subject)
             tables.append(table)
+            paths_by_subject[subject].append(path)
             inputs.append(path)
+    accepted_provenance = _validate_subject_provenance(
+        paths_by_subject, require_commit=False
+    )
     merged = pd.concat(tables, ignore_index=True)
     expected = (
         len(subjects) * len(ROBUSTNESS_CONFIGURATIONS) * 3
@@ -885,7 +1027,14 @@ def aggregate_robustness_stage(project: ProjectConfig) -> WorkflowResult:
     if set(merged["condition"]) != {"all", "fast", "slow"}:
         raise ValueError("robustness condition coverage is incomplete")
     write = partial(
-        _write, layout, inputs=inputs, subjects=subjects, excluded=excluded
+        _write,
+        layout,
+        inputs=inputs,
+        subjects=subjects,
+        excluded=excluded,
+        provenance=accepted_provenance,
+        settings=None,
+        configuration_settings=_robustness_configuration_settings(),
     )
     output = write("ssmrobustness", merged)
     stats_output = write("ssmrobustnessstats", robustness_statistics(merged))
@@ -899,5 +1048,6 @@ def aggregate_robustness_stage(project: ProjectConfig) -> WorkflowResult:
             "models": list(MECHANISTIC_MODELS),
             "conditions": ["all", "fast", "slow"],
             "configurations": list(ROBUSTNESS_CONFIGURATIONS),
+            **accepted_provenance,
         },
     )

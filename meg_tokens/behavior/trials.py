@@ -14,7 +14,8 @@ CLASS_NAMES: Final[dict[int, str]] = {1: "easy", 2: "ambiguous", 3: "misleading"
 TASK_CONDITIONS: Final[tuple[str, ...]] = ("Fast", "Slow")
 CHANCE_ACCURACY: Final[float] = 0.5
 
-# LabVIEW outcome codes (7003 = never started).
+# LabVIEW outcome codes, from archive/DDM_scripts/matlab_scripts (ERROR CODES).
+# 7003 (never started) is handled by started_trials and never reaches analysis.
 OUTCOME_LABELS: Final[dict[int, str]] = {
     7002: "subject_did_not_start",
     7003: "center_hold_error",

@@ -6,12 +6,12 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from meg_tokens.behavior.classification import classify_trials
-from meg_tokens.behavior.schema import validate_behavior_table
+from meg_tokens.behavior.schema import RAW_TRIAL_COLUMNS, validate_behavior_table
 from meg_tokens.behavior.tables import add_run_metadata, read_raw_behavior_table
 from meg_tokens.behavior.tdms import TdmsRunInfo
 from meg_tokens.behavior.tdms_bids import raw_behavior_files, read_raw_behavior_sidecar
 from meg_tokens.core import ProjectConfig, WorkflowResult, normalize_subject_id
-from meg_tokens.io import DerivativeLayout, save_table
+from meg_tokens.io import DerivativeLayout, git_provenance, save_table
 
 
 def ingest_subject_behavior(
@@ -32,6 +32,7 @@ def ingest_subject_behavior(
             "`meg-tokens meg stage-raw` and `meg-tokens meg apply-raw-staging` first."
         )
 
+    provenance = git_provenance()
     records = []
     for table_path in table_paths:
         metadata = read_raw_behavior_sidecar(table_path)
@@ -57,7 +58,7 @@ def ingest_subject_behavior(
         if not dry_run:
             table = add_run_metadata(
                 classify_trials(
-                    read_raw_behavior_table(table_path),
+                    read_raw_behavior_table(table_path)[RAW_TRIAL_COLUMNS],
                     infer_random_classes=infer_random_classes,
                 ),
                 run_info,
@@ -76,6 +77,7 @@ def ingest_subject_behavior(
                     "source_date": run_info.date,
                     "raw_behavior_table": str(table_path),
                     "infer_random_classes": infer_random_classes,
+                    **provenance,
                 },
             )
             trial_count = len(table)
