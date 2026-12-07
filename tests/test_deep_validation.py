@@ -16,6 +16,7 @@ import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import mne
 import numpy as np
@@ -1115,7 +1116,7 @@ def test_aggregate_requires_all_32_subjects_and_records_n_subjects(tmp_path):
     with pytest.raises(ValueError, match="H32"):
         aggregate_and_decide(in_inc_osc, tmp_path / "out_inc_osc")
 
-    # 2. Complete 32 subjects across all 4 (stream, band) cells + 32 coreg subjects succeeds and records n_subjects=32.
+    # 2. Complete 32 subjects across all 10 (stream, band) cells (2 streams x 5 bands) + 32 coreg subjects.
     in_full = tmp_path / "complete"
     osc_full_dir = in_full / "osc"
     coreg_full_dir = in_full / "coreg"
@@ -1152,13 +1153,16 @@ def test_aggregate_requires_all_32_subjects_and_records_n_subjects(tmp_path):
     t2 = json.loads((report_dir / "table2_injected_detection.json").read_text(encoding="utf-8"))
     t5 = json.loads((report_dir / "table5_literature_controls.json").read_text(encoding="utf-8"))
     t6 = json.loads((report_dir / "table6_decision_verdict.json").read_text(encoding="utf-8"))
+    t6b = json.loads((report_dir / "table6b_exploratory_verdict.json").read_text(encoding="utf-8"))
 
     assert "n_subjects" in t2["columns"]
     assert "n_subjects" in t5["columns"]
     assert "n_subjects" in t6["columns"]
+    assert "n_subjects" in t6b["columns"]
     assert t2["rows"] and all(row["n_subjects"] == 32 for row in t2["rows"])
     assert t5["rows"] and all(row["n_subjects"] == 32 for row in t5["rows"])
     assert t6["rows"] and all(row["n_subjects"] == 32 for row in t6["rows"])
+    assert t6b["rows"] and all(row["n_subjects"] == 32 for row in t6b["rows"])
 
     # 3. Incomplete coreg (missing H17) with complete osc raises ValueError naming H17.
     (coreg_full_dir / "sub-H17_proc-dss_band-beta_coreg.json").unlink()
@@ -1167,12 +1171,14 @@ def test_aggregate_requires_all_32_subjects_and_records_n_subjects(tmp_path):
 
 
 def test_launchers_require_expected_commit():
-    """F4: All five Checkpoint 4 Slurm launchers exit non-zero mentioning EXPECTED_COMMIT when unset."""
+    """F4/D10: All seven Checkpoint 4 Slurm launchers exit non-zero mentioning EXPECTED_COMMIT when unset."""
     repo_root = Path(__file__).resolve().parents[1]
     scripts = (
         "01_osc.sh",
+        "01b_osc_new_bands.sh",
         "02_gmap.sh",
         "03_ctrl.sh",
+        "03b_ctrl_new_bands.sh",
         "04_coreg.sh",
         "05_agg.sh",
     )
@@ -1398,3 +1404,303 @@ def test_threshold_comparisons_use_1e9_tolerance(tmp_path: Path):
     by_key = {(r["structure"], r["method"], r["stream"], r["band"]): r for r in t1_payload["rows"]}
     assert by_key[("Right-Cerebellum-Cortex", "lcmv", "dss", "beta")]["pass_criterion2"] is True
     assert by_key[("Left-Cerebellum-Cortex", "lcmv", "dss", "beta")]["pass_criterion2"] is False
+
+
+def test_exploratory_rule_thresholds_and_tolerance():
+    """D11: EXPLORATORY_RULE (§10) thresholds, 1e-9 tolerance, single-criterion failures, and independent C5."""
+    from meg_tokens.workflows.deep_validation import (
+        EXPLORATORY_RULE,
+        FROZEN_RULE,
+        evaluate_decision_rule,
+    )
+
+    # Verify EXPLORATORY_RULE values match §10.
+    assert EXPLORATORY_RULE["c1_cohort_auc"] == pytest.approx(0.70, rel=0.0, abs=0.0)
+    assert EXPLORATORY_RULE["c1_sw_auc_med"] == pytest.approx(0.60, rel=0.0, abs=0.0)
+    assert EXPLORATORY_RULE["c1_sw_auc_q25"] == pytest.approx(0.55, rel=0.0, abs=0.0)
+    assert EXPLORATORY_RULE["c2_leakage_gain_med"] == pytest.approx(0.50, rel=0.0, abs=0.0)
+    assert EXPLORATORY_RULE["c2_min_valid_gain"] == 16
+    assert EXPLORATORY_RULE["c3_dle_mm_med"] == pytest.approx(20.0, rel=0.0, abs=0.0)
+    assert EXPLORATORY_RULE["c3_min_peak_in_target_n"] == 11
+    assert EXPLORATORY_RULE["c3_min_peak_in_target_frac"] == pytest.approx(11.0 / 32.0, rel=0.0, abs=1e-15)
+    assert EXPLORATORY_RULE["c4_max_incoming_fpr"] == pytest.approx(0.25, rel=0.0, abs=0.0)
+    assert EXPLORATORY_RULE["c5_coreg_cohort_auc"] == pytest.approx(0.65, rel=0.0, abs=0.0)
+    assert EXPLORATORY_RULE["c5_coreg_min_peak_in_target_n"] == 9
+    assert EXPLORATORY_RULE["c5_coreg_min_peak_in_target_frac"] == pytest.approx(9.0 / 32.0, rel=0.0, abs=1e-15)
+
+    exact_on_exploratory = {
+        "cohort_auc_db": 0.70,
+        "single_win_auc_db_med": 0.60,
+        "single_win_auc_db_q25": 0.55,
+        "leakage_gain_med": 0.50,
+        "n_valid_gain": 16,
+        "dle_excess_mm_med": 20.0,
+        "peak_in_target_n": 11,
+        "max_incoming_fpr": 0.25,
+        "coreg_auc": 0.65,
+        "coreg_peak_in_n": 9,
+    }
+    ieee_drift_on_exploratory = {
+        "cohort_auc_db": 0.70 - 5e-16,
+        "single_win_auc_db_med": 0.60 - 5e-16,
+        "single_win_auc_db_q25": 0.55 - 5e-16,
+        "leakage_gain_med": 0.50 + 5e-16,
+        "n_valid_gain": 16,
+        "dle_excess_mm_med": 20.0 + 5e-16,
+        "peak_in_target_n": 11,
+        "max_incoming_fpr": 0.25 + 5e-16,
+        "coreg_auc": 0.65 - 5e-16,
+        "coreg_peak_in_n": 9,
+    }
+
+    individual_failures = [
+        ("FAIL_EXP_C1_COHORT", {"cohort_auc_db": 0.70 - 1e-6}, "C1"),
+        ("FAIL_EXP_C1_SW_MED", {"single_win_auc_db_med": 0.60 - 1e-6}, "C1"),
+        ("FAIL_EXP_C1_SW_Q25", {"single_win_auc_db_q25": 0.55 - 1e-6}, "C1"),
+        ("FAIL_EXP_C2_GAIN", {"leakage_gain_med": 0.50 + 1e-6}, "C2"),
+        ("FAIL_EXP_C2_NVALID", {"n_valid_gain": 15}, "C2"),
+        ("FAIL_EXP_C3_DLE", {"dle_excess_mm_med": 20.0 + 1e-6}, "C3"),
+        ("FAIL_EXP_C3_PEAK", {"peak_in_target_n": 10}, "C3"),
+        ("FAIL_EXP_C4_INCOMING", {"max_incoming_fpr": 0.25 + 1e-6}, "C4"),
+        ("FAIL_EXP_C5_COREG_AUC", {"coreg_auc": 0.65 - 1e-6}, "C5"),
+        ("FAIL_EXP_C5_COREG_PEAK", {"coreg_peak_in_n": 8}, "C5"),
+    ]
+
+    cases = [
+        ("EXACT_EXPLORATORY", exact_on_exploratory, exact_on_exploratory),
+        ("IEEE_DRIFT_EXPLORATORY", ieee_drift_on_exploratory, ieee_drift_on_exploratory),
+        *[
+            (name, {**exact_on_exploratory, **ov}, exact_on_exploratory)
+            for name, ov, _ in individual_failures
+        ],
+        # Passes frozen C1-C4, fails frozen C5 (0.75/13), passes exploratory C5 (0.65/9).
+        (
+            "FROZEN_C14_EXP_C5_ONLY",
+            {"coreg_auc": 0.70, "coreg_peak_in_n": 11},
+            {"coreg_auc": 0.70, "coreg_peak_in_n": 11},
+        ),
+        # Passes exploratory C1-C4 (fails frozen C1-C4), fails C5 under both rules.
+        (
+            "EXP_C14_FAIL_BOTH_C5",
+            {**exact_on_exploratory, "coreg_auc": 0.60, "coreg_peak_in_n": 7},
+            {**exact_on_exploratory, "coreg_auc": 0.60, "coreg_peak_in_n": 7},
+        ),
+    ]
+
+    t1_all, t2_all, t5_all = [], [], []
+    for name, dss_ov, ica_ov in cases:
+        r1, r2, r5 = _make_decision_cell(name, dss_overrides=dss_ov, ica_overrides=ica_ov)
+        t1_all.extend(r1)
+        t2_all.extend(r2)
+        t5_all.extend(r5)
+
+    exp_verdicts = {
+        row["structure"]: row
+        for row in _to_records(evaluate_decision_rule(t1_all, t2_all, t5_all, rule=EXPLORATORY_RULE))
+    }
+    frozen_verdicts = {
+        row["structure"]: row
+        for row in _to_records(evaluate_decision_rule(t1_all, t2_all, t5_all, rule=FROZEN_RULE))
+    }
+
+    # Exact thresholds and IEEE-754 ±5e-16 drift both pass under EXPLORATORY_RULE.
+    for name in ("EXACT_EXPLORATORY", "IEEE_DRIFT_EXPLORATORY"):
+        assert exp_verdicts[name]["verdict"] == "INTERPRETABLE"
+        assert exp_verdicts[name]["failing_criteria"] == "none"
+
+    # Every individual failure beyond 1e-9 fails under EXPLORATORY_RULE with the exact criterion code.
+    for name, _, expected_code in individual_failures:
+        assert exp_verdicts[name]["verdict"] == "LEAKAGE_CONTROL_ONLY"
+        assert exp_verdicts[name]["failing_criteria"] == expected_code
+
+    # Cell passing EXPLORATORY_RULE while failing FROZEN_RULE across C1-C5.
+    assert frozen_verdicts["EXACT_EXPLORATORY"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
+    assert frozen_verdicts["EXACT_EXPLORATORY"]["failing_criteria"] == "C1;C2;C3;C4;C5"
+    assert exp_verdicts["EXACT_EXPLORATORY"]["verdict"] == "INTERPRETABLE"
+    assert exp_verdicts["EXACT_EXPLORATORY"]["failing_criteria"] == "none"
+
+    # C5 judged independently per rule.
+    assert frozen_verdicts["FROZEN_C14_EXP_C5_ONLY"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
+    assert frozen_verdicts["FROZEN_C14_EXP_C5_ONLY"]["failing_criteria"] == "C5"
+    assert exp_verdicts["FROZEN_C14_EXP_C5_ONLY"]["verdict"] == "INTERPRETABLE"
+    assert exp_verdicts["FROZEN_C14_EXP_C5_ONLY"]["failing_criteria"] == "none"
+
+    assert frozen_verdicts["EXP_C14_FAIL_BOTH_C5"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
+    assert frozen_verdicts["EXP_C14_FAIL_BOTH_C5"]["failing_criteria"] == "C1;C2;C3;C4;C5"
+    assert exp_verdicts["EXP_C14_FAIL_BOTH_C5"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
+    assert exp_verdicts["EXP_C14_FAIL_BOTH_C5"]["failing_criteria"] == "C5"
+
+
+def test_new_bands_carriers_cli_and_five_band_aggregation(tmp_path: Path):
+    """D10 + D11: 5 bands/carriers, CLI --band choices, 5-band full-cohort check, and union coreg discovery."""
+    from meg_tokens.cli.main import _meg_deep_validation
+    from meg_tokens.workflows.deep_validation import (
+        ALL_SUBJECTS,
+        DEEP_VAL_BANDS,
+        DEEP_VAL_CARRIERS_HZ,
+        DEEP_VAL_NEW_BANDS,
+        STREAMS,
+        aggregate_and_decide,
+        union_passing_criteria1_to_4,
+    )
+
+    # 1. Verify D10 band tuples and carrier frequencies.
+    assert DEEP_VAL_BANDS == ("theta", "alpha", "beta", "gamma", "highgamma")
+    assert DEEP_VAL_NEW_BANDS == ("theta", "gamma", "highgamma")
+    assert DEEP_VAL_CARRIERS_HZ == {
+        "theta": 6.5,
+        "alpha": 11.0,
+        "beta": 20.0,
+        "gamma": 45.0,
+        "highgamma": 75.0,
+    }
+
+    # 2. Verify CLI parser accepts --band for all 5 bands across osc, ctrl, coreg and rejects invalid bands.
+    parser = build_parser()
+    for mode in ("osc", "ctrl", "coreg"):
+        for band in DEEP_VAL_BANDS:
+            parsed = parser.parse_args([
+                "--config", "dummy.toml", "meg", "deep-validation", mode,
+                "--subject", "H01", "--stream", "dss", "--band", band,
+                "--out-dir", str(tmp_path / "cli_out"),
+            ])
+            assert parsed.band == band
+    with pytest.raises(SystemExit):
+        parser.parse_args([
+            "--config", "dummy.toml", "meg", "deep-validation", "osc",
+            "--subject", "H01", "--stream", "dss", "--band", "delta",
+            "--out-dir", str(tmp_path / "cli_out"),
+        ])
+
+    # 3. Build 5-band synthetic dataset where Right-Cerebellum-Cortex passes FROZEN C1-C4
+    #    and Left-Cerebellum-Cortex passes ONLY EXPLORATORY C1-C4.
+    in_dir = tmp_path / "in_five_band"
+    osc_dir = in_dir / "osc"
+    osc_dir.mkdir(parents=True)
+
+    l_cb_idx = VOLUME_LABELS.index("Left-Cerebellum-Cortex")
+
+    def _make_dual_rule_record(sub: str, stream: str, band: str) -> dict:
+        rec = _make_synth_osc_record(
+            sub,
+            stream,
+            band,
+            structures=("Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"),
+            methods=("sloreta", "lcmv"),
+            moment_nam=20.0,
+        )
+        for method in ("sloreta", "lcmv"):
+            rec["null"][method]["leakage_gain"][l_cb_idx] = 0.30
+        for inj in rec["injections"]:
+            if inj["structure"] == "Left-Cerebellum-Cortex":
+                inj["single_win_auc_db"] = 0.62
+                inj["dle_excess_mm"] = 18.0
+        return rec
+
+    missing_sub = "H19"
+    for stream in STREAMS:
+        for band in DEEP_VAL_BANDS:
+            for sub in ALL_SUBJECTS:
+                if stream == "dss" and band == "gamma" and sub == missing_sub:
+                    continue
+                rec = _make_dual_rule_record(sub, stream, band)
+                (osc_dir / f"sub-{sub}_proc-{stream}_band-{band}_osc.json").write_text(
+                    json.dumps(rec), encoding="utf-8"
+                )
+
+    # Missing a subject in gamma (with full 32 in the other 4 bands) must raise ValueError naming gamma & subject.
+    with pytest.raises(ValueError) as exc_info:
+        aggregate_and_decide(in_dir, tmp_path / "out_missing_gamma", require_full_cohort=True)
+    err_msg = str(exc_info.value)
+    assert "gamma" in err_msg
+    assert missing_sub in err_msg
+
+    # Complete the missing gamma file and run full 5-band aggregation.
+    (osc_dir / f"sub-{missing_sub}_proc-dss_band-gamma_osc.json").write_text(
+        json.dumps(_make_dual_rule_record(missing_sub, "dss", "gamma")), encoding="utf-8"
+    )
+    out_dir = tmp_path / "out_five_band"
+    aggregate_and_decide(in_dir, out_dir, require_full_cohort=True)
+
+    report_dir = out_dir / "report"
+    t6_tsv = report_dir / "table6_decision_verdict.tsv"
+    t6b_tsv = report_dir / "table6b_exploratory_verdict.tsv"
+    passing_frozen_path = report_dir / "passing_criteria1_to_4.json"
+    passing_exp_path = report_dir / "passing_criteria1_to_4_exploratory.json"
+    manifest_path = report_dir / "manifest.json"
+
+    for path in (t6_tsv, t6b_tsv, passing_frozen_path, passing_exp_path, manifest_path):
+        assert path.is_file(), f"Expected aggregation output missing: {path}"
+
+    df_t6 = pd.read_csv(t6_tsv, sep="\t")
+    df_t6b = pd.read_csv(t6b_tsv, sep="\t")
+    assert set(df_t6["band"]) == set(DEEP_VAL_BANDS)
+    assert set(df_t6b["band"]) == set(DEEP_VAL_BANDS)
+
+    passing_frozen = json.loads(passing_frozen_path.read_text(encoding="utf-8"))
+    passing_exp = json.loads(passing_exp_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    assert "passing_criteria1_to_4_union" in manifest
+    for band in DEEP_VAL_BANDS:
+        assert passing_frozen["by_band"][band] == ["Right-Cerebellum-Cortex"]
+        assert passing_exp["by_band"][band] == ["Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"]
+        assert manifest["passing_criteria1_to_4_union"][band] == [
+            "Right-Cerebellum-Cortex",
+            "Left-Cerebellum-Cortex",
+        ]
+
+    # 4. Direct unit check of union_passing_criteria1_to_4 deduplication & order preservation.
+    merged = union_passing_criteria1_to_4(
+        {
+            "theta": ["Right-Cerebellum-Cortex"],
+            "gamma": ["Right-Cerebellum-Cortex", "Left-Thalamus-Proper"],
+        },
+        {
+            "theta": ["Left-Cerebellum-Cortex", "Right-Cerebellum-Cortex"],
+            "gamma": ["Left-Thalamus-Proper", "Right-Putamen"],
+        },
+    )
+    assert tuple(merged.keys()) == DEEP_VAL_BANDS
+    assert merged["theta"] == ["Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"]
+    assert merged["gamma"] == ["Right-Cerebellum-Cortex", "Left-Thalamus-Proper", "Right-Putamen"]
+    assert merged["alpha"] == []
+    assert merged["beta"] == []
+    assert merged["highgamma"] == []
+
+    # 5. CLI `coreg` auto-discovery loads the deduplicated union from both passing files.
+    captured: list[list[str]] = []
+
+    def _fake_coreg(project, *, subject, stream, band, structures_to_test, out_dir, seed):
+        captured.append(list(structures_to_test))
+        return SimpleNamespace(subject=subject, stream=stream, band=band, structures=list(structures_to_test))
+
+    coreg_args = parser.parse_args([
+        "--config", "dummy.toml", "meg", "deep-validation", "coreg",
+        "--subject", "H01", "--stream", "dss", "--band", "gamma",
+        "--out-dir", str(out_dir),
+    ])
+    with patch("meg_tokens.workflows.deep_validation.run_coreg_perturbation", side_effect=_fake_coreg):
+        _meg_deep_validation(SimpleNamespace(), coreg_args)
+    assert captured[-1] == ["Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"]
+
+    # Also verify union when frozen and exploratory each contribute distinct structures.
+    custom_out = tmp_path / "custom_coreg_union"
+    custom_report = custom_out / "report"
+    custom_report.mkdir(parents=True)
+    (custom_report / "passing_criteria1_to_4.json").write_text(
+        json.dumps({"by_band": {"highgamma": ["Right-Cerebellum-Cortex", "Left-Thalamus-Proper"]}}),
+        encoding="utf-8",
+    )
+    (custom_report / "passing_criteria1_to_4_exploratory.json").write_text(
+        json.dumps({"by_band": {"highgamma": ["Left-Thalamus-Proper", "Right-Putamen"]}}),
+        encoding="utf-8",
+    )
+    coreg_args_custom = parser.parse_args([
+        "--config", "dummy.toml", "meg", "deep-validation", "coreg",
+        "--subject", "H01", "--stream", "ica", "--band", "highgamma",
+        "--out-dir", str(custom_out),
+    ])
+    with patch("meg_tokens.workflows.deep_validation.run_coreg_perturbation", side_effect=_fake_coreg):
+        _meg_deep_validation(SimpleNamespace(), coreg_args_custom)
+    assert captured[-1] == ["Right-Cerebellum-Cortex", "Left-Thalamus-Proper", "Right-Putamen"]

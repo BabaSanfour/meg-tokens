@@ -401,7 +401,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     deep_validation.add_argument("--subject", help="Single subject ID (required for osc, gmap, ctrl, coreg).")
     deep_validation.add_argument("--stream", choices=STREAMS, help="Cleaning stream (required for osc, gmap, ctrl, coreg).")
-    deep_validation.add_argument("--band", choices=("alpha", "beta"), help="Frequency band (required for osc, ctrl, coreg).")
+    deep_validation.add_argument("--band", choices=("theta", "alpha", "beta", "gamma", "highgamma"), help="Frequency band (required for osc, ctrl, coreg).")
     deep_validation.add_argument("--out-dir", dest="out_dir", required=True, help="Output directory for Checkpoint 4 files.")
     deep_validation.add_argument("--in-dir", dest="in_dir", help="Input directory for aggregate (default: --out-dir).")
     deep_validation.add_argument("--structures", nargs="+", help="Structures to test in coreg mode (default: read from passing list).")
@@ -1118,56 +1118,62 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
     if mode == "coreg":
         structures = args.structures
         if structures is None:
-            passing_path = Path(args.out_dir) / "report" / "passing_criteria1_to_4.json"
+            def _extract_band_structures(payload: object, band: str) -> list[str]:
+                if isinstance(payload, list):
+                    if payload and isinstance(payload[0], dict):
+                        return list(
+                            dict.fromkeys(
+                                entry["structure"]
+                                for entry in payload
+                                if "structure" in entry and entry.get("band") in (None, band)
+                            )
+                        )
+                    return [str(s) for s in payload]
+                if isinstance(payload, dict):
+                    by_band = payload.get("by_band")
+                    if isinstance(by_band, dict) and band in by_band:
+                        return [str(s) for s in by_band[band]]
+                    if band in payload and isinstance(payload[band], list):
+                        return [str(s) for s in payload[band]]
+                    for key in ("structures", "passing_structures", "passing"):
+                        val = payload.get(key)
+                        if isinstance(val, list):
+                            if val and isinstance(val[0], dict):
+                                return list(
+                                    dict.fromkeys(
+                                        entry["structure"]
+                                        for entry in val
+                                        if "structure" in entry
+                                        and entry.get("band") in (None, band)
+                                    )
+                                )
+                            return [str(s) for s in val]
+                raise ValueError("unrecognized passing structures format")
+
+            report_dir = Path(args.out_dir) / "report"
+            passing_path = report_dir / "passing_criteria1_to_4.json"
             if not passing_path.is_file():
                 raise FileNotFoundError(
                     f"Passing structures file not found: {passing_path}. "
                     "Run 'meg deep-validation aggregate' first or pass --structures."
                 )
-            payload = json.loads(passing_path.read_text(encoding="utf-8"))
-            if isinstance(payload, list):
-                if payload and isinstance(payload[0], dict):
-                    structures = list(
-                        dict.fromkeys(
-                            entry["structure"]
-                            for entry in payload
-                            if "structure" in entry and entry.get("band") in (None, args.band)
-                        )
-                    )
-                else:
-                    structures = [str(s) for s in payload]
-            elif isinstance(payload, dict):
-                by_band = payload.get("by_band")
-                if isinstance(by_band, dict) and args.band in by_band:
-                    structures = [str(s) for s in by_band[args.band]]
-                elif args.band in payload and isinstance(payload[args.band], list):
-                    structures = [str(s) for s in payload[args.band]]
-                else:
-                    for key in ("structures", "passing_structures", "passing"):
-                        val = payload.get(key)
-                        if isinstance(val, list):
-                            if val and isinstance(val[0], dict):
-                                structures = list(
-                                    dict.fromkeys(
-                                        entry["structure"]
-                                        for entry in val
-                                        if "structure" in entry
-                                        and entry.get("band") in (None, args.band)
-                                    )
-                                )
-                            else:
-                                structures = [str(s) for s in val]
-                            break
-                    else:
-                        raise ValueError(
-                            f"Unrecognized passing structures format in {passing_path}; "
-                            "pass --structures explicitly."
-                        )
-            else:
-                raise ValueError(
-                    f"Unrecognized passing structures format in {passing_path}; "
-                    "pass --structures explicitly."
-                )
+            paths_to_read = [passing_path]
+            exploratory_path = report_dir / "passing_criteria1_to_4_exploratory.json"
+            if exploratory_path.is_file():
+                paths_to_read.append(exploratory_path)
+
+            merged: list[str] = []
+            for path in paths_to_read:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                try:
+                    extracted = _extract_band_structures(payload, args.band)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Unrecognized passing structures format in {path}; "
+                        "pass --structures explicitly."
+                    ) from exc
+                merged.extend(extracted)
+            structures = list(dict.fromkeys(merged))
         return run_coreg_perturbation(
             project,
             subject=sub,

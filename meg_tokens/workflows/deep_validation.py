@@ -16,7 +16,7 @@ import shutil
 import time
 import warnings
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +64,15 @@ from meg_tokens.workflows.sources import load_cleaning_map
 # Public constants (frozen Checkpoint 4 specification)
 # ---------------------------------------------------------------------------
 
-DEEP_VAL_BANDS: tuple[str, ...] = ("alpha", "beta")
+DEEP_VAL_BANDS: tuple[str, ...] = ("theta", "alpha", "beta", "gamma", "highgamma")
+DEEP_VAL_NEW_BANDS: tuple[str, ...] = ("theta", "gamma", "highgamma")
+DEEP_VAL_CARRIERS_HZ: dict[str, float] = {
+    "theta": 6.5,
+    "alpha": 11.0,
+    "beta": 20.0,
+    "gamma": 45.0,
+    "highgamma": 75.0,
+}
 DEEP_VAL_MOMENTS_NAM: tuple[float, ...] = (5.0, 10.0, 20.0, 40.0)
 BENCHMARK_MOMENT_NAM: float = 20.0
 DEFAULT_N_NULL_BLOCKS: int = 5
@@ -93,6 +101,24 @@ FROZEN_RULE: dict[str, float | int] = {
     "c5_coreg_cohort_auc": 0.75,
     "c5_coreg_min_peak_in_target_n": 13,
     "c5_coreg_min_peak_in_target_frac": 0.40,
+}
+
+EXPLORATORY_RULE: dict[str, float | int] = {
+    "moment_nam": 20.0,
+    "c1_cohort_auc": 0.70,
+    "c1_sw_auc_med": 0.60,
+    "c1_sw_auc_q25": 0.55,
+    "c2_leakage_gain_med": 0.50,
+    "c2_min_valid_gain": 16,
+    "c2_denom_floor_db": 0.05,
+    "c3_dle_mm_med": 20.0,
+    "c3_min_peak_in_target_n": 11,
+    "c3_min_peak_in_target_frac": 11.0 / 32.0,
+    "c4_max_incoming_fpr": 0.25,
+    "c5_coreg_fiducial_sd_mm": 3.0,
+    "c5_coreg_cohort_auc": 0.65,
+    "c5_coreg_min_peak_in_target_n": 9,
+    "c5_coreg_min_peak_in_target_frac": 9.0 / 32.0,
 }
 
 # Absolute tolerance for floating-point criterion comparisons (e.g. median of k/50 = 0.15 -> 0.15000000000000002).
@@ -143,7 +169,7 @@ TIERED_STRUCTURES: tuple[str, ...] = tuple(
     name for names in STRUCTURE_TIERS.values() for name in names
 )
 
-_BURST_FREQ_HZ: dict[str, float] = {"alpha": 11.0, "beta": 20.0}
+_BURST_FREQ_HZ: dict[str, float] = DEEP_VAL_CARRIERS_HZ
 _OSC_METHODS: tuple[str, ...] = ("sloreta", "lcmv")
 
 # Exact output TSV schemas (Section 8.1).
@@ -2810,8 +2836,10 @@ def evaluate_decision_rule(
     table5_coreg_rows: list[dict[str, Any]] | None = None,
     *,
     n_subjects: int = 32,
+    rule: Mapping[str, float | int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Evaluate the frozen Section 3 decision rule (Criteria 1-5 + D8, D9) at 20 nAm."""
+    """Evaluate a Checkpoint 4 decision rule (Criteria 1-5 + D8, D9, D11) at the rule's moment."""
+    active_rule = FROZEN_RULE if rule is None else rule
     default_n_subjects = int(n_subjects)  # Frozen counts (16/32, 13/32) are applied directly per Section 3 & D8.
 
     t1_idx: dict[tuple[str, str, str, str], dict[str, Any]] = {}
@@ -2823,7 +2851,7 @@ def evaluate_decision_rule(
     for row in table2_rows:
         if str(row.get("locus", "centroid")) != "centroid":
             continue
-        if abs(float(row["moment_nam"]) - float(FROZEN_RULE["moment_nam"])) > 1e-6:
+        if abs(float(row["moment_nam"]) - float(active_rule["moment_nam"])) > 1e-6:
             continue
         key = (str(row["structure"]), str(row["method"]), str(row["stream"]), str(row["band"]))
         t2_idx[key] = row
@@ -2876,9 +2904,9 @@ def evaluate_decision_rule(
             np.isfinite(auc_c)
             and np.isfinite(sw_med)
             and np.isfinite(sw_q25)
-            and auc_c >= float(FROZEN_RULE["c1_cohort_auc"]) - THRESHOLD_ATOL
-            and sw_med >= float(FROZEN_RULE["c1_sw_auc_med"]) - THRESHOLD_ATOL
-            and sw_q25 >= float(FROZEN_RULE["c1_sw_auc_q25"]) - THRESHOLD_ATOL
+            and auc_c >= float(active_rule["c1_cohort_auc"]) - THRESHOLD_ATOL
+            and sw_med >= float(active_rule["c1_sw_auc_med"]) - THRESHOLD_ATOL
+            and sw_q25 >= float(active_rule["c1_sw_auc_q25"]) - THRESHOLD_ATOL
         )
 
     def _pass_c2(r1: dict[str, Any] | None) -> bool:
@@ -2889,9 +2917,9 @@ def evaluate_decision_rule(
         if gain is None or n_valid is None:
             return False
         return bool(
-            n_valid >= int(FROZEN_RULE["c2_min_valid_gain"])
+            n_valid >= int(active_rule["c2_min_valid_gain"])
             and np.isfinite(gain)
-            and gain <= float(FROZEN_RULE["c2_leakage_gain_med"]) + THRESHOLD_ATOL
+            and gain <= float(active_rule["c2_leakage_gain_med"]) + THRESHOLD_ATOL
         )
 
     def _pass_c3(r2: dict[str, Any] | None) -> bool:
@@ -2904,9 +2932,9 @@ def evaluate_decision_rule(
             return False
         return bool(
             np.isfinite(dle)
-            and dle <= float(FROZEN_RULE["c3_dle_mm_med"]) + THRESHOLD_ATOL
-            and peak_n >= int(FROZEN_RULE["c3_min_peak_in_target_n"])
-            and peak_frac >= float(FROZEN_RULE["c3_min_peak_in_target_frac"]) - THRESHOLD_ATOL
+            and dle <= float(active_rule["c3_dle_mm_med"]) + THRESHOLD_ATOL
+            and peak_n >= int(active_rule["c3_min_peak_in_target_n"])
+            and peak_frac >= float(active_rule["c3_min_peak_in_target_frac"]) - THRESHOLD_ATOL
         )
 
     def _pass_c4(r2: dict[str, Any] | None) -> bool:
@@ -2915,7 +2943,7 @@ def evaluate_decision_rule(
         max_in = _fval(r2, "max_incoming_fpr")
         if max_in is None:
             return False
-        return bool(np.isfinite(max_in) and max_in <= float(FROZEN_RULE["c4_max_incoming_fpr"]) + THRESHOLD_ATOL)
+        return bool(np.isfinite(max_in) and max_in <= float(active_rule["c4_max_incoming_fpr"]) + THRESHOLD_ATOL)
 
     def _pass_c5_stream(rc: dict[str, Any] | None) -> bool:
         if rc is None:
@@ -2929,9 +2957,9 @@ def evaluate_decision_rule(
             return False
         return bool(
             np.isfinite(float(auc_c))
-            and float(auc_c) >= float(FROZEN_RULE["c5_coreg_cohort_auc"]) - THRESHOLD_ATOL
-            and int(peak_n) >= int(FROZEN_RULE["c5_coreg_min_peak_in_target_n"])
-            and float(peak_frac) >= float(FROZEN_RULE["c5_coreg_min_peak_in_target_frac"]) - THRESHOLD_ATOL
+            and float(auc_c) >= float(active_rule["c5_coreg_cohort_auc"]) - THRESHOLD_ATOL
+            and int(peak_n) >= int(active_rule["c5_coreg_min_peak_in_target_n"])
+            and float(peak_frac) >= float(active_rule["c5_coreg_min_peak_in_target_frac"]) - THRESHOLD_ATOL
         )
 
     verdicts: list[dict[str, Any]] = []
@@ -3019,6 +3047,23 @@ def passing_criteria1_to_4(table6_rows: Sequence[dict[str, Any]]) -> dict[str, l
     return by_band
 
 
+def union_passing_criteria1_to_4(
+    frozen_by_band: Mapping[str, Sequence[str]],
+    exploratory_by_band: Mapping[str, Sequence[str]],
+) -> dict[str, list[str]]:
+    """Return the order-preserving deduplicated union of passing structures per band."""
+    merged: dict[str, list[str]] = {b: [] for b in DEEP_VAL_BANDS}
+    for band in DEEP_VAL_BANDS:
+        seen: set[str] = set()
+        for source in (frozen_by_band, exploratory_by_band):
+            for struct in source.get(band, ()):
+                name = str(struct)
+                if name not in seen:
+                    seen.add(name)
+                    merged[band].append(name)
+    return merged
+
+
 # ---------------------------------------------------------------------------
 # Plotting helpers (fig1 - fig5, Agg backend inside every plotting function)
 # ---------------------------------------------------------------------------
@@ -3040,7 +3085,10 @@ def _plot_fig1_cortex_only_null(
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(2, 2, figsize=(15, 11), sharey=True)
+    n_bands = len(DEEP_VAL_BANDS)
+    fig, axes = plt.subplots(
+        n_bands, 2, figsize=(15, max(11, 4.8 * n_bands)), sharey=True, squeeze=False
+    )
     y_pos = np.arange(len(TIERED_STRUCTURES))
     t1_map = {
         (r["structure"], r["method"], r["stream"], r["band"]): r for r in table1_rows
@@ -3055,6 +3103,13 @@ def _plot_fig1_cortex_only_null(
                 linestyle="--",
                 linewidth=1.3,
                 label="C2 threshold (0.10)",
+            )
+            ax.axvline(
+                float(EXPLORATORY_RULE["c2_leakage_gain_med"]),
+                color="darkorange",
+                linestyle=":",
+                linewidth=1.3,
+                label="Exploratory C2 (0.50)",
             )
             for s_offset, stream, color in ((-0.16, "dss", "#1f77b4"), (0.16, "ica", "#ff7f0e")):
                 sub_recs = [
@@ -3117,7 +3172,15 @@ def _plot_fig2_detection_curves(
     import matplotlib.pyplot as plt
 
     tiers = list(STRUCTURE_TIERS.items())
-    fig, axes = plt.subplots(len(tiers), 2, figsize=(13, 11), sharex=True, sharey=True)
+    n_bands = len(DEEP_VAL_BANDS)
+    fig, axes = plt.subplots(
+        len(tiers),
+        n_bands,
+        figsize=(max(13, 4.2 * n_bands), 11),
+        sharex=True,
+        sharey=True,
+        squeeze=False,
+    )
     centroid_rows = [r for r in table2_rows if r["locus"] == "centroid"]
     moments = list(DEEP_VAL_MOMENTS_NAM)
 
@@ -3176,7 +3239,7 @@ def _plot_fig2_detection_curves(
                 ax.set_ylabel("ROC-AUC")
             if t_idx == len(tiers) - 1:
                 ax.set_xlabel("Injected dipole moment (nAm)")
-            if t_idx == 0 and b_idx == 1:
+            if t_idx == 0 and b_idx == n_bands - 1:
                 ax.legend(loc="lower right", fontsize=7)
 
     fig.suptitle("Part (b): Detection Sensitivity Curves Across 5–40 nAm (Frozen C1 Thresholds)", fontsize=13)
@@ -3978,7 +4041,10 @@ def aggregate_and_decide(
 
     n_subjects_obs = max((len(v) for v in osc_by_sb.values()), default=32)
     table6_rows = evaluate_decision_rule(
-        table1_rows, table2_rows, table5_coreg_rows, n_subjects=n_subjects_obs,
+        table1_rows, table2_rows, table5_coreg_rows, n_subjects=n_subjects_obs, rule=FROZEN_RULE,
+    )
+    table6b_rows = evaluate_decision_rule(
+        table1_rows, table2_rows, table5_coreg_rows, n_subjects=n_subjects_obs, rule=EXPLORATORY_RULE,
     )
 
     # ------------------------------------------------------------------
@@ -4052,6 +4118,23 @@ def aggregate_and_decide(
             )
         )
 
+    outputs.append(
+        _atomic_write_tsv(report_dir / "table6b_exploratory_verdict.tsv", table6b_rows, TABLE6_COLUMNS)
+    )
+    outputs.append(
+        _atomic_write_json(
+            report_dir / "table6b_exploratory_verdict.json",
+            {
+                **meta,
+                "rule_name": "exploratory",
+                "exploratory_rule": EXPLORATORY_RULE,
+                "columns": list(TABLE6_COLUMNS),
+                "n_rows": len(table6b_rows),
+                "rows": table6b_rows,
+            },
+        )
+    )
+
     # Table 3: HDF5 spillover matrices
     t3_path = report_dir / "table3_spillover_matrices.h5"
 
@@ -4076,24 +4159,40 @@ def aggregate_and_decide(
     outputs.extend(_plot_fig4_gamma_map_evoked(table4_rows, report_dir))
     outputs.extend(_plot_fig5_literature_controls(table2_rows, table5_rows, report_dir))
 
-    # Write passing_criteria1_to_4.json so `meg deep-validation coreg` can auto-discover passing structures.
-    passing_by_band = passing_criteria1_to_4(table6_rows)
-    passing_all = sorted({s for vals in passing_by_band.values() for s in vals})
+    # Write passing_criteria1_to_4.json (frozen) and passing_criteria1_to_4_exploratory.json (exploratory)
+    # so `meg deep-validation coreg` can auto-discover passing structures.
+    passing_frozen = passing_criteria1_to_4(table6_rows)
+    passing_frozen_all = sorted({s for vals in passing_frozen.values() for s in vals})
     passing_path = _atomic_write_json(
         report_dir / "passing_criteria1_to_4.json",
         {
             **meta,
-            "by_band": passing_by_band,
-            "structures": passing_all,
+            "rule": "frozen",
+            "by_band": passing_frozen,
+            "structures": passing_frozen_all,
         },
     )
     outputs.append(passing_path)
+
+    passing_exploratory = passing_criteria1_to_4(table6b_rows)
+    passing_exploratory_all = sorted({s for vals in passing_exploratory.values() for s in vals})
+    passing_exploratory_path = _atomic_write_json(
+        report_dir / "passing_criteria1_to_4_exploratory.json",
+        {
+            **meta,
+            "rule": "exploratory",
+            "by_band": passing_exploratory,
+            "structures": passing_exploratory_all,
+        },
+    )
+    outputs.append(passing_exploratory_path)
 
     manifest_path = _atomic_write_json(
         report_dir / "manifest.json",
         {
             **meta,
             "frozen_rule": FROZEN_RULE,
+            "exploratory_rule": EXPLORATORY_RULE,
             "input_counts": {
                 "osc": len(osc_paths),
                 "gmap": len(gmap_paths),
@@ -4109,6 +4208,18 @@ def aggregate_and_decide(
                 for r in table6_rows
                 if r["verdict"] == "INTERPRETABLE"
             ],
+            "exploratory_interpretable_cells": [
+                {
+                    "structure": r["structure"],
+                    "method": r["method"],
+                    "band": r["band"],
+                }
+                for r in table6b_rows
+                if r["verdict"] == "INTERPRETABLE"
+            ],
+            "passing_criteria1_to_4_union": union_passing_criteria1_to_4(
+                passing_frozen, passing_exploratory
+            ),
             "outputs": [p.name for p in outputs],
         },
     )
