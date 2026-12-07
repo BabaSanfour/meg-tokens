@@ -1,20 +1,12 @@
 """Behaviour figures of the Study 1 preprint: main Figure 1 and the supplement.
 
-Figure 1 is drawn by ``preprint_main_figures``. The supplementary figures
-place the report's panels and Figure 1's panels on fixed grids in Figure 1's
-style (``paper_style`` inside ``nature_report_style``), with Figure 1's legend
-rows, lowercase letters and times in seconds. Model predictions and the
-urgency time course come from ``scripts/ssm_predictive_checks.py``.
-
-    Figure 1   task, behaviour and the commitment rule
+    Figure 1   task, behaviour and the commitment rule (preprint_main_figures)
     Figure S1  behaviour: condition order, response side, time on task,
-               accuracy over decision time, decision-time percentiles
-    Figure S2  models against the data: evidence at commitment, kernel,
-               held-out comparison, residuals, robustness, recovery
+               decision-time percentiles, accuracy over decision time
+    Figure S2  models against the data: held-out urgency contrast, residuals,
+               evidence at commitment, criterion slopes, kernel, robustness,
+               model and parameter recovery
     Table S1   cohort, one row per participant (SuppTable1_cohort.tsv/.md)
-
-Post-error slowing and choice history (report F09, F10) are left out until
-the MEG stage decides whether the paper uses those trial categories.
 
 Usage::
 
@@ -25,171 +17,564 @@ Usage::
 
 from __future__ import annotations
 
-import re
 import sys
-from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
-from matplotlib.text import Text
 from matplotlib.ticker import FuncFormatter, MultipleLocator
+from matplotlib.transforms import offset_copy
 
+from meg_tokens.behavior.analyses.design_effects import session_block_order
+from meg_tokens.behavior.analyses.evidence import DISPLAY_BIN_SUBJECT_FRACTION
+from meg_tokens.behavior.math.inference import confidence_interval
 from meg_tokens.io import DerivativeLayout
 from meg_tokens.reports import style
-from meg_tokens.reports.annotations import significance_marker
-from meg_tokens.reports.behavior import design
-from meg_tokens.reports.behavior._tables import BehaviorTableSet
-from meg_tokens.reports.behavior.evidence import (
-    caf_class_panel,
-    caf_pooled_panel,
-    criterion_slope_panel,
-)
 from preprint_main_figures import (
     CLASS,
     CLASS_NAME,
     COND,
     COND_NAME,
+    HELDOUT_SCORE,
     INK,
+    LABEL_PT,
     LIGHT,
+    LOGODDS_SUFFIX,
+    MARK_PT,
+    MODEL_ORDER,
     NATURE_MAX_HEIGHT_IN,
     NATURE_WIDTH_IN,
     PREDICTED,
     RULE_COLOR,
     RULE_NAME,
     RULES,
+    VARIANT_NAME,
+    BehaviorTableSet,
+    _ci,
     build_figure1,
-    harmonize_text,
     legend_row,
     letter,
+    model_name,
     paper_style,
-    predictive_kernel_panel,
-    predictive_profile_panel,
-    quantile_panel,
     save,
+    significance_marker,
 )
 
-from meg_tokens.reports.behavior.modeling import (
-    parameter_recovery_grid_panel,
-    recovery_confusion_panel,
-    URGENCY_SCALE,
-    _pairwise_contrast,
-    report_model_name,
-    urgency_contrast_rows,
-)
+URGENCY_SCALE = "urgency_scale"
 
-# --- Supplementary --------------------------------------------------------------
+_REFIT_LABELS = {
+    "solver_20ms": "Solver 20 ms",
+    "nondecision_below_zero": "Delay to −0.3 s",
+    "expanded_bounds": "Limits doubled",
+}
 
-def _figure1_marks(fig: Figure) -> None:
-    """Restyle the report's panels to Figure 1's marks: error bars without
-    caps and at most 0.9 wide, data lines at most 1.3 wide, markers at most
-    3.5, participant dots small, bands at 0.18 opacity, and reference lines
-    (zero, chance) light grey, solid, 0.6 wide. Heatmaps are left as drawn."""
-    from matplotlib.collections import LineCollection, PathCollection, PolyCollection
+_PARAMETER_NAMES = {
+    "drift_scale": "Drift scale",
+    "leak_gain": "Evidence gain",
+    "bound": "Threshold height",
+    "collapse_rate": "Collapse rate",
+    "urgency_scale": "Urgency scale s",
+    "urgency_onset_s": "Urgency onset t0",
+    "additive_scale": "Additive urgency scale",
+    "filter_tau_s": "Filter time constant",
+    "nondecision_s": "Non-decision time",
+    "start_fraction": "Starting-point spread",
+    "nondecision_spread_s": "Non-decision spread",
+}
 
-    for ax in fig.axes:
-        if ax.images:
-            continue
-        for line in ax.lines:
-            marker = line.get_marker()
-            if marker in ("_", "|"):  # error-bar caps
-                line.set_visible(False)
-                continue
-            xs, ys = line.get_xdata(), line.get_ydata()
-            spans_axis = line.get_transform() is not ax.transData or (
-                len(xs) == 2 and marker in ("None", "", None) and (xs[0] == xs[1] or ys[0] == ys[1])
+
+# --- Shared panel & contrast helpers --------------------------------------------
+
+
+def within_subject_error(
+    values: np.ndarray, *, kind: Literal["sem", "ci95"] = "ci95"
+) -> np.ndarray:
+    """Cousineau (1994) / Morey (2008) within-subject SEM or 95% CI half-width.
+
+    Display only; never used to derive a reported inferential statistic.
+    ``values`` has shape ``(n_subjects, n_conditions)`` and is NaN-tolerant.
+    """
+    array = np.asarray(values, dtype=float)
+    if array.ndim == 1:
+        array = array[:, None]
+    n_conditions = array.shape[1]
+    array = array[np.any(np.isfinite(array), axis=1)]
+    if array.size == 0:
+        return np.full(n_conditions, np.nan)
+    normalized = array - np.nanmean(array, axis=1, keepdims=True) + np.nanmean(array)
+    correction = np.sqrt(n_conditions / (n_conditions - 1)) if n_conditions > 1 else 1.0
+    n_subjects = np.sum(~np.isnan(normalized), axis=0)
+    sd = np.nanstd(normalized, axis=0, ddof=1) * correction
+    sem = np.divide(sd, np.sqrt(n_subjects), out=np.full_like(sd, np.nan), where=n_subjects > 0)
+    if kind == "sem":
+        return sem
+    return np.array([confidence_interval(0.0, s, n - 1)[1] for s, n in zip(sem, n_subjects)], dtype=float)
+
+
+def _subject_strip(ax, groups: Mapping[str, np.ndarray], colors: Mapping[str, str], ylabel: str) -> None:
+    """Jittered per-subject values per group with group mean and 95% t-CI."""
+    ax.axhline(0.0, color=LIGHT, linewidth=0.6, zorder=0)
+    labels = list(groups)
+    for position, label in enumerate(labels):
+        values = np.asarray(groups[label], dtype=float)
+        values = values[np.isfinite(values)]
+        if values.size:
+            x = position + np.linspace(-0.08, 0.08, values.size)
+            ax.scatter(x, values, color=colors.get(label, INK), s=9.0, alpha=0.7, zorder=2)
+            mean, half = _ci(values)
+            ax.errorbar(
+                [position], [mean], yerr=[half] if np.isfinite(half) else None,
+                color=INK, marker="o", markersize=3.5, elinewidth=0.9, capsize=0, zorder=3,
             )
-            reference = spans_axis and line.get_color() in (style.INK_MUTED, "#9a9992", LIGHT)
-            if reference:
-                line.set(color=LIGHT, linewidth=0.6, linestyle="-")
-                continue
-            line.set_linewidth(min(line.get_linewidth(), 1.3))
-            if marker not in ("None", "", None):
-                line.set_markersize(min(line.get_markersize(), 3.5))
-        for collection in ax.collections:
-            if isinstance(collection, PathCollection):
-                collection.set_sizes([min(float(s), 9.0) for s in collection.get_sizes()])
-            elif isinstance(collection, LineCollection):
-                collection.set_linewidth([min(float(w), 0.9) for w in collection.get_linewidth()])
-            elif isinstance(collection, PolyCollection):
-                collection.set_alpha(0.18)
+    ax.set_xticks(range(len(labels)))
+    ax.set_xticklabels(labels)
+    ax.set_ylabel(ylabel)
 
 
-def _drop_legend(*axes) -> None:
-    for ax in axes:
-        if ax.get_legend() is not None:
-            ax.get_legend().remove()
+def _group_line(ax, x: np.ndarray, subject_matrix: np.ndarray, color: str, linestyle: str = "-") -> None:
+    """Group mean curve with a within-subject 95% CI band."""
+    subject_matrix = np.asarray(subject_matrix, dtype=float)
+    x = np.asarray(x, dtype=float)
+    mean = np.nanmean(subject_matrix, axis=0)
+    ax.plot(x, mean, color=color, linewidth=1.3, linestyle=linestyle, marker="o", markersize=3)
+    if subject_matrix.shape[0] > 1:
+        band = within_subject_error(subject_matrix, kind="ci95")
+        ax.fill_between(x, mean - band, mean + band, color=color, alpha=0.18, linewidth=0)
 
 
-def _line(color: str, ls="-", marker=None, filled: bool = True) -> dict:
-    sample = {"color": color, "lw": 1.3, "ls": ls}
-    if marker:
-        sample.update(marker=marker, markersize=3, markerfacecolor=color if filled else "white")
-    return sample
+def _pairwise_contrast(pairwise: pd.DataFrame, first: str, second: str) -> dict[str, float] | None:
+    """Registered held-out pairwise contrast oriented ``first`` minus ``second``."""
+    forward = (pairwise["model_a"] == first) & (pairwise["model_b"] == second)
+    reverse = (pairwise["model_a"] == second) & (pairwise["model_b"] == first)
+    rows = pairwise.loc[
+        (forward | reverse)
+        & (pairwise["condition"] == "all")
+        & (pairwise["criterion"] == HELDOUT_SCORE)
+    ]
+    if rows.empty:
+        return None
+    row = rows.iloc[0]
+    assert row["direction"] == "a_minus_b_positive_favors_model_a", row["direction"]
+    sign = 1.0 if row["model_a"] == first else -1.0
+    low, high = sign * float(row["ci95_low"]), sign * float(row["ci95_high"])
+    return {
+        "p": float(row["p"]),
+        "mean": sign * float(row["mean"]),
+        "ci_low": min(low, high),
+        "ci_high": max(low, high),
+    }
+
+
+def urgency_contrast_rows(stats_table: pd.DataFrame, model: str = "urgency") -> pd.DataFrame:
+    """Fast-minus-Slow parameter contrasts of one multiplicative-urgency model in ``ssmcomparisonstats``."""
+    return stats_table.loc[
+        (stats_table["analysis"] == "ssm_urgency_condition_contrast")
+        & (stats_table["model"] == model)
+    ]
+
+
+def _ci_includes_zero(low: float, high: float) -> bool:
+    """True when a 95% CI contains 0 or a bound is missing."""
+    return bool(pd.isna(low) or pd.isna(high) or (low <= 0.0 <= high))
+
+
+def _line(color: str, ls="-") -> dict:
+    return {"color": color, "lw": 1.3, "ls": ls}
 
 
 _DOT = {"color": INK, "marker": "o", "markersize": 3, "lw": 0}
 _CONDITION_KEY = ("Condition", [({"color": COND[n], "lw": 1.4}, COND_NAME[n]) for n in COND])
-# Model names: Figure 1's names everywhere (``RULE_NAME``), with the evidence
-# signal as a suffix where both versions appear.
-_VARIANT_NAME = {"ddm_variability": "DDM with variability", "urgency_variability": "Urgency with variability"}
+_ADJUSTED_KEY = ("All trials", [(_line(INK), "Observed"), (_line(style.INK_MUTED, "--"), "Adjusted for trial class")])
+_MODEL_KEY = (
+    "Model predictions",
+    [(_line(RULE_COLOR[s.removesuffix(LOGODDS_SUFFIX)], d), model_name(s)) for s, d in PREDICTED],
+)
 
 
-def _model_name(model: str) -> str:
-    if model in _VARIANT_NAME:
-        return _VARIANT_NAME[model]
-    rule = model.removesuffix(style.LOGODDS_SUFFIX)
-    return f"{RULE_NAME[rule]}, {'log odds' if model != rule else 'token lead'}"
+def _band(fig: Figure, n: int, top_mm: float, bottom_mm: float, left: float, right: float, **kw):
+    """One row of ``n`` panels between two heights given in mm from the bottom."""
+    height = fig.get_figheight() * 25.4
+    return fig.add_gridspec(1, n, top=top_mm / height, bottom=bottom_mm / height, left=left, right=right, **kw)
 
 
-def _grouped_model_axis(ax, axis: str, offset_pt: float = 34.0) -> None:
-    """Label the 14 models of a recovery heatmap with Figure 1's names: on y,
-    each rule's name once beside its pair of rows, with "token lead" and "log
-    odds" as the row labels; on x, one rotated rule name per pair of columns
-    (token lead left, log odds right). The two variability models keep their
-    own label. Assumes the report's model order (rule pairs, then variants)."""
-    from matplotlib.transforms import offset_copy
-
-    n_pairs = len(RULES)
-    variants = list(_VARIANT_NAME.values())
-    # The report draws the models in this order; check it before relabelling.
-    order = [m for r in RULES for m in (r, r + style.LOGODDS_SUFFIX)] + list(_VARIANT_NAME)
-    drawn = [t.get_text() for t in (ax.get_yticklabels() if axis == "y" else ax.get_xticklabels())]
-    assert drawn == [report_model_name(m) for m in order], drawn
-    if axis == "y":
-        labels = ["token lead", "log odds"] * n_pairs + variants
-        ax.set_yticks(range(len(labels)), labels, fontsize=6)
-        transform = offset_copy(ax.get_yaxis_transform(), fig=ax.figure, x=-offset_pt, units="points")
-        for k, rule in enumerate(RULES):
-            ax.text(0, 2 * k + 0.5, RULE_NAME[rule], transform=transform, ha="right", va="center", fontsize=6)
-    else:
-        positions = [2 * k + 0.5 for k in range(n_pairs)] + [2 * n_pairs, 2 * n_pairs + 1]
-        labels = [RULE_NAME[r] for r in RULES] + variants
-        ax.set_xticks(positions, labels, fontsize=6, rotation=90)
+def _seconds(value: float, _position: int = 0) -> str:
+    label = f"{value / 1000:.1f}"
+    return "0.0" if label == "-0.0" else label.replace("-", "−")
 
 
-_MODEL_KEY = ("Model predictions", [(_line(RULE_COLOR[s.removesuffix("_logodds")], d), _model_name(s))
-                                    for s, _, d in PREDICTED])
+# --- Figure S1: behaviour -------------------------------------------------------
+
+_SIDE_MEASURES = (
+    ("choice_proportion", "proportion_left_choices", "proportion_right_choices", "Left − right choice proportion"),
+    ("decision_time", "mean_left_dt_ms", "mean_right_dt_ms", "Left − right decision time (s)"),
+    ("accuracy", "accuracy_left", "accuracy_right", "Left − right accuracy"),
+)
+_CAF_STRATA = (
+    ("easy", CLASS["easy"]),
+    ("ambiguous", CLASS["ambiguous"]),
+    ("misleading", CLASS["misleading"]),
+    ("unclassified", style.INK_MUTED),
+)
+
+
+def _order_panel(ax, order: pd.DataFrame, order_stats: pd.DataFrame) -> None:
+    """Slow - Fast decision time by starting condition, with registered tests."""
+    groups = {
+        first: order.loc[order["first_condition"] == first, "slow_minus_fast_dt_ms"].to_numpy(dtype=float)
+        for first in ("fast", "slow")
+    }
+    _subject_strip(
+        ax,
+        groups=groups,
+        colors={"fast": style.INK_SECONDARY, "slow": style.INK_SECONDARY},
+        ylabel="Slow − Fast decision time (s)",
+    )
+    ax.set_xticklabels(["Fast\nfirst", "Slow\nfirst"])
+    ax.set_xlim(-0.45, 1.45)
+    rows = order_stats.loc[order_stats["measure"] == "slow_minus_fast_dt_ms"]
+    finite = np.concatenate([values[np.isfinite(values)] for values in groups.values()])
+    low, high = float(finite.min()), float(finite.max())
+    span = high - low
+    within = rows.loc[rows["test"] == "one_sample_vs_zero"].set_index("label_a")
+    for position, first in enumerate(("fast", "slow")):
+        key = f"first_{first}"
+        if key in within.index:
+            ax.text(
+                position, high + 0.04 * span, significance_marker(within.loc[key, "p"]) or "n/a",
+                ha="center", va="bottom", fontsize=MARK_PT, color=INK,
+            )
+    between = rows.loc[rows["test"] == "welch_t_test"]
+    bracket_y = high + 0.20 * span
+    if len(between):
+        r = between.iloc[0]
+        ax.plot(
+            [0, 0, 1, 1], [bracket_y - 0.02 * span, bracket_y, bracket_y, bracket_y - 0.02 * span],
+            color=INK, linewidth=0.8,
+        )
+        ax.text(
+            0.5, bracket_y + 0.01 * span,
+            f"Δ = {r['mean_difference'] / 1000:+.3f} s {significance_marker(r['p'])}".replace("-", "−"),
+            ha="center", va="bottom", fontsize=MARK_PT, color=INK,
+        )
+    ax.set_ylim(low - 0.06 * span, bracket_y + 0.12 * span)
+    ax.yaxis.set_major_locator(MultipleLocator(200))
+    ax.yaxis.set_major_formatter(FuncFormatter(_seconds))
+
+
+def _side_panel(
+    ax, side: pd.DataFrame, side_stats: pd.DataFrame, measure: str, column_a: str, column_b: str, ylabel: str
+) -> None:
+    """Per-subject left - right difference over all trials, Fast and Slow."""
+    conditions = ("all", "fast", "slow")
+    values = {
+        condition: (
+            side.loc[side["condition"] == condition, column_a]
+            - side.loc[side["condition"] == condition, column_b]
+        ).to_numpy(dtype=float)
+        for condition in conditions
+    }
+    _subject_strip(
+        ax, groups=values, colors={"all": INK, "fast": COND["fast"], "slow": COND["slow"]}, ylabel=ylabel
+    )
+    ax.set_xticklabels(["All", "Fast", "Slow"])
+    ax.set_xlim(-0.5, 2.5)
+    for position, condition in enumerate(conditions):
+        row = side_stats.loc[(side_stats["measure"] == measure) & (side_stats["condition"] == condition)]
+        if len(row):
+            ax.text(
+                position, 1.01, significance_marker(row.iloc[0]["p"]) or "n/a",
+                transform=ax.get_xaxis_transform(), ha="center", va="bottom", fontsize=MARK_PT, color=INK,
+            )
+    if measure == "decision_time":
+        ax.yaxis.set_major_formatter(FuncFormatter(_seconds))
+
+
+def _block_panel(ax, trials: pd.DataFrame) -> None:
+    """Decision time over the four blocks of each condition."""
+    trials = trials.copy()
+    trials["block_position"] = session_block_order(trials)
+    trials["nth_block"] = trials.groupby(["subject", "condition"])["block_position"].transform(
+        lambda values: values.rank(method="dense")
+    )
+    for condition in ("fast", "slow"):
+        means = trials.loc[trials["condition"] == condition].pivot_table(
+            index="subject", columns="nth_block", values="dt_ms", aggfunc="mean",
+        )
+        _group_line(ax, means.columns.to_numpy(dtype=float), means.to_numpy(dtype=float), COND[condition])
+    ax.set_xticks([1, 2, 3, 4])
+    ax.set_xlabel("Block of each condition")
+    ax.set_ylabel("Mean decision time (s)")
+    ax.yaxis.set_major_formatter(FuncFormatter(_seconds))
+
+
+def _decile_panel(ax, deciles: pd.DataFrame) -> None:
+    """Decision time across each block in tenths, observed and class-adjusted."""
+    pooled = deciles.loc[deciles["condition"] == "all"]
+    for column, colour, linestyle in (
+        ("dt_ms", INK, "-"),
+        ("dt_class_adjusted_ms", style.INK_MUTED, "--"),
+    ):
+        means = pooled.pivot_table(index="subject", columns="decile", values=column, aggfunc="mean")
+        _group_line(ax, means.columns.to_numpy(dtype=float), means.to_numpy(dtype=float), colour, linestyle)
+    ax.set_xticks([1, 5, 10])
+    ax.yaxis.set_major_locator(MultipleLocator(100))
+    ax.yaxis.set_major_formatter(FuncFormatter(_seconds))
+    ax.set_xlabel("Tenth of the block")
+    ax.set_ylabel("Mean decision time (s)")
+
+
+def quantile_panel(ax, tables: BehaviorTableSet) -> None:
+    """Fast and Slow decision-time percentiles with paired Fast - Slow tests."""
+    rows = tables.analysis("dtdistribution")
+    rows = rows.loc[(rows["stratum_type"] == "condition") & rows["stratum"].isin(list(COND))]
+    columns = ["q10", "q25", "q50", "q75", "q90"]
+    levels = np.array([0.10, 0.25, 0.50, 0.75, 0.90])
+    right = np.zeros(levels.size)
+    for condition in COND:
+        values = rows.loc[rows["stratum"] == condition, columns].to_numpy(dtype=float) * 1e-3
+        stats = [_ci(values[:, j]) for j in range(levels.size)]
+        mean = np.array([m for m, _ in stats])
+        half = np.array([h for _, h in stats])
+        right = np.maximum(right, mean + half)
+        ax.plot(mean, levels, color=COND[condition], lw=1.1)
+        ax.errorbar(mean, levels, xerr=half, fmt="o", color=COND[condition], ms=3.5, capsize=0, elinewidth=0.9)
+    tests = tables.analysis("dtdistributionstats")
+    tests = tests.loc[(tests["stratum_type"] == "condition") & (tests["contrast"] == "fast_vs_slow")]
+    for metric, level, edge in zip(columns, levels, right):
+        row = tests.loc[tests["metric"] == metric]
+        if len(row):
+            ax.text(edge + 0.04, level, significance_marker(float(row["p"].iloc[0])), ha="left", va="center",
+                    fontsize=7)
+    ax.set_yticks(levels, ["10th", "25th", "50th", "75th", "90th"])
+    ax.set_ylim(0.0, 1.0)
+    ax.set_xlim(0.5, 2.4)
+    ax.set_xticks([1, 1.5, 2], ["1.0", "1.5", "2.0"])
+    ax.set_xlabel("Decision time (s)")
+    ax.set_ylabel("Percentile")
+
+
+def _subject_matrix(table: pd.DataFrame, *, x: str, values: str, order: Sequence, **filters: object) -> np.ndarray:
+    subset = table
+    for name, value in filters.items():
+        subset = subset.loc[subset[name] == value]
+    return subset.pivot(index="subject", columns=x, values=values).reindex(columns=list(order)).to_numpy(dtype=float)
+
+
+def _caf_x(functions: pd.DataFrame) -> tuple[list[int], np.ndarray]:
+    pooled = functions.loc[(functions["condition"] == "all") & (functions["trial_class_name"] == "all")]
+    bins = sorted(int(value) for value in pooled["dt_bin"].unique())
+    x_ms = (
+        pooled.pivot_table(index="subject", columns="dt_bin", values="mean_dt_ms")
+        .reindex(columns=bins).mean(axis=0).to_numpy(dtype=float)
+    )
+    return bins, x_ms
+
+
+def caf_class_panel(ax, tables: BehaviorTableSet) -> None:
+    """Accuracy against decision-time bin, by trial class."""
+    functions = tables.analysis("conditionalaccuracy")
+    bins, x_ms = _caf_x(functions)
+    for stratum, colour in _CAF_STRATA:
+        matrix = _subject_matrix(functions, x="dt_bin", values="accuracy", order=bins,
+                                 condition="all", trial_class_name=stratum)
+        if np.isfinite(matrix).any():
+            _group_line(ax, x_ms, matrix, colour)
+    ax.axhline(0.5, color=LIGHT, linewidth=0.6)
+    ax.set_ylim(-0.02, 1.06)
+    ax.set_yticks([0.0, 0.5, 1.0])
+    ax.set_xticks([700, 1100, 1500, 1900])
+    ax.xaxis.set_major_formatter(FuncFormatter(_seconds))
+    ax.set_xlabel("Mean decision time of bin (s)")
+    ax.set_ylabel("Accuracy")
+
+
+def caf_pooled_panel(ax, tables: BehaviorTableSet) -> None:
+    """Pooled accuracy against bin, observed and adjusted for trial class."""
+    functions = tables.analysis("conditionalaccuracy")
+    bins, x_ms = _caf_x(functions)
+    for column, colour, linestyle in (
+        ("accuracy", INK, "-"),
+        ("accuracy_class_adjusted", style.INK_MUTED, "--"),
+    ):
+        matrix = _subject_matrix(functions, x="dt_bin", values=column, order=bins,
+                                 condition="all", trial_class_name="all")
+        _group_line(ax, x_ms, matrix, colour, linestyle)
+    ax.set_ylim(0.75, 0.92)
+    ax.set_yticks([0.80, 0.85, 0.90])
+    ax.set_xticks([700, 1100, 1500, 1900])
+    ax.xaxis.set_major_formatter(FuncFormatter(_seconds))
+    ax.set_xlabel("Mean decision time of bin (s)")
+    ax.set_ylabel("Accuracy")
+
+
+def build_supp_behaviour(tables: BehaviorTableSet) -> Figure:
+    """S1, behaviour: condition order (a), response side (b-d), time on task
+    (e, f), decision-time percentiles (g), accuracy over decision time (h, i)."""
+    side = tables.analysis("choiceside")
+    side_stats = tables.analysis("choicesidestats")
+    with paper_style():
+        fig = Figure(figsize=(NATURE_WIDTH_IN, NATURE_MAX_HEIGHT_IN))
+        row1 = _band(fig, 4, 160, 122, 0.075, 0.99, width_ratios=(0.75, 1, 1, 1), wspace=0.55)
+        row2 = _band(fig, 2, 106, 73, 0.075, 0.99, wspace=0.25)
+        row3 = _band(fig, 3, 56, 24, 0.075, 0.99, wspace=0.45)
+        ax_order = fig.add_subplot(row1[0, 0])
+        ax_side = [fig.add_subplot(row1[0, i]) for i in range(1, 4)]
+        ax_block, ax_decile = fig.add_subplot(row2[0, 0]), fig.add_subplot(row2[0, 1])
+        ax_pct, ax_caf, ax_pooled = (fig.add_subplot(row3[0, i]) for i in range(3))
+
+        _order_panel(ax_order, tables.analysis("conditionorder"), tables.analysis("conditionorderstats"))
+        for ax, (measure, column_a, column_b, ylabel) in zip(ax_side, _SIDE_MEASURES):
+            _side_panel(ax, side, side_stats, measure, column_a, column_b, ylabel)
+        _block_panel(ax_block, tables.trial_features())
+        _decile_panel(ax_decile, tables.analysis("withinblockdecile"))
+        caf_class_panel(ax_caf, tables)
+        caf_pooled_panel(ax_pooled, tables)
+        quantile_panel(ax_pct, tables)
+
+        legend_row(fig, [
+            ("Trial class", [({"color": c, "lw": 1.4}, CLASS_NAME[n]) for n, c in CLASS.items()]
+             + [({"color": style.INK_MUTED, "lw": 1.4}, "Unclassified")]),
+            _CONDITION_KEY,
+        ], y=0.04)
+        legend_row(fig, [_ADJUSTED_KEY], y=0.012)
+        for ax, text in zip([ax_order, *ax_side, ax_block, ax_decile, ax_pct, ax_caf, ax_pooled], "abcdefghi"):
+            letter(ax, text)
+    return fig
+
+
+# --- Figure S2: models ----------------------------------------------------------
+
+
+def heldout_urgency_panel(ax, tables: BehaviorTableSet) -> None:
+    """Multiplicative urgency minus filtered fixed threshold, held-out LL/trial."""
+    pairwise = tables.analysis("ssmheldoutpairwise")
+    tops = []
+    for x, (suffix, marker, face) in enumerate((("", "o", INK), (LOGODDS_SUFFIX, "s", "white"))):
+        c = _pairwise_contrast(pairwise, "urgency" + suffix, "filtered_fixed" + suffix)
+        ax.errorbar([x], [c["mean"]], yerr=[[c["mean"] - c["ci_low"]], [c["ci_high"] - c["mean"]]], fmt=marker,
+                    color=INK, markerfacecolor=face, ms=3.5, capsize=0, elinewidth=0.9)
+        ax.text(x, c["ci_high"] + 0.015, significance_marker(c["p"]), ha="center", va="bottom", fontsize=7)
+        tops.append(c["ci_high"])
+    ax.axhline(0, color=LIGHT, lw=0.6, zorder=0)
+    ax.set_xlim(-0.6, 1.6)
+    ax.set_ylim(0, max(tops) * 1.3)
+    ax.set_xticks([0, 1], ["Token\nlead", "Log\nodds"])
+    ax.set_ylabel("Δ log-likelihood per trial")
+
+
+def residual_panels(ax_correct, ax_error, tables: BehaviorTableSet) -> None:
+    """Observed minus predicted decision-time percentiles, correct and error trials."""
+    checks = tables.analysis("ssmdistributioncheckstats")
+    checks = checks.loc[(checks["condition"] == "all") & (checks["trial_class"] == "all")]
+    for ax, outcome in ((ax_correct, "correct"), (ax_error, "error")):
+        ax.axhline(0, color=LIGHT, lw=0.6, zorder=0)
+        for offset, (model, dashes) in zip((-0.12, 0.0, 0.12), PREDICTED):
+            color = RULE_COLOR[model.removesuffix(LOGODDS_SUFFIX)]
+            subset = checks.loc[(checks["model"] == model) & (checks["outcome"] == outcome)].sort_values("quantile")
+            x = np.arange(len(subset)) + offset
+            ax.plot(x, subset["mean_residual_s"], color=color, lw=1.1, ls=dashes, marker="o", ms=3)
+            ax.vlines(x, subset["ci95_low"], subset["ci95_high"], color=color, lw=0.8)
+        ax.set_xticks([0, 1, 2], ["10", "50", "90"])
+        ax.set_xlim(-0.4, 2.4)
+        ax.set_title(outcome.capitalize(), fontsize=6, loc="center")
+    ax_error.tick_params(labelleft=False)
+    ax_error.spines["left"].set_visible(False)
+    ax_error.tick_params(axis="y", length=0)
+    ax_correct.set_ylabel("Residual decision time (s)")
+    left, right = ax_correct.get_position().x0, ax_error.get_position().x1
+    ax_correct.figure.text((left + right) / 2, ax_correct.get_position().y0 - 0.032, "Decision-time percentile",
+                           ha="center", va="top", fontsize=7)
+
+
+def predictive_profile_panel(ax, profile: pd.DataFrame, scale: str, ylabel: str) -> None:
+    """Observed and model-predicted evidence at commitment over decision time (A1)."""
+    observed = profile.loc[(profile["source"] == "observed") & (profile["scale"] == scale)]
+    n_subjects = observed["subject"].nunique()
+    counts = observed.groupby("time_bin_center_s")["subject"].nunique()
+    keep = counts[counts >= DISPLAY_BIN_SUBJECT_FRACTION * n_subjects].index
+    for source, dashes in PREDICTED:
+        rows = profile.loc[(profile["source"] == source) & (profile["scale"] == scale)
+                           & profile["time_bin_center_s"].isin(keep)]
+        line = rows.groupby("time_bin_center_s")["criterion"].mean()
+        ax.plot(line.index, line.to_numpy(), color=RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)], lw=1.2, ls=dashes)
+    data = observed.loc[observed["time_bin_center_s"].isin(keep)]
+    stats = [(c, *_ci(g["criterion"])) for c, g in data.groupby("time_bin_center_s")]
+    x, mean, half = map(np.array, zip(*stats))
+    ax.errorbar(x, mean, yerr=half, fmt="o", color=INK, ms=3, capsize=0, elinewidth=0.8, zorder=5)
+    ax.set_xticks([1, 2, 3])
+    ax.set_xlabel("Decision time (s)")
+    ax.set_ylabel(ylabel)
+
+
+def criterion_slope_panel(ax, tables: BehaviorTableSet) -> None:
+    """Each participant's criterion slope on both scales, with the paired Δ bracket."""
+    fits = tables.analysis("criterionscale")
+    stats_table = tables.analysis("criterionscalestats")
+    wide = fits.loc[fits["condition"] == "all"].pivot_table(index="subject", columns="scale", values="slope")
+    values_a = wide["first_order"].to_numpy(dtype=float)
+    values_b = wide["exact_log_odds"].to_numpy(dtype=float)
+    valid = np.isfinite(values_a) & np.isfinite(values_b)
+    values_a, values_b = values_a[valid], values_b[valid]
+
+    ax.axhline(0.0, color=LIGHT, linewidth=0.6, zorder=0)
+    for a, b in zip(values_a, values_b):
+        ax.plot([0, 1], [a, b], color=style.INK_MUTED, alpha=0.30, linewidth=0.8, zorder=1)
+    ax.scatter(np.zeros_like(values_a), values_a, color=INK, s=9.0, zorder=2)
+    ax.scatter(np.ones_like(values_b), values_b, color=style.INK_SECONDARY, s=9.0, zorder=2)
+    if values_a.size:
+        stacked = np.stack([values_a, values_b], axis=1)
+        ax.errorbar(
+            [0, 1], np.nanmean(stacked, axis=0), yerr=within_subject_error(stacked, kind="ci95"),
+            color=INK, marker="o", markersize=3.5, linewidth=1.3, elinewidth=0.9, capsize=0, zorder=3,
+        )
+    ax.set_xlim(-0.35, 1.35)
+    ax.set_xticks([0, 1], ["Token\nlead", "Log\nodds"])
+    ax.set_ylabel("Slope at commitment (per s)")
+    ax.set_ylim(-0.75, 1.35)
+    ax.set_yticks([-0.6, -0.2, 0.2, 0.6, 1.0])
+    difference = stats_table.loc[stats_table["term"] == "slope_difference"]
+    if len(difference):
+        d = difference.iloc[0]
+        bracket_y = float(np.nanmax(np.concatenate([values_a, values_b]))) + 0.10
+        ax.plot([0, 0, 1, 1], [bracket_y - 0.04, bracket_y, bracket_y, bracket_y - 0.04], color=INK, linewidth=0.8)
+        ax.text(
+            0.5, bracket_y + 0.03,
+            f"Δ = {d['estimate']:+.2f} {significance_marker(d['p']) or 'n/a'}".replace("-", "−"),
+            ha="center", va="bottom", fontsize=MARK_PT, color=INK,
+        )
+
+
+def predictive_kernel_panel(ax, kernel: pd.DataFrame) -> None:
+    """Observed and model-predicted psychophysical kernel across the first 8 jumps."""
+    rows = kernel.loc[kernel["condition"] == "all"]
+    for source, dashes in PREDICTED:
+        line = rows.loc[rows["source"] == source].groupby("jump")["logistic_weight"].mean()
+        ax.plot(line.index, line.to_numpy(), color=RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)], lw=1.2, ls=dashes)
+    stats = [(j, *_ci(g["logistic_weight"])) for j, g in rows.loc[rows["source"] == "observed"].groupby("jump")]
+    x, mean, half = map(np.array, zip(*stats))
+    ax.errorbar(x, mean, yerr=half, fmt="o", color=INK, ms=3, capsize=0, elinewidth=0.8, zorder=5)
+    ax.set_xticks(range(1, 9))
+    ax.set_ylim(0, None)
+    ax.set_xlabel("Token jump")
+    ax.set_ylabel("Weight (log odds)")
+    ax.set_yticks([0, 1, 2, 3])
 
 
 def kernel_difference_with_models(ax, tables: BehaviorTableSet, kernel: pd.DataFrame) -> None:
-    """Fast - Slow kernel weight per jump: the registered observed difference
-    with its 95% CI and a marker where p is below the Bonferroni threshold
-    for the 8 jumps, and the mean Fast - Slow difference each model's
-    simulated choices produce (A1)."""
+    """Fast - Slow kernel weight per jump with Bonferroni markers and model predictions (A1)."""
     stats = tables.analysis("reversecorrelationstats")
     rows = stats.loc[(stats["metric"] == "logistic_weight") & (stats["condition"] == "fast_vs_slow")]
     rows = rows.sort_values("jump")
     jumps = rows["jump"].to_numpy(dtype=float)
     mean = rows["mean_difference"].to_numpy(dtype=float)
     low, high = rows["ci_low"].to_numpy(dtype=float), rows["ci_high"].to_numpy(dtype=float)
-    for source, _, dashes in PREDICTED:
+    for source, dashes in PREDICTED:
         model = kernel.loc[kernel["source"] == source]
         wide = model.pivot_table(index=["subject", "jump"], columns="condition", values="logistic_weight")
         line = (wide["fast"] - wide["slow"]).groupby(level="jump").mean()
-        ax.plot(line.index, line.to_numpy(), color=RULE_COLOR[source.removesuffix("_logodds")], lw=1.2, ls=dashes)
+        ax.plot(line.index, line.to_numpy(), color=RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)], lw=1.2, ls=dashes)
     ax.axhline(0, color=LIGHT, lw=0.6, zorder=0)
     ax.errorbar(jumps, mean, yerr=[mean - low, high - mean], fmt="o", color=INK, ms=3, capsize=0,
                 elinewidth=0.8, zorder=5)
@@ -204,122 +589,16 @@ def kernel_difference_with_models(ax, tables: BehaviorTableSet, kernel: pd.DataF
     ax.set_ylabel("Fast − Slow weight (log odds)")
 
 
-def _band(fig: Figure, n: int, top_mm: float, bottom_mm: float, left: float, right: float, **kw):
-    """One row of ``n`` panels between two heights given in mm from the
-    bottom of the figure."""
-    height = fig.get_figheight() * 25.4
-    return fig.add_gridspec(1, n, top=top_mm / height, bottom=bottom_mm / height, left=left, right=right, **kw)
-
-
-_ADJUSTED_KEY = ("All trials", [(_line(INK), "Observed"), (_line(style.INK_MUTED, "--"), "Adjusted for trial class")])
-
-
-def build_supp_behaviour(tables: BehaviorTableSet) -> Figure:
-    """S1, behaviour. a: condition order; b-d: left - right choice
-    proportion, decision time and accuracy; e, f: decision time over the
-    blocks of each condition and across each block; g: decision-time
-    percentiles, Fast and Slow; h, i: accuracy over decision time, by class
-    and pooled. Panels are lettered in the order the Results cite them."""
-    side = tables.analysis("choiceside")
-    side_stats = tables.analysis("choicesidestats")
-    with nature_report_style(), paper_style():
-        fig = Figure(figsize=(NATURE_WIDTH_IN, NATURE_MAX_HEIGHT_IN))
-        row1 = _band(fig, 4, 160, 122, 0.075, 0.99, width_ratios=(0.75, 1, 1, 1), wspace=0.55)
-        row2 = _band(fig, 2, 106, 73, 0.075, 0.99, wspace=0.25)
-        row3 = _band(fig, 3, 56, 24, 0.075, 0.99, wspace=0.45)
-        ax_order = fig.add_subplot(row1[0, 0])
-        ax_side = [fig.add_subplot(row1[0, i]) for i in range(1, 4)]
-        ax_block, ax_decile = fig.add_subplot(row2[0, 0]), fig.add_subplot(row2[0, 1])
-        ax_pct, ax_caf, ax_pooled = (fig.add_subplot(row3[0, i]) for i in range(3))
-        design._order_panel(ax_order, tables.analysis("conditionorder"), tables.analysis("conditionorderstats"))
-        # The report prints |Δ|; the paper shows its sign (Fast first minus Slow first).
-        order_stats = tables.analysis("conditionorderstats")
-        welch = order_stats.loc[(order_stats["measure"] == "slow_minus_fast_dt_ms")
-                                & (order_stats["test"] == "welch_t_test")].iloc[0]
-        for text in ax_order.texts:
-            if text.get_text().startswith("Δ ="):
-                text.set_text(f"Δ = {welch['mean_difference'] / 1000:+.3f} s {significance_marker(welch['p'])}"
-                              .replace("-", "−"))
-        for ax, (measure, column_a, column_b, ylabel) in zip(ax_side, design._SIDE_MEASURES):
-            design._side_panel(ax, side, side_stats, measure, column_a, column_b, ylabel)
-        design._block_panel(ax_block, tables.trial_features())
-        design._decile_panel(ax_decile, tables.analysis("withinblockdecile"))
-        caf_class_panel(ax_caf, tables)
-        caf_pooled_panel(ax_pooled, tables)
-        quantile_panel(ax_pct, tables)
-        ax_pct.set_title("")
-        _drop_legend(ax_block, ax_decile, ax_caf, ax_pooled)
-        legend_row(fig, [
-            ("Trial class", [({"color": c, "lw": 1.4}, CLASS_NAME[n]) for n, c in CLASS.items()]
-             + [({"color": style.SUBJECT_LINE, "lw": 1.4}, "Unclassified")]),
-            _CONDITION_KEY,
-        ], y=0.04)
-        legend_row(fig, [_ADJUSTED_KEY], y=0.012)
-        axes = [ax_order, *ax_side, ax_block, ax_decile, ax_pct, ax_caf, ax_pooled]
-        for ax, text in zip(axes, "abcdefghi"):
-            letter(ax, text)
-        _figure1_marks(fig)
-    return fig
-
-
-def heldout_urgency_panel(ax, tables: BehaviorTableSet) -> None:
-    """Multiplicative urgency minus the fixed threshold on filtered evidence,
-    held-out log-likelihood per trial, on each evidence signal (token lead:
-    dot, log odds: open square, as in Figure 1h), with the registered 95% CI
-    and test."""
-    pairwise = tables.analysis("ssmheldoutpairwise")
-    tops = []
-    for x, (suffix, marker, face) in enumerate((("", "o", INK), (style.LOGODDS_SUFFIX, "s", "white"))):
-        c = _pairwise_contrast(pairwise, "urgency" + suffix, "filtered_fixed" + suffix)
-        ax.errorbar([x], [c["mean"]], yerr=[[c["mean"] - c["ci_low"]], [c["ci_high"] - c["mean"]]], fmt=marker,
-                    color=INK, markerfacecolor=face, ms=4, capsize=0, elinewidth=0.9)
-        ax.text(x, c["ci_high"] + 0.015, significance_marker(c["p"]), ha="center", va="bottom", fontsize=7)
-        tops.append(c["ci_high"])
-    ax.axhline(0, color=LIGHT, lw=0.6, zorder=0)
-    ax.set_xlim(-0.6, 1.6)
-    ax.set_ylim(0, max(tops) * 1.3)
-    ax.set_xticks([0, 1], ["Token\nlead", "Log\nodds"])
-    # Δ = multiplicative urgency minus the filtered fixed threshold (caption).
-    ax.set_ylabel("Δ log-likelihood per trial")
-
-
-def residual_panels(ax_correct, ax_error, tables: BehaviorTableSet) -> None:
-    """Observed minus predicted decision time at the 10th, 50th and 90th
-    percentiles, correct trials (left axes) and error trials (right axes),
-    for the models drawn in c-g; mean and 95% CI over participants
-    (``ssmdistributioncheckstats``)."""
-    checks = tables.analysis("ssmdistributioncheckstats")
-    checks = checks.loc[(checks["condition"] == "all") & (checks["trial_class"] == "all")]
-    for ax, outcome in ((ax_correct, "correct"), (ax_error, "error")):
-        ax.axhline(0, color=LIGHT, lw=0.6, zorder=0)
-        for offset, (model, _, dashes) in zip((-0.12, 0.0, 0.12), PREDICTED):
-            color = RULE_COLOR[model.removesuffix("_logodds")]
-            subset = checks.loc[(checks["model"] == model) & (checks["outcome"] == outcome)].sort_values("quantile")
-            x = np.arange(len(subset)) + offset
-            ax.plot(x, subset["mean_residual_s"], color=color, lw=1.1, ls=dashes, marker="o", ms=3)
-            ax.vlines(x, subset["ci95_low"], subset["ci95_high"], color=color, lw=0.8)
-        ax.set_xticks([0, 1, 2], ["10", "50", "90"])
-        ax.set_xlim(-0.4, 2.4)
-        ax.set_title(outcome.capitalize(), fontsize=6, loc="center")
-    ax_error.tick_params(labelleft=False)
-    ax_error.spines["left"].set_visible(False)
-    ax_error.tick_params(axis="y", length=0)
-    ax_correct.set_ylabel("Residual decision time (s)")
-    # One x label centred under both axes.
-    left, right = ax_correct.get_position().x0, ax_error.get_position().x1
-    ax_correct.figure.text((left + right) / 2, ax_correct.get_position().y0 - 0.032, "Decision-time percentile",
-                           ha="center", va="top", fontsize=7)
-
-
 def robustness_vertical_panel(ax, tables: BehaviorTableSet) -> None:
-    """Fast - Slow urgency scale of multiplicative urgency (token lead) in the
-    main fit and each robustness refit, registered 95% CIs and tests; the
-    main fit is left of the dotted line."""
+    """Fast - Slow urgency scale of multiplicative urgency (token lead) across refits."""
     contrast = urgency_contrast_rows(tables.analysis("ssmcomparisonstats"))
     main = contrast.loc[contrast["parameter"] == URGENCY_SCALE].iloc[0]
     robustness = tables.analysis("ssmrobustnessstats")
-    grid = robustness.loc[(robustness["analysis"] == "ssm_robustness_parameter_contrast")
-                          & (robustness["parameter"] == URGENCY_SCALE)].set_index("configuration")
+    grid = robustness.loc[
+        (robustness["analysis"] == "ssm_robustness_parameter_contrast")
+        & (robustness["model"] == "urgency")
+        & (robustness["parameter"] == URGENCY_SCALE)
+    ].set_index("configuration")
     order = [name for name in _REFIT_LABELS if name in grid.index]
     rows = [("Main fit", main)] + [(_REFIT_LABELS[name], grid.loc[name]) for name in order]
     for x, (_, row) in enumerate(rows):
@@ -328,33 +607,82 @@ def robustness_vertical_panel(ax, tables: BehaviorTableSet) -> None:
                     elinewidth=0.9)
         ax.text(x, high + 0.01, significance_marker(float(row["p"])), ha="center", va="bottom", fontsize=7)
     ax.axhline(0, color=LIGHT, lw=0.6, zorder=0)
-    ax.axvline(0.5, color=LIGHT, lw=0.6, ls=":", zorder=0)
+    ax.axvline(0.5, color=LIGHT, lw=0.6, zorder=0)
     ax.set_xticks(range(len(rows)), [label for label, _ in rows], fontsize=6, rotation=35, ha="right",
                   rotation_mode="anchor")
     ax.set_xlim(-0.5, len(rows) - 0.5)
     ax.set_ylabel("Fast − Slow urgency scale (s)")
 
 
-_REFIT_LABELS = {
-    "baseline": "Same settings",
-    "solver_20ms": "Solver 20 ms",
-    "nondecision_below_zero": "Delay to −0.3 s",
-    "expanded_bounds": "Limits doubled",
-}
+def recovery_confusion_panel(ax, tables: BehaviorTableSet) -> None:
+    """Model recovery among all fourteen fitted models, as counts of datasets."""
+    model_stats = tables.analysis("ssmmodelrecoverystats")
+    model_stats = model_stats.loc[(model_stats["truth_subset"] == "all") & (model_stats["criterion"] == "bic")]
+    counts = model_stats.pivot_table(index="true_model", columns="selected_model", values="n_selected", aggfunc="sum")
+    rows = [m for m in MODEL_ORDER if m in counts.index]
+    counts = counts.reindex(index=rows, columns=list(MODEL_ORDER)).fillna(0).astype(int)
+    if counts.empty:
+        ax.set_axis_off()
+        return
+    n = int(model_stats["n_repetitions"].max())
+    values = counts.to_numpy(dtype=float)
+    image = ax.imshow(values / n, cmap="Greys", vmin=0.0, vmax=1.0, aspect="auto")
+    image.set_rasterized(True)
+    for row in range(values.shape[0]):
+        for column in range(values.shape[1]):
+            if values[row, column] > 0:
+                ax.text(column, row, f"{values[row, column]:.0f}", ha="center", va="center",
+                        fontsize=LABEL_PT, color=style.SURFACE if values[row, column] / n > 0.5 else INK)
+    for boundary in np.arange(1.5, 12, 2.0):
+        ax.axhline(boundary, color=style.SURFACE, linewidth=1.5)
+        ax.axvline(boundary, color=style.SURFACE, linewidth=1.5)
+    n_pairs = len(RULES)
+    variants = list(VARIANT_NAME.values())
+    ax.set_yticks(range(len(MODEL_ORDER)), ["token lead", "log odds"] * n_pairs + variants, fontsize=LABEL_PT)
+    transform = offset_copy(ax.get_yaxis_transform(), fig=ax.figure, x=-34.0, units="points")
+    for k, rule in enumerate(RULES):
+        ax.text(0, 2 * k + 0.5, RULE_NAME[rule], transform=transform, ha="right", va="center", fontsize=LABEL_PT)
+    positions = [2 * k + 0.5 for k in range(n_pairs)] + [2 * n_pairs, 2 * n_pairs + 1]
+    ax.set_xticks(positions, [RULE_NAME[r] for r in RULES] + variants, fontsize=LABEL_PT, rotation=90)
+    ax.tick_params(length=0)
+
+
+def parameter_recovery_grid_panel(ax, tables: BehaviorTableSet) -> None:
+    """True-vs-recovered correlation for every parameter of every model; italic when 95% CI includes 0."""
+    stats_table = tables.analysis("ssmparameterrecoverystats")
+    stats_table = stats_table.loc[stats_table["truth_subset"] == "all"]
+    grid = stats_table.pivot(index="true_model", columns="parameter", values="correlation")
+    low = stats_table.pivot(index="true_model", columns="parameter", values="correlation_ci95_low")
+    high = stats_table.pivot(index="true_model", columns="parameter", values="correlation_ci95_high")
+    rows = [m for m in MODEL_ORDER if m in grid.index]
+    columns = [name for name in _PARAMETER_NAMES if name in grid.columns]
+    grid, low, high = grid.reindex(index=rows, columns=columns), low.reindex(index=rows, columns=columns), high.reindex(index=rows, columns=columns)
+    values = grid.to_numpy(dtype=float)
+    image = ax.imshow(np.clip(np.nan_to_num(values, nan=0.0), 0.0, 1.0), cmap="Greys", vmin=0.0, vmax=1.0,
+                      aspect="auto")
+    image.set_rasterized(True)
+    for row in range(values.shape[0]):
+        for column in range(values.shape[1]):
+            r = values[row, column]
+            if not np.isfinite(r):
+                continue
+            ax.text(column, row, f"{r:.2f}".replace("-", "−"), ha="center", va="center", fontsize=LABEL_PT,
+                    fontstyle="italic" if _ci_includes_zero(low.iat[row, column], high.iat[row, column]) else "normal",
+                    color=style.SURFACE if r > 0.5 else INK)
+    ax.set_yticks(range(len(rows)), [""] * len(rows))
+    ax.set_xticks(range(len(columns)), [_PARAMETER_NAMES[c] for c in columns], fontsize=LABEL_PT, rotation=90)
+    ax.tick_params(length=0)
+    for boundary in np.arange(1.5, 12, 2.0):
+        ax.axhline(boundary, color=style.SURFACE, linewidth=1.5)
 
 
 def build_supp_models(tables: BehaviorTableSet, predictive: Path) -> Figure:
-    """S2, the tests the commitment rule must pass, in the order the Results
-    cite them. a: multiplicative
-    urgency against the fixed threshold on filtered evidence, held out; b:
-    residual decision-time percentiles; c, d: evidence held at commitment
-    over decision time, token lead and log odds, data and models (A1); e:
-    each participant's slope on both scales; f: the kernel; g: its Fast -
-    Slow difference; h: the Fast - Slow urgency-scale contrast under the
-    refits; i: model recovery; j: parameter recovery."""
+    """S2, models against the data: held-out urgency contrast (a), residual
+    percentiles (b), evidence at commitment (c, d), criterion slopes (e),
+    kernel and Fast - Slow difference (f, g), robustness (h), recovery (i, j)."""
     profile = pd.read_csv(predictive / "predictive_criterion_profile.tsv", sep="\t")
     kernel = pd.read_csv(predictive / "predictive_kernel.tsv", sep="\t")
-    with nature_report_style(), paper_style():
+    with paper_style():
         fig = Figure(figsize=(NATURE_WIDTH_IN, NATURE_MAX_HEIGHT_IN))
         height = fig.get_figheight() * 25.4
         grid = fig.add_gridspec(2, 4, width_ratios=(0.5, 1.2, 1.0, 1.0), wspace=0.5, hspace=0.62,
@@ -367,47 +695,32 @@ def build_supp_models(tables: BehaviorTableSet, predictive: Path) -> Figure:
         ax_c, ax_d = fig.add_subplot(grid[0, 2]), fig.add_subplot(grid[0, 3])
         ax_e, ax_f, ax_g, ax_h = (fig.add_subplot(grid[1, i]) for i in range(4))
         ax_i, ax_j = fig.add_subplot(row3[0, 0]), fig.add_subplot(row3[0, 1])
+
         heldout_urgency_panel(ax_a, tables)
         residual_panels(ax_b, ax_b_error, tables)
-        for ax in (ax_b, ax_c):  # one-decimal steps, as in the other panels
+        for ax in (ax_b, ax_c):
             ax.yaxis.set_major_locator(MultipleLocator(0.2))
-        predictive_profile_panel(ax_c, profile, "first_order", "Token lead at commitment", "")
-        predictive_profile_panel(ax_d, profile, "exact_log_odds", "Log odds at commitment", "")
+        predictive_profile_panel(ax_c, profile, "first_order", "Token lead at commitment")
+        predictive_profile_panel(ax_d, profile, "exact_log_odds", "Log odds at commitment")
         criterion_slope_panel(ax_e, tables)
-        ax_e.set_xlim(-0.35, 1.35)
-        ax_e.set_xticks([0, 1], ["Token\nlead", "Log\nodds"])
-        ax_e.set_ylabel("Slope at commitment (per s)")
         predictive_kernel_panel(ax_f, kernel)
-        ax_f.set_title("")
-        ax_f.set_ylabel("Weight (log odds)")
         kernel_difference_with_models(ax_g, tables, kernel)
-        ax_g.set_ylabel("Fast − Slow weight (log odds)")
         robustness_vertical_panel(ax_h, tables)
         recovery_confusion_panel(ax_i, tables)
         parameter_recovery_grid_panel(ax_j, tables)
-        _grouped_model_axis(ax_i, "y")
-        _grouped_model_axis(ax_i, "x")
-        ax_i.set_ylabel("")
+
         box = ax_i.get_position()
         fig.text(0.012, (box.y0 + box.y1) / 2, "Simulated from", rotation=90, ha="left", va="center", fontsize=7)
-        ax_j.set_yticks(ax_j.get_yticks(), [""] * len(ax_j.get_yticks()))
-        ax_j.set_xticks(ax_j.get_xticks(), [t.get_text() for t in ax_j.get_xticklabels()], fontsize=6,
-                        rotation=90)
-        ax_i.set_xlabel("")
-        ax_j.set_xlabel("")
         indent = legend_row(fig, [(_MODEL_KEY[0], _MODEL_KEY[1][:2])], y=0.04)
         legend_row(fig, [("", _MODEL_KEY[1][2:]), ("Data", [(_DOT, "Observed")])], y=0.012, x=indent)
         for ax, text in zip((ax_a, ax_b, ax_c, ax_d, ax_e, ax_f, ax_g, ax_h, ax_j), "abcdefghj"):
             letter(ax, text)
-        # i sits at the figure's left edge: its model names extend past the axes.
         fig.text(0.008, ax_i.get_position().y1 + 0.022, "i", fontsize=7, fontweight="bold", va="bottom")
-        _figure1_marks(fig)
     return fig
 
 
 def write_supp_table(tables: BehaviorTableSet, out: Path) -> pd.DataFrame:
-    """Supplementary Table 1, one row per participant (the content of the
-    report's cohort figure F01), with the group mean and range."""
+    """Supplementary Table 1: cohort composition and quality, one row per participant."""
     summary = tables.summary().sort_values("subject").set_index("subject")
     lapses = tables.analysis("lapses")
     lapses = lapses.loc[lapses["condition"] == "all"].set_index("subject")["n_lapse_trials"]
@@ -440,118 +753,13 @@ def write_supp_table(tables: BehaviorTableSet, out: Path) -> pd.DataFrame:
     return table
 
 
-# Nature final artwork, as in Figure 1: 183 mm wide, at most 170 mm tall,
-# Arial, text 5-7 pt, bold lowercase panel letters, no figure title.
-_NATURE_WIDTH_IN = 183 / 25.4
-_NATURE_MAX_HEIGHT_IN = 170 / 25.4
-_NATURE_RC = {
-    "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
-    "font.size": 6.5,
-    "axes.labelsize": 7,
-    "axes.titlesize": 7,
-    "axes.titleweight": "normal",
-    "xtick.labelsize": 7,
-    "ytick.labelsize": 7,
-    "legend.fontsize": 6,
-    "axes.linewidth": 0.6,
-    "lines.linewidth": 1.1,
-    "lines.markersize": 3,
-}
-_NATURE_SIZES = {"WIDTH_DOUBLE_IN": _NATURE_WIDTH_IN, "SIGNIFICANCE_PT": 7.0, "ANNOTATION_PT": 6.0,
-                 "DENSE_PT": 5.5, "PANEL_LETTER_PT": 7.0}
-
-
-@contextmanager
-def nature_report_style():
-    """Build a report figure at Nature sizes: the report builders read their
-    rc block and size constants from ``meg_tokens.reports.style`` when they
-    run, so those are swapped for the duration of the build and restored."""
-    saved_rc = style._PUBLICATION_RC
-    saved = {name: getattr(style, name) for name in _NATURE_SIZES}
-    saved_colors = dict(style.MODEL_COLORS)
-    style._PUBLICATION_RC = {**saved_rc, **_NATURE_RC}
-    for name, value in _NATURE_SIZES.items():
-        setattr(style, name, value)
-    # Figure 1's rule colours (a log-odds model takes its rule's colour).
-    for model in list(style.MODEL_COLORS):
-        base = model.removesuffix(style.LOGODDS_SUFFIX)
-        if base in RULE_COLOR:
-            style.MODEL_COLORS[model] = RULE_COLOR[base]
-    try:
-        with plt.rc_context(style._PUBLICATION_RC):
-            yield
-    finally:
-        style._PUBLICATION_RC = saved_rc
-        for name, value in saved.items():
-            setattr(style, name, value)
-        style.MODEL_COLORS.clear()
-        style.MODEL_COLORS.update(saved_colors)
-
-
-def _seconds(value: float, _position: int) -> str:
-    return f"{value / 1000:g}"
-
-
-_MS_VALUE = re.compile(r"([+\-\u2212]?)(\d+(?:\.\d+)?) ms\b")
-
-
-def _ms_text_to_seconds(text: Text) -> None:
-    """Rewrite every "<value> ms" in ``text`` as seconds ("43 ms" -> "0.043 s"),
-    so an in-panel difference reads in the same unit as its rescaled axis."""
-    label = text.get_text()
-    if " ms" in label:
-        text.set_text(_MS_VALUE.sub(
-            lambda m: f"{m.group(1)}{float(m.group(2)) / 1000:.3f} s", label))
-
-
-def _nature_finish(fig: Figure) -> Figure:
-    """Lowercase panel letters, text between 5 and 7 pt, no figure title,
-    time axes in seconds, short axis labels on one line, 183 mm wide
-    and at most 170 mm tall."""
-    if fig._suptitle is not None:
-        fig._suptitle.set_text("")
-    for ax in fig.axes:
-        rescaled = False
-        for axis in (ax.xaxis, ax.yaxis):
-            label = axis.get_label_text()
-            # Times in seconds, as in Figure 1.
-            if "(ms)" in label:
-                axis.set_major_formatter(FuncFormatter(_seconds))
-                label = label.replace("(ms)", "(s)")
-                rescaled = True
-            if "\n" in label and len(label) <= 42:
-                label = " ".join(part.strip() for part in label.split("\n"))
-            axis.set_label_text(label)
-        if rescaled:
-            # In-panel differences (brackets, titles) follow the axis unit.
-            for text in [*ax.texts, ax.title, ax._left_title, ax._right_title]:
-                _ms_text_to_seconds(text)
-    for text in fig.findobj(Text):
-        label = text.get_text()
-        if len(label) == 1 and label.isalpha() and label.isupper() and text.get_fontweight() in ("bold", 700):
-            text.set_text(label.lower())
-            text.set_fontsize(7)
-        text.set_fontsize(min(7.0, max(5.0, float(text.get_fontsize()))))
-    width, height = fig.get_size_inches()
-    fig.set_size_inches(_NATURE_WIDTH_IN, min(_NATURE_MAX_HEIGHT_IN, height * _NATURE_WIDTH_IN / width))
-    return fig
-
-
-def _save(fig: Figure, out: Path, name: str) -> None:
-    fig = _nature_finish(fig)
-    harmonize_text(fig)
-    with nature_report_style(), paper_style():
-        fig.savefig(out / f"{name}.pdf")
-        fig.savefig(out / f"{name}.png", dpi=220)
-
-
 def main() -> None:
     data_root, predictive, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
     tables = BehaviorTableSet(layout=DerivativeLayout(data_root))
     save(build_figure1(tables, predictive), out, "Fig1_task_behaviour")
-    _save(build_supp_behaviour(tables), out, "FigS1_behaviour")
-    _save(build_supp_models(tables, predictive), out, "FigS2_models")
+    save(build_supp_behaviour(tables), out, "FigS1_behaviour")
+    save(build_supp_models(tables, predictive), out, "FigS2_models")
     write_supp_table(tables, out)
 
 

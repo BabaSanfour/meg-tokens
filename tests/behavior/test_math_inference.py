@@ -1,8 +1,4 @@
-"""Tests for meg_tokens.behavior.math.inference.
-
-These estimators are the shared statistical layer every analysis reports
-through, so each test pins one contract end to end rather than one field.
-"""
+"""Tests for meg_tokens.behavior.math.inference."""
 
 import numpy as np
 import pandas as pd
@@ -10,10 +6,10 @@ import pytest
 from scipy import stats
 
 from meg_tokens.behavior.math.inference import (
+    confidence_interval,
     one_sample_statistics,
     paired_subject_statistics,
     repeated_measures_anova,
-    subject_bootstrap,
 )
 
 
@@ -35,19 +31,23 @@ def test_paired_statistics_match_scipy_describe_both_conditions_and_run_a_minus_
     assert result["t"] == pytest.approx(float(expected.statistic))
     assert result["p"] == pytest.approx(float(expected.pvalue))
 
-    # dz is the paired difference over its own deviation, so it differs from t
-    # only by the square root of the sample size.
     differences = np.array(first) - np.array(second)
     assert result["cohens_dz"] == pytest.approx(differences.mean() / differences.std(ddof=1))
     assert result["t"] == pytest.approx(result["cohens_dz"] * np.sqrt(3))
+    ci_low, ci_high = confidence_interval(
+        float(differences.mean()),
+        float(differences.std(ddof=1) / np.sqrt(3)),
+        2.0,
+    )
+    assert result["ci95_low"] == ci_low
+    assert result["ci95_high"] == ci_high
 
-    # The contrast direction is always a minus b.
     forward = paired_subject_statistics([5.0, 7.0, 9.0], [1.0, 2.0, 6.0])
     assert forward["mean_difference"] == pytest.approx(4.0)
     assert forward["t"] > 0 and forward["cohens_dz"] > 0
 
 
-# --- one-sample statistics ----------------------------------------------------
+# --- one-sample statistics & t-intervals --------------------------------------
 
 
 def test_one_sample_statistics_match_scipy_and_degrade_explicitly():
@@ -63,6 +63,9 @@ def test_one_sample_statistics_match_scipy_and_degrade_explicitly():
     assert result["t"] == pytest.approx(float(expected.statistic))
     assert result["p"] == pytest.approx(float(expected.pvalue))
     assert result["cohens_dz"] == pytest.approx(2.5 / np.std(values, ddof=1))
+    ci_low, ci_high = confidence_interval(result["mean"], result["sem"], result["df"])
+    assert result["ci95_low"] == ci_low
+    assert result["ci95_high"] == ci_high
 
     dropped = one_sample_statistics([1.0, float("nan"), 3.0, float("inf")])
     assert dropped["n_subjects"] == 2
@@ -79,65 +82,31 @@ def test_one_sample_statistics_match_scipy_and_degrade_explicitly():
     assert single["mean"] == pytest.approx(2.0)
     assert all(np.isnan(single[field]) for field in ("sem", "t", "p", "cohens_dz"))
 
-    # A cell where no subject differs has no test. scipy reports t = inf,
-    # p = 0 for it -- and t ~ 1e16, p ~ 1e-32 once rounding leaves a residue,
-    # as [0.1] * 3 does -- which reads as overwhelming evidence. Two real
-    # conditional-accuracy cells (every subject at 100%) were reported so.
+    # Identical values (including floating-point residue like [0.1] * 3) have no test.
     for flat_values in ([2.0, 2.0, 2.0], [0.1, 0.1, 0.1]):
         flat = one_sample_statistics(flat_values)
         assert flat["mean"] == pytest.approx(flat_values[0])
         assert flat["sem"] == 0.0
         assert all(np.isnan(flat[field]) for field in ("t", "p", "cohens_dz"))
-    # Real spread, however small, is still tested.
     assert np.isfinite(one_sample_statistics([1.0, 1.0, 1.000001])["p"])
 
 
-# --- subject bootstrap --------------------------------------------------------
+def test_confidence_interval_matches_t_quantiles_and_rejects_invalid_df():
+    low95, high95 = confidence_interval(10.0, 2.0, 9.0, coverage=0.95)
+    hw95 = float(stats.t.ppf(0.975, 9.0)) * 2.0
+    assert low95 == 10.0 - hw95
+    assert high95 == 10.0 + hw95
+
+    low90, high90 = confidence_interval(10.0, 2.0, 9.0, coverage=0.90)
+    hw90 = float(stats.t.ppf(0.95, 9.0)) * 2.0
+    assert low90 == 10.0 - hw90
+    assert high90 == 10.0 + hw90
+
+    assert all(np.isnan(confidence_interval(1.0, 0.5, 0.0)))
+    assert all(np.isnan(confidence_interval(float("nan"), 0.5, 5.0)))
 
 
-def _mean_of(values):
-    return lambda index: values[index].mean(axis=-1)
-
-
-def test_the_bootstrap_interval_on_a_mean_matches_the_t_interval_and_is_reproducible():
-    """The one case with a closed form: on a plain mean the percentile interval
-    should land where the t interval does, or the resampling is wrong. They
-    converge in the subject count — at n = 10 the percentile interval is
-    visibly the narrower of the two, which is the known small-sample behaviour
-    and the reason this is checked at a realistic n instead."""
-    values = np.linspace(-2.0, 8.0, 60)
-    result = subject_bootstrap(_mean_of(values), len(values), n_resamples=8000)
-    statistics = one_sample_statistics(values)
-    assert result["estimate"] == pytest.approx(statistics["mean"])
-    assert result["ci_low"] == pytest.approx(statistics["ci95_low"], abs=0.1)
-    assert result["ci_high"] == pytest.approx(statistics["ci95_high"], abs=0.1)
-
-    # A derivative that changes on re-run is not a derivative.
-    seeded = np.array([0.3, -0.1, 0.8, 0.2, -0.4, 0.5, 0.1, 0.9])
-    run = lambda: subject_bootstrap(_mean_of(seeded), len(seeded), n_resamples=500, seed=7)
-    assert run() == run()
-
-
-def test_two_statistics_share_one_resample_so_their_difference_can_cancel():
-    """The point of driving both from one index array: a difference between two
-    quantities measured on the same subjects is far better determined than two
-    independent draws would make it."""
-    first = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
-    second = first + 10.0  # identical up to a constant
-
-    difference = subject_bootstrap(
-        lambda index: second[index].mean(axis=-1) - first[index].mean(axis=-1),
-        len(first), n_resamples=2000,
-    )
-
-    assert difference["estimate"] == pytest.approx(10.0)
-    # Each mean alone varies by more than a unit across resamples; the
-    # difference does not vary at all.
-    assert difference["ci_low"] == pytest.approx(10.0)
-    assert difference["ci_high"] == pytest.approx(10.0)
-
-
-# --- repeated-measures ANOVA --------------------------------------------------
+# --- repeated-measures ANOVA & Greenhouse-Geisser sphericity ------------------
 
 
 def _cells() -> np.ndarray:
@@ -170,9 +139,7 @@ def test_each_effect_is_tested_against_its_own_error_term_and_carries_none_of_th
     assert effects["factor1"]["F"] == pytest.approx(float(paired.statistic) ** 2)
     assert effects["factor1"]["p"] == pytest.approx(float(paired.pvalue))
 
-    # A raw cell-mean deviation still contains both main effects. The 2x3
-    # interaction must equal a one-way test on the by-subject differences
-    # between the two levels of the first factor.
+    # The 2x3 interaction equals a one-way test on by-subject level differences.
     differences = matrix[:, :3] - matrix[:, 3:]
     n_subjects, n_levels = differences.shape
     grand = differences.mean()
@@ -184,7 +151,6 @@ def test_each_effect_is_tested_against_its_own_error_term_and_carries_none_of_th
     )
     assert effects["factor1xfactor2"]["F"] == pytest.approx(float(expected))
 
-    # Shifting one condition moves only its own main effect.
     shifted = matrix.copy()
     shifted[:, 3:] += 100.0
     moved = _effects(shifted)
@@ -198,3 +164,65 @@ def test_each_effect_is_tested_against_its_own_error_term_and_carries_none_of_th
         / (effect["sum_squares_effect"] + effect["sum_squares_error"])
     )
     assert 0.0 <= effect["partial_eta_squared"] <= 1.0
+
+
+def test_greenhouse_geisser_matches_abdi_2010_table_1_and_factorial_properties():
+    """Verify gg_epsilon and p_gg against a published worked example.
+
+    Source: Abdi, H. (2010). The Greenhouse-Geisser correction. In N. J. Salkind
+    (Ed.), Encyclopedia of Research Design (pp. 544-548). Thousand Oaks, CA:
+    Sage. Table 1 (S = 5 subjects x A = 4 treatments):
+      - SS_A = 1800, SS_AS = 1344, F(3, 12) = 5.36 (exact 75/14), p = .0142
+      - Doubly-centered covariance trace = 336, sum of squared entries = 84384
+      - GG epsilon = 336^2 / (3 * 84384) = 112896 / 253152 = 0.4460
+      - Adjusted df = (1.34, 5.35), p_gg = 0.060 (reported .059 in Abdi 2010)
+    """
+    abdi_table_1 = np.array([
+        [76.0, 64.0, 34.0, 26.0],
+        [60.0, 48.0, 46.0, 30.0],
+        [58.0, 34.0, 32.0, 28.0],
+        [46.0, 46.0, 32.0, 28.0],
+        [30.0, 18.0, 36.0, 28.0],
+    ])
+    [row] = repeated_measures_anova(abdi_table_1, (4,))
+
+    assert row["df_effect"] == 3.0
+    assert row["df_error"] == 12.0
+    assert row["sum_squares_effect"] == pytest.approx(1800.0)
+    assert row["sum_squares_error"] == pytest.approx(1344.0)
+    assert row["F"] == pytest.approx(75.0 / 14.0)
+    assert row["p"] == pytest.approx(0.014233, abs=1e-5)
+    assert row["gg_epsilon"] == pytest.approx(112896.0 / 253152.0)
+    assert row["gg_epsilon"] == pytest.approx(0.4460, abs=1e-4)
+    assert row["p_gg"] == pytest.approx(0.059995, abs=1e-5)
+    assert row["p"] < 0.05 < row["p_gg"]
+
+    # df_effect == 1: sphericity holds identically (gg_epsilon == 1.0, p_gg == p).
+    # In a 2 x 3 design, factor2 GG matches the 1-way GG on factor1-averaged
+    # profiles, and factor1xfactor2 GG matches the 1-way GG on level differences.
+    matrix = _cells()
+    effects = _effects(matrix, (2, 3))
+    assert effects["factor1"]["gg_epsilon"] == 1.0
+    assert effects["factor1"]["p_gg"] == effects["factor1"]["p"]
+
+    [avg_row] = repeated_measures_anova(0.5 * (matrix[:, :3] + matrix[:, 3:]), (3,))
+    assert effects["factor2"]["gg_epsilon"] == pytest.approx(avg_row["gg_epsilon"])
+    assert effects["factor2"]["p_gg"] == pytest.approx(avg_row["p_gg"])
+
+    [diff_row] = repeated_measures_anova(matrix[:, :3] - matrix[:, 3:], (3,))
+    assert effects["factor1xfactor2"]["gg_epsilon"] == pytest.approx(diff_row["gg_epsilon"])
+    assert effects["factor1xfactor2"]["p_gg"] == pytest.approx(diff_row["p_gg"])
+
+    # Exactly spherical subject residuals across 3 levels give gg_epsilon == 1.0.
+    spherical = np.array([
+        [1.0, -1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [1.0, 1.0, -2.0],
+        [-1.0, -1.0, 2.0],
+    ], dtype=float)
+    spherical[:2] /= np.sqrt(2.0)
+    spherical[2:] /= np.sqrt(6.0)
+    spherical = spherical + np.array([0.0, 1.0, 3.0])[None, :]
+    [sph_row] = repeated_measures_anova(spherical, (3,))
+    assert sph_row["gg_epsilon"] == pytest.approx(1.0)
+    assert sph_row["p_gg"] == pytest.approx(sph_row["p"])

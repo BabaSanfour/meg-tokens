@@ -1,5 +1,4 @@
-"""Check every number Act 5 quotes in docs/behavior.md: F18 and the
-cross-species translation table, which has no figure."""
+"""Check quoted individual-differences numbers in docs/behavior.md."""
 
 from scripts.verify._root import group_beh
 import math
@@ -184,87 +183,4 @@ if failures:
     for line in failures:
         print(" ", line)
     raise SystemExit(1)
-# --- the cross-species cross-reference (no figure, no quoted values) ---------
-# The doc quotes no number from this table any more -- it is a mapping from
-# measure to the act that reports it and the published analysis it lines up
-# against. So the only thing to verify is that the ten measures it enumerates
-# are still the ten the derivative holds: a row added or renamed upstream would
-# silently leave the mapping incomplete, and nothing else would notice.
-species = pd.read_csv(
-    root / "sub-group_task-tokens_desc-speciescomparison_beh.tsv", sep="\t"
-)
-mapped = {
-    "decision_time_easy_ms",
-    "decision_time_ambiguous_ms",
-    "decision_time_misleading_ms",
-    "success_probability_at_decision_easy",
-    "success_probability_at_decision_ambiguous",
-    "success_probability_at_decision_misleading",
-    "criterion_slope_sum_log_lr_per_second",
-    "urgency_minus_integrator_bic",
-    "urgency_scale_criterion_seconds",
-    "urgency_scale_fast_minus_slow",
-}
-check("species rows", len(species), 10, 0)
-check("species n subjects", species["n_subjects"].min(), 32, 0)
-if set(species["measure"]) != mapped:
-    failures.append(
-        "speciescomparison rows no longer match the doc's mapping: "
-        f"{set(species['measure']) ^ mapped}"
-    )
-
-if failures:
-    print("MISMATCHES:")
-    for line in failures:
-        print(" ", line)
-    raise SystemExit(1)
-# --- the cross-species translation table (no figure) -------------------------
-species = pd.read_csv(
-    root / "sub-group_task-tokens_desc-speciescomparison_beh.tsv", sep="\t"
-).set_index("measure")
-
-check("species rows", len(species), 10, 0)
-check("species df", species["df"].max(), 31, 0)
-check("species n subjects", species["n_subjects"].min(), 32, 0)
-
-# measure -> (value, ci_low, ci_high, t, p)
-translation = {
-    "decision_time_easy_ms": (1033, 913, 1153, 17.55, 1.2e-17),
-    "decision_time_ambiguous_ms": (1434, 1290, 1577, 20.43, 1.5e-19),
-    "decision_time_misleading_ms": (1358, 1199, 1517, 17.39, 1.5e-17),
-    "success_probability_at_decision_easy": (0.792, 0.771, 0.814, 74.84, 1.4e-36),
-    "success_probability_at_decision_ambiguous": (
-        0.664, 0.637, 0.690, 51.24, 1.6e-31
-    ),
-    "success_probability_at_decision_misleading": (
-        0.647, 0.635, 0.659, 108.05, 1.6e-41
-    ),
-    "criterion_slope_sum_log_lr_per_second": (
-        -0.081, -0.136, -0.026, -3.02, 5.0e-3
-    ),
-    "urgency_minus_integrator_bic": (-239.6, -301, -179, -7.99, 5.0e-9),
-    "urgency_scale_criterion_seconds": (1.547, 1.403, 1.691, 21.94, 1.9e-20),
-    "urgency_scale_fast_minus_slow": (-0.096, -0.183, -0.010, -2.27, 0.030),
-}
-for measure, (value, low, high, t_stat, p_value) in translation.items():
-    row = species.loc[measure]
-    scale = 0.5 if abs(value) > 10 else 5e-4
-    check(f"{measure} mean", row["mean"], value, scale)
-    check(f"{measure} ci low", row["ci95_low"], low, max(scale, 0.5))
-    check(f"{measure} ci high", row["ci95_high"], high, max(scale, 0.5))
-    check(f"{measure} t", row["t"], t_stat, 0.005)
-    check(f"{measure} p", row["p"], p_value, p_tolerance(p_value))
-
-# The doc says these ten are the whole table; a new row added upstream without
-# a doc entry is exactly what this catches.
-if set(species.index) != set(translation):
-    failures.append(
-        f"speciescomparison rows changed: {set(species.index) ^ set(translation)}"
-    )
-
-if failures:
-    print("MISMATCHES:")
-    for line in failures:
-        print(" ", line)
-    raise SystemExit(1)
-print("every quoted Act 5 value matches its derivative")
+print("every quoted individual-differences value matches its derivative")

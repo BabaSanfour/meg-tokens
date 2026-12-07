@@ -45,18 +45,6 @@ def tokens_seen(decision_time_s: float, n_tokens: int) -> int:
     return int(min(max(jump, 0), n_tokens))
 
 
-def _cell_seed(seed: int, model: str, subject: object, condition: str) -> int:
-    key = f"{seed}:{model}:{subject}:{condition}:predictive".encode("utf-8")
-    return int.from_bytes(hashlib.sha256(key).digest()[:4], "little")
-
-
-def _scorable(cell: pd.DataFrame) -> pd.DataFrame:
-    """The rows a fit scores (as in ``fitting._decision_frame``)."""
-    dt = pd.to_numeric(cell["dt_ms"], errors="coerce")
-    correct = cell["isCorrect"].astype("boolean")
-    return cell.loc[np.isfinite(dt) & (dt > 0) & correct.notna()]
-
-
 def simulated_trial_features(
     features: pd.DataFrame,
     fits: pd.DataFrame,
@@ -111,7 +99,9 @@ def simulated_trial_features(
             (trials["subject"].astype(str) == str(subject))
             & (trials["condition"].astype(str).str.lower() == condition)
         ]
-        cell = _scorable(cell)
+        dt = pd.to_numeric(cell["dt_ms"], errors="coerce")
+        correct_flag = cell["isCorrect"].astype("boolean")
+        cell = cell.loc[np.isfinite(dt) & (dt > 0) & correct_flag.notna()]
         if cell.empty:
             continue
         values = {name: float(fit[name]) for name in parameters}
@@ -123,7 +113,11 @@ def simulated_trial_features(
             ],
             index=cell.index,
         )
-        rng = np.random.default_rng(_cell_seed(seed, model, subject, condition))
+        cell_seed = int.from_bytes(
+            hashlib.sha256(f"{seed}:{model}:{subject}:{condition}:predictive".encode("utf-8")).digest()[:4],
+            "little",
+        )
+        rng = np.random.default_rng(cell_seed)
         rows = []
         for path_number, (path, members) in enumerate(paths.groupby(paths, sort=True)):
             n_draws = len(members) * replicates
@@ -194,21 +188,10 @@ def urgency_time_course(
     model: str = "urgency",
     times_s: np.ndarray | None = None,
 ) -> pd.DataFrame:
-    """Urgency signal ``(t + urgency_onset_s) / urgency_scale`` of each fit.
+    """Urgency signal ``max(t + urgency_onset_s, 0.2 s) / urgency_scale`` of each fit.
 
-    Parameters
-    ----------
-    fits
-        Production fit table; the converged Fast and Slow fits of ``model``.
-    model
-        A multiplicative-urgency model (``urgency`` or ``urgency_logodds``).
-    times_s
-        Time since the go cue; default 0 to 3 s in 50-ms steps.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per subject, condition and time with ``urgency``.
+    Matches the solver's one-token-interval denominator floor in
+    :func:`.models._build_model`.
     """
     if model not in ("urgency", "urgency_logodds"):
         raise ValueError("urgency_time_course needs a multiplicative-urgency model")

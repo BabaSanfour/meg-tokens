@@ -26,21 +26,21 @@ import pandas as pd
 import pytest
 
 from meg_tokens.behavior.analyses.sequential_sampling import (
+    FIT_N_STARTS,
     FitSettings,
     MECHANISTIC_MODELS,
     MODEL_PARAMETERS,
     PARAMETER_RANGES,
+    ROBUSTNESS_CONFIGURATIONS,
     TOKEN_INTERVAL_S,
     fit_sequential_sampling_models,
-    matched_sequence_diagnostic,
-    matched_sequence_audit,
-    matched_sequence_statistics,
     heldout_model_statistics,
     heldout_pairwise_model_statistics,
     heldout_pairwise_subject_differences,
-    parameter_recovery,
     model_recovery,
+    parameter_recovery,
     robustness_grid,
+    robustness_statistics,
 )
 from meg_tokens.behavior.analyses.sequential_sampling.models import (
     _build_model,
@@ -72,30 +72,6 @@ def _model(name, **values):
     pytest.importorskip("pyddm")
     defaults = {parameter: sum(PARAMETER_RANGES[parameter]) / 2 for parameter in MODEL_PARAMETERS[name]}
     return _build_model(name, {**defaults, **values})
-
-
-def _fits(**columns) -> pd.DataFrame:
-    """Build a fit table of the shape ``fit_sequential_sampling_models`` returns."""
-    length = len(next(iter(columns.values())))
-    defaults = {
-        "subject": [f"H{index:02d}" for index in range(1, length + 1)],
-        "condition": ["all"] * length,
-        "model": ["urgency"] * length,
-        "n_trials": [200] * length,
-        "n_token_sequences": [60] * length,
-        "n_parameters": [4] * length,
-        "log_likelihood": [-100.0] * length,
-        "aic": [208.0] * length,
-        "bic": [221.0] * length,
-        "delta_aic": [-10.0 - index for index in range(length)],
-        "delta_bic": [-8.0 - index for index in range(length)],
-        "converged": [True] * length,
-    }
-    for parameter in MODEL_PARAMETERS["urgency"]:
-        defaults[parameter] = [1.0] * length
-        defaults[f"{parameter}_se"] = [0.1] * length
-    defaults.update(columns)
-    return pd.DataFrame(defaults)
 
 
 _UNEQUAL_FOLDS = pd.DataFrame([
@@ -484,15 +460,15 @@ def test_a_condition_subset_fits_only_those_cells(monkeypatch):
 
 
 def test_the_fit_provenance_and_acceptance_gates_reject_a_stale_or_partial_run(tmp_path):
+    assert FIT_N_STARTS == 3
     metadata = _ssm_fit_metadata(
         models=MECHANISTIC_MODELS,
         n_jobs=8,
-        n_starts=3,
         features_path=tmp_path / "trialfeatures.tsv",
         excluded=set(),
     )
     assert metadata["n_jobs"] == 8
-    assert metadata["n_starts"] == 3
+    assert metadata["n_starts"] == FIT_N_STARTS
     assert metadata["source_tree_sha256"]
 
     diagnostics = pd.DataFrame({
@@ -560,11 +536,11 @@ def test_every_heldout_score_weights_folds_by_test_trial_count():
 
 def test_heldout_folds_are_stratified_deterministic_and_scored_by_pyddm(monkeypatch):
     """Folds are dealt per observed response from the trial identifiers, so
-    they are balanced and do not depend on row order. Each trial's held-out
-    score is its PyDDM likelihood contribution, so the per-trial scores sum to
-    the fold log-likelihood, which is PyDDM's."""
+    they are balanced and do not depend on row order. Each fold's held-out
+    log-likelihood equals PyDDM's likelihood on that fold's test sample."""
     pyddm = pytest.importorskip("pyddm")
     from meg_tokens.behavior.analyses.sequential_sampling import evaluation, fitting
+    from meg_tokens.behavior.trials import task_trials
 
     values = {"drift_scale": 0.3, "bound": 1.0, "nondecision_s": 0.1}
     monkeypatch.setattr(
@@ -578,73 +554,59 @@ def test_heldout_folds_are_stratified_deterministic_and_scored_by_pyddm(monkeypa
         isCorrect=rng.integers(0, 2, n_trials).astype(bool).tolist(),
         token_directions=["121121122112212", "111211121112111"] * (n_trials // 2),
     )
-    aggregate, trials = evaluation.heldout_model_evaluation(
-        features, models=("ddm",), folds=2, return_predictions=True
-    )
-    aggregate = aggregate.loc[aggregate["condition"] == "all"]
-    trials = trials.loc[trials["condition"] == "all"]
 
-    counts = trials.groupby(["observed_correct", "fold"]).size().unstack()
+    def _fold_assignments(frame):
+        return pd.concat([
+            test.assign(fold=fold)
+            for _, condition, fold, _, test in evaluation._heldout_splits(task_trials(frame), 2)
+            if condition == "all"
+        ], ignore_index=True)
+
+    assigned = _fold_assignments(features)
+    counts = assigned.groupby(["correct", "fold"]).size().unstack()
     assert (counts.max(axis=1) - counts.min(axis=1)).le(1).all()
-    _, reordered = evaluation.heldout_model_evaluation(
-        features.iloc[::-1], models=("ddm",), folds=2, return_predictions=True
-    )
-    reordered = reordered.loc[reordered["condition"] == "all"]
+    reordered = _fold_assignments(features.iloc[::-1])
     assert reordered.set_index("trial_id")["fold"].sort_index().equals(
-        trials.set_index("trial_id")["fold"].sort_index()
+        assigned.set_index("trial_id")["fold"].sort_index()
     )
 
-    summed = trials.groupby("fold")["heldout_log_score"].sum()
-    assert np.allclose(
-        summed.to_numpy(), aggregate.set_index("fold")["heldout_log_likelihood"].loc[summed.index]
-    )
-    fold = aggregate.iloc[0]
-    rows = trials.loc[trials["fold"] == fold["fold"]]
-    test = pd.DataFrame({
-        "rt": rows["dt_s"].to_numpy(),
-        "correct": rows["observed_correct"].to_numpy(),
-        "lead_path": [
-            _lead_path(directions, 1)
-            for directions in features.set_index("trial_id")
-            .loc[rows["trial_id"], "token_directions"]
-        ],
-    })
-    sample = pyddm.Sample.from_pandas_dataframe(
-        test, rt_column_name="rt", choice_column_name="correct"
-    )
+    aggregate = evaluation.heldout_model_evaluation(features, models=("ddm",), folds=2)
+    assert set(aggregate["n_starts"]) == {FIT_N_STARTS}
+    aggregate = aggregate.loc[aggregate["condition"] == "all"]
     model = _build_model("ddm", values)
-    assert -pyddm.get_model_loss(model, sample) == pytest.approx(
-        fold["heldout_log_likelihood"]
-    )
+    for row in aggregate.itertuples():
+        test = assigned.loc[assigned["fold"] == row.fold, ["rt", "correct", "lead_path"]]
+        sample = pyddm.Sample.from_pandas_dataframe(
+            test, rt_column_name="rt", choice_column_name="correct"
+        )
+        assert -pyddm.get_model_loss(model, sample) == pytest.approx(row.heldout_log_likelihood)
 
 
-def test_the_pooling_check_compares_heldout_advantages_on_the_same_trials():
-    """Pooled and within-condition fits are compared per trial on held-out
-    data: no complexity penalty enters, so equal per-trial advantages give a
-    zero excess whatever the trial counts."""
-    from meg_tokens.behavior.analyses.sequential_sampling import heldout_contrast_robustness
+def test_density_quantiles_use_bin_centre_convention():
+    """Quantiles evaluate cumulative mass at each bin centre, matching PyDDM's
+    nearest-bin likelihood convention (+dt/2 relative to right-edge cumsum)."""
+    from meg_tokens.behavior.analyses.sequential_sampling.evaluation import _density_quantiles
 
-    rows = []
-    for subject, gain in (("H01", 0.10), ("H02", 0.20), ("H03", 0.30)):
-        for condition, n in (("all", 300), ("fast", 120), ("slow", 180)):
-            for model, per_trial in (("ddm", -1.0), ("urgency", -1.0 + gain),
-                                     ("collapsing", -1.0 + gain / 2)):
-                # Pooling adds 0.05 per trial to urgency only.
-                extra = 0.05 if (model == "urgency" and condition == "all") else 0.0
-                for fold, share in ((0, 0.5), (1, 0.5)):
-                    rows.append({
-                        "subject": subject, "condition": condition, "model": model,
-                        "fold": fold, "n_test": int(n * share),
-                        "heldout_log_likelihood": (per_trial + extra) * n * share,
-                        "heldout_log_likelihood_per_trial": per_trial + extra,
-                    })
-    heldout = pd.DataFrame(rows)
-    fits = _fits(urgency_scale=[1.0, 1.0, 1.0])
-    table = heldout_contrast_robustness(heldout, fits)
-    pooling = table.loc[table["analysis"] == "ssm_heldout_condition_pooling"].set_index("model")
-    assert pooling.loc["urgency", "mean"] == pytest.approx(0.05)
-    assert pooling.loc["collapsing", "mean"] == pytest.approx(0.0)
-    assert pooling.loc["urgency", "mean_within_condition_advantage"] == pytest.approx(0.20)
+    dt = 0.01
+    times = np.arange(10, dtype=float) * dt
+
+    # Point mass at times[7]: median is exactly times[7].
+    point = np.zeros(10, dtype=float)
+    point[7] = 1.0 / dt
+    assert _density_quantiles(times, point, dt, (0.5,)) == [pytest.approx(times[7])]
+
+    # Uniform density across 10 bins centred at 0.00..0.09 (support [-dt/2, 0.095]):
+    # exact analytical quantile is (q * n - 0.5) * dt, +dt/2 above right-edge cumsum.
+    uniform = np.ones(10, dtype=float)
+    quantiles = (0.1, 0.5, 0.9)
+    expected = [(q * 10 - 0.5) * dt for q in quantiles]
+    right_edge = [(q * 10 - 1.0) * dt for q in quantiles]
+    result = _density_quantiles(times, uniform, dt, quantiles)
+    assert result == pytest.approx(expected)
+    assert np.allclose(np.array(result) - np.array(right_edge), 0.5 * dt)
+
+    # Zero-mass density yields NaN.
+    assert np.isnan(_density_quantiles(times, np.zeros(10), dt, (0.1, 0.5, 0.9))).all()
 
 
 def test_fitted_predictions_check_each_cell_against_its_own_trials():
@@ -702,39 +664,6 @@ def test_trial_predictions_are_read_where_the_accumulator_commits():
     assert checks["predicted_accuracy"].to_numpy() == pytest.approx(
         (checks["predicted_correct_mass"] / checks["predicted_decision_mass"]).to_numpy()
     )
-
-
-# --- matched sequences --------------------------------------------------------
-
-
-def test_matched_sequences_are_paired_on_stimulus_alone_never_on_outcome():
-    # Opposite early histories converge at jump 4, share the same post-
-    # convergence suffix, and are decided after the prespecified jump 6.
-    suffix = "11111122222"
-    features = trial_features(
-        dt_ms=[900.0] * 10,
-        token_directions=["1122" + suffix] * 5 + ["2211" + suffix] * 5,
-        nCorrectChoice=[1] * 10,
-        decision_token_index=[np.nan, 4] + [7] * 8,
-        isCorrect=[True, False] * 5,
-    )
-
-    matched = matched_sequence_diagnostic(features, early_jumps=3)
-
-    assert set(matched["early_bias"]) == {"for", "against"}
-    assert matched.groupby("pair_id")["early_bias"].nunique().eq(2).all()
-    assert matched["pair_id"].nunique() == 5
-    assert matched["convergence_jump"].eq(6).all()
-    # Matched pairs share the stimulus keys by construction.
-    assert matched.groupby("pair_id")[["early_lead_abs", "convergence_lead"]].nunique().eq(1).all().all()
-    assert matched["decision_token_index"].isna().any()
-    assert matched["matching_rule"].str.startswith("stimulus_only").all()
-    assert matched_sequence_statistics(matched)["n_subjects"].eq(1).all()
-
-    audit = matched_sequence_audit(matched, features).iloc[0]
-    assert audit["n_stimulus_pairs"] == 5
-    assert audit["n_post_convergence_pairs"] == 3
-    assert audit["post_convergence_pair_fraction"] == pytest.approx(0.6)
 
 
 # --- recovery -----------------------------------------------------------------
@@ -884,6 +813,15 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
     """
     import meg_tokens.behavior.analyses.sequential_sampling as ss
     from meg_tokens.behavior.analyses.sequential_sampling import fitting
+    from meg_tokens.behavior.analyses.sequential_sampling.evaluation import (
+        robustness_settings,
+    )
+
+    assert ROBUSTNESS_CONFIGURATIONS == (
+        "solver_20ms",
+        "expanded_bounds",
+        "nondecision_below_zero",
+    )
 
     received = []
 
@@ -896,20 +834,32 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
 
     monkeypatch.setattr(fitting, "_fit_one", _record)
     features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
-    table = robustness_grid(
-        features, configurations=("solver_20ms", "nondecision_below_zero")
-    )
+    table = robustness_grid(features)
 
     assert len(received) == int(table["converged"].sum()) > 0
+    assert set(table["configuration"]) == set(ROBUSTNESS_CONFIGURATIONS)
     assert {
-        (settings.solver_step_s, settings.parameter_ranges["nondecision_s"])
+        (
+            settings.solver_step_s,
+            settings.parameter_ranges["nondecision_s"],
+            settings.parameter_ranges["urgency_scale"],
+        )
         for settings in received
-    } == {(0.02, (0.0, 1.0)), (0.01, (-0.3, 1.0))}
+    } == {
+        (0.02, (0.0, 1.0), (0.01, 2.0)),
+        (0.01, (0.0, 1.0), (0.01, 4.0)),
+        (0.01, (-0.3, 1.0), (0.01, 2.0)),
+    }
     floors = table.groupby("configuration")["nondecision_s_lower_bound"].unique()
     assert list(floors["nondecision_below_zero"]) == [-0.3]
     assert ss.DEFAULT_SETTINGS == FitSettings()
     assert ss.DEFAULT_SETTINGS.parameter_ranges["nondecision_s"] == (0.0, 1.0)
     assert pickle.loads(pickle.dumps(received[-1])) == received[-1]
+
+    with pytest.raises(ValueError, match="unknown robustness configuration"):
+        robustness_settings("baseline")
+    with pytest.raises(ValueError, match="unknown robustness configurations"):
+        robustness_grid(features, configurations=("baseline",))
 
 
 def test_distribution_check_means_use_only_participants_with_that_outcome():
@@ -946,3 +896,488 @@ def test_urgency_contrast_covers_both_urgency_models_and_only_converged_fits():
     # The participant whose Slow fit did not converge leaves the urgency pair only.
     assert scale.loc["urgency", "n_subjects"] == 5
     assert scale.loc["urgency_logodds", "n_subjects"] == 6
+
+
+def test_robustness_statistics_restricts_parameter_contrast_to_urgency_only():
+    """``robustness_statistics`` emits summary and ``model == "urgency"``
+    Fast - Slow parameter contrasts for the robustness configurations only."""
+    rows = []
+    for configuration in ROBUSTNESS_CONFIGURATIONS:
+        for index in range(4):
+            for condition, offset in (("all", 0.0), ("fast", -0.1), ("slow", 0.1)):
+                for model in ("ddm", "urgency", "urgency_logodds"):
+                    rows.append({
+                        "configuration": configuration,
+                        "subject": f"H{index:02d}",
+                        "condition": condition,
+                        "model": model,
+                        "delta_bic": 0.0 if model == "ddm" else -10.0 - index,
+                        "converged": True,
+                        "boundary_hit": False,
+                        "drift_scale": 1.0 + 0.05 * index + offset,
+                        "urgency_scale": 0.8 + 0.04 * index + offset,
+                        "urgency_onset_s": 0.5 + 0.03 * index + offset,
+                        "nondecision_s": 0.1 + 0.01 * index,
+                    })
+    summary = robustness_statistics(pd.DataFrame(rows))
+    assert set(summary["analysis"]) == {
+        "ssm_robustness_summary",
+        "ssm_robustness_parameter_contrast",
+    }
+    assert set(summary["configuration"]) == set(ROBUSTNESS_CONFIGURATIONS)
+    contrast = summary.loc[summary["analysis"] == "ssm_robustness_parameter_contrast"]
+    assert set(contrast["model"]) == {"urgency"}
+    assert len(contrast) == len(ROBUSTNESS_CONFIGURATIONS) * len(MODEL_PARAMETERS["urgency"])
+
+
+def test_workflow_stages_omit_per_subject_and_per_rep_stats_and_record_robustness_settings(
+    tmp_path, monkeypatch
+):
+    """Subject evaluation writes only ``ssmheldout``; per-rep recovery writes
+    only raw recovery tables; robustness sidecars record their own settings."""
+    from meg_tokens.core import ProjectConfig
+    from meg_tokens.io import DerivativeLayout, save_table, sidecar_path
+    from meg_tokens.workflows import sequential_sampling as wf
+
+    project = ProjectConfig(data_root=tmp_path)
+    layout = DerivativeLayout(project.bids_root, task=project.task)
+    features = trial_features(subject=["H01"] * 4, isCorrect=[True, False] * 2)
+    save_table(layout.behavior_trial_features(), features)
+    fits = pd.DataFrame([
+        {
+            "subject": "H01", "condition": condition, "model": model,
+            "converged": True, "boundary_hit": False,
+            **{name: 0.5 for name in MODEL_PARAMETERS[model]},
+        }
+        for condition in ("all", "fast", "slow")
+        for model in MECHANISTIC_MODELS
+    ])
+    save_table(layout.behavior_analysis("ssmcomparison"), fits)
+
+    seen_starts = []
+
+    def _fake_heldout(df, *, models, folds, n_starts, n_jobs):
+        seen_starts.append(("eval", n_starts))
+        return pd.DataFrame([
+            {
+                "subject": "H01", "condition": condition, "model": model, "fold": fold,
+                "n_test": 10, "heldout_log_likelihood": -10.0,
+                "heldout_log_likelihood_per_trial": -1.0, "n_starts": n_starts,
+            }
+            for condition in ("all", "fast", "slow")
+            for model in models
+            for fold in range(folds)
+        ])
+
+    monkeypatch.setattr(wf, "heldout_model_evaluation", _fake_heldout)
+    subj_eval = wf.evaluate_thura2012(project, subjects=["H01"], folds=2)
+    assert [p.name for p in subj_eval.outputs] == [
+        layout.behavior_subject_analysis("H01", "ssmheldout").name
+    ]
+    group_eval = wf.evaluate_thura2012(project, folds=2)
+    assert {p.name for p in group_eval.outputs} == {
+        layout.behavior_analysis(name).name
+        for name in ("ssmheldout", "ssmboundaryaudit", "ssmheldoutstats", "ssmheldoutpairwise")
+    }
+
+    def _fake_param_rec(df, f, *, repetitions, repetition_indices, n_starts, n_jobs):
+        seen_starts.append(("param_rec", n_starts))
+        return pd.DataFrame([
+            {"repetition": idx, "true_model": m, "parameter": p, "n_starts": n_starts}
+            for idx in (repetition_indices or range(repetitions))
+            for m in MECHANISTIC_MODELS
+            for p in MODEL_PARAMETERS[m]
+        ])
+
+    def _fake_model_rec(df, f, *, repetitions, repetition_indices, n_starts, n_jobs):
+        seen_starts.append(("model_rec", n_starts))
+        return pd.DataFrame([
+            {"repetition": idx, "true_model": tm, "fitted_model": fm, "n_starts": n_starts}
+            for idx in (repetition_indices or range(repetitions))
+            for tm in MECHANISTIC_MODELS
+            for fm in MECHANISTIC_MODELS
+        ])
+
+    monkeypatch.setattr(wf, "parameter_recovery", _fake_param_rec)
+    monkeypatch.setattr(wf, "model_recovery", _fake_model_rec)
+    rep_rec = wf.run_recovery_stage(project, repetitions=8, repetition_index=0)
+    assert {p.name for p in rep_rec.outputs} == {
+        layout.behavior_analysis("ssmparameterrecoveryrep000").name,
+        layout.behavior_analysis("ssmmodelrecoveryrep000").name,
+    }
+
+    def _fake_robust(df, *, n_jobs, n_starts, configurations):
+        seen_starts.append(("robust", n_starts))
+        return pd.DataFrame([
+            {"subject": "H01", "configuration": configurations[0], "n_starts": n_starts}
+        ])
+
+    monkeypatch.setattr(wf, "robustness_grid", _fake_robust)
+    rob_step = wf.run_robustness_stage(project, subject="H01", configuration="solver_20ms")
+    meta_step = json.loads(sidecar_path(rob_step.outputs[0]).read_text())["metadata"]
+    assert meta_step["solver"]["dt_s"] == 0.02
+    assert meta_step["solver"]["state_grid_step"] == 0.02
+
+    rob_bounds = wf.run_robustness_stage(project, subject="H01", configuration="expanded_bounds")
+    meta_bounds = json.loads(sidecar_path(rob_bounds.outputs[0]).read_text())["metadata"]
+    assert meta_bounds["parameter_ranges"]["urgency_scale"] == [0.01, 4.0]
+    assert meta_bounds["solver"]["dt_s"] == 0.01
+
+    with pytest.raises(ValueError, match="subject-scoped robustness"):
+        wf.run_robustness_stage(project, subject="H01", configuration="baseline")
+
+    assert all(starts == FIT_N_STARTS for _, starts in seen_starts)
+
+
+def _valid_fit_diagnostics(n_starts: int = FIT_N_STARTS) -> dict[str, object]:
+    """Minimal diagnostic columns accepted by ``_validate_primary_fit_diagnostics``."""
+    return {
+        "n_starts": n_starts,
+        "optimizer_success": True,
+        "boundary_hit": False,
+        "boundary_parameters": "",
+        "start_objectives": json.dumps({str(i): 10.0 - 0.1 * i for i in range(n_starts)}),
+        "start_converged": json.dumps({str(i): True for i in range(n_starts)}),
+        "fit_error": "",
+    }
+
+
+def test_provenance_reads_repo_git_outside_cwd(tmp_path, monkeypatch):
+    """``git_provenance`` and ``_model_provenance`` resolve the repo commit even
+    when invoked from a working directory outside the checkout."""
+    from meg_tokens.io import git_provenance
+    from meg_tokens.workflows.sequential_sampling import _model_provenance
+
+    monkeypatch.chdir(tmp_path)
+    repo_meta = git_provenance()
+    provenance = _model_provenance()
+    commit = provenance["git_commit"]
+    assert repo_meta["git_commit"] == commit
+    assert isinstance(commit, str) and len(commit) == 40
+    assert all(ch in "0123456789abcdef" for ch in commit)
+    assert isinstance(provenance["source_tree_sha256"], str)
+    assert len(provenance["source_tree_sha256"]) == 64
+
+
+def test_evaluate_thura2012_checks_complete_fits_before_running_heldout(
+    tmp_path, monkeypatch
+):
+    """Group ``evaluate_thura2012(project, subjects=None)`` validates the
+    pooled ``ssmcomparison`` table before launching held-out fits."""
+    from meg_tokens.core import ProjectConfig
+    from meg_tokens.io import DerivativeLayout, save_table
+    from meg_tokens.workflows import sequential_sampling as wf
+
+    project = ProjectConfig(data_root=tmp_path)
+    layout = DerivativeLayout(project.bids_root, task=project.task)
+    save_table(
+        layout.behavior_trial_features(),
+        trial_features(subject=["H01"] * 4, isCorrect=[True, False] * 2),
+    )
+
+    called = False
+
+    def _forbid_heldout(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("heldout_model_evaluation ran before _complete_fits")
+
+    monkeypatch.setattr(wf, "heldout_model_evaluation", _forbid_heldout)
+
+    with pytest.raises(FileNotFoundError, match="complete mechanistic model fits"):
+        wf.evaluate_thura2012(project, subjects=None, folds=2)
+    assert not called
+
+    # An incomplete ssmcomparison table must also fail before fitting starts.
+    save_table(
+        layout.behavior_analysis("ssmcomparison"),
+        pd.DataFrame([{"subject": "H01", "condition": "all", "model": "ddm"}]),
+    )
+    with pytest.raises(ValueError, match="complete fit rows"):
+        wf.evaluate_thura2012(project, subjects=None, folds=2)
+    assert not called
+
+
+def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_path):
+    """``aggregate_mechanistic_evaluation`` writes all four group tables with
+    provenance, tolerates an empty canary commit on a matching source hash,
+    and rejects 1-start contamination, hash mismatches, commit conflicts, and
+    empty subject tables."""
+    from meg_tokens.core import ProjectConfig
+    from meg_tokens.io import DerivativeLayout, load_table, save_table, sidecar_path
+    from meg_tokens.workflows import sequential_sampling as wf
+
+    project = ProjectConfig(data_root=tmp_path)
+    layout = DerivativeLayout(project.bids_root, task=project.task)
+    subjects = ("H01", "H02")
+    features = pd.concat(
+        [trial_features(subject=[subject] * 4, isCorrect=[True, False] * 2) for subject in subjects],
+        ignore_index=True,
+    )
+    save_table(layout.behavior_trial_features(), features)
+
+    all_params = sorted({p for params in MODEL_PARAMETERS.values() for p in params})
+    fits = pd.DataFrame([
+        {
+            "subject": subject,
+            "condition": condition,
+            "model": model,
+            "converged": True,
+            "boundary_hit": False,
+            **{name: sum(PARAMETER_RANGES[name]) / 2 for name in all_params},
+            **{f"{name}_se": 0.05 for name in all_params},
+        }
+        for subject in subjects
+        for condition in ("all", "fast", "slow")
+        for model in MECHANISTIC_MODELS
+    ])
+    save_table(layout.behavior_analysis("ssmcomparison"), fits)
+
+    def _subject_heldout(subject: str, subj_index: int, *, n_starts: int = FIT_N_STARTS) -> pd.DataFrame:
+        diag = _valid_fit_diagnostics(n_starts=n_starts)
+        rows = []
+        for condition in ("all", "fast", "slow"):
+            for m_idx, model in enumerate(MECHANISTIC_MODELS):
+                for fold in range(2):
+                    score = -1.5 + 0.05 * m_idx + 0.02 * subj_index + 0.01 * fold
+                    rows.append({
+                        "subject": subject,
+                        "condition": condition,
+                        "model": model,
+                        "fold": fold,
+                        "n_train": 20,
+                        "n_test": 10,
+                        "heldout_log_likelihood": score * 10.0,
+                        "heldout_log_likelihood_per_trial": score,
+                        "converged": True,
+                        **diag,
+                    })
+        return pd.DataFrame(rows)
+
+    shared_hash = "a" * 64
+    commit = "1" * 40
+    save_table(
+        layout.behavior_subject_analysis("H01", "ssmheldout"),
+        _subject_heldout("H01", 0),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": ""},
+    )
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmheldout"),
+        _subject_heldout("H02", 1),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+    )
+
+    result = wf.aggregate_mechanistic_evaluation(project, folds=2)
+    expected_names = {
+        "ssmheldout",
+        "ssmboundaryaudit",
+        "ssmheldoutstats",
+        "ssmheldoutpairwise",
+    }
+    assert {p.name for p in result.outputs} == {
+        layout.behavior_analysis(name).name for name in expected_names
+    }
+    assert len(load_table(layout.behavior_analysis("ssmheldout"))) == (
+        len(subjects) * 3 * len(MECHANISTIC_MODELS) * 2
+    )
+    assert len(load_table(layout.behavior_analysis("ssmboundaryaudit"))) == (
+        3 * len(MECHANISTIC_MODELS)
+    )
+    assert len(load_table(layout.behavior_analysis("ssmheldoutstats"))) == (
+        3 * (len(MECHANISTIC_MODELS) - 1)
+    )
+    assert len(load_table(layout.behavior_analysis("ssmheldoutpairwise"))) == (
+        3 * (len(MECHANISTIC_MODELS) * (len(MECHANISTIC_MODELS) - 1) // 2)
+    )
+
+    for path in result.outputs:
+        meta = json.loads(sidecar_path(path).read_text())["metadata"]
+        assert meta["accepted_subject_count"] == 2
+        assert meta["accepted_subject_source_tree_sha256"] == shared_hash
+        assert meta["accepted_subject_git_commit"] == commit
+        assert meta["required_n_starts"] == FIT_N_STARTS
+        assert len(meta["git_commit"]) == 40
+
+    # 1-start v3 contamination is rejected.
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmheldout"),
+        _subject_heldout("H02", 1, n_starts=1),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+    )
+    with pytest.raises(ValueError, match="n_starts=3"):
+        wf.aggregate_mechanistic_evaluation(project, folds=2)
+
+    # Mismatched source_tree_sha256 is rejected.
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmheldout"),
+        _subject_heldout("H02", 1),
+        metadata={"source_tree_sha256": "b" * 64, "git_commit": commit},
+    )
+    with pytest.raises(ValueError, match="different source trees"):
+        wf.aggregate_mechanistic_evaluation(project, folds=2)
+
+    # Conflicting non-empty git commits are rejected even with the same hash.
+    save_table(
+        layout.behavior_subject_analysis("H01", "ssmheldout"),
+        _subject_heldout("H01", 0),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": "2" * 40},
+    )
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmheldout"),
+        _subject_heldout("H02", 1),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+    )
+    with pytest.raises(ValueError, match="different git commits"):
+        wf.aggregate_mechanistic_evaluation(project, folds=2)
+
+    # Empty subject held-out table is rejected.
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmheldout"),
+        _subject_heldout("H02", 1).iloc[:0],
+        metadata={"source_tree_sha256": shared_hash, "git_commit": "2" * 40},
+    )
+    with pytest.raises(ValueError, match="empty ssmheldout"):
+        wf.aggregate_mechanistic_evaluation(project, folds=2)
+
+
+def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_gates(
+    tmp_path, monkeypatch
+):
+    """``aggregate_robustness_stage`` writes pooled robustness tables with
+    per-configuration settings (no misleading default top-level solver or
+    parameter ranges), records repo provenance from any cwd, tolerates an
+    empty canary commit on a matching hash, and enforces diagnostics and hash
+    consistency."""
+    from meg_tokens.behavior.analyses.sequential_sampling.evaluation import (
+        robustness_settings,
+    )
+    from meg_tokens.core import ProjectConfig
+    from meg_tokens.io import DerivativeLayout, load_table, save_table, sidecar_path
+    from meg_tokens.workflows import sequential_sampling as wf
+
+    project = ProjectConfig(data_root=tmp_path)
+    layout = DerivativeLayout(project.bids_root, task=project.task)
+    subjects = ("H01", "H02")
+    features = pd.concat(
+        [trial_features(subject=[subject] * 4, isCorrect=[True, False] * 2) for subject in subjects],
+        ignore_index=True,
+    )
+    save_table(layout.behavior_trial_features(), features)
+
+    all_params = sorted({p for params in MODEL_PARAMETERS.values() for p in params})
+
+    def _subject_robustness(
+        subject: str,
+        subj_index: int,
+        configuration: str,
+        *,
+        n_starts: int = FIT_N_STARTS,
+    ) -> pd.DataFrame:
+        cfg_settings = robustness_settings(configuration)
+        diag = _valid_fit_diagnostics(n_starts=n_starts)
+        rows = []
+        for condition, offset in (("all", 0.0), ("fast", -0.05), ("slow", 0.05)):
+            for m_idx, model in enumerate(MECHANISTIC_MODELS):
+                row: dict[str, object] = {
+                    "analysis": "ssm_robustness_grid",
+                    "configuration": configuration,
+                    "subject": subject,
+                    "condition": condition,
+                    "model": model,
+                    "delta_bic": 0.0 if model == "ddm" else -10.0 - m_idx - subj_index,
+                    "converged": True,
+                    "solver_step_s": cfg_settings.solver_step_s,
+                    **diag,
+                }
+                for param in all_params:
+                    lower, upper = cfg_settings.parameter_ranges[param]
+                    mid = 0.5 * (lower + upper)
+                    row[param] = mid + offset + 0.01 * subj_index
+                    row[f"{param}_lower_bound"] = lower
+                    row[f"{param}_upper_bound"] = upper
+                rows.append(row)
+        return pd.DataFrame(rows)
+
+    shared_hash = "c" * 64
+    commit = "3" * 40
+    for s_idx, subject in enumerate(subjects):
+        for configuration in ROBUSTNESS_CONFIGURATIONS:
+            name = "ssmrobustness" + configuration.replace("_", "")
+            # Mirror the real v4 canary: sub-H01 solver_20ms has empty git_commit.
+            row_commit = "" if (subject == "H01" and configuration == "solver_20ms") else commit
+            save_table(
+                layout.behavior_subject_analysis(subject, name),
+                _subject_robustness(subject, s_idx, configuration),
+                metadata={"source_tree_sha256": shared_hash, "git_commit": row_commit},
+            )
+
+    monkeypatch.chdir(tmp_path)
+    result = wf.aggregate_robustness_stage(project)
+    assert [p.name for p in result.outputs] == [
+        layout.behavior_analysis("ssmrobustness").name,
+        layout.behavior_analysis("ssmrobustnessstats").name,
+    ]
+    merged = load_table(layout.behavior_analysis("ssmrobustness"))
+    assert len(merged) == (
+        len(subjects) * len(ROBUSTNESS_CONFIGURATIONS) * 3 * len(MECHANISTIC_MODELS)
+    )
+    stats = load_table(layout.behavior_analysis("ssmrobustnessstats"))
+    assert set(stats["analysis"]) == {
+        "ssm_robustness_summary",
+        "ssm_robustness_parameter_contrast",
+    }
+    assert set(stats["configuration"]) == set(ROBUSTNESS_CONFIGURATIONS)
+
+    for path in result.outputs:
+        meta = json.loads(sidecar_path(path).read_text())["metadata"]
+        assert "solver" not in meta
+        assert "parameter_ranges" not in meta
+        assert "filter_tau_s" not in meta
+        cfg_meta = meta["configuration_settings"]
+        assert set(cfg_meta) == set(ROBUSTNESS_CONFIGURATIONS)
+        assert cfg_meta["solver_20ms"]["solver"]["dt_s"] == 0.02
+        assert cfg_meta["solver_20ms"]["solver"]["state_grid_step"] == 0.02
+        assert cfg_meta["expanded_bounds"]["parameter_ranges"]["urgency_scale"] == [0.01, 4.0]
+        assert cfg_meta["nondecision_below_zero"]["parameter_ranges"]["nondecision_s"] == [-0.3, 1.0]
+        assert isinstance(meta["git_commit"], str) and len(meta["git_commit"]) == 40
+        assert meta["accepted_subject_count"] == 2
+        assert meta["accepted_subject_source_tree_sha256"] == shared_hash
+        assert meta["accepted_subject_git_commit"] == commit
+        assert meta["required_n_starts"] == FIT_N_STARTS
+
+    # Multi-configuration run_robustness_stage(configuration=None) also writes configuration_settings.
+    monkeypatch.setattr(
+        wf,
+        "robustness_grid",
+        lambda df, *, n_jobs, n_starts, configurations: pd.concat(
+            [
+                _subject_robustness("H01", 0, cfg)
+                for cfg in (configurations or ROBUSTNESS_CONFIGURATIONS)
+            ],
+            ignore_index=True,
+        ),
+    )
+    all_cfg_run = wf.run_robustness_stage(project, configuration=None)
+    all_cfg_meta = json.loads(sidecar_path(all_cfg_run.outputs[0]).read_text())["metadata"]
+    assert "solver" not in all_cfg_meta
+    assert "parameter_ranges" not in all_cfg_meta
+    assert "filter_tau_s" not in all_cfg_meta
+    assert set(all_cfg_meta["configuration_settings"]) == set(ROBUSTNESS_CONFIGURATIONS)
+
+    # 1-start contamination is rejected.
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmrobustnesssolver20ms"),
+        _subject_robustness("H02", 1, "solver_20ms", n_starts=1),
+        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+    )
+    with pytest.raises(ValueError, match="n_starts=3"):
+        wf.aggregate_robustness_stage(project)
+
+    # Mismatched source_tree_sha256 is rejected.
+    save_table(
+        layout.behavior_subject_analysis("H02", "ssmrobustnesssolver20ms"),
+        _subject_robustness("H02", 1, "solver_20ms"),
+        metadata={"source_tree_sha256": "d" * 64, "git_commit": commit},
+    )
+    with pytest.raises(ValueError, match="different source trees"):
+        wf.aggregate_robustness_stage(project)

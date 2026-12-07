@@ -9,45 +9,35 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import lru_cache
-from math import comb, log
 from types import MappingProxyType
 from typing import Final, Mapping
 
 import numpy as np
 
+from meg_tokens.behavior.math.evidence import (
+    MAX_LOG_ODDS,
+    log_posterior_odds,
+    token_lead_profile,
+)
+from meg_tokens.behavior.math.probability import (
+    TOTAL_TOKENS,
+    success_probability,
+)
 from meg_tokens.behavior.schema import parse_token_directions
 
 
-# Task timing: decision time is measured from the go cue (rawRT = tEnterTarget
-# - tGO, minus the hand's motor baseline). The task log puts the first token
-# about 214 ms after the go cue and one every 200 ms after that, so the evidence
-# step at jump k lands at about 0.2 k s on this clock.
+# Task timing: decision time is measured from the go cue (rawRT minus motor
+# baseline). Tokens step every 200 ms, with jump k arriving at 0.2 * k s.
 TOKEN_INTERVAL_S: Final[float] = 0.2
 
-# Low-pass filter time constant. Cisek et al. 2009 (model 6) fitted this task
-# with 200 ms; the same filter is 100 ms in Thura et al. 2012 and 250 ms in
-# Carland et al. 2015. It is held at the published value for this task rather
-# than fitted, so that the urgency model cannot win by nesting the integrator:
-# a free time constant recovers the bounded integrator as its long-tau limit.
+# Fixed low-pass filter time constant (Cisek et al. 2009, model 6). Held fixed
+# so urgency does not nest the bounded integrator as tau -> infinity.
 FILTER_TAU_S: Final[float] = 0.2
 MIXTURE_COEF: Final[float] = 0.02
 
-# The first four form a 2 x 2: evidence summed (integrator) or low-pass
-# filtered over 200 ms, against a fixed or a falling threshold. The collapsing
-# threshold bound / (1 + rate t) and the urgency threshold
-# scale / (t + onset) are the same hyperbola (scale = bound / rate,
-# onset = 1 / rate), so where their parameter ranges overlap collapsing and
-# urgency differ only in the filter. At the edges they differ: collapsing can
-# be flat (rate 0, the ddm threshold), urgency can fall as 1 / t (onset 0).
-# urgency_free_tau lets the filter time constant vary (Trueblood et al. 2021,
-# leak L = 1 / tau). additive_urgency adds urgency to the filtered evidence
-# instead of multiplying it, which is a linearly falling threshold, so the
-# filtered family holds a fixed (filtered_fixed), a linearly falling
-# (additive_urgency) and a hyperbolically falling (urgency) threshold. The two
-# *_variability models add trial-to-trial variability in starting point and
-# extra delay to the fixed-threshold integrator and to urgency, the comparison
-# Smith & Ratcliff (2022) and Hawkins et al. (2015) argue a fixed-threshold
-# model needs; it is added to both so neither gets an advantage.
+# Candidate model set: 2x2 crossing of drift (integrated vs 200 ms filtered)
+# and threshold (fixed vs falling), plus free-tau, additive-urgency, trial-to-
+# trial variability variants, and log-odds-evidence counterparts.
 MECHANISTIC_MODELS: Final[tuple[str, ...]] = (
     "ddm",
     "collapsing",
@@ -64,14 +54,8 @@ MECHANISTIC_MODELS: Final[tuple[str, ...]] = (
     "urgency_free_tau_logodds",
     "additive_urgency_logodds",
 )
-# The *_logodds models are their base model with one change: the evidence that
-# enters the drift is the log odds that the correct target wins, given the
-# tokens shown and the remaining tokens equally likely to go either way
-# (Cisek et al. 2009, Eq. 5), instead of the token lead. Cisek et al. (2009,
-# Eq. 23) write the evidence of the urgency-gating model as these log odds and
-# use the token lead (SumLogLR) as its first-order estimate; the two diverge
-# late in a trial, where the same lead is worth more. Every equation,
-# parameter, range and fit setting is the base model's.
+# Log-odds variants replace the running token lead with the exact log odds of
+# winning (Cisek et al. 2009, Eq. 5); all other equations and bounds match base.
 LOGODDS_BASE: Final[dict[str, str]] = {
     "ddm_logodds": "ddm",
     "collapsing_logodds": "collapsing",
@@ -80,15 +64,11 @@ LOGODDS_BASE: Final[dict[str, str]] = {
     "urgency_free_tau_logodds": "urgency_free_tau",
     "additive_urgency_logodds": "additive_urgency",
 }
-# A variability model uses its base model's drift and threshold.
+# Variability variants share their base model's drift and threshold.
 VARIABILITY_BASE: Final[dict[str, str]] = {
     "ddm_variability": "ddm",
     "urgency_variability": "urgency",
 }
-VARIABILITY_PARAMETERS: Final[tuple[str, ...]] = (
-    "start_fraction",
-    "nondecision_spread_s",
-)
 MODEL_PARAMETERS: Final[dict[str, tuple[str, ...]]] = {
     "ddm": ("drift_scale", "bound", "nondecision_s"),
     "urgency": (
@@ -233,7 +213,6 @@ DEFAULT_SETTINGS: Final[FitSettings] = FitSettings()
 # cluster workflow runs one subject x one configuration per array task, so the
 # robustness grid is restartable task by task.
 ROBUSTNESS_CONFIGURATIONS: Final[tuple[str, ...]] = (
-    "baseline",
     "solver_20ms",
     "expanded_bounds",
     "nondecision_below_zero",
@@ -247,81 +226,32 @@ TIME_COURSE_STEP_S: Final[float] = 0.02
 # accumulator is not identifiable from a handful of trials.
 MINIMUM_FIT_TRIALS: Final[int] = 50
 
-# Differential evolution starts from a random population, so the search is
-# seeded to make a derivative reproducible from the same trial table.
+# Differential-evolution starts, base seed, and generation limit.
+FIT_N_STARTS: Final[int] = 3
 FIT_SEED: Final[int] = 0
-# Differential-evolution generation limit. A start that stops at it has not
-# converged and is reported as such.
 FIT_MAXITER: Final[int] = 2000
 
 # Central-difference step for the observed-information Hessian, as a fraction
 # of each parameter's range. Non-decision time shifts the predicted density in
-# whole solver steps, so its step is at least HESSIAN_MIN_SOLVER_STEPS of them;
-# a smaller step would see a flat likelihood.
+# whole solver steps, so its step is at least HESSIAN_MIN_SOLVER_STEPS of them.
 HESSIAN_STEP_FRACTION: Final[float] = 0.01
 HESSIAN_MIN_SOLVER_STEPS: Final[int] = 3
 
 
 def _lead_path(directions: str, correct_target: int) -> tuple[int, ...]:
-    """Build the running token lead of the correct target, jump by jump.
-
-    Parameters
-    ----------
-    directions
-        Compact token-direction string, one ``1`` or ``2`` per jump.
-    correct_target
-        Identifier of the target that was ultimately correct.
-
-    Returns
-    -------
-    tuple of int
-        Lead after each jump, positive when the correct target is ahead.
-
-    Notes
-    -----
-    The token lead is the sensory-evidence signal of the monkey work: Cisek et
-    al. 2009 define ``SumLogLR`` over token movements and note that it "simply
-    amounts to counting the number of tokens which move in each direction",
-    and Thura and Cisek 2014 state it is proportional to the difference in
-    tokens between the targets. Referencing it to the correct rather than the
-    chosen target keeps the regressor independent of the response it predicts.
-    """
-    lead = 0
-    path = []
-    for target in parse_token_directions(directions):
-        lead += 1 if target == correct_target else -1
-        path.append(lead)
-    return tuple(path)
+    """Running token lead of ``correct_target``, jump by jump."""
+    return tuple(token_lead_profile(parse_token_directions(directions), target=correct_target))
 
 
-# Largest finite log odds of winning before the outcome is decided: 7 tokens on
-# one target and none on the other leave 8 to come, and the leading target
-# loses only if all 8 go the other way, so p = 1 - 2**-8 and log(p / (1 - p))
-# = log(255). Once a target holds 8 tokens the log odds are infinite; they are
-# held at this value, so a decided trial carries the strongest evidence any
-# undecided trial can.
-LOG_ODDS_CAP: Final[float] = log(255.0)
-TOTAL_TOKENS: Final[int] = 15
-WINNING_TOKENS: Final[int] = 8
+LOG_ODDS_CAP: Final[float] = MAX_LOG_ODDS
 
 
 @lru_cache(maxsize=None)
 def _log_odds_of_winning(jumps: int, lead: int) -> float:
-    """Log odds that the correct target ends with at least 8 of 15 tokens.
-
-    ``jumps`` tokens have moved and the correct target leads by ``lead``; each
-    remaining token goes either way with probability 1/2 (Cisek et al. 2009,
-    Eq. 5). Clipped to +/- :data:`LOG_ODDS_CAP` once the outcome is decided.
-    """
+    """Log odds that the correct target wins, clipped to +/- :data:`LOG_ODDS_CAP`."""
     correct = (jumps + lead) // 2
-    remaining = TOTAL_TOKENS - jumps
-    needed = WINNING_TOKENS - correct
-    if needed <= 0:
-        return LOG_ODDS_CAP
-    if needed > remaining:
-        return -LOG_ODDS_CAP
-    p = sum(comb(remaining, k) for k in range(needed, remaining + 1)) / 2.0**remaining
-    return float(np.clip(log(p / (1.0 - p)), -LOG_ODDS_CAP, LOG_ODDS_CAP))
+    other = jumps - correct
+    return log_posterior_odds(success_probability(correct, other, TOTAL_TOKENS - jumps))[0]
 
 
 def _evidence_log_odds(t: float, lead_path: tuple[int, ...]) -> float:
@@ -357,66 +287,13 @@ def _build_model(
     *,
     settings: FitSettings = DEFAULT_SETTINGS,
 ):
-    """Construct one accumulator, either free for fitting or held at values.
+    """Construct one PyDDM accumulator, free for fitting or held at ``values``.
 
-    Parameters
-    ----------
-    model
-        One of :data:`MECHANISTIC_MODELS`: ``"ddm"`` (integrated evidence,
-        fixed threshold), ``"collapsing"`` (integrated evidence, threshold
-        ``bound / (1 + collapse_rate * t)``), ``"filtered_fixed"`` (filtered
-        evidence, fixed threshold), ``"urgency"`` (filtered evidence,
-        threshold ``urgency_scale / (t + urgency_onset_s)``),
-        ``"urgency_free_tau"`` (``urgency`` with a fitted filter time
-        constant, leak form), ``"additive_urgency"`` (filtered evidence,
-        threshold ``bound - additive_scale * t``), or ``"ddm_variability"``
-        and ``"urgency_variability"`` (``ddm`` and ``urgency`` with a uniform
-        starting point within ``+/- start_fraction`` of the initial threshold
-        and a delay uniform on ``[nondecision_s, nondecision_s +
-        nondecision_spread_s]``).
-    values
-        Parameter values to hold fixed. When omitted every parameter is left
-        free within ``settings.parameter_ranges``.
-    settings
-        Horizon, filter time constant, solver step and parameter ranges.
-
-    Returns
-    -------
-    pyddm.Model
-        Accumulator with unit noise, so that drift and bound are expressed in
-        noise units.
-
-    Notes
-    -----
-    The urgency model's drift is the low-pass filter written as a
-    state-dependent drift, ``(drift_scale * evidence - x) / filter_tau_s``,
-    and its criterion is ``urgency_scale / (t + urgency_onset_s)``, the
-    threshold divided by a linear urgency signal ``u(t) = t +
-    urgency_onset_s``. Only the threshold-to-slope ratio and the
-    intercept-to-slope ratio are identifiable, which is what those two
-    parameters are: ``urgency_scale`` in criterion-seconds and
-    ``urgency_onset_s`` in seconds. ``urgency_onset_s = 0`` is the published
-    form ``u(t) = beta * t``, and a large onset is a criterion that barely
-    falls, so both ends of the urgency question sit inside the range. The
-    denominator is floored at one token interval, because no evidence arrives
-    before the first token moves and an unfloored ``1/t`` criterion would
-    demand an unbounded diffusion grid. The criterion is therefore flat at
-    ``urgency_scale / TOKEN_INTERVAL_S`` until ``t + urgency_onset_s`` reaches
-    one token interval, and matches the published form only after that.
-
-    ``additive_urgency`` adds the urgency instead: two channels carry the
-    filtered evidence for each target, ``x`` and ``-x``, each receives
-    ``additive_scale * t``, and both share the threshold ``bound``. The
-    leading channel reaches it when ``|x| + additive_scale * t >= bound``, so
-    the filtered evidence meets the linearly falling threshold
-    ``bound - additive_scale * t``, floored at :data:`ADDITIVE_BOUND_FLOOR`.
-    Thura et al. (2012) discuss additive and multiplicative combinations of
-    evidence and urgency; ``urgency`` is the multiplicative one.
-
-    PyDDM's uniform lapse mixture is
-    set explicitly to :data:`MIXTURE_COEF` (0.02) for every model, rather than
-    relying on a library default; it is identical across models and therefore
-    cannot by itself favour one family.
+    Noise is fixed at 1.0 (drift and thresholds in noise units), and the uniform
+    lapse mixture is fixed at :data:`MIXTURE_COEF` across all models. The
+    urgency threshold is ``urgency_scale / max(t + urgency_onset_s,
+    TOKEN_INTERVAL_S)``; ``additive_urgency`` floors ``bound - additive_scale * t``
+    at :data:`ADDITIVE_BOUND_FLOOR`.
     """
     import pyddm
 

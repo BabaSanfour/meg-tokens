@@ -1,4 +1,4 @@
-"""Transcription tests for the TDMS parser."""
+"""Transcription tests for meg_tokens.behavior.tdms."""
 
 import pandas as pd
 import pytest
@@ -16,16 +16,16 @@ from meg_tokens.behavior.tdms import (
 
 
 def make_events(
-    events_str,
-    prob_values,
+    events_str: str,
+    n_steps: int,
     *,
     token_dirs="221221122212211",
     correct_choice=2,
     trial_class="x",
 ):
     steps = [
-        f"[tTime: {1000 + i * 200}, nTokenNum: {i + 1}, nTokenDir: 2, nProb: {p}]"
-        for i, p in enumerate(prob_values)
+        f"[tTime: {1000 + i * 200}, nTokenNum: {i + 1}, nTokenDir: 2, nProb: 0.5]"
+        for i in range(n_steps)
     ]
     lines = events_str.splitlines()
     idx = lines.index("Tokens.Data: (")
@@ -38,32 +38,27 @@ def make_events(
     )
 
 
-def test_design_profile_comes_from_the_token_sequence_not_the_logged_path(events_str):
-    """``sp_design_correct`` is what class inference later reads. It is derived
-    from the designed sequence and the correct target, so a logged probability
-    path that disagrees with it cannot leak into a class."""
-    trial_dict = parse_single_trial(make_events(events_str, [0.1] * 15))
+def test_parse_single_trial_derives_design_profile_and_omits_dropped_labview_fields(
+    events_str,
+):
+    trial_dict = parse_single_trial(make_events(events_str, 15))
 
     assert trial_dict["sp_design_correct"] == success_probability_profile(
         parse_token_directions("221221122212211"), target=2
     )
-    assert trial_dict["sp_design_correct"] != trial_dict["nProb"]
+    assert {"tEnterCenter", "nTokenNum", "nProb"}.isdisjoint(trial_dict)
 
 
 def test_design_profile_is_identical_for_14_and_15_log_rows(events_str):
-    """A truncated runtime log shortens nProb but not the designed profile,
-    which is why a 14-row trial classifies exactly like a 15-row one."""
-    kwargs = {
-        "token_dirs": "212112111111212",
-        "correct_choice": 1,
-    }
-    short = parse_single_trial(make_events(events_str, [0.5] * 14, **kwargs))
-    complete = parse_single_trial(make_events(events_str, [0.5] * 15, **kwargs))
+    kwargs = {"token_dirs": "212112111111212", "correct_choice": 1}
+    short = parse_single_trial(make_events(events_str, 14, **kwargs))
+    complete = parse_single_trial(make_events(events_str, 15, **kwargs))
 
     assert short["sp_design_correct"] == complete["sp_design_correct"]
     assert len(short["sp_design_correct"]) == 15
     assert short["token_log_rows"] == 14
     assert short["token_log_short"] is True
+    assert len(short["tTime"]) == 14
     assert complete["token_log_rows"] == 15
     assert complete["token_log_short"] is False
 
@@ -74,20 +69,15 @@ def test_parse_real_tdms_integration(behavior_logs):
     assert isinstance(df, pd.DataFrame)
     assert not df.empty
     assert list(df.columns) == RAW_TRIAL_COLUMNS
-    # TrialData indices should be sequential starting at 1
     assert df["nTrialIndex"].iloc[0] == 1
-    # A real run records labels the acquisition software wrote, and no
-    # column this project inferred.
     assert set(df["sTrialClassRaw"]) <= {"x", "e", "a", "m", "r"}
     assert set(CLASSIFICATION_COLUMNS).isdisjoint(df.columns)
 
 
 def test_parse_single_trial_rejects_desynced_token_fields(events_str):
-    """A Tokens.Data row matching only some patterns would silently misalign
-    every subsequent index-based criterion."""
-    text = make_events(events_str, ["0.5", "0.6"]).replace(
-        "[tTime: 1200, nTokenNum: 2, nTokenDir: 2, nProb: 0.6]",
-        "[tTime: 1200, nTokenNum: 2, nTokenDir: 2, nProb: nan]",
+    text = make_events(events_str, 2).replace(
+        "[tTime: 1200, nTokenNum: 2, nTokenDir: 2, nProb: 0.5]",
+        "[tTime: 1200, nTokenNum: 2, nTokenDir: bad, nProb: 0.5]",
     )
 
     with pytest.raises(ValueError, match="Tokens.Data field lengths differ"):

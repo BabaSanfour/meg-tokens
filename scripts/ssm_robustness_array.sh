@@ -1,20 +1,20 @@
 #!/bin/bash
-# Restartable subject × configuration robustness array. Four configurations
-# and one task per selected subject keep each task well below the 12-hour
-# limit and make failed cells independently resubmittable.
+# Restartable subject × configuration robustness array (3 starts per cell).
+# Three configurations and one task per selected subject make failed cells
+# independently resubmittable; 12 hours leaves margin above the ~8.4 h
+# slowest-task estimate at 8 CPUs.
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=ssm-robust-array
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=16G
-#SBATCH --time=08:00:00
+#SBATCH --time=12:00:00
 #SBATCH --output=logs/thura12-robust-%A_%a.out
 
 set -euo pipefail
-CONFIG="${1:?usage: sbatch --array=0-127%8 scripts/ssm_robustness_array.sh <config.toml> [n_starts]}"
-N_STARTS="${2:-1}"
+CONFIG="${1:?usage: sbatch --array=0-95%8 scripts/ssm_robustness_array.sh <config.toml>}"
 mapfile -t SUBJECTS < <(./.venv/bin/meg-tokens --config "$CONFIG" behavior subjects)
-CONFIGURATIONS=(baseline solver_20ms expanded_bounds nondecision_below_zero)
+CONFIGURATIONS=(solver_20ms expanded_bounds nondecision_below_zero)
 SUBJECT_INDEX=$((SLURM_ARRAY_TASK_ID / ${#CONFIGURATIONS[@]}))
 CONFIG_INDEX=$((SLURM_ARRAY_TASK_ID % ${#CONFIGURATIONS[@]}))
 if [ "$SUBJECT_INDEX" -ge "${#SUBJECTS[@]}" ]; then exit 0; fi
@@ -25,6 +25,5 @@ echo "commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';')
 ./.venv/bin/meg-tokens --config "$CONFIG" behavior ssm-robustness \
     --subjects "$SUBJECT" \
     --configuration "$ROBUSTNESS_CONFIGURATION" \
-    --n-jobs "${SLURM_CPUS_PER_TASK}" \
-    --n-starts "$N_STARTS"
+    --n-jobs "${SLURM_CPUS_PER_TASK}"
 echo "finished=$(date --iso-8601=seconds)"

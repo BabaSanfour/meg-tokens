@@ -1,4 +1,4 @@
-"""Assert every number the F12 section quotes against its derivative."""
+"""Check quoted reverse-correlation numbers in docs/behavior.md."""
 
 from scripts.verify._root import group_beh
 
@@ -53,4 +53,4 @@ if failures:
     for line in failures:
         print(" ", line)
     raise SystemExit(1)
-print("every quoted F12 value matches its derivative")
+print("every quoted reverse-correlation value matches its derivative")

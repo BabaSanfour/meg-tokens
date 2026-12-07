@@ -7,6 +7,7 @@ array-plus-sidecar files for analysis tensors that are consumed by later stages.
 from __future__ import annotations
 
 import json
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence, Union
@@ -212,6 +213,28 @@ def load_table(
     table_path = require_file(path, purpose="tabular derivative")
     sep = "\t" if table_path.suffix == ".tsv" else ","
     return pd.read_csv(table_path, sep=sep, converters=converters)
+
+
+def git_provenance() -> dict[str, Any]:
+    """Return the package repository HEAD commit and dirty flag."""
+    repo_root = Path(__file__).resolve().parents[2]
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    dirty = bool(
+        subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    )
+    return {"git_commit": commit, "git_dirty": dirty}
 
 
 def save_sidecar(path: PathLike, metadata: Mapping[str, Any]) -> Path:
