@@ -3086,10 +3086,12 @@ def _plot_fig1_cortex_only_null(
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
 
     n_bands = len(DEEP_VAL_BANDS)
+    min_valid = int(FROZEN_RULE["c2_min_valid_gain"])
     fig, axes = plt.subplots(
-        n_bands, 2, figsize=(15, max(11, 4.8 * n_bands)), sharey=True, squeeze=False
+        n_bands, 2, figsize=(16.5, max(11, 4.8 * n_bands)), sharey=True, squeeze=False
     )
     y_pos = np.arange(len(TIERED_STRUCTURES))
     t1_map = {
@@ -3113,6 +3115,8 @@ def _plot_fig1_cortex_only_null(
                 linewidth=1.3,
                 label="Exploratory C2 (0.50)",
             )
+            panel_has_not_evaluable = False
+            stream_labeled: set[str] = set()
             for s_offset, stream, color in ((-0.16, "dss", "#1f77b4"), (0.16, "ica", "#ff7f0e")):
                 sub_recs = [
                     rec for rec in osc_records if rec["stream"] == stream and rec["band"] == band
@@ -3124,15 +3128,41 @@ def _plot_fig1_cortex_only_null(
                         for rec in sub_recs
                         if np.isfinite(rec["null"][method]["leakage_gain"][v_idx])
                     ]
+                    row = t1_map.get((struct_name, method, stream, band))
+                    n_valid = int(row["n_valid_gain"]) if row is not None else len(gains)
                     if gains:
                         y_vals = np.full(len(gains), y_idx + s_offset, dtype=np.float64)
                         ax.scatter(
-                            gains, y_vals, s=14, alpha=0.55, color=color,
-                            label=stream.upper() if y_idx == 0 else None,
+                            gains,
+                            y_vals,
+                            s=14,
+                            alpha=0.55,
+                            color=color,
+                            label=stream.upper() if stream not in stream_labeled else None,
                         )
+                        stream_labeled.add(stream)
+                    if n_valid >= min_valid and gains:
                         ax.plot(
-                            [float(np.median(gains))], [y_idx + s_offset],
-                            marker="D", markersize=4.5, color="black",
+                            [float(np.median(gains))],
+                            [y_idx + s_offset],
+                            marker="D",
+                            markersize=4.5,
+                            color="black",
+                            linestyle="None",
+                        )
+                    elif row is not None or sub_recs:
+                        # P1: draw no solid median diamond when n_valid_gain < 16; show hollow marker instead.
+                        panel_has_not_evaluable = True
+                        x_mark = float(np.median(gains)) if gains else 0.0
+                        ax.plot(
+                            [x_mark],
+                            [y_idx + s_offset],
+                            marker="o",
+                            markersize=5.5,
+                            markerfacecolor="none",
+                            markeredgecolor=color,
+                            markeredgewidth=1.3,
+                            linestyle="None",
                         )
             ax.set_yticks(y_pos)
             ax.set_yticklabels(TIERED_STRUCTURES, fontsize=8)
@@ -3141,24 +3171,65 @@ def _plot_fig1_cortex_only_null(
             ax.set_title(f"{band.capitalize()} — {method.upper()}")
             ax.grid(axis="x", alpha=0.3)
 
-            # Right-margin summary annotations (median null dB and fallback count for DSS)
+            # Right-margin summary annotations (or not-evaluable notice when n_valid_gain < 16)
             for y_idx, struct_name in enumerate(TIERED_STRUCTURES):
-                row = t1_map.get((struct_name, method, "dss", band))
-                if row is not None:
+                row_dss = t1_map.get((struct_name, method, "dss", band))
+                row_ica = t1_map.get((struct_name, method, "ica", band))
+                if row_dss is not None:
+                    n_dss = int(row_dss["n_valid_gain"])
+                    n_ica = int(row_ica["n_valid_gain"]) if row_ica is not None else None
+                    if n_dss < min_valid or (n_ica is not None and n_ica < min_valid):
+                        ica_part = f", ica={n_ica}" if n_ica is not None else ""
+                        ann = f"not evaluable (n < 16: dss={n_dss}{ica_part})"
+                        ann_color = "#555555"
+                    else:
+                        ann = f"{row_dss['null_db_med']:+.2f} dB (fb={row_dss['n_fallback_abs_denom']})"
+                        ann_color = "#333333"
                     ax.text(
                         1.02,
                         y_idx,
-                        f"{row['null_db_med']:+.2f} dB (fb={row['n_fallback_abs_denom']})",
+                        ann,
                         transform=ax.get_yaxis_transform(),
                         va="center",
-                        fontsize=6.5,
-                        color="#333333",
+                        fontsize=6.3,
+                        color=ann_color,
                     )
             if r_idx == 0 and c_idx == 0:
-                ax.legend(loc="lower right", fontsize=8)
+                handles, labels_leg = ax.get_legend_handles_labels()
+                handles.extend(
+                    [
+                        Line2D(
+                            [0], [0], marker="D", color="black", linestyle="None",
+                            markersize=4.5, label="Median (n >= 16)",
+                        ),
+                        Line2D(
+                            [0], [0], marker="o", markerfacecolor="none",
+                            markeredgecolor="black", markeredgewidth=1.3,
+                            linestyle="None", markersize=5.5,
+                            label="not evaluable (n < 16)",
+                        ),
+                    ]
+                )
+                ax.legend(handles=handles, loc="lower right", fontsize=7.5)
+            elif panel_has_not_evaluable:
+                ne_handles = [
+                    Line2D(
+                        [0], [0], marker="o", markerfacecolor="none",
+                        markeredgecolor="#1f77b4", markeredgewidth=1.3,
+                        linestyle="None", markersize=5.5,
+                        label="DSS: not evaluable (n < 16)",
+                    ),
+                    Line2D(
+                        [0], [0], marker="o", markerfacecolor="none",
+                        markeredgecolor="#ff7f0e", markeredgewidth=1.3,
+                        linestyle="None", markersize=5.5,
+                        label="ICA: not evaluable (n < 16)",
+                    ),
+                ]
+                ax.legend(handles=ne_handles, loc="lower right", fontsize=7.2, framealpha=0.9)
 
     fig.suptitle("Part (a): Cortex-Only Null Leakage Gain (DSS vs ICA)", fontsize=13)
-    fig.subplots_adjust(left=0.18, right=0.87, top=0.92, bottom=0.06, wspace=0.40, hspace=0.24)
+    fig.subplots_adjust(left=0.16, right=0.79, top=0.92, bottom=0.05, wspace=0.56, hspace=0.26)
     paths = _save_fig_pair(fig, report_dir, "fig1_cortex_only_null")
     plt.close(fig)
     return paths
@@ -3255,13 +3326,12 @@ def _plot_fig3_localisation_and_spillover(
     table2_rows: list[dict[str, Any]],
     spillover_med: dict[tuple[str, str, str, float], np.ndarray],
     report_dir: Path,
-) -> tuple[Path, Path]:
+) -> list[Path]:
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(2, 2, figsize=(15, 12))
     y_pos = np.arange(len(TIERED_STRUCTURES))
     t2_20 = {
         (r["structure"], r["method"], r["stream"], r["band"]): r
@@ -3269,76 +3339,154 @@ def _plot_fig3_localisation_and_spillover(
         if r["locus"] == "centroid" and abs(float(r["moment_nam"]) - BENCHMARK_MOMENT_NAM) < 1e-6
     }
 
-    # Top-left: Excess DLE (mm) at 20 nAm (beta, DSS)
-    ax_dle = axes[0, 0]
-    ax_dle.axvline(float(FROZEN_RULE["c3_dle_mm_med"]), color="crimson", linestyle="--", label="C3 (15 mm)")
-    for offset, method, color in ((-0.18, "sloreta", "#1f77b4"), (0.18, "lcmv", "#2ca02c")):
-        vals = [
-            t2_20[(s, method, "dss", "beta")]["dle_excess_mm_med"]
-            if (s, method, "dss", "beta") in t2_20
-            else 0.0
-            for s in TIERED_STRUCTURES
-        ]
-        ax_dle.barh(y_pos + offset, vals, height=0.34, color=color, alpha=0.8, label=method.upper())
-    ax_dle.set_yticks(y_pos)
-    ax_dle.set_yticklabels(TIERED_STRUCTURES, fontsize=8)
-    ax_dle.invert_yaxis()
-    ax_dle.set_xlabel("Median excess-power DLE (mm)")
-    ax_dle.set_title("20 nAm Beta DSS: Excess-Power DLE")
-    ax_dle.legend(fontsize=8)
-    ax_dle.grid(axis="x", alpha=0.3)
+    present_bands = [
+        b
+        for b in DEEP_VAL_BANDS
+        if any(k[3] == b for k in t2_20)
+        or any(k[2] == b and abs(float(k[3]) - BENCHMARK_MOMENT_NAM) < 1e-6 for k in spillover_med)
+    ]
+    if not present_bands:
+        present_bands = ["beta"]
 
-    # Bottom-left: peak_in_target_n at 20 nAm (beta, DSS)
-    ax_pk = axes[1, 0]
-    ax_pk.axvline(
-        float(FROZEN_RULE["c3_min_peak_in_target_n"]), color="crimson", linestyle="--", label="C3 (16/32)"
-    )
-    for offset, method, color in ((-0.18, "sloreta", "#1f77b4"), (0.18, "lcmv", "#2ca02c")):
-        vals = [
-            t2_20[(s, method, "dss", "beta")]["peak_in_target_n"]
-            if (s, method, "dss", "beta") in t2_20
-            else 0
-            for s in TIERED_STRUCTURES
-        ]
-        ax_pk.barh(y_pos + offset, vals, height=0.34, color=color, alpha=0.8, label=method.upper())
-    ax_pk.set_yticks(y_pos)
-    ax_pk.set_yticklabels(TIERED_STRUCTURES, fontsize=8)
-    ax_pk.invert_yaxis()
-    ax_pk.set_xlabel("Peak-in-target count (participants)")
-    ax_pk.set_title("20 nAm Beta DSS: Peak Inside Target Structure")
-    ax_pk.legend(fontsize=8)
-    ax_pk.grid(axis="x", alpha=0.3)
-
-    # Right panels: 17x17 spillover heatmaps at 20 nAm beta (sLORETA top, LCMV bottom)
     order_idx = [VOLUME_LABELS.index(s) for s in TIERED_STRUCTURES]
-    for r_idx, method in enumerate(_OSC_METHODS):
-        ax_hm = axes[r_idx, 1]
-        mat = spillover_med.get((method, "dss", "beta", BENCHMARK_MOMENT_NAM))
-        if mat is None:
-            mat = spillover_med.get((method, "ica", "beta", BENCHMARK_MOMENT_NAM))
-        if mat is None:
-            mat = np.zeros((len(VOLUME_LABELS), len(VOLUME_LABELS)), dtype=np.float64)
-        mat_ord = mat[np.ix_(order_idx, order_idx)]
-        im = ax_hm.imshow(mat_ord, vmin=0.0, vmax=1.0, cmap="magma_r", aspect="auto")
-        # Mark off-diagonal cells exceeding C4 threshold 0.15
-        for ii in range(mat_ord.shape[0]):
-            for jj in range(mat_ord.shape[1]):
-                if ii != jj and mat_ord[ii, jj] > float(FROZEN_RULE["c4_max_incoming_fpr"]):
-                    ax_hm.plot(jj, ii, marker="x", markersize=4, color="cyan")
-        ax_hm.set_xticks(range(len(TIERED_STRUCTURES)))
-        ax_hm.set_xticklabels(TIERED_STRUCTURES, rotation=90, fontsize=6.5)
-        ax_hm.set_yticks(range(len(TIERED_STRUCTURES)))
-        ax_hm.set_yticklabels(TIERED_STRUCTURES, fontsize=6.5)
-        ax_hm.set_xlabel("Measured structure")
-        ax_hm.set_ylabel("Injected structure")
-        ax_hm.set_title(f"20 nAm Beta Spillover FPR — {method.upper()} (x > 0.15)")
-        fig.colorbar(im, ax=ax_hm, fraction=0.046, pad=0.04)
+    c4_thresh = float(FROZEN_RULE["c4_max_incoming_fpr"]) + THRESHOLD_ATOL
+    all_paths: list[Path] = []
 
-    fig.suptitle("Part (b): Localisation Error & Deep-to-Deep Spillover at 20 nAm", fontsize=13)
-    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
-    paths = _save_fig_pair(fig, report_dir, "fig3_localisation_and_spillover")
-    plt.close(fig)
-    return paths
+    for band in present_bands:
+        band_title = band.capitalize()
+        fig, axes = plt.subplots(2, 3, figsize=(22, 12.5))
+
+        # Col 0, Row 0: Excess DLE (mm) at 20 nAm (DSS bars + ICA markers, both methods)
+        ax_dle = axes[0, 0]
+        ax_dle.axvline(
+            float(FROZEN_RULE["c3_dle_mm_med"]), color="crimson", linestyle="--", label="Frozen C3 (15 mm)"
+        )
+        ax_dle.axvline(
+            float(EXPLORATORY_RULE["c3_dle_mm_med"]),
+            color="darkorange",
+            linestyle=":",
+            label="Exploratory C3 (20 mm)",
+        )
+        for offset, method, color in ((-0.18, "sloreta", "#1f77b4"), (0.18, "lcmv", "#2ca02c")):
+            dss_vals = [
+                t2_20[(s, method, "dss", band)]["dle_excess_mm_med"]
+                if (s, method, "dss", band) in t2_20
+                else 0.0
+                for s in TIERED_STRUCTURES
+            ]
+            ica_vals = [
+                t2_20[(s, method, "ica", band)]["dle_excess_mm_med"]
+                if (s, method, "ica", band) in t2_20
+                else np.nan
+                for s in TIERED_STRUCTURES
+            ]
+            ax_dle.barh(
+                y_pos + offset, dss_vals, height=0.34, color=color, alpha=0.78, label=f"{method.upper()} DSS"
+            )
+            if any(np.isfinite(ica_vals)):
+                ax_dle.plot(
+                    ica_vals,
+                    y_pos + offset,
+                    marker="o",
+                    markersize=4.5,
+                    markerfacecolor="white",
+                    markeredgecolor=color,
+                    markeredgewidth=1.4,
+                    linestyle="None",
+                    label=f"{method.upper()} ICA",
+                )
+        ax_dle.set_yticks(y_pos)
+        ax_dle.set_yticklabels(TIERED_STRUCTURES, fontsize=8)
+        ax_dle.invert_yaxis()
+        ax_dle.set_xlabel("Median excess-power DLE (mm)")
+        ax_dle.set_title(f"20 nAm {band_title} (DSS & ICA): Excess-Power DLE")
+        ax_dle.legend(fontsize=7.2, loc="lower right")
+        ax_dle.grid(axis="x", alpha=0.3)
+
+        # Col 0, Row 1: peak_in_target_n at 20 nAm (DSS bars + ICA markers, both methods)
+        ax_pk = axes[1, 0]
+        ax_pk.axvline(
+            float(FROZEN_RULE["c3_min_peak_in_target_n"]),
+            color="crimson",
+            linestyle="--",
+            label="Frozen C3 (16/32)",
+        )
+        ax_pk.axvline(
+            float(EXPLORATORY_RULE["c3_min_peak_in_target_n"]),
+            color="darkorange",
+            linestyle=":",
+            label="Exploratory C3 (11/32)",
+        )
+        for offset, method, color in ((-0.18, "sloreta", "#1f77b4"), (0.18, "lcmv", "#2ca02c")):
+            dss_vals = [
+                t2_20[(s, method, "dss", band)]["peak_in_target_n"]
+                if (s, method, "dss", band) in t2_20
+                else 0
+                for s in TIERED_STRUCTURES
+            ]
+            ica_vals = [
+                t2_20[(s, method, "ica", band)]["peak_in_target_n"]
+                if (s, method, "ica", band) in t2_20
+                else np.nan
+                for s in TIERED_STRUCTURES
+            ]
+            ax_pk.barh(
+                y_pos + offset, dss_vals, height=0.34, color=color, alpha=0.78, label=f"{method.upper()} DSS"
+            )
+            if any(np.isfinite(ica_vals)):
+                ax_pk.plot(
+                    ica_vals,
+                    y_pos + offset,
+                    marker="o",
+                    markersize=4.5,
+                    markerfacecolor="white",
+                    markeredgecolor=color,
+                    markeredgewidth=1.4,
+                    linestyle="None",
+                    label=f"{method.upper()} ICA",
+                )
+        ax_pk.set_yticks(y_pos)
+        ax_pk.set_yticklabels(TIERED_STRUCTURES, fontsize=8)
+        ax_pk.invert_yaxis()
+        ax_pk.set_xlabel("Peak-in-target count (participants)")
+        ax_pk.set_title(f"20 nAm {band_title} (DSS & ICA): Peak Inside Target")
+        ax_pk.legend(fontsize=7.2, loc="lower right")
+        ax_pk.grid(axis="x", alpha=0.3)
+
+        # Cols 1 & 2: 17x17 spillover heatmaps for DSS (col 1) and ICA (col 2), sLORETA top & LCMV bottom
+        for r_idx, method in enumerate(_OSC_METHODS):
+            for c_off, stream in enumerate(STREAMS):
+                ax_hm = axes[r_idx, 1 + c_off]
+                mat = spillover_med.get((method, stream, band, BENCHMARK_MOMENT_NAM))
+                if mat is None:
+                    mat = np.zeros((len(VOLUME_LABELS), len(VOLUME_LABELS)), dtype=np.float64)
+                mat_ord = mat[np.ix_(order_idx, order_idx)]
+                im = ax_hm.imshow(mat_ord, vmin=0.0, vmax=1.0, cmap="magma_r", aspect="auto")
+                for ii in range(mat_ord.shape[0]):
+                    for jj in range(mat_ord.shape[1]):
+                        if ii != jj and mat_ord[ii, jj] > c4_thresh:
+                            ax_hm.plot(jj, ii, marker="x", markersize=4, color="cyan")
+                ax_hm.set_xticks(range(len(TIERED_STRUCTURES)))
+                ax_hm.set_xticklabels(TIERED_STRUCTURES, rotation=90, fontsize=6.2)
+                ax_hm.set_yticks(range(len(TIERED_STRUCTURES)))
+                ax_hm.set_yticklabels(TIERED_STRUCTURES, fontsize=6.2)
+                ax_hm.set_xlabel("Measured structure")
+                ax_hm.set_ylabel("Injected structure")
+                ax_hm.set_title(
+                    f"20 nAm {band_title} {stream.upper()} Spillover FPR — {method.upper()} (x > 0.15)",
+                    fontsize=9.5,
+                )
+                fig.colorbar(im, ax=ax_hm, fraction=0.046, pad=0.04)
+
+        fig.suptitle(
+            f"Part (b): Localisation Error & Deep-to-Deep Spillover at 20 nAm — {band_title} (DSS & ICA)",
+            fontsize=13,
+        )
+        fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
+        all_paths.extend(_save_fig_pair(fig, report_dir, f"fig3_{band}_localisation_and_spillover"))
+        plt.close(fig)
+
+    return all_paths
 
 
 def _plot_fig4_gamma_map_evoked(
@@ -3465,109 +3613,217 @@ def _plot_fig5_literature_controls(
     table2_rows: list[dict[str, Any]],
     table5_rows: list[dict[str, Any]],
     report_dir: Path,
-) -> tuple[Path, Path]:
+) -> list[Path]:
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
 
-    fig, axes = plt.subplots(1, 3, figsize=(16, 6))
-
-    # Panel A: Omitted-structure false attribution (FPR at p95 onto modelled structures)
-    ax_a = axes[0]
-    omit_rows = [r for r in table5_rows if r["control_type"] == "omitted_structure"]
-    if omit_rows:
-        y_pos = np.arange(len(TIERED_STRUCTURES))
-        for offset, locus, color in (
-            (-0.18, "Right-VentralDC", "#1f77b4"),
-            (0.18, "Right-Cerebellum-White-Matter", "#ff7f0e"),
-        ):
-            vals = []
-            for s in TIERED_STRUCTURES:
-                sub = [
-                    r["fpr_at_p95"]
-                    for r in omit_rows
-                    if r["injected_locus"] == locus and r["target_structure"] == s
-                ]
-                vals.append(float(np.median(sub)) if sub else 0.0)
-            ax_a.barh(y_pos + offset, vals, height=0.34, color=color, alpha=0.8, label=locus)
-        ax_a.set_yticks(y_pos)
-        ax_a.set_yticklabels(TIERED_STRUCTURES, fontsize=7)
-        ax_a.invert_yaxis()
-        ax_a.legend(fontsize=7)
-    else:
-        ax_a.text(0.5, 0.5, "No omitted-structure control data", ha="center", va="center")
-    ax_a.set_xlabel("Median FPR at p95")
-    ax_a.set_title("(A) Omitted-Structure Attribution")
-    ax_a.grid(axis="x", alpha=0.3)
-
-    # Panel B: Nearest-cortex vs true deep response for Hippocampus & Amygdala
-    ax_b = axes[1]
-    near_rows = [
-        r for r in table5_rows if r["control_type"] in ("nearest_cortex", "nearest_cortex_true_deep")
+    present_bands = [
+        b for b in DEEP_VAL_BANDS if any(r["band"] == b for r in table5_rows)
     ]
-    if near_rows:
-        x_pos = np.arange(len(NEAREST_CORTEX_TARGETS))
-        for offset, ctype, lbl, color in (
-            (-0.18, "nearest_cortex", "Nearest cortex", "#d62728"),
-            (0.18, "nearest_cortex_true_deep", "True deep", "#2ca02c"),
-        ):
-            vals = []
-            for t_name in NEAREST_CORTEX_TARGETS:
-                sub = [
-                    r["fpr_at_p95"]
-                    for r in near_rows
-                    if r["control_type"] == ctype and r["target_structure"] == t_name
-                ]
-                vals.append(float(np.median(sub)) if sub else 0.0)
-            ax_b.bar(x_pos + offset, vals, width=0.34, color=color, alpha=0.8, label=lbl)
-        ax_b.set_xticks(x_pos)
-        ax_b.set_xticklabels(NEAREST_CORTEX_TARGETS, fontsize=8.5)
-        ax_b.legend(fontsize=8)
-    else:
-        ax_b.text(0.5, 0.5, "No nearest-cortex control data", ha="center", va="center")
-    ax_b.set_ylabel("Median FPR at p95")
-    ax_b.set_title("(B) Nearest-Cortex vs True Deep")
-    ax_b.grid(axis="y", alpha=0.3)
+    all_coreg_rows = [r for r in table5_rows if r["control_type"] == "coreg_fiducial"]
+    t2_map = {
+        (r["structure"], r["method"], r["stream"], r["band"]): r
+        for r in table2_rows
+        if r["locus"] == "centroid" and abs(float(r["moment_nam"]) - BENCHMARK_MOMENT_NAM) < 1e-6
+    }
 
-    # Panel C: 0 mm baseline vs Meyer fiducial perturbation (SD=3 mm/axis)
-    ax_c = axes[2]
-    coreg_rows = [r for r in table5_rows if r["control_type"] == "coreg_fiducial"]
-    ax_c.axhline(
-        float(FROZEN_RULE["c5_coreg_cohort_auc"]), color="crimson", linestyle="--", label="C5 AUC (0.75)"
+    band_specs: list[tuple[str | None, str, str]] = (
+        [(b, b.capitalize(), f"fig5_{b}_literature_controls") for b in present_bands]
+        if present_bands
+        else [(None, "All bands", "fig5_literature_controls")]
     )
-    if coreg_rows:
-        t2_map = {
-            (r["structure"], r["method"], r["stream"], r["band"]): r
-            for r in table2_rows
-            if r["locus"] == "centroid" and abs(float(r["moment_nam"]) - BENCHMARK_MOMENT_NAM) < 1e-6
-        }
-        labels_c = []
-        base_aucs = []
-        pert_aucs = []
-        for r in coreg_rows[:12]:
-            key = (r["target_structure"], r["method"], r["stream"], r["band"])
-            labels_c.append(f"{r['target_structure'][:8]}\n{r['method']}/{r['stream']}/{r['band']}")
-            pert_aucs.append(float(r["cohort_auc_or_attr_frac"]))
-            base_aucs.append(float(t2_map[key]["cohort_auc_db"]) if key in t2_map else 0.0)
-        x_c = np.arange(len(labels_c))
-        ax_c.bar(x_c - 0.18, base_aucs, width=0.34, color="#1f77b4", alpha=0.8, label="0 mm baseline")
-        ax_c.bar(x_c + 0.18, pert_aucs, width=0.34, color="#9467bd", alpha=0.8, label="3 mm/axis fiducial")
-        ax_c.set_xticks(x_c)
-        ax_c.set_xticklabels(labels_c, fontsize=6.5, rotation=30, ha="right")
-        ax_c.legend(fontsize=7.5)
-    else:
-        ax_c.text(0.5, 0.5, "No coreg perturbation data", ha="center", va="center")
-    ax_c.set_ylim(0.0, 1.05)
-    ax_c.set_ylabel("Cohort ROC-AUC")
-    ax_c.set_title("(C) Meyer Fiducial Co-registration Control")
-    ax_c.grid(axis="y", alpha=0.3)
+    all_paths: list[Path] = []
 
-    fig.suptitle("Section 5: Literature Controls Summary", fontsize=13)
-    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.94))
-    paths = _save_fig_pair(fig, report_dir, "fig5_literature_controls")
-    plt.close(fig)
-    return paths
+    for band_filter, band_title, stem in band_specs:
+        rows_b = (
+            [r for r in table5_rows if r["band"] == band_filter]
+            if band_filter is not None
+            else list(table5_rows)
+        )
+        fig, axes = plt.subplots(1, 3, figsize=(18.5, 6.8))
+
+        # Panel A: Omitted-structure false attribution (DSS & ICA separately, median over sLORETA & LCMV)
+        ax_a = axes[0]
+        omit_rows = [r for r in rows_b if r["control_type"] == "omitted_structure"]
+        if omit_rows:
+            y_pos = np.arange(len(TIERED_STRUCTURES))
+            series_a = (
+                (-0.30, "Right-VentralDC", "dss", "#1f77b4", None, "Right-VentralDC (DSS)"),
+                (-0.10, "Right-VentralDC", "ica", "#6baed6", "///", "Right-VentralDC (ICA)"),
+                (0.10, "Right-Cerebellum-White-Matter", "dss", "#ff7f0e", None, "Right-Cb-WM (DSS)"),
+                (0.30, "Right-Cerebellum-White-Matter", "ica", "#fdae6b", "///", "Right-Cb-WM (ICA)"),
+            )
+            for offset, locus, stream, color, hatch, lbl in series_a:
+                vals = []
+                for s in TIERED_STRUCTURES:
+                    sub = [
+                        float(r["fpr_at_p95"])
+                        for r in omit_rows
+                        if r["injected_locus"] == locus
+                        and r["stream"] == stream
+                        and r["target_structure"] == s
+                    ]
+                    vals.append(float(np.median(sub)) if sub else 0.0)
+                ax_a.barh(
+                    y_pos + offset,
+                    vals,
+                    height=0.19,
+                    color=color,
+                    alpha=0.85,
+                    hatch=hatch,
+                    edgecolor="#333333" if hatch else None,
+                    linewidth=0.4 if hatch else 0.0,
+                    label=lbl,
+                )
+            ax_a.set_yticks(y_pos)
+            ax_a.set_yticklabels(TIERED_STRUCTURES, fontsize=7.2)
+            ax_a.invert_yaxis()
+            ax_a.legend(fontsize=7.0, loc="lower right")
+        else:
+            ax_a.text(0.5, 0.5, "No omitted-structure control data", ha="center", va="center")
+        ax_a.set_xlabel("Median FPR at p95 (across sLORETA & LCMV)")
+        ax_a.set_title(
+            f"(A) Omitted-Structure Attribution — {band_title}\n(DSS & ICA; median over sLORETA & LCMV)",
+            fontsize=10,
+        )
+        ax_a.grid(axis="x", alpha=0.3)
+
+        # Panel B: Nearest-cortex vs true deep response (explicit band, stream, and method markers)
+        ax_b = axes[1]
+        near_rows = [
+            r for r in rows_b if r["control_type"] in ("nearest_cortex", "nearest_cortex_true_deep")
+        ]
+        if near_rows:
+            groups = [(t_name, st) for t_name in NEAREST_CORTEX_TARGETS for st in STREAMS]
+            x_pos = np.arange(len(groups))
+            for offset, ctype, lbl, color in (
+                (-0.18, "nearest_cortex", "Nearest cortex", "#d62728"),
+                (0.18, "nearest_cortex_true_deep", "True deep", "#2ca02c"),
+            ):
+                med_vals = []
+                for g_idx, (t_name, stream) in enumerate(groups):
+                    sub = [
+                        float(r["fpr_at_p95"])
+                        for r in near_rows
+                        if r["control_type"] == ctype
+                        and r["target_structure"] == t_name
+                        and r["stream"] == stream
+                    ]
+                    med_vals.append(float(np.median(sub)) if sub else 0.0)
+                    for method, mk in (("sloreta", "o"), ("lcmv", "^")):
+                        m_sub = [
+                            float(r["fpr_at_p95"])
+                            for r in near_rows
+                            if r["control_type"] == ctype
+                            and r["target_structure"] == t_name
+                            and r["stream"] == stream
+                            and r["method"] == method
+                        ]
+                        if m_sub:
+                            ax_b.plot(
+                                [g_idx + offset],
+                                [float(np.median(m_sub))],
+                                marker=mk,
+                                markersize=5.0,
+                                markerfacecolor="white",
+                                markeredgecolor="black",
+                                markeredgewidth=1.0,
+                                linestyle="None",
+                                zorder=5,
+                            )
+                ax_b.bar(x_pos + offset, med_vals, width=0.34, color=color, alpha=0.80, label=lbl)
+            ax_b.set_xticks(x_pos)
+            ax_b.set_xticklabels(
+                [f"{t_name}\n({st.upper()})" for t_name, st in groups], fontsize=8.0
+            )
+            handles_b, _ = ax_b.get_legend_handles_labels()
+            handles_b.extend(
+                [
+                    Line2D(
+                        [0], [0], marker="o", markerfacecolor="white", markeredgecolor="black",
+                        linestyle="None", markersize=5.0, label="sLORETA",
+                    ),
+                    Line2D(
+                        [0], [0], marker="^", markerfacecolor="white", markeredgecolor="black",
+                        linestyle="None", markersize=5.0, label="LCMV",
+                    ),
+                ]
+            )
+            ax_b.legend(handles=handles_b, fontsize=7.5, loc="upper left")
+        else:
+            ax_b.text(0.5, 0.5, "No nearest-cortex control data", ha="center", va="center")
+        ax_b.set_ylabel("FPR at p95")
+        ax_b.set_title(
+            f"(B) Nearest-Cortex vs True Deep — {band_title}\n(DSS & ICA; bars = method median)",
+            fontsize=10,
+        )
+        ax_b.grid(axis="y", alpha=0.3)
+
+        # Panel C: 0 mm baseline vs Meyer fiducial perturbation (SD=3 mm/axis)
+        ax_c = axes[2]
+        coreg_rows = [r for r in rows_b if r["control_type"] == "coreg_fiducial"]
+        ax_c.axhline(
+            float(FROZEN_RULE["c5_coreg_cohort_auc"]),
+            color="crimson",
+            linestyle="--",
+            label="Frozen C5 AUC (0.75)",
+        )
+        ax_c.axhline(
+            float(EXPLORATORY_RULE["c5_coreg_cohort_auc"]),
+            color="darkorange",
+            linestyle=":",
+            label="Exploratory C5 AUC (0.65)",
+        )
+        if coreg_rows:
+            labels_c = []
+            base_aucs = []
+            pert_aucs = []
+            for r in coreg_rows[:12]:
+                key = (r["target_structure"], r["method"], r["stream"], r["band"])
+                labels_c.append(f"{r['target_structure'][:8]}\n{r['method']}/{r['stream']}/{r['band']}")
+                pert_aucs.append(float(r["cohort_auc_or_attr_frac"]))
+                base_aucs.append(float(t2_map[key]["cohort_auc_db"]) if key in t2_map else 0.0)
+            x_c = np.arange(len(labels_c))
+            ax_c.bar(x_c - 0.18, base_aucs, width=0.34, color="#1f77b4", alpha=0.8, label="0 mm baseline")
+            ax_c.bar(x_c + 0.18, pert_aucs, width=0.34, color="#9467bd", alpha=0.8, label="3 mm/axis fiducial")
+            ax_c.set_xticks(x_c)
+            ax_c.set_xticklabels(labels_c, fontsize=6.5, rotation=30, ha="right")
+            ax_c.legend(fontsize=7.2)
+        else:
+            msg = (
+                "A4 not run: no structure passed criteria 1–4 under either rule"
+                if not all_coreg_rows
+                else f"A4 not run in {band_filter}: no structure passed criteria 1–4 under either rule"
+            )
+            ax_c.text(
+                0.5,
+                0.42,
+                msg,
+                transform=ax_c.transAxes,
+                ha="center",
+                va="center",
+                fontsize=9.5,
+                wrap=True,
+                bbox={"boxstyle": "round,pad=0.4", "facecolor": "#f7f7f7", "edgecolor": "#bbbbbb"},
+            )
+            ax_c.legend(fontsize=7.5, loc="upper right")
+        ax_c.set_ylim(0.0, 1.05)
+        ax_c.set_ylabel("Cohort ROC-AUC")
+        ax_c.set_title(f"(C) Meyer Fiducial Co-registration — {band_title}", fontsize=10)
+        ax_c.grid(axis="y", alpha=0.3)
+
+        fig.suptitle(
+            f"Section 5: Literature Controls — {band_title} (20 nAm, DSS & ICA)",
+            fontsize=13,
+        )
+        fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.94))
+        all_paths.extend(_save_fig_pair(fig, report_dir, stem))
+        plt.close(fig)
+
+    return all_paths
 
 
 # ---------------------------------------------------------------------------

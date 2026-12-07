@@ -1809,3 +1809,220 @@ def test_table6b_exploratory_pass_and_fail_labels_end_to_end(tmp_path: Path):
     exp_structs = {(c["structure"], c["band"], c["method"]) for c in manifest["exploratory_pass_cells"]}
     assert ("Left-Cerebellum-Cortex", "beta", "sloreta") in exp_structs
     assert ("Right-Cerebellum-Cortex", "beta", "sloreta") in exp_structs
+
+
+def test_plotting_helpers_p1_p2_p3(tmp_path: Path):
+    """P1-P3: Fig 1 hollow markers for n_valid_gain < 16; per-band Fig 3; per-band Fig 5 with explicit A4 message."""
+    from meg_tokens.workflows import deep_validation as dv
+
+    # Capture matplotlib figures right before _save_fig_pair closes them.
+    captured_figs: dict[str, object] = {}
+    orig_save = dv._save_fig_pair
+
+    def _capturing_save(fig, report_dir, stem):
+        captured_figs[stem] = fig
+        return orig_save(fig, report_dir, stem)
+
+    report_dir = tmp_path / "report"
+    report_dir.mkdir(parents=True)
+
+    # ------------------------------------------------------------------
+    # P1: Fig 1 — highgamma sLORETA has n_valid_gain < 16 (n=1 and n=0); beta has n_valid_gain == 32.
+    # ------------------------------------------------------------------
+    osc_records = []
+    for sub_i in range(1, 33):
+        sub = f"H{sub_i:02d}"
+        for stream in dv.STREAMS:
+            for band in ("beta", "highgamma"):
+                rec = _make_synth_osc_record(sub, stream, band, structures=("Right-Cerebellum-Cortex",))
+                if band == "highgamma":
+                    # Make sLORETA DSS have n_valid_gain = 0 for Left-Accumbens-area and 1 for Brain-Stem.
+                    bs_idx = VOLUME_LABELS.index("Brain-Stem")
+                    la_idx = VOLUME_LABELS.index("Left-Accumbens-area")
+                    if stream == "dss":
+                        gains = [float("nan")] * len(VOLUME_LABELS)
+                        if sub_i == 1:
+                            gains[bs_idx] = 0.32
+                        gains[la_idx] = float("nan")
+                        rec["null"]["sloreta"]["leakage_gain"] = gains
+                    else:
+                        gains = [0.85 if sub_i <= 14 else float("nan")] * len(VOLUME_LABELS)
+                        rec["null"]["sloreta"]["leakage_gain"] = gains
+                osc_records.append(rec)
+
+    table1_rows = []
+    for stream in dv.STREAMS:
+        for band in ("beta", "highgamma"):
+            for method in ("sloreta", "lcmv"):
+                for struct_name in dv.TIERED_STRUCTURES:
+                    if band == "highgamma" and method == "sloreta":
+                        if stream == "dss":
+                            n_val = 1 if struct_name == "Brain-Stem" else 0
+                            g_med = 0.32 if n_val == 1 else float("nan")
+                        else:
+                            n_val = 14
+                            g_med = 0.85
+                    else:
+                        n_val = 32
+                        g_med = 0.80
+                    table1_rows.append(
+                        {
+                            "structure": struct_name,
+                            "method": method,
+                            "stream": stream,
+                            "band": band,
+                            "n_subjects": 32,
+                            "n_null_blocks": 5,
+                            "n_null_trials_per_sub": 250,
+                            "snr_rec_med": 5.0,
+                            "null_db_med": -0.10,
+                            "null_db_iqr": 0.05,
+                            "ctx_driver_db_med": -0.12,
+                            "leakage_gain_med": g_med,
+                            "leakage_gain_iqr": 0.10,
+                            "n_valid_gain": n_val,
+                            "n_fallback_abs_denom": 0,
+                            "n_nan_denom": 32 - n_val,
+                            "pass_criterion2": False,
+                        }
+                    )
+
+    # ------------------------------------------------------------------
+    # P2: Fig 3 — all 5 bands, both streams, both methods.
+    # ------------------------------------------------------------------
+    table2_rows = []
+    spillover_med = {}
+    n_deep = len(VOLUME_LABELS)
+    for band in dv.DEEP_VAL_BANDS:
+        for stream in dv.STREAMS:
+            for method in ("sloreta", "lcmv"):
+                mat = np.full((n_deep, n_deep), 0.05, dtype=np.float64)
+                mat[0, 1] = 0.25
+                spillover_med[(method, stream, band, 20.0)] = mat
+                for struct_name in dv.TIERED_STRUCTURES:
+                    table2_rows.append(
+                        {
+                            "structure": struct_name,
+                            "locus": "centroid",
+                            "method": method,
+                            "stream": stream,
+                            "band": band,
+                            "moment_nam": 20.0,
+                            "cohort_auc_db": 0.85,
+                            "dle_excess_mm_med": 12.0,
+                            "peak_in_target_n": 20,
+                        }
+                    )
+
+    # ------------------------------------------------------------------
+    # P3: Fig 5 — all 5 bands, omitted + nearest-cortex controls, NO coreg rows.
+    # ------------------------------------------------------------------
+    table5_rows = []
+    for band in dv.DEEP_VAL_BANDS:
+        for stream in dv.STREAMS:
+            for method in ("sloreta", "lcmv"):
+                for locus in dv.OMITTED_CONTROL_STRUCTURES:
+                    for struct_name in dv.TIERED_STRUCTURES:
+                        table5_rows.append(
+                            {
+                                "control_type": "omitted_structure",
+                                "injected_locus": locus,
+                                "method": method,
+                                "stream": stream,
+                                "band": band,
+                                "moment_nam": 20.0,
+                                "n_subjects": 4,
+                                "fiducial_sd_mm": 0.0,
+                                "mean_disp_mm": 0.0,
+                                "target_structure": struct_name,
+                                "cohort_auc_or_attr_frac": 0.25,
+                                "fpr_at_p95": 0.15,
+                                "dle_mm_med": 15.0,
+                                "peak_in_target_frac": 0.25,
+                                "peak_in_target_n": 1,
+                            }
+                        )
+                for target_name in dv.NEAREST_CORTEX_TARGETS:
+                    for ctype in ("nearest_cortex", "nearest_cortex_true_deep"):
+                        table5_rows.append(
+                            {
+                                "control_type": ctype,
+                                "injected_locus": target_name,
+                                "method": method,
+                                "stream": stream,
+                                "band": band,
+                                "moment_nam": 20.0,
+                                "n_subjects": 4,
+                                "fiducial_sd_mm": 0.0,
+                                "mean_disp_mm": 0.0,
+                                "target_structure": target_name,
+                                "cohort_auc_or_attr_frac": 0.90,
+                                "fpr_at_p95": 0.30,
+                                "dle_mm_med": 12.0,
+                                "peak_in_target_frac": 0.0,
+                                "peak_in_target_n": 0,
+                            }
+                        )
+
+    with patch.object(dv, "_save_fig_pair", side_effect=_capturing_save):
+        fig1_paths = dv._plot_fig1_cortex_only_null(osc_records, table1_rows, report_dir)
+        fig3_paths = dv._plot_fig3_localisation_and_spillover(table2_rows, spillover_med, report_dir)
+        fig5_paths = dv._plot_fig5_literature_controls(table2_rows, table5_rows, report_dir)
+        fig5_empty_paths = dv._plot_fig5_literature_controls(table2_rows, [], report_dir)
+
+    # Verify P1 on Fig 1
+    assert all(p.is_file() and p.stat().st_size > 0 for p in fig1_paths)
+    fig1 = captured_figs["fig1_cortex_only_null"]
+    # Panel layout is (len(DEEP_VAL_BANDS), 2): row 2 = beta, row 4 = highgamma; col 0 = sloreta, col 1 = lcmv.
+    beta_idx = dv.DEEP_VAL_BANDS.index("beta")
+    hg_idx = dv.DEEP_VAL_BANDS.index("highgamma")
+    ax_beta_sl = fig1.axes[beta_idx * 2 + 0]
+    ax_hg_sl = fig1.axes[hg_idx * 2 + 0]
+
+    # Beta sLORETA (n_valid_gain=32) must have solid black diamond markers; highgamma sLORETA (n_valid_gain < 16) must have ZERO.
+    beta_diamonds = [ln for ln in ax_beta_sl.lines if ln.get_marker() == "D"]
+    hg_diamonds = [ln for ln in ax_hg_sl.lines if ln.get_marker() == "D"]
+    hg_hollow = [
+        ln for ln in ax_hg_sl.lines if ln.get_marker() == "o" and ln.get_markerfacecolor() == "none"
+    ]
+    assert len(beta_diamonds) == 2 * len(dv.TIERED_STRUCTURES)
+    assert len(hg_diamonds) == 0
+    assert len(hg_hollow) == 2 * len(dv.TIERED_STRUCTURES)
+    hg_texts = " ".join(t.get_text() for t in ax_hg_sl.texts)
+    assert "not evaluable (n < 16" in hg_texts
+    hg_leg = ax_hg_sl.get_legend()
+    assert hg_leg is not None
+    assert any("not evaluable (n < 16)" in t.get_text() for t in hg_leg.get_texts())
+
+    # Verify P2 on Fig 3: one PNG+PDF pair per band (10 files total), naming band + DSS & ICA.
+    assert len(fig3_paths) == 2 * len(dv.DEEP_VAL_BANDS)
+    for band in dv.DEEP_VAL_BANDS:
+        stem = f"fig3_{band}_localisation_and_spillover"
+        assert (report_dir / f"{stem}.png").is_file()
+        assert (report_dir / f"{stem}.pdf").is_file()
+        fig3_b = captured_figs[stem]
+        titles = " ".join(ax.get_title() for ax in fig3_b.axes)
+        assert band.capitalize() in titles
+        assert "DSS" in titles and "ICA" in titles
+
+    # Verify P3 on Fig 5: one PNG+PDF pair per band, naming band + DSS & ICA in A/B and exact A4 text in C.
+    expected_c_msg = "A4 not run: no structure passed criteria 1–4 under either rule"
+    assert len(fig5_paths) == 2 * len(dv.DEEP_VAL_BANDS)
+    for band in dv.DEEP_VAL_BANDS:
+        stem = f"fig5_{band}_literature_controls"
+        assert (report_dir / f"{stem}.png").is_file()
+        assert (report_dir / f"{stem}.pdf").is_file()
+        fig5_b = captured_figs[stem]
+        ax_a, ax_b, ax_c = fig5_b.axes[:3]
+        for ax in (ax_a, ax_b):
+            title = ax.get_title()
+            assert band.capitalize() in title
+            assert "DSS" in title and "ICA" in title
+        c_texts = [t.get_text() for t in ax_c.texts]
+        assert expected_c_msg in c_texts
+
+    # Empty table5 fallback also writes fig5_literature_controls with exact A4 message.
+    assert len(fig5_empty_paths) == 2
+    fig5_empty = captured_figs["fig5_literature_controls"]
+    assert expected_c_msg in [t.get_text() for t in fig5_empty.axes[2].texts]
+
