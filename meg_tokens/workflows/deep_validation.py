@@ -3151,19 +3151,20 @@ def _plot_fig1_cortex_only_null(
                             linestyle="None",
                         )
                     elif row is not None or sub_recs:
-                        # P1: draw no solid median diamond when n_valid_gain < 16; show hollow marker instead.
+                        # P1: draw no solid median diamond when n_valid_gain < 16;
+                        # show a hollow marker only when finite gains exist (omit point for n=0).
                         panel_has_not_evaluable = True
-                        x_mark = float(np.median(gains)) if gains else 0.0
-                        ax.plot(
-                            [x_mark],
-                            [y_idx + s_offset],
-                            marker="o",
-                            markersize=5.5,
-                            markerfacecolor="none",
-                            markeredgecolor=color,
-                            markeredgewidth=1.3,
-                            linestyle="None",
-                        )
+                        if gains:
+                            ax.plot(
+                                [float(np.median(gains))],
+                                [y_idx + s_offset],
+                                marker="o",
+                                markersize=5.5,
+                                markerfacecolor="none",
+                                markeredgecolor=color,
+                                markeredgewidth=1.3,
+                                linestyle="None",
+                            )
             ax.set_yticks(y_pos)
             ax.set_yticklabels(TIERED_STRUCTURES, fontsize=8)
             ax.invert_yaxis()
@@ -3399,8 +3400,14 @@ def _plot_fig3_localisation_and_spillover(
         ax_dle.set_yticklabels(TIERED_STRUCTURES, fontsize=8)
         ax_dle.invert_yaxis()
         ax_dle.set_xlabel("Median excess-power DLE (mm)")
-        ax_dle.set_title(f"20 nAm {band_title} (DSS & ICA): Excess-Power DLE")
-        ax_dle.legend(fontsize=7.2, loc="lower right")
+        ax_dle.set_title(f"20 nAm {band_title} (DSS & ICA): Excess-Power DLE", pad=28)
+        ax_dle.legend(
+            loc="lower center",
+            bbox_to_anchor=(0.5, 1.005),
+            ncol=3,
+            frameon=False,
+            fontsize=7.2,
+        )
         ax_dle.grid(axis="x", alpha=0.3)
 
         # Col 0, Row 1: peak_in_target_n at 20 nAm (DSS bars + ICA markers, both methods)
@@ -3448,9 +3455,16 @@ def _plot_fig3_localisation_and_spillover(
         ax_pk.set_yticks(y_pos)
         ax_pk.set_yticklabels(TIERED_STRUCTURES, fontsize=8)
         ax_pk.invert_yaxis()
+        ax_pk.set_xlim(-0.8, 33.0)
         ax_pk.set_xlabel("Peak-in-target count (participants)")
-        ax_pk.set_title(f"20 nAm {band_title} (DSS & ICA): Peak Inside Target")
-        ax_pk.legend(fontsize=7.2, loc="lower right")
+        ax_pk.set_title(f"20 nAm {band_title} (DSS & ICA): Peak Inside Target", pad=28)
+        ax_pk.legend(
+            loc="lower center",
+            bbox_to_anchor=(0.5, 1.005),
+            ncol=3,
+            frameon=False,
+            fontsize=7.2,
+        )
         ax_pk.grid(axis="x", alpha=0.3)
 
         # Cols 1 & 2: 17x17 spillover heatmaps for DSS (col 1) and ICA (col 2), sLORETA top & LCMV bottom
@@ -3482,7 +3496,7 @@ def _plot_fig3_localisation_and_spillover(
             f"Part (b): Localisation Error & Deep-to-Deep Spillover at 20 nAm — {band_title} (DSS & ICA)",
             fontsize=13,
         )
-        fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
+        fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.95), h_pad=2.0)
         all_paths.extend(_save_fig_pair(fig, report_dir, f"fig3_{band}_localisation_and_spillover"))
         plt.close(fig)
 
@@ -3681,13 +3695,20 @@ def _plot_fig5_literature_controls(
             ax_a.set_yticks(y_pos)
             ax_a.set_yticklabels(TIERED_STRUCTURES, fontsize=7.2)
             ax_a.invert_yaxis()
-            ax_a.legend(fontsize=7.0, loc="lower right")
+            ax_a.legend(
+                loc="lower center",
+                bbox_to_anchor=(0.5, 1.005),
+                ncol=2,
+                frameon=False,
+                fontsize=6.8,
+            )
         else:
             ax_a.text(0.5, 0.5, "No omitted-structure control data", ha="center", va="center")
         ax_a.set_xlabel("Median FPR at p95 (across sLORETA & LCMV)")
         ax_a.set_title(
             f"(A) Omitted-Structure Attribution — {band_title}\n(DSS & ICA; median over sLORETA & LCMV)",
-            fontsize=10,
+            fontsize=9.5,
+            pad=28,
         )
         ax_a.grid(axis="x", alpha=0.3)
 

@@ -1979,7 +1979,8 @@ def test_plotting_helpers_p1_p2_p3(tmp_path: Path):
     ax_beta_sl = fig1.axes[beta_idx * 2 + 0]
     ax_hg_sl = fig1.axes[hg_idx * 2 + 0]
 
-    # Beta sLORETA (n_valid_gain=32) must have solid black diamond markers; highgamma sLORETA (n_valid_gain < 16) must have ZERO.
+    # Beta sLORETA (n_valid_gain=32) must have solid black diamond markers;
+    # highgamma sLORETA (n_valid_gain < 16) must have ZERO diamonds and hollow markers only for rows with finite gains (1 DSS + 17 ICA).
     beta_diamonds = [ln for ln in ax_beta_sl.lines if ln.get_marker() == "D"]
     hg_diamonds = [ln for ln in ax_hg_sl.lines if ln.get_marker() == "D"]
     hg_hollow = [
@@ -1987,7 +1988,7 @@ def test_plotting_helpers_p1_p2_p3(tmp_path: Path):
     ]
     assert len(beta_diamonds) == 2 * len(dv.TIERED_STRUCTURES)
     assert len(hg_diamonds) == 0
-    assert len(hg_hollow) == 2 * len(dv.TIERED_STRUCTURES)
+    assert len(hg_hollow) == 1 + len(dv.TIERED_STRUCTURES)
     hg_texts = " ".join(t.get_text() for t in ax_hg_sl.texts)
     assert "not evaluable (n < 16" in hg_texts
     hg_leg = ax_hg_sl.get_legend()
