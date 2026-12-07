@@ -3400,7 +3400,7 @@ def _plot_fig3_localisation_and_spillover(
         ax_dle.set_yticklabels(TIERED_STRUCTURES, fontsize=8)
         ax_dle.invert_yaxis()
         ax_dle.set_xlabel("Median excess-power DLE (mm)")
-        ax_dle.set_title(f"20 nAm {band_title} (DSS & ICA): Excess-Power DLE", pad=28)
+        ax_dle.set_title(f"20 nAm {band_title} (DSS & ICA): Excess-Power DLE", pad=38)
         ax_dle.legend(
             loc="lower center",
             bbox_to_anchor=(0.5, 1.005),
@@ -3457,7 +3457,7 @@ def _plot_fig3_localisation_and_spillover(
         ax_pk.invert_yaxis()
         ax_pk.set_xlim(-0.8, 33.0)
         ax_pk.set_xlabel("Peak-in-target count (participants)")
-        ax_pk.set_title(f"20 nAm {band_title} (DSS & ICA): Peak Inside Target", pad=28)
+        ax_pk.set_title(f"20 nAm {band_title} (DSS & ICA): Peak Inside Target", pad=38)
         ax_pk.legend(
             loc="lower center",
             bbox_to_anchor=(0.5, 1.005),
