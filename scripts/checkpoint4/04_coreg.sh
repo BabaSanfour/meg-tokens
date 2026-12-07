@@ -17,16 +17,18 @@
 
 set -euo pipefail
 REPO="${REPO:-/home/hamza97/meg-tokens}"
-if [ -n "${EXPECTED_COMMIT:-}" ]; then
-  ACTUAL=$(git -C "$REPO" rev-parse --short HEAD)
-  if [ "$ACTUAL" != "$EXPECTED_COMMIT" ]; then
-    echo "ERROR: expected commit $EXPECTED_COMMIT, found $ACTUAL" >&2
-    exit 1
-  fi
-  if [ -n "$(git -C "$REPO" status --porcelain)" ]; then
-    echo "ERROR: dirty working tree in $REPO" >&2
-    exit 1
-  fi
+if [ -z "${EXPECTED_COMMIT:-}" ]; then
+  echo "ERROR: EXPECTED_COMMIT must be set to the expected short git commit hash" >&2
+  exit 1
+fi
+ACTUAL=$(git -C "$REPO" rev-parse --short HEAD)
+if [ "$ACTUAL" != "$EXPECTED_COMMIT" ]; then
+  echo "ERROR: expected commit $EXPECTED_COMMIT, found $ACTUAL" >&2
+  exit 1
+fi
+if [ -n "$(git -C "$REPO" status --porcelain)" ]; then
+  echo "ERROR: dirty working tree in $REPO" >&2
+  exit 1
 fi
 export PYTHONPATH="${REPO}:${PYTHONPATH:-}"
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"

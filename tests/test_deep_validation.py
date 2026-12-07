@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -649,6 +652,198 @@ def test_gamma_map_cov_scaling_and_mne_defaults(synth_mixed):
     assert "_chk_duration" not in source_text
 
 
+def _make_decision_cell(
+    structure: str,
+    *,
+    method: str = "sloreta",
+    band: str = "beta",
+    dss_overrides: dict | None = None,
+    ica_overrides: dict | None = None,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Build matched synthetic table1, table2, and table5 coreg rows for both streams."""
+    defaults = {
+        "n_subjects": 32,
+        "leakage_gain_med": 0.04,
+        "n_valid_gain": 32,
+        "cohort_auc_db": 0.90,
+        "single_win_auc_pow_med": 0.78,
+        "single_win_auc_pow_q25": 0.72,
+        "single_win_auc_db_med": 0.78,
+        "single_win_auc_db_q25": 0.72,
+        "dle_excess_mm_med": 8.0,
+        "peak_in_target_n": 24,
+        "max_incoming_fpr": 0.08,
+        "max_other_deep_fpr": 0.08,
+        "coreg_auc": 0.82,
+        "coreg_peak_in_n": 18,
+        "include_coreg": True,
+    }
+    t1_rows, t2_rows, t5_rows = [], [], []
+    for stream, ov in (("dss", dss_overrides or {}), ("ica", ica_overrides or {})):
+        cfg = {**defaults, **ov}
+        n_sub = int(cfg["n_subjects"])
+        t1_rows.append({
+            "structure": structure,
+            "method": method,
+            "stream": stream,
+            "band": band,
+            "n_subjects": n_sub,
+            "n_null_blocks": 5,
+            "n_null_trials_per_sub": 250,
+            "snr_rec_med": 10.0,
+            "null_db_med": 0.02,
+            "null_db_iqr": 0.01,
+            "ctx_driver_db_med": 0.50,
+            "leakage_gain_med": cfg["leakage_gain_med"],
+            "leakage_gain_iqr": 0.02,
+            "n_valid_gain": cfg["n_valid_gain"],
+            "n_fallback_abs_denom": 0,
+            "n_nan_denom": n_sub - cfg["n_valid_gain"],
+            "pass_criterion2": bool(
+                cfg["leakage_gain_med"] <= 0.10 and cfg["n_valid_gain"] >= 16
+            ),
+        })
+        t2_rows.append({
+            "structure": structure,
+            "locus": "centroid",
+            "method": method,
+            "stream": stream,
+            "band": band,
+            "moment_nam": 20.0,
+            "n_subjects": n_sub,
+            "inj_sensor_power_ratio_med": 0.15,
+            "inj_sensor_power_ratio_iqr": 0.04,
+            "inj_sensor_snr_db_med": -8.2,
+            "cohort_auc_db": cfg["cohort_auc_db"],
+            "single_win_auc_pow_med": cfg["single_win_auc_pow_med"],
+            "single_win_auc_pow_q25": cfg["single_win_auc_pow_q25"],
+            "single_win_auc_db_med": cfg["single_win_auc_db_med"],
+            "single_win_auc_db_q25": cfg["single_win_auc_db_q25"],
+            "dle_excess_mm_med": cfg["dle_excess_mm_med"],
+            "dle_raw_mm_med": cfg["dle_excess_mm_med"] + 2.0,
+            "peak_in_target_frac": cfg["peak_in_target_n"] / float(n_sub),
+            "peak_in_target_n": cfg["peak_in_target_n"],
+            "peak_in_cortex_frac": 0.05,
+            "max_incoming_fpr": cfg["max_incoming_fpr"],
+            "worst_incoming_source": "Brain-Stem",
+            "max_other_deep_fpr": cfg["max_other_deep_fpr"],
+            "worst_other_deep": "Brain-Stem",
+            "max_cortex_fpr": 0.06,
+            "worst_cortex_roi": "L_V1_ROI-lh",
+        })
+        if cfg["include_coreg"]:
+            t5_rows.append({
+                "control_type": "coreg_fiducial",
+                "injected_locus": structure,
+                "method": method,
+                "stream": stream,
+                "band": band,
+                "moment_nam": 20.0,
+                "n_subjects": n_sub,
+                "fiducial_sd_mm": 3.0,
+                "mean_disp_mm": 4.8,
+                "target_structure": structure,
+                "cohort_auc_or_attr_frac": cfg["coreg_auc"],
+                "fpr_at_p95": 0.05,
+                "dle_mm_med": 10.0,
+                "peak_in_target_frac": cfg["coreg_peak_in_n"] / float(n_sub),
+                "peak_in_target_n": cfg["coreg_peak_in_n"],
+            })
+    return t1_rows, t2_rows, t5_rows
+
+
+def _make_synth_osc_record(
+    subject: str,
+    stream: str,
+    band: str,
+    *,
+    structures: tuple[str, ...] = ("Right-Cerebellum-Cortex",),
+    locus: str = "centroid",
+    methods: tuple[str, ...] = ("sloreta", "lcmv"),
+    moment_nam: float = 20.0,
+) -> dict:
+    """Build a minimal valid A1 osc JSON record matching aggregate_and_decide's schema."""
+    n_deep = len(VOLUME_LABELS)
+    sub_num = int(subject[1:]) if subject[1:].isdigit() else 1
+    null_block = {
+        "null_db_mean": [0.02 + 0.0001 * sub_num] * n_deep,
+        "null_b0_db_mean": [0.01 + 0.0001 * sub_num] * n_deep,
+        "ctx_driver_db": [0.50] * n_deep,
+        "leakage_gain": [0.04] * n_deep,
+        "used_abs_fallback": [False] * n_deep,
+        "is_nan_denom": [False] * n_deep,
+    }
+    injections = [
+        {
+            "structure": struct_name,
+            "locus": locus,
+            "method": method,
+            "moment_nam": float(moment_nam),
+            "inj_sensor_power_ratio": 0.15,
+            "inj_sensor_snr_db": -8.2,
+            "inj_db_mean": 2.0 + 0.01 * sub_num,
+            "single_win_auc_pow": 0.84,
+            "single_win_auc_db": 0.78,
+            "dle_excess_mm": 6.0,
+            "dle_raw_mm": 8.0,
+            "peak_in_target": True,
+            "peak_in_cortex": False,
+            "deep_fpr": [0.04] * n_deep,
+            "max_cortex_fpr": 0.05,
+            "worst_cortex_roi": "L_V1_ROI-lh",
+        }
+        for method in methods
+        for struct_name in structures
+    ]
+    return {
+        "subject": subject,
+        "stream": stream,
+        "band": band,
+        "snr_rec": 10.0,
+        "n_null_blocks": 5,
+        "n_null_trials": 250,
+        "elapsed_s": 10.0,
+        "git_commit": "deadbee",
+        "mne_version": mne.__version__,
+        "centroids_head_m": [[0.01 * i, 0.0, 0.0] for i in range(n_deep)],
+        "null": {"sloreta": null_block, "lcmv": null_block},
+        "injections": injections,
+    }
+
+
+def _make_synth_coreg_record(
+    subject: str,
+    stream: str,
+    band: str,
+    *,
+    structure: str = "Right-Cerebellum-Cortex",
+    methods: tuple[str, ...] = ("sloreta",),
+) -> dict:
+    """Build a minimal valid A4 coreg JSON record matching aggregate_and_decide's schema."""
+    sub_num = int(subject[1:]) if subject[1:].isdigit() else 1
+    return {
+        "subject": subject,
+        "stream": stream,
+        "band": band,
+        "elapsed_s": 5.0,
+        "git_commit": "deadbee",
+        "mne_version": mne.__version__,
+        "perturbation": {"sd_mm": 3.0, "mean_disp_mm": 4.8},
+        "records": [
+            {
+                "structure": structure,
+                "method": method,
+                "inj_db_mean": 2.0 + 0.01 * sub_num,
+                "null_db_mean": 0.02 + 0.0001 * sub_num,
+                "fpr_at_p95": 0.04,
+                "dle_excess_mm": 8.0,
+                "peak_in_target": True,
+            }
+            for method in methods
+        ],
+    }
+
+
 def test_frozen_decision_rule_and_d8_and_centroid_distances():
     """Frozen §3 decision rule (C1-C5, D8 n_valid_gain >= 16, incoming-only C4) + table8 centroids."""
     from meg_tokens.workflows.deep_validation import (
@@ -656,104 +851,13 @@ def test_frozen_decision_rule_and_d8_and_centroid_distances():
         evaluate_decision_rule,
     )
 
-    def _make_cell(
-        structure: str,
-        *,
-        method: str = "sloreta",
-        band: str = "beta",
-        dss_overrides: dict | None = None,
-        ica_overrides: dict | None = None,
-    ) -> tuple[list[dict], list[dict], list[dict]]:
-        defaults = {
-            "leakage_gain_med": 0.04,
-            "n_valid_gain": 32,
-            "cohort_auc_db": 0.90,
-            "single_win_auc_pow_med": 0.78,
-            "single_win_auc_pow_q25": 0.72,
-            "dle_excess_mm_med": 8.0,
-            "peak_in_target_n": 24,
-            "max_incoming_fpr": 0.08,
-            "max_other_deep_fpr": 0.08,
-            "coreg_auc": 0.82,
-            "coreg_peak_in_n": 18,
-            "include_coreg": True,
-        }
-        t1_rows, t2_rows, t5_rows = [], [], []
-        for stream, ov in (("dss", dss_overrides or {}), ("ica", ica_overrides or {})):
-            cfg = {**defaults, **ov}
-            t1_rows.append({
-                "structure": structure,
-                "method": method,
-                "stream": stream,
-                "band": band,
-                "n_subjects": 32,
-                "n_null_blocks": 5,
-                "n_null_trials_per_sub": 250,
-                "snr_rec_med": 10.0,
-                "null_db_med": 0.02,
-                "null_db_iqr": 0.01,
-                "ctx_driver_db_med": 0.50,
-                "leakage_gain_med": cfg["leakage_gain_med"],
-                "leakage_gain_iqr": 0.02,
-                "n_valid_gain": cfg["n_valid_gain"],
-                "n_fallback_abs_denom": 0,
-                "n_nan_denom": 32 - cfg["n_valid_gain"],
-                "pass_criterion2": bool(
-                    cfg["leakage_gain_med"] <= 0.10 and cfg["n_valid_gain"] >= 16
-                ),
-            })
-            t2_rows.append({
-                "structure": structure,
-                "locus": "centroid",
-                "method": method,
-                "stream": stream,
-                "band": band,
-                "moment_nam": 20.0,
-                "inj_sensor_power_ratio_med": 0.15,
-                "inj_sensor_power_ratio_iqr": 0.04,
-                "inj_sensor_snr_db_med": -8.2,
-                "cohort_auc_db": cfg["cohort_auc_db"],
-                "single_win_auc_pow_med": cfg["single_win_auc_pow_med"],
-                "single_win_auc_pow_q25": cfg["single_win_auc_pow_q25"],
-                "single_win_auc_db_med": cfg["single_win_auc_pow_med"],
-                "dle_excess_mm_med": cfg["dle_excess_mm_med"],
-                "dle_raw_mm_med": cfg["dle_excess_mm_med"] + 2.0,
-                "peak_in_target_frac": cfg["peak_in_target_n"] / 32.0,
-                "peak_in_target_n": cfg["peak_in_target_n"],
-                "peak_in_cortex_frac": 0.05,
-                "max_incoming_fpr": cfg["max_incoming_fpr"],
-                "worst_incoming_source": "Brain-Stem",
-                "max_other_deep_fpr": cfg["max_other_deep_fpr"],
-                "worst_other_deep": "Brain-Stem",
-                "max_cortex_fpr": 0.06,
-                "worst_cortex_roi": "L_V1_ROI-lh",
-            })
-            if cfg["include_coreg"]:
-                t5_rows.append({
-                    "control_type": "coreg_fiducial",
-                    "injected_locus": structure,
-                    "method": method,
-                    "stream": stream,
-                    "band": band,
-                    "moment_nam": 20.0,
-                    "fiducial_sd_mm": 3.0,
-                    "mean_disp_mm": 4.8,
-                    "target_structure": structure,
-                    "cohort_auc_or_attr_frac": cfg["coreg_auc"],
-                    "fpr_at_p95": 0.05,
-                    "dle_mm_med": 10.0,
-                    "peak_in_target_frac": cfg["coreg_peak_in_n"] / 32.0,
-                    "peak_in_target_n": cfg["coreg_peak_in_n"],
-                })
-        return t1_rows, t2_rows, t5_rows
-
     cases = [
         # All criteria pass in both streams.
         ("PASS_ALL", {}, {}),
-        # C1 failures (cohort AUC < 0.80, sw median < 0.70, sw Q25 < 0.65).
+        # C1 failures (cohort AUC < 0.80, dB sw median < 0.70, dB sw Q25 < 0.65).
         ("FAIL_C1_COHORT", {"cohort_auc_db": 0.79}, {"cohort_auc_db": 0.79}),
-        ("FAIL_C1_SW_MED", {"single_win_auc_pow_med": 0.69}, {"single_win_auc_pow_med": 0.69}),
-        ("FAIL_C1_SW_Q25", {"single_win_auc_pow_q25": 0.64}, {"single_win_auc_pow_q25": 0.64}),
+        ("FAIL_C1_SW_MED", {"single_win_auc_db_med": 0.69}, {"single_win_auc_db_med": 0.69}),
+        ("FAIL_C1_SW_Q25", {"single_win_auc_db_q25": 0.64}, {"single_win_auc_db_q25": 0.64}),
         # C2 failure via leakage gain > 0.10.
         ("FAIL_C2_GAIN", {"leakage_gain_med": 0.11}, {"leakage_gain_med": 0.11}),
         # D8 failure: gain <= 0.10 but n_valid_gain = 15 < 16.
@@ -774,7 +878,7 @@ def test_frozen_decision_rule_and_d8_and_centroid_distances():
 
     t1_all, t2_all, t5_all = [], [], []
     for name, dss_ov, ica_ov in cases:
-        r1, r2, r5 = _make_cell(name, dss_overrides=dss_ov, ica_overrides=ica_ov)
+        r1, r2, r5 = _make_decision_cell(name, dss_overrides=dss_ov, ica_overrides=ica_ov)
         t1_all.extend(r1)
         t2_all.extend(r2)
         t5_all.extend(r5)
@@ -836,6 +940,257 @@ def test_frozen_decision_rule_and_d8_and_centroid_distances():
             assert np.isclose(row["centroid_dist_mm_max"], np.max(d_mm), atol=1e-10)
             expected_iqr = float(np.percentile(d_mm, 75) - np.percentile(d_mm, 25))
             assert np.isclose(row["centroid_dist_mm_iqr"], expected_iqr, atol=1e-10)
+
+
+def test_passing_criteria1_to_4_semicolon_multi_fail():
+    """F1: passing_criteria1_to_4 splits on ';' so multi-fail rows (e.g. 'C1;C3') are excluded."""
+    from meg_tokens.workflows.deep_validation import (
+        evaluate_decision_rule,
+        passing_criteria1_to_4,
+    )
+
+    rows = [
+        {"structure": "Left-Hippocampus", "method": "sloreta", "band": "beta", "failing_criteria": "C1;C3"},
+        {"structure": "Right-Hippocampus", "method": "sloreta", "band": "beta", "failing_criteria": "C2;C4"},
+        {"structure": "Brain-Stem", "method": "lcmv", "band": "beta", "failing_criteria": "C1;C2;C3;C4;C5"},
+        {"structure": "Right-Cerebellum-Cortex", "method": "sloreta", "band": "beta", "failing_criteria": "C5"},
+        {"structure": "Left-Cerebellum-Cortex", "method": "sloreta", "band": "alpha", "failing_criteria": "none"},
+    ]
+
+    passing = passing_criteria1_to_4(rows)
+    passing_all = {s for vals in passing.values() for s in vals}
+
+    assert "Left-Hippocampus" not in passing_all
+    assert "Right-Hippocampus" not in passing_all
+    assert "Brain-Stem" not in passing_all
+    assert "Right-Cerebellum-Cortex" in passing["beta"]
+    assert "Left-Cerebellum-Cortex" in passing["alpha"]
+
+    # End-to-end: evaluate_decision_rule producing "C1;C3" passed directly into passing_criteria1_to_4.
+    r1_fail, r2_fail, r5_fail = _make_decision_cell(
+        "Left-Amygdala",
+        band="beta",
+        dss_overrides={"cohort_auc_db": 0.60, "dle_excess_mm_med": 20.0},
+        ica_overrides={"cohort_auc_db": 0.60, "dle_excess_mm_med": 20.0},
+    )
+    r1_pass, r2_pass, r5_pass = _make_decision_cell(
+        "Right-Thalamus-Proper",
+        band="beta",
+        dss_overrides={"include_coreg": False},
+        ica_overrides={"include_coreg": False},
+    )
+    verdict_rows = _to_records(
+        evaluate_decision_rule(r1_fail + r1_pass, r2_fail + r2_pass, r5_fail + r5_pass)
+    )
+    by_struct = {r["structure"]: r for r in verdict_rows}
+    assert by_struct["Left-Amygdala"]["failing_criteria"] == "C1;C3"
+    assert by_struct["Right-Thalamus-Proper"]["failing_criteria"] == "C5"
+
+    e2e_passing = passing_criteria1_to_4(verdict_rows)
+    assert "Left-Amygdala" not in e2e_passing["beta"]
+    assert "Right-Thalamus-Proper" in e2e_passing["beta"]
+
+
+def test_criterion1_uses_db_shift_not_raw_power():
+    """D9: Criterion 1 evaluates single-window dB-shift AUC, not raw-power AUC, and reports it in table6."""
+    from meg_tokens.workflows.deep_validation import evaluate_decision_rule
+
+    r1_fail, r2_fail, r5_fail = _make_decision_cell(
+        "DB_FAIL_POW_PASS",
+        dss_overrides={
+            "cohort_auc_db": 0.90,
+            "single_win_auc_pow_med": 0.95,
+            "single_win_auc_pow_q25": 0.90,
+            "single_win_auc_db_med": 0.68,
+            "single_win_auc_db_q25": 0.60,
+        },
+        ica_overrides={
+            "cohort_auc_db": 0.90,
+            "single_win_auc_pow_med": 0.95,
+            "single_win_auc_pow_q25": 0.90,
+            "single_win_auc_db_med": 0.68,
+            "single_win_auc_db_q25": 0.60,
+        },
+    )
+    r1_pass, r2_pass, r5_pass = _make_decision_cell(
+        "DB_PASS_POW_FAIL",
+        dss_overrides={
+            "cohort_auc_db": 0.85,
+            "single_win_auc_pow_med": 0.55,
+            "single_win_auc_pow_q25": 0.50,
+            "single_win_auc_db_med": 0.75,
+            "single_win_auc_db_q25": 0.68,
+        },
+        ica_overrides={
+            "cohort_auc_db": 0.85,
+            "single_win_auc_pow_med": 0.55,
+            "single_win_auc_pow_q25": 0.50,
+            "single_win_auc_db_med": 0.75,
+            "single_win_auc_db_q25": 0.68,
+        },
+    )
+
+    verdicts = {
+        row["structure"]: row
+        for row in _to_records(
+            evaluate_decision_rule(r1_fail + r1_pass, r2_fail + r2_pass, r5_fail + r5_pass)
+        )
+    }
+
+    fail_row = verdicts["DB_FAIL_POW_PASS"]
+    assert fail_row["verdict"] == "LEAKAGE_CONTROL_ONLY"
+    assert "C1" in fail_row["failing_criteria"]
+    assert np.isclose(fail_row["c1_sw_auc_med_dss"], 0.68, atol=1e-12)
+    assert np.isclose(fail_row["c1_sw_auc_q25_dss"], 0.60, atol=1e-12)
+
+    pass_row = verdicts["DB_PASS_POW_FAIL"]
+    assert pass_row["verdict"] == "INTERPRETABLE"
+    assert pass_row["failing_criteria"] in ("", "none")
+    assert np.isclose(pass_row["c1_sw_auc_med_dss"], 0.75, atol=1e-12)
+    assert np.isclose(pass_row["c1_sw_auc_q25_dss"], 0.68, atol=1e-12)
+
+
+def test_missing_spillover_matrix_produces_nan_and_fails_c4(tmp_path):
+    """F2: Missing spillover matrix yields max_incoming_fpr=NaN in table2 and fails C4."""
+    from meg_tokens.workflows.deep_validation import (
+        aggregate_and_decide,
+        evaluate_decision_rule,
+    )
+
+    # 1. End-to-end via aggregate_and_decide with lateral-only injections (no centroid spillover matrix).
+    in_dir = tmp_path / "in"
+    out_dir = tmp_path / "out"
+    osc_dir = in_dir / "osc"
+    osc_dir.mkdir(parents=True)
+    rec = _make_synth_osc_record(
+        "H01",
+        "dss",
+        "beta",
+        structures=("Right-Cerebellum-Cortex",),
+        locus="lateral",
+        methods=("sloreta",),
+        moment_nam=20.0,
+    )
+    (osc_dir / "sub-H01_proc-dss_band-beta_osc.json").write_text(
+        json.dumps(rec), encoding="utf-8"
+    )
+
+    aggregate_and_decide(in_dir, out_dir, require_full_cohort=False)
+
+    t2_payload = json.loads(
+        (out_dir / "report" / "table2_injected_detection.json").read_text(encoding="utf-8")
+    )
+    assert len(t2_payload["rows"]) == 1
+    assert np.isnan(float(t2_payload["rows"][0]["max_incoming_fpr"]))
+
+    # 2. Direct evaluate_decision_rule check: max_incoming_fpr=NaN must fail C4.
+    r1, r2, r5 = _make_decision_cell(
+        "NAN_SPILLOVER",
+        dss_overrides={"max_incoming_fpr": float("nan")},
+        ica_overrides={"max_incoming_fpr": 0.08},
+    )
+    verdicts = {row["structure"]: row for row in _to_records(evaluate_decision_rule(r1, r2, r5))}
+    assert verdicts["NAN_SPILLOVER"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
+    assert "C4" in verdicts["NAN_SPILLOVER"]["failing_criteria"]
+
+
+def test_aggregate_requires_all_32_subjects_and_records_n_subjects(tmp_path):
+    """F3: aggregate_and_decide enforces 32 subjects for osc/coreg and records n_subjects in tables 2, 5, 6."""
+    from meg_tokens.workflows.deep_validation import (
+        ALL_SUBJECTS,
+        DEEP_VAL_BANDS,
+        STREAMS,
+        aggregate_and_decide,
+    )
+
+    # 1. Incomplete osc (31 subjects H01..H31 for dss/beta, missing H32) raises ValueError naming H32.
+    in_inc_osc = tmp_path / "incomplete_osc"
+    osc_inc_dir = in_inc_osc / "osc"
+    osc_inc_dir.mkdir(parents=True)
+    for sub in ALL_SUBJECTS[:-1]:
+        rec = _make_synth_osc_record(sub, "dss", "beta", structures=("Right-Cerebellum-Cortex",))
+        (osc_inc_dir / f"sub-{sub}_proc-dss_band-beta_osc.json").write_text(
+            json.dumps(rec), encoding="utf-8"
+        )
+    with pytest.raises(ValueError, match="H32"):
+        aggregate_and_decide(in_inc_osc, tmp_path / "out_inc_osc")
+
+    # 2. Complete 32 subjects across all 4 (stream, band) cells + 32 coreg subjects succeeds and records n_subjects=32.
+    in_full = tmp_path / "complete"
+    osc_full_dir = in_full / "osc"
+    coreg_full_dir = in_full / "coreg"
+    osc_full_dir.mkdir(parents=True)
+    coreg_full_dir.mkdir(parents=True)
+
+    for stream in STREAMS:
+        for band in DEEP_VAL_BANDS:
+            for sub in ALL_SUBJECTS:
+                rec = _make_synth_osc_record(
+                    sub,
+                    stream,
+                    band,
+                    structures=VOLUME_LABELS,
+                    methods=("sloreta", "lcmv"),
+                    moment_nam=20.0,
+                )
+                (osc_full_dir / f"sub-{sub}_proc-{stream}_band-{band}_osc.json").write_text(
+                    json.dumps(rec), encoding="utf-8"
+                )
+
+    for sub in ALL_SUBJECTS:
+        coreg_rec = _make_synth_coreg_record(
+            sub, "dss", "beta", structure="Right-Cerebellum-Cortex", methods=("sloreta",)
+        )
+        (coreg_full_dir / f"sub-{sub}_proc-dss_band-beta_coreg.json").write_text(
+            json.dumps(coreg_rec), encoding="utf-8"
+        )
+
+    out_full = tmp_path / "out_full"
+    aggregate_and_decide(in_full, out_full)
+
+    report_dir = out_full / "report"
+    t2 = json.loads((report_dir / "table2_injected_detection.json").read_text(encoding="utf-8"))
+    t5 = json.loads((report_dir / "table5_literature_controls.json").read_text(encoding="utf-8"))
+    t6 = json.loads((report_dir / "table6_decision_verdict.json").read_text(encoding="utf-8"))
+
+    assert "n_subjects" in t2["columns"]
+    assert "n_subjects" in t5["columns"]
+    assert "n_subjects" in t6["columns"]
+    assert t2["rows"] and all(row["n_subjects"] == 32 for row in t2["rows"])
+    assert t5["rows"] and all(row["n_subjects"] == 32 for row in t5["rows"])
+    assert t6["rows"] and all(row["n_subjects"] == 32 for row in t6["rows"])
+
+    # 3. Incomplete coreg (missing H17) with complete osc raises ValueError naming H17.
+    (coreg_full_dir / "sub-H17_proc-dss_band-beta_coreg.json").unlink()
+    with pytest.raises(ValueError, match="H17"):
+        aggregate_and_decide(in_full, tmp_path / "out_inc_coreg")
+
+
+def test_launchers_require_expected_commit():
+    """F4: All five Checkpoint 4 Slurm launchers exit non-zero mentioning EXPECTED_COMMIT when unset."""
+    repo_root = Path(__file__).resolve().parents[1]
+    scripts = (
+        "01_osc.sh",
+        "02_gmap.sh",
+        "03_ctrl.sh",
+        "04_coreg.sh",
+        "05_agg.sh",
+    )
+    clean_env = {k: v for k, v in os.environ.items() if k != "EXPECTED_COMMIT"}
+    for name in scripts:
+        script_path = repo_root / "scripts" / "checkpoint4" / name
+        assert script_path.is_file(), f"Missing launcher script: {script_path}"
+        proc = subprocess.run(
+            ["bash", str(script_path)],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0, f"{name} exited 0 without EXPECTED_COMMIT"
+        assert "EXPECTED_COMMIT" in proc.stderr, (
+            f"{name} stderr did not mention EXPECTED_COMMIT: {proc.stderr!r}"
+        )
 
 
 def test_cli_deep_validation_parser():

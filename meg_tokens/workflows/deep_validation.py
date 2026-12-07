@@ -170,6 +170,7 @@ TABLE2_COLUMNS: tuple[str, ...] = (
     "stream",
     "band",
     "moment_nam",
+    "n_subjects",
     "inj_sensor_power_ratio_med",
     "inj_sensor_power_ratio_iqr",
     "inj_sensor_snr_db_med",
@@ -177,6 +178,7 @@ TABLE2_COLUMNS: tuple[str, ...] = (
     "single_win_auc_pow_med",
     "single_win_auc_pow_q25",
     "single_win_auc_db_med",
+    "single_win_auc_db_q25",
     "dle_excess_mm_med",
     "dle_raw_mm_med",
     "peak_in_target_frac",
@@ -215,6 +217,7 @@ TABLE5_COLUMNS: tuple[str, ...] = (
     "stream",
     "band",
     "moment_nam",
+    "n_subjects",
     "fiducial_sd_mm",
     "mean_disp_mm",
     "target_structure",
@@ -228,6 +231,7 @@ TABLE6_COLUMNS: tuple[str, ...] = (
     "structure",
     "method",
     "band",
+    "n_subjects",
     "c1_cohort_auc_dss",
     "c1_cohort_auc_ica",
     "c1_sw_auc_med_dss",
@@ -2804,8 +2808,8 @@ def evaluate_decision_rule(
     *,
     n_subjects: int = 32,
 ) -> list[dict[str, Any]]:
-    """Evaluate the frozen Section 3 decision rule (Criteria 1-5 + D8) at 20 nAm."""
-    _ = int(n_subjects)  # Frozen counts (16/32, 13/32) are applied directly per Section 3 & D8.
+    """Evaluate the frozen Section 3 decision rule (Criteria 1-5 + D8, D9) at 20 nAm."""
+    default_n_subjects = int(n_subjects)  # Frozen counts (16/32, 13/32) are applied directly per Section 3 & D8.
 
     t1_idx: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for row in table1_rows:
@@ -2861,8 +2865,8 @@ def evaluate_decision_rule(
         if r2 is None:
             return False
         auc_c = _fval(r2, "cohort_auc_db")
-        sw_med = _fval(r2, "single_win_auc_pow_med")
-        sw_q25 = _fval(r2, "single_win_auc_pow_q25")
+        sw_med = _fval(r2, "single_win_auc_db_med")
+        sw_q25 = _fval(r2, "single_win_auc_db_q25")
         if auc_c is None or sw_med is None or sw_q25 is None:
             return False
         return bool(
@@ -2959,17 +2963,25 @@ def evaluate_decision_rule(
             else (_fval(rc_i, "cohort_auc_db"))
         )
 
+        row_n_vals = [
+            val
+            for row in (r1_d, r1_i, r2_d, r2_i, rc_d, rc_i)
+            if (val := _ival(row, "n_subjects")) is not None
+        ]
+        cell_n_subjects = min(row_n_vals) if row_n_vals else default_n_subjects
+
         verdicts.append(
             {
                 "structure": structure,
                 "method": method,
                 "band": band,
+                "n_subjects": cell_n_subjects,
                 "c1_cohort_auc_dss": _fval(r2_d, "cohort_auc_db"),
                 "c1_cohort_auc_ica": _fval(r2_i, "cohort_auc_db"),
-                "c1_sw_auc_med_dss": _fval(r2_d, "single_win_auc_pow_med"),
-                "c1_sw_auc_med_ica": _fval(r2_i, "single_win_auc_pow_med"),
-                "c1_sw_auc_q25_dss": _fval(r2_d, "single_win_auc_pow_q25"),
-                "c1_sw_auc_q25_ica": _fval(r2_i, "single_win_auc_pow_q25"),
+                "c1_sw_auc_med_dss": _fval(r2_d, "single_win_auc_db_med"),
+                "c1_sw_auc_med_ica": _fval(r2_i, "single_win_auc_db_med"),
+                "c1_sw_auc_q25_dss": _fval(r2_d, "single_win_auc_db_q25"),
+                "c1_sw_auc_q25_ica": _fval(r2_i, "single_win_auc_db_q25"),
                 "c2_leak_gain_dss": _fval(r1_d, "leakage_gain_med"),
                 "c2_leak_gain_ica": _fval(r1_i, "leakage_gain_med"),
                 "c3_dle_dss": _fval(r2_d, "dle_excess_mm_med"),
@@ -2987,6 +2999,21 @@ def evaluate_decision_rule(
             }
         )
     return verdicts
+
+
+def passing_criteria1_to_4(table6_rows: Sequence[dict[str, Any]]) -> dict[str, list[str]]:
+    """Return structures passing Criteria 1-4 in both streams, keyed by band."""
+    c1_to_4 = {"C1", "C2", "C3", "C4"}
+    by_band: dict[str, list[str]] = {b: [] for b in DEEP_VAL_BANDS}
+    for row in table6_rows:
+        raw = str(row.get("failing_criteria", "")).strip()
+        tokens = {tok.strip() for tok in raw.split(";") if tok.strip() and tok.strip() != "none"}
+        if not (tokens & c1_to_4):
+            band = str(row["band"])
+            struct = str(row["structure"])
+            if band in by_band and struct not in by_band[band]:
+                by_band[band].append(struct)
+    return by_band
 
 
 # ---------------------------------------------------------------------------
@@ -3114,11 +3141,11 @@ def _plot_fig2_detection_curves(
                         and abs(float(r["moment_nam"]) - mom) < 1e-6
                     ]
                     cohort_med.append(float(np.median([r["cohort_auc_db"] for r in sub])) if sub else np.nan)
-                    sw_med.append(float(np.median([r["single_win_auc_pow_med"] for r in sub])) if sub else np.nan)
-                    sw_q25.append(float(np.median([r["single_win_auc_pow_q25"] for r in sub])) if sub else np.nan)
+                    sw_med.append(float(np.median([r["single_win_auc_db_med"] for r in sub])) if sub else np.nan)
+                    sw_q25.append(float(np.median([r["single_win_auc_db_q25"] for r in sub])) if sub else np.nan)
                 ax.plot(moments, cohort_med, "-o", color=color, label=f"{method.upper()} cohort AUC")
-                ax.plot(moments, sw_med, "--s", color=color, alpha=0.75, label=f"{method.upper()} SW med")
-                ax.plot(moments, sw_q25, ":^", color=color, alpha=0.6, label=f"{method.upper()} SW Q25")
+                ax.plot(moments, sw_med, "--s", color=color, alpha=0.75, label=f"{method.upper()} SW dB med")
+                ax.plot(moments, sw_q25, ":^", color=color, alpha=0.6, label=f"{method.upper()} SW dB Q25")
 
             for mom in moments:
                 sub = [
@@ -3469,6 +3496,7 @@ def aggregate_and_decide(
     out_dir: str | Path,
     *,
     project_copy_dir: str | Path | None = None,
+    require_full_cohort: bool = True,
 ) -> WorkflowResult:
     """Pool all subject outputs, write tables 1-8 + figures 1-5, and evaluate the frozen Section 3 rule."""
     in_root = Path(in_dir)
@@ -3628,7 +3656,7 @@ def aggregate_and_decide(
                             max_in_fpr = float(max(in_col[in_best], 0.0))
                             worst_in_src = VOLUME_LABELS[in_best]
                         else:
-                            max_in_fpr = 0.0
+                            max_in_fpr = float("nan")
                             worst_in_src = "none"
 
                         if locus == "centroid" and sp_mat is not None:
@@ -3656,6 +3684,7 @@ def aggregate_and_decide(
                                 "stream": stream,
                                 "band": band,
                                 "moment_nam": float(mom),
+                                "n_subjects": len(matched),
                                 "inj_sensor_power_ratio_med": float(np.median(ratios)),
                                 "inj_sensor_power_ratio_iqr": _iqr(ratios),
                                 "inj_sensor_snr_db_med": float(np.median(snrs)),
@@ -3663,6 +3692,7 @@ def aggregate_and_decide(
                                 "single_win_auc_pow_med": float(np.median(sw_pow)),
                                 "single_win_auc_pow_q25": float(np.percentile(sw_pow, 25.0)),
                                 "single_win_auc_db_med": float(np.median(sw_db)),
+                                "single_win_auc_db_q25": float(np.percentile(sw_db, 25.0)),
                                 "dle_excess_mm_med": float(np.median(dle_ex)),
                                 "dle_raw_mm_med": float(np.median(dle_raw)),
                                 "peak_in_target_frac": float(np.mean(pk_targ)),
@@ -3807,6 +3837,7 @@ def aggregate_and_decide(
                     "stream": stream,
                     "band": band,
                     "moment_nam": BENCHMARK_MOMENT_NAM,
+                    "n_subjects": len(items),
                     "fiducial_sd_mm": 0.0,
                     "mean_disp_mm": 0.0,
                     "target_structure": target_name,
@@ -3843,6 +3874,7 @@ def aggregate_and_decide(
                 "stream": stream,
                 "band": band,
                 "moment_nam": BENCHMARK_MOMENT_NAM,
+                "n_subjects": len(items),
                 "fiducial_sd_mm": 0.0,
                 "mean_disp_mm": 0.0,
                 "target_structure": target_name,
@@ -3874,6 +3906,7 @@ def aggregate_and_decide(
             "stream": stream,
             "band": band,
             "moment_nam": BENCHMARK_MOMENT_NAM,
+            "n_subjects": len(pairs),
             "fiducial_sd_mm": sd_val,
             "mean_disp_mm": disp_med,
             "target_structure": struct_name,
@@ -3889,6 +3922,34 @@ def aggregate_and_decide(
     # ------------------------------------------------------------------
     # Table 6: Frozen Section 3 decision verdict
     # ------------------------------------------------------------------
+    if require_full_cohort:
+        expected_subjects = set(ALL_SUBJECTS)
+        missing_entries: list[str] = []
+        for stream in STREAMS:
+            for band in DEEP_VAL_BANDS:
+                present = {str(r["subject"]) for r in osc_by_sb.get((stream, band), [])}
+                missing = sorted(expected_subjects - present)
+                if missing:
+                    missing_entries.append(
+                        f"osc({stream}, {band}): missing {len(missing)}/{len(ALL_SUBJECTS)} "
+                        f"[{', '.join(missing)}]"
+                    )
+        if coreg_records:
+            for (struct_name, method, stream, band), pairs in sorted(coreg_buckets.items()):
+                present = {str(rec["subject"]) for rec, _ in pairs}
+                missing = sorted(expected_subjects - present)
+                if missing:
+                    missing_entries.append(
+                        f"coreg({struct_name}, {method}, {stream}, {band}): "
+                        f"missing {len(missing)}/{len(ALL_SUBJECTS)} [{', '.join(missing)}]"
+                    )
+        if missing_entries:
+            raise ValueError(
+                "Incomplete cohort for Table 6 decision verdict "
+                f"(require_full_cohort=True; expected all {len(ALL_SUBJECTS)} participants): "
+                + "; ".join(missing_entries)
+            )
+
     n_subjects_obs = max((len(v) for v in osc_by_sb.values()), default=32)
     table6_rows = evaluate_decision_rule(
         table1_rows, table2_rows, table5_coreg_rows, n_subjects=n_subjects_obs,
@@ -3990,14 +4051,7 @@ def aggregate_and_decide(
     outputs.extend(_plot_fig5_literature_controls(table2_rows, table5_rows, report_dir))
 
     # Write passing_criteria1_to_4.json so `meg deep-validation coreg` can auto-discover passing structures.
-    passing_by_band: dict[str, list[str]] = {b: [] for b in DEEP_VAL_BANDS}
-    for row in table6_rows:
-        failing = [f for f in str(row.get("failing_criteria", "")).split(",") if f]
-        if not any(f in ("C1", "C2", "C3", "C4", "C5_streams") for f in failing):
-            b = str(row["band"])
-            s = str(row["structure"])
-            if b in passing_by_band and s not in passing_by_band[b]:
-                passing_by_band[b].append(s)
+    passing_by_band = passing_criteria1_to_4(table6_rows)
     passing_all = sorted({s for vals in passing_by_band.values() for s in vals})
     passing_path = _atomic_write_json(
         report_dir / "passing_criteria1_to_4.json",
