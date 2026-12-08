@@ -1,9 +1,9 @@
 #!/bin/bash
-# The cohort's band choice from spectral peaks (the preprint's Fig S1, and its
-# checks), both streams, then its figures (computes missing sensor spectra on
-# demand). Never run this command directly on a login node.
+# The cohort's band choice from spectral peaks (specparam group report and
+# band-edge figure), both streams, then its figures (computes missing sensor
+# spectra on demand). Never run this command directly on a login node.
 #
-#   sbatch scripts/band_choice.sh tokens.toml               # fixed aperiodic, the preprint's
+#   sbatch scripts/band_choice.sh tokens.toml               # fixed aperiodic (default)
 #   sbatch scripts/band_choice.sh tokens.toml --aperiodic knee
 #
 # About 1.5 minutes and 0.3 GB per stream (GNU time below).

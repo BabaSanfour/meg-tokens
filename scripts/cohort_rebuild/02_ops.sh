@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 02: forward models and inverse operators per subject.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/02_ops.sh on fir.
+# Cohort array 02: forward models and inverse operators per subject.
 #
 #   mkdir -p logs
 #   sbatch --array=0-31 scripts/cohort_rebuild/02_ops.sh

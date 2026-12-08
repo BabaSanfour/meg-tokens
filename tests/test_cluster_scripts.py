@@ -1,9 +1,8 @@
 """The cluster launchers must stay in step with the CLI they submit.
 
-`scripts/ssm_fit_array.sh` once passed `--model-set mechanistic` for months
-after that flag was removed from `behavior ssm-fit`. Nothing caught it: the
-script is only ever run through Slurm, where the failure is an argparse exit
-buried in a job log. These two tests are the cheap version of running them.
+Every command invoked by a Slurm launcher under ``scripts/`` must parse against
+the current CLI, and each ``ssm_*`` launcher name must match the subcommand it
+runs.
 """
 
 from __future__ import annotations

@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 14: deep-structure cross-talk and point-spread leakage per subject.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/14_leak.sh on fir.
+# Cohort array 14: deep-structure cross-talk and point-spread leakage per subject.
 #
 #   mkdir -p logs
 #   sbatch --array=0-31 scripts/cohort_rebuild/14_leak.sh

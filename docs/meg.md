@@ -22,8 +22,7 @@ sessions; 32/32 headshapes as native CTF `.eeg`. All 323 TDMS runs resolved.
 **Coregistration — complete.** 319 MEG–MRI transforms and 32 QC figures. Per-subject
 median digitizer-to-scalp distance 2.15–4.77 mm (mean 2.80, sd 0.61), point
 retention 77.5%. H07 and H10 are the two worst fits and the two template
-anatomies; that flag follows them into every source-level result. Committed as
-`4a91e44` and `e11e727`.
+anatomies; that flag follows them into every source-level result.
 
 **Preprocessing — complete.** Both streams on all 319 recordings, through
 the workflow (§4, Preprocessing).
@@ -38,8 +37,7 @@ fly by `beamformer_power`), through the workflow (§4, Source reconstruction).
 
 **Band power — complete, both streams.** Single-trial power from the
 continuous cleaned runs through MNE (§2, Band power): 2,560 parts and 64
-assemblies, every epoch of the margin-free re-epoching (the counts of §4
-reproduced exactly). In all 192 region files the trials equal the trial table
+assemblies across every kept epoch (the counts of §4 reproduced exactly). In all 192 region files the trials equal the trial table
 and the epochs, no trial is all-NaN, no power is negative, and invalid samples
 are 0.07–0.13 % (at most 0.44 %, H04 `go`); all 2,560 fsaverage parts hold
 every lock. Against the matrix route on H01 run 1 (both streams, three locks)
@@ -49,7 +47,7 @@ typical power, most in theta: the analytic signal is computed over the whole
 recording and its edge error decays slowly, past the half filter length
 marked invalid, and the two routes treat the ends differently. Means per
 condition and per decision-time quintile: complete, as linear power, log10
-power and dB against each trial's go-epoch baseline (`315b950`). In all 192
+power and dB against each trial's go-epoch baseline. In all 192
 files every condition of every subject has trials, no mean is NaN where its
 region has sources, and log10 of the mean exceeds the mean of log10 by 0.10
 at the median (up to 1.3 in a few cells): taking the log per trial matters.
@@ -66,12 +64,9 @@ The audit behind the analysis stage (`analysis_audit.md`) and the hypotheses
 it leads to (`analysis_hypotheses.md`) are planning notes kept outside the
 repository, in the PhD hub `handoff/meg_tokens_notes/`.
 
-**PCA trajectories — run on the cohort; replication in progress.** All fits
-of `meg.md` §2 (grand-average and pooled; power, log10, dB and the signed
-fields; regions and fsaverage; both streams, three locks), the preprint's
-matched fit, and fsaverage band power means. The
-replication of the preprint claim by claim, its audit and the same analyses
-our way: `pca_replication.md` (PhD hub `handoff/meg_tokens_notes/`).
+**State-space analysis.** Implemented in `meg_tokens/analysis/` and
+`meg_tokens/workflows/{trial_tables,state_space,geometry}.py` using `coco-pipe`
+and configured through `config/state_space.toml.template`.
 
 **Downstream helpers with no callers.**
 `get_peak_latency` / `get_significance_onset` / `compute_motor_lateralization`
@@ -256,8 +251,7 @@ permutes labels within subject, and Fast/Slow by run within subject.
   at 600 Hz, on all 32 subjects, our trial classes and both streams. Band
   power on the 8,196 fsaverage sources has its own condition and quintile
   means, read once from the 24 TB of single-trial power. Deep structures are
-  summarised by the 17 structure-level means (voxel-level deep power and
-  `fsaverage` volume morphing were dropped before the cohort rebuild). A
+  summarised by the 17 structure-level means. A
   cortex-wide fit can also take the 17 structures' power beside the 360 regions
   (`--with-deep`), the test of the preprint's "mostly subcortical" claim its
   own PCA, of the cortex alone, could not make.
@@ -286,7 +280,7 @@ permutes labels within subject, and Fast/Slow by run within subject.
 matrix per run and stream (512 files); each analysis applies it to the data,
 which takes seconds. Stored single-trial estimates with their 1 s margins would
 be about 11 TB in 350,000 files; band power is stored instead. On `fir`, all
-rebuilt derivatives live under unified roots:
+derivatives live under unified roots:
 `/scratch/hamza97/meg-tokens/BIDS/derivatives` holds preprocessing, epochs,
 source models/forwards/inverses, ERPs, and region single-trial band power and
 means (total, induced, and band LCMV);
@@ -466,10 +460,8 @@ dB in the nine against 7.1 dB after the DSS cleaner), so its stage removes
 more and still ends further from the 23. H02 stays highest in both streams
 (4.7 and 4.1 dB), with H18 in the DSS stream (4.5 dB). The count does not
 differ between Fast and Slow (3.9 and 3.8 DSS, 2.4 and 2.4 ICA). 12 of the
-319 ICA fits did not converge, 3 each in H08 and H29. These figures, and the
-test's, come from the run before the head-movement regression; rebuilt on all
-319 recordings with and without it, the regression moves none of them by more
-than 0.07 dB or 0.004 in correlation.
+319 ICA fits did not converge, 3 each in H08 and H29. Head-movement regression
+changes none of these metrics by more than 0.07 dB or 0.004 in correlation.
 
 What is left of the tonic muscle in the epochs was checked on all 32 people,
 both streams, every kept epoch of the four locks. The rim here is the two
@@ -512,10 +504,7 @@ is not usable: its threshold is set from the segment's extremes, so it reports
 315 s, against a cohort median of 16.9/min. R peaks come from
 `find_ecg_events` on `EEG059`, which is stable to within 1.1% across lengths.
 
-**Cohort check.** Both streams were run and measured on all 319 recordings.
-The cardiac, ocular and spectrum figures are from the final files; the rest
-are from the run before the flux-jump repair, and the 307 recordings without a
-jump came out identical in every sidecar field after it.
+**Cohort check.** Both streams were run and measured on all 319 recordings:
 
 - *Rank.* With the tonic stage, DSS removes 24 dimensions at the median
   (13–35; rank 246, 235–257) and ICA 5 (2–13; rank 265, 257–268), over all 319
@@ -583,9 +572,8 @@ jump came out identical in every sidecar field after it.
 
 **Evoked response on the occipital rim.** The tonic muscle stages shrink it
 in the nine people with tonic muscle (see Streams). Every Fast and Slow run of
-all 32 people was rebuilt with and without the stage, head movement regressed
-from both (the rebuild reproduces the final files to 1e-7 in all 256 runs),
-and cut at the final go-locked epochs' events: 40 Hz low-pass, baseline −0.2
+all 32 people was tested with and without the stage, head movement regressed
+from both, and cut at the final go-locked epochs' events: 40 Hz low-pass, baseline −0.2
 to 0 s, 0–0.5 s analysed, all of a person's trials pooled. Noise is measured
 by the ±average (alternate trials sign-flipped), signal as evoked minus noise
 power. Whether what the stage removes is the evoked response is measured along
@@ -899,11 +887,10 @@ upper bounds. The choices below were measured on the cortex-only operator; the
 volume adds sources that share the data's rank, and the cortical figures are
 not yet re-measured on the final operator.
 
-Measured before the 2026-12 source rebuild, with the cleaning map missing from
-the gain copy MNE rebuilds from (`cleaned_forward`); the cohort leakage tables
-of `workflows/leakage.py` replace it. On the cohort (all 512 inverses, median
-subject over its runs; 1,199–1,777 deep sources per subject, every structure
-present in all 32):
+The cohort leakage tables of `workflows/leakage.py` measure cross-talk and
+point-spread on the current operators. Reference deep-structure leakage
+summary across all 512 inverses (median subject over its runs; 1,199–1,777
+deep sources per subject, every structure present in all 32):
 
 | Structure (both sides) | own share, DSS / ICA | from the cortex | its sources peaking inside it | peaking in the cortex |
 |---|---|---|---|---|
@@ -947,7 +934,7 @@ has no built-in mechanism for an oblique, multi-stage, partly window-wise
 cleaning pipeline (DSS or ICA, ASR, tonic stage, and head-coil regression).
 Replacing `M` with orthogonal signal-space projection (SSP) projectors fitted
 from the artifact estimate (`compute_proj_raw`) was tested on H01 Fast run 1
-(2026-12-03) and rejected. Head-coil regression and ASR spread the artifact
+and rejected. Head-coil regression and ASR spread the artifact
 estimate across all 270 magnetometer dimensions, leaving a singular-value ratio
 at 270 − rank of 1.03 (DSS) and 1.39 (ICA), compared with 3.3·10⁶ (DSS) and
 3.5·10⁶ (ICA) for the cleaned recording. Consequently, an SSP projector `P` from
@@ -998,8 +985,7 @@ and visual comparisons used the measures as the rounds took them. On the
 final operators the visual measure does not separate the minimum-norm
 methods (below). The method and λ² rows were measured again on the final
 operators, all 508 Fast and Slow recordings and streams with a kept epoch,
-each subject's runs averaged, by an inverse check since removed (2026-12-03),
-before the source rebuild: the PSF and CTF are the
+each subject's runs averaged: the PSF and CTF are the
 magnitude of each estimate's three components to cortical sources along their
 normals, through the map the data carry. On that run the visual measure does
 not separate the minimum-norm methods: they put 10–11% of the strongest

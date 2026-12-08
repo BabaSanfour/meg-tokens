@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 09: induced fsaverage band-power means per subject, stream and band.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/09_ind_fs.sh on fir.
+# Cohort array 09: induced fsaverage band-power means per subject, stream and band.
 #
 #   mkdir -p logs
 #   sbatch --array=0-319 scripts/cohort_rebuild/09_ind_fs.sh

@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 01: noise covariances, BEM and mixed source space per subject.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/01_models.sh on fir.
+# Cohort array 01: noise covariances, BEM and mixed source space per subject.
 #
 #   mkdir -p logs
 #   sbatch --array=0-31 scripts/cohort_rebuild/01_models.sh

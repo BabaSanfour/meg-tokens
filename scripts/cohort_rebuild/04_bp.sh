@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 04: single-trial sLORETA band power (all five bands per run and stream).
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/04_bp.sh on fir.
+# Cohort array 04: single-trial sLORETA band power (all five bands per run and stream).
 #
 #   mkdir -p logs
 #   sbatch --array=0-511 scripts/cohort_rebuild/04_bp.sh

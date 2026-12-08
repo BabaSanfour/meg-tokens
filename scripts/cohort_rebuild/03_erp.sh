@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 03: event-related fields per subject and stream.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/03_erp.sh on fir.
+# Cohort array 03: event-related fields per subject and stream.
 #
 #   mkdir -p logs
 #   sbatch --array=0-63 scripts/cohort_rebuild/03_erp.sh

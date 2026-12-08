@@ -153,10 +153,10 @@ with the horizon-dependent exact posterior.
 Publication figures and the cohort summary table are generated from the group
 derivatives by three scripts in `scripts/`:
 
-- `scripts/preprint_main_figures.py` — main Figure 1 (task schematic,
+- `scripts/behavior_figure1.py` — main Figure 1 (task schematic,
   behaviour, commitment rule, and held-out model comparison) and shared panel
   builders.
-- `scripts/preprint_behaviour_figures.py` — main Figure 1, Supplementary
+- `scripts/behavior_figures.py` — main Figure 1, Supplementary
   Figure S1 (condition order, response side, block and within-block decision
   time, decision-time percentiles, conditional accuracy by class and pooled),
   Supplementary Figure S2 (multiplicative urgency vs. filtered fixed
@@ -426,7 +426,7 @@ preprint's exclusions):
 | :--- | ---: | ---: | ---: | ---: |
 | Design frame, `'x'` only (implemented) | 1023.8 | 1415.2 | 1336.2 | +5.09 |
 | Recorded labels only | 971.8 | 1400.4 | 1336.2 | +3.31 |
-| Chosen frame, all trials (legacy) | 1037.1 | 1399.4 | 1563.6 | −5.18 |
+| Chosen frame, all trials (Thiery et al. 2022) | 1037.1 | 1399.4 | 1563.6 | −5.18 |
 | Preprint | 1028±59 | 1405±74 | 1433±79 | −1.84 |
 
 **Interpretation.**
@@ -1661,7 +1661,7 @@ cumulative first-passage density at bin centres, matching PyDDM's
 decision-time histogram and `ssmtrialpredictions`'s criterion and decision
 variable, evaluated at `floor((rt − delay) / dt)`, retain the left-edge time
 convention — half a bin, 5 ms at `dt = 0.01 s`, from the bin-centre quantiles
-— and were kept byte-identical on purpose since downstream MEG analyses consume
+— matching the convention consumed by downstream MEG analyses in
 `ssmtrialpredictions`); 2% uniform contaminant/lapse mixture
 over that horizon; hand-specific motor-corrected nondecision time per subject
 x condition x model; the canonical `primary_analysis_eligible` trial set;
@@ -1702,8 +1702,8 @@ JSON sidecars): `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`,
 `ssmrobustness`, `ssmrobustnessstats`, `ssmparameterrecovery`,
 `ssmparameterrecoverystats`, `ssmmodelrecovery`, and `ssmmodelrecoverystats`.
 Figure 1 and Supplementary Figure S2 are built from these derivatives and
-`scripts/ssm_predictive_checks.py` by `scripts/preprint_main_figures.py` and
-`scripts/preprint_behaviour_figures.py`.
+`scripts/ssm_predictive_checks.py` by `scripts/behavior_figure1.py` and
+`scripts/behavior_figures.py`.
 
 ## References
 

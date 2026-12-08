@@ -1,4 +1,4 @@
-"""Unit tests for the preprint figure helpers."""
+"""Unit tests for the behavioural figure helpers."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from meg_tokens.behavior.math.probability import (
     classify_design_profile,
     success_probability,
 )
-from preprint_behaviour_figures import (
+from behavior_figures import (
     _ci_includes_zero,
     _pairwise_contrast,
     _seconds,
@@ -22,7 +22,7 @@ from preprint_behaviour_figures import (
     urgency_contrast_rows,
     within_subject_error,
 )
-from preprint_main_figures import (
+from behavior_figure1 import (
     CLASS_EXAMPLES,
     MODEL_ORDER,
     class_overlay_panel,

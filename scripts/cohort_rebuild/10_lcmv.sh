@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 10: single-trial band LCMV beamformer power (max-power orientation, pooled covariance).
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/10_lcmv.sh on fir.
+# Cohort array 10: single-trial band LCMV beamformer power (max-power orientation, pooled covariance).
 #
 #   mkdir -p logs
 #   sbatch --array=0-319 scripts/cohort_rebuild/10_lcmv.sh

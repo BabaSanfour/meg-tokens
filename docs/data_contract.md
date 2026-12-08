@@ -1,6 +1,6 @@
 # MEG Tokens Data Contract
 
-Behavioral replication of the legacy scripts using modern MNE-Python,
+MEG and behavioral analysis pipeline using modern MNE-Python,
 BIDS/MNE-BIDS-style derivatives, and explicit analysis tensors.
 
 ## Rules
@@ -11,9 +11,8 @@ BIDS/MNE-BIDS-style derivatives, and explicit analysis tensors.
   preserve the same scientific behavior.
 - MEG in MNE-native formats under a BIDS derivatives root; behavior as `.tsv`
   with JSON sidecars. No `.mat`, `.h5`, or undocumented pickles.
-- Tables are read with pandas' default parser, which can change the last bit of
-  a float when a table is read back from disk; byte equality holds for the same
-  code path.
+- Tables are read with pandas' default parser, which can alter the last bit of
+  a float on round-trip.
 
 ## Behavioral module boundaries
 
@@ -62,7 +61,7 @@ On `fir`, the unified roots are:
 | :--- | :--- |
 | `/scratch/hamza97/meg-tokens/BIDS/derivatives` | all subject/group derivatives (preprocessing, epochs, source models/forwards/inverses, ERPs, region single-trial band power and means for total, induced, and band LCMV) |
 | `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives` | `fsaverage` band-power means (`*_space-fsaverage_*_powermeans.h5`, total and induced, 2,560 files; provenance and launch archives under `/project/rrg-kjerbi/hamza97/meg-tokens/archive`) |
-| `/nearline/rrg-kjerbi/hamza97/meg-tokens/` | cold archives (pre-rebuild/raw archives, leakage JSONs, checkpoint archives) |
+| `/nearline/rrg-kjerbi/hamza97/meg-tokens/` | cold archives (raw archives, leakage JSONs, checkpoint archives) |
 
 ## Preprocessing derivatives
 
@@ -156,7 +155,7 @@ cortical spacing, the volume grid (`volume_spacing_mm`), `n_sources`,
 sidecar the stream, `rank`, `operator_residual`, `operator_rank_gap`, `loose`
 (cortex and volume) and `depth`. Every source-model, forward, inverse, power,
 merged-power, means, evoked, and leakage output records `mne_version`,
-40-character `git_commit`, and `git_dirty` (`sources.provenance_metadata`).
+40-character `git_commit`, and `git_dirty` (`meg_tokens.io.provenance_metadata`).
 
 Deep leakage (`meg leakage`) writes one JSON file per
 run and stream into the directory it is given
@@ -576,7 +575,7 @@ derivatives/sub-H01/beh/sub-H01_task-tokens_desc-ssmcomparisonfast_beh.tsv
 
 | Derivative | One row per | Holds |
 | :--- | :--- | :--- |
-| `ssmcomparison` | subject, condition, model | log-likelihood, AIC, BIC, criterion difference against the integrator fit, trial count, `n_token_sequences`, and `t_dur_s` -- the integration horizon (8 s for every fit), so a fit is reconstructible from its row via `_build_model(model, {parameter: value, ...}, settings=FitSettings(t_dur_s=t_dur_s))` |
+| `ssmcomparison` | subject, condition, model | log-likelihood, AIC, BIC, criterion difference against the integrator fit, trial count, `n_token_sequences`, and `t_dur_s` -- the integration horizon (8 s for every fit), so a fit is reconstructible from its row via `build_model(model, {parameter: value, ...}, settings=FitSettings(t_dur_s=t_dur_s))` |
 | `ssmcomparisonstats` | analysis | `ssm_mechanistic_model_comparison` (each candidate against `ddm`, by AIC and BIC) and `ssm_urgency_condition_contrast`, distinguished by the `analysis` column |
 | `ssmtimecourse` | subject, condition, model, trial class, time point (20 ms grid) | `criterion`, `mean_decision_variable`, `predicted_density_correct`/`_error`, `observed_density_correct`/`_error` |
 | `ssmtrialpredictions` | trial, model, keyed by `trial_id` | `criterion_at_decision`, `decision_variable_at_decision`, `predicted_accuracy` |

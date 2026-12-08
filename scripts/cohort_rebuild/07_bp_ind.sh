@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 07: single-trial induced sLORETA band power (task responses regressed out).
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/07_bp_ind.sh on fir.
+# Cohort array 07: single-trial induced sLORETA band power (task responses regressed out).
 #
 #   mkdir -p logs
 #   sbatch --array=0-511 scripts/cohort_rebuild/07_bp_ind.sh

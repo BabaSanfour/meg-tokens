@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 05: merge region sLORETA band-power parts and compute means.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/05_bp_mrg.sh on fir.
+# Cohort array 05: merge region sLORETA band-power parts and compute means.
 #
 #   mkdir -p logs
 #   sbatch --array=0-63 scripts/cohort_rebuild/05_bp_mrg.sh

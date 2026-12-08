@@ -1,4 +1,4 @@
-"""Figure 1 of the Study 1 preprint and the style/table helpers shared with Figure S1 and S2.
+"""Main behavioural figure (Figure 1) and shared style/table helpers for Figures S1 and S2.
 
 Nature final-artwork rules: 183 mm wide, at most 170 mm tall, Arial, text
 5-7 pt, bold lowercase panel letters. Statistics drawn on the panels come

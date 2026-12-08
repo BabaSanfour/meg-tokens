@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild step 15: summarise cohort deep-structure leakage JSONs.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/15_leak_sum.sh on fir.
+# Cohort step 15: summarise cohort deep-structure leakage JSONs.
 #
 #   mkdir -p logs
 #   sbatch scripts/cohort_rebuild/15_leak_sum.sh

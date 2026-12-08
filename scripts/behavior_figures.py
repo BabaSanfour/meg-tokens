@@ -1,6 +1,6 @@
-"""Behaviour figures of the Study 1 preprint: main Figure 1 and the supplement.
+"""Behavioural figures (Figure 1, Figures S1-S2) and cohort summary table (Table S1).
 
-    Figure 1   task, behaviour and the commitment rule (preprint_main_figures)
+    Figure 1   task, behaviour and the commitment rule (behavior_figure1)
     Figure S1  behaviour: condition order, response side, time on task,
                decision-time percentiles, accuracy over decision time
     Figure S2  models against the data: held-out urgency contrast, residuals,
@@ -10,7 +10,7 @@
 
 Usage::
 
-    python scripts/preprint_behaviour_figures.py <data_root> <predictive_dir> <out_dir>
+    python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>
 
 ``data_root`` holds ``derivatives/sub-group/beh`` (the group derivatives).
 """
@@ -32,7 +32,7 @@ from meg_tokens.behavior.analyses.evidence import DISPLAY_BIN_SUBJECT_FRACTION
 from meg_tokens.behavior.math.inference import confidence_interval
 from meg_tokens.io import DerivativeLayout
 from meg_tokens.reports import style
-from preprint_main_figures import (
+from behavior_figure1 import (
     CLASS,
     CLASS_NAME,
     COND,

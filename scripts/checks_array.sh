@@ -3,8 +3,8 @@
 # subject (32). Never run this command directly on a login node.
 #
 #   mkdir -p logs
-#   sbatch --array=0 scripts/checks_array.sh tokens.toml                        # canary
-#   sbatch --array=1-31 --dependency=afterok:<canary> scripts/checks_array.sh tokens.toml
+#   sbatch --array=0 scripts/checks_array.sh tokens.toml                        # single-subject check
+#   sbatch --array=1-31 --dependency=afterok:<first_job_id> scripts/checks_array.sh tokens.toml
 #
 # Task i takes subject i. Measured on fir, one core: about 6 minutes and 7 GB
 # per subject (ten runs, the raw recording at 1200 Hz). Needs the cleaned

@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 06: fsaverage band-power means per subject, stream and band.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/06_bp_fs.sh on fir.
+# Cohort array 06: fsaverage band-power means per subject, stream and band.
 #
 #   mkdir -p logs
 #   sbatch --array=0-319 scripts/cohort_rebuild/06_bp_fs.sh
