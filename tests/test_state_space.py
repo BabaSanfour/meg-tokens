@@ -11,6 +11,7 @@ from meg_tokens.analysis.pca import fit_pca, pca_replication
 from meg_tokens.analysis.trials import build_condition_groups, join_trial_table
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceConfig
+from meg_tokens.io import DerivativeLayout
 
 
 def test_fit_pca_recovers_planted_component():
@@ -266,6 +267,22 @@ def test_state_space_config_rejects_invalid_options(tmp_path):
             output_root=out_root,
             condition_set="invalid",
         )
+
+
+def test_band_power_subjects_discovers_sorted_ids(tmp_path):
+    layout = DerivativeLayout(tmp_path)
+    for subject, stream, lock in (
+        ("H02", "dss", "enter"),
+        ("H01", "dss", "enter"),
+        ("H03", "ica", "enter"),
+        ("H04", "dss", "go"),
+        ("group", "dss", "enter"),
+    ):
+        path = layout.band_power_trials(subject=subject, stream=stream, lock=lock)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("trial_id\n", encoding="utf-8")
+
+    assert layout.band_power_subjects(stream="dss", lock="enter") == ["H01", "H02"]
 
 
 def test_state_space_cli_parses_all_three_steps():

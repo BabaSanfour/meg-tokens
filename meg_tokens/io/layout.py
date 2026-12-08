@@ -450,8 +450,8 @@ class DerivativeLayout:
         return sorted(
             {
                 normalize_subject_id(path.name.split("_", 1)[0].removeprefix("sub-"))
-                for path in self.derivatives_root.glob(pattern)
-                if path.is_file()
+                for path in (self.root / "derivatives").glob(pattern)
+                if path.is_file() and path.parent.parent.name != "sub-group"
             }
         )
 
