@@ -11,8 +11,10 @@ import mne
 
 from meg_tokens import __version__
 from meg_tokens.core import (
+    BANDS,
     EPOCH_LOCKS,
     STREAMS,
+    TASK_CONDITIONS,
     BandChoiceConfig,
     EpochingConfig,
     ProjectConfig,
@@ -37,20 +39,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="State-space analysis pipeline (trial-tables, pca, geometry from TOML).",
     )
     state_space_commands = state_space.add_subparsers(dest="state_space_command", required=True)
-    state_space_commands.add_parser(
+    trial_tables = state_space_commands.add_parser(
         "trial-tables",
-        help="Step 1: join MEG trial tables to locked behaviour and compute model latent signals.",
+        help="Step 1: join MEG trial tables to behaviour and compute model latent signals.",
     )
-    state_space_commands.add_parser(
+    trial_tables.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
+    pca_cmd = state_space_commands.add_parser(
         "pca",
         help="Step 2: fit shared press-locked PCA, project all locks/splits, run replication checks.",
     )
-    state_space_commands.add_parser(
+    pca_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
+    geometry_cmd = state_space_commands.add_parser(
         "geometry",
         help="Step 3: per-participant trajectory speed, separation, turn time, and exploratory metrics.",
     )
+    geometry_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
 
-    # --- behavior (locked v3) ------------------------------------------------
+    # --- behavior ------------------------------------------------------------
     behavior = domains.add_parser("behavior", help="Behavior ingestion and analysis.")
     behavior_commands = behavior.add_subparsers(dest="behavior_command", required=True)
 
@@ -74,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
         "ssm-fit", help="Stage 2b, sequential-sampling fit per subject."
     )
     ssm_fit.add_argument("--subjects", nargs="+")
-    ssm_fit.add_argument("--conditions", nargs="+", choices=("all", "fast", "slow"))
+    ssm_fit.add_argument("--conditions", nargs="+", choices=("all", *TASK_CONDITIONS))
     ssm_fit.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
 
     ssm_evaluate = behavior_commands.add_parser(
@@ -189,7 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
     band_power.add_argument("--condition", required=True)
     band_power.add_argument("--stream", choices=STREAMS, required=True)
     band_power.add_argument("--band", help="single band (theta, alpha, beta, gamma or highgamma)")
-    band_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
+    band_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: enter, go, decision, feedback")
     band_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering (default: 1)")
     band_power.add_argument("--induced", action="store_true",
                             help="take every task event's response out first and write the second copy")
@@ -212,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     beamformer_power.add_argument("--output-root")
     beamformer_power.add_argument("--n-jobs", type=int, default=1)
     beamformer_power.add_argument("--overwrite", action="store_true")
-    beamformer_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: go, decision, enter")
+    beamformer_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: enter, go, decision, feedback")
 
     leakage = meg_commands.add_parser(
         "leakage",
@@ -347,19 +352,19 @@ _COMMAND_DEST: dict[str, str] = {
 def _state_space_trial_tables(config: StateSpaceConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.trial_tables import build_trial_tables
 
-    return build_trial_tables(config, config_path=args.config)
+    return build_trial_tables(config, config_path=args.config, n_jobs=args.n_jobs)
 
 
 def _state_space_pca(config: StateSpaceConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.state_space import fit_state_space_pca
 
-    return fit_state_space_pca(config, config_path=args.config)
+    return fit_state_space_pca(config, config_path=args.config, n_jobs=args.n_jobs)
 
 
 def _state_space_geometry(config: StateSpaceConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.geometry import compute_state_space_geometry
 
-    return compute_state_space_geometry(config, config_path=args.config)
+    return compute_state_space_geometry(config, config_path=args.config, n_jobs=args.n_jobs)
 
 
 # --- behavior handlers -------------------------------------------------------
@@ -555,7 +560,6 @@ def _meg_source(project: ProjectConfig, args: argparse.Namespace) -> object:
 
 
 def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.meg.band_power import BANDS, LOCKS
     from meg_tokens.workflows.band_power import band_power_run
 
     if args.band and args.band not in BANDS:
@@ -566,7 +570,7 @@ def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
         RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
         stream=args.stream,
         bands=bands,
-        locks=args.locks or LOCKS,
+        locks=args.locks or EPOCH_LOCKS,
         fsaverage_root=args.fsaverage_root or None,
         source_root=args.source_root,
         output_root=args.output_root,
@@ -576,7 +580,6 @@ def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
 
 
 def _meg_beamformer_power(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.meg.band_power import BANDS, LOCKS
     from meg_tokens.workflows.beamformer_power import subject_band
 
     if args.band not in BANDS:
@@ -590,7 +593,7 @@ def _meg_beamformer_power(project: ProjectConfig, args: argparse.Namespace) -> o
         output_root=args.output_root,
         n_jobs=args.n_jobs,
         overwrite=args.overwrite,
-        locks=args.locks or LOCKS,
+        locks=args.locks or EPOCH_LOCKS,
     )
 
 
@@ -621,7 +624,6 @@ def _meg_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
 
 
 def _meg_band_power_means_fsaverage(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.meg.band_power import BANDS, LOCKS
     from meg_tokens.workflows.band_power import band_power_means_fsaverage
 
     unknown = sorted(set(args.bands or ()) - set(BANDS))
@@ -633,7 +635,7 @@ def _meg_band_power_means_fsaverage(project: ProjectConfig, args: argparse.Names
             subject,
             stream=stream,
             band=band,
-            locks=args.locks or LOCKS,
+            locks=args.locks or EPOCH_LOCKS,
             fsaverage_root=args.fsaverage_root,
             output_root=args.output_root,
             induced=args.induced,
@@ -654,7 +656,6 @@ def _meg_band_power_prepare(project: ProjectConfig, args: argparse.Namespace) ->
 
 
 def _meg_band_power_tasks(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.meg.band_power import BANDS
     from meg_tokens.meg.meg_bids import staged_subjects, task_meg_sessions
 
     for subject in args.subjects or staged_subjects(project.bids_root):
@@ -666,7 +667,6 @@ def _meg_band_power_tasks(project: ProjectConfig, args: argparse.Namespace) -> o
 
 
 def _meg_erp(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.meg.band_power import LOCKS
     from meg_tokens.workflows.evoked import evoked_subject
 
     return [
@@ -674,7 +674,7 @@ def _meg_erp(project: ProjectConfig, args: argparse.Namespace) -> object:
             project,
             subject,
             stream=stream,
-            locks=args.locks or LOCKS,
+            locks=args.locks or EPOCH_LOCKS,
             source_root=args.source_root,
             output_root=args.output_root,
         )
@@ -684,7 +684,6 @@ def _meg_erp(project: ProjectConfig, args: argparse.Namespace) -> object:
 
 
 def _meg_band_power_means(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.meg.band_power import LOCKS
     from meg_tokens.workflows.band_power import band_power_means
 
     return [
@@ -692,7 +691,7 @@ def _meg_band_power_means(project: ProjectConfig, args: argparse.Namespace) -> o
             project,
             subject,
             stream=stream,
-            locks=args.locks or LOCKS,
+            locks=args.locks or EPOCH_LOCKS,
             induced=args.induced,
             variant=args.variant,
             output_root=args.output_root,
@@ -703,7 +702,6 @@ def _meg_band_power_means(project: ProjectConfig, args: argparse.Namespace) -> o
 
 
 def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.meg.band_power import LOCKS
     from meg_tokens.workflows.band_power import band_power_merge
 
     return [
@@ -711,7 +709,7 @@ def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> o
             project,
             subject,
             stream=stream,
-            locks=args.locks or LOCKS,
+            locks=args.locks or EPOCH_LOCKS,
             induced=args.induced,
             variant=args.variant,
             output_root=args.output_root,

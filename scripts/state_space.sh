@@ -41,37 +41,15 @@ if [ -n "$DIRTY" ]; then
     exit 1
 fi
 
-# Verify coco-pipe commit: git rev-parse (clean tree) for editable checkouts,
-# or PEP 610 direct_url.json (vcs_info.commit_id) for pinned site-packages installs.
+# Verify coco-pipe commit via meg_tokens.io.collect_step_git.
 COCO_INFO="$("${VENV}/bin/python" -c '
-import importlib.metadata, json, pathlib, subprocess, sys
-import coco_pipe
-
-repo_dir = pathlib.Path(coco_pipe.__file__).resolve().parents[1]
-top_proc = subprocess.run(
-    ["git", "-C", str(repo_dir), "rev-parse", "--show-toplevel"],
-    capture_output=True,
-    text=True,
-)
-if top_proc.returncode == 0 and pathlib.Path(top_proc.stdout.strip()).resolve() == repo_dir:
-    head = subprocess.check_output(
-        ["git", "-C", str(repo_dir), "rev-parse", "HEAD"], text=True
-    ).strip()
-    dirty = subprocess.check_output(
-        ["git", "-C", str(repo_dir), "status", "--porcelain"], text=True
-    ).strip()
-    print(f"git\t{head}\t{int(bool(dirty))}\t{repo_dir}")
-    sys.exit(0)
-
-dist = importlib.metadata.distribution("coco-pipe")
-raw = dist.read_text("direct_url.json")
-if not raw:
-    print(f"missing\t\t0\t{repo_dir}")
-    sys.exit(0)
-data = json.loads(raw)
-vcs = data.get("vcs_info") or {}
-commit = vcs.get("commit_id") or ""
-print(f"direct_url.json\t{commit}\t0\t{repo_dir}")
+from meg_tokens.io import collect_step_git
+info = collect_step_git()["coco_pipe"]
+source = info["source"] or "missing"
+commit = info["commit"] or ""
+dirty = int(bool(info["dirty"]))
+path = info["path"]
+print(f"{source}\t{commit}\t{dirty}\t{path}")
 ')"
 IFS=$'\t' read -r COCO_SRC COCO_HEAD COCO_DIRTY COCO_DIR <<< "$COCO_INFO"
 if [ -z "$COCO_HEAD" ]; then
@@ -87,26 +65,27 @@ if [ "$COCO_DIRTY" != "0" ]; then
     exit 1
 fi
 
-export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
-export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
-export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
-export MEG_TOKENS_NUM_WORKERS="${MEG_TOKENS_NUM_WORKERS:-${SLURM_CPUS_PER_TASK:-1}}"
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
+N_JOBS="${SLURM_CPUS_PER_TASK:-1}"
 
 echo "started=$(date --iso-8601=seconds) job=${SLURM_JOB_ID:-local} host=$(hostname)"
-echo "config=${CONFIG} stage=${STAGE} venv=${VENV} commit=${HEAD_COMMIT} coco_pipe=${COCO_HEAD}(${COCO_SRC})"
+echo "config=${CONFIG} stage=${STAGE} venv=${VENV} n_jobs=${N_JOBS} commit=${HEAD_COMMIT} coco_pipe=${COCO_HEAD}(${COCO_SRC})"
 
 run_step() {
     local step="$1"
     echo "=== step=${step} started=$(date --iso-8601=seconds) ==="
     case "$step" in
         trial-tables)
-            /usr/bin/time -v ${VENV}/bin/meg-tokens --config "$CONFIG" state-space trial-tables
+            /usr/bin/time -v ${VENV}/bin/meg-tokens --config "$CONFIG" state-space trial-tables --n-jobs "$N_JOBS"
             ;;
         pca)
-            /usr/bin/time -v ${VENV}/bin/meg-tokens --config "$CONFIG" state-space pca
+            /usr/bin/time -v ${VENV}/bin/meg-tokens --config "$CONFIG" state-space pca --n-jobs "$N_JOBS"
             ;;
         geometry)
-            /usr/bin/time -v ${VENV}/bin/meg-tokens --config "$CONFIG" state-space geometry
+            /usr/bin/time -v ${VENV}/bin/meg-tokens --config "$CONFIG" state-space geometry --n-jobs "$N_JOBS"
             ;;
         *)
             echo "Unknown stage: ${step}" >&2

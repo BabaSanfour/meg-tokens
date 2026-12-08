@@ -2,29 +2,28 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from functools import partial
+from pathlib import Path
 import sys
 import time
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
+from coco_pipe.utils import resolve_n_jobs, run_task_batch
 import h5py
 import numpy as np
 import pandas as pd
 
 from meg_tokens.analysis.geometry import compute_band_geometry
 from meg_tokens.analysis.pca import window_mask
-from meg_tokens.analysis.trials import build_condition_groups
 from meg_tokens.core import StateSpaceConfig, WorkflowResult
-from meg_tokens.io import StateSpaceLayout, require_file
-from meg_tokens.workflows._state_space import (
-    _band_indices,
-    _collect_git_info,
-    _map_tasks,
-    _n_workers,
-    _write_provenance,
+from meg_tokens.io import (
+    StateSpaceLayout,
+    collect_step_git,
+    require_file,
+    write_step_provenance,
 )
+from meg_tokens.meg.evoked import build_condition_groups
 
 
 def _geometry_band_worker(
@@ -52,7 +51,6 @@ def _geometry_band_worker(
         turn_margin_s=config.turn_margin_s,
         turn_step_ms=config.turn_step_ms,
         turn_wide_window_s=config.turn_wide_window_s,
-        angular_min_speed_fraction=config.angular_min_speed_fraction,
         top_k=config.top_k_check,
     )
     return band, geom
@@ -62,6 +60,7 @@ def compute_state_space_geometry(
     config: StateSpaceConfig,
     *,
     config_path: str | Path | None = None,
+    n_jobs: int = 1,
 ) -> WorkflowResult:
     """Step 3: per-participant trajectory geometry from Step 2 single-trial projections.
 
@@ -72,11 +71,11 @@ def compute_state_space_geometry(
     """
     t0 = time.perf_counter()
     started_utc = datetime.now(timezone.utc).isoformat()
-    git_at_start = _collect_git_info()
+    git_at_start = collect_step_git()
+    workers = resolve_n_jobs(n_jobs)
     run_layout = StateSpaceLayout(config.output_root)
     bands = list(config.bands)
 
-    # Read subject list and fit group names from first band's PCA artifact.
     first_pca = require_file(
         run_layout.pca_band(band=bands[0]),
         purpose=f"{bands[0]} PCA output; run `state-space pca` first",
@@ -112,34 +111,14 @@ def compute_state_space_geometry(
         with h5py.File(st_path, "r") as handle:
             full_times = handle["times"][:]
             win_mask = window_mask(full_times, config.fit_window_s)
-            if not np.any(win_mask):
-                raise ValueError(
-                    f"{subject} {lock} single-trial times contain no samples in "
-                    f"fit_window_s={config.fit_window_s}"
-                )
-            subj_times = full_times[win_mask]
             if times is None:
-                times = subj_times
-            elif subj_times.shape != times.shape or not np.allclose(
-                subj_times, times, atol=1e-9
-            ):
-                raise ValueError(
-                    f"{subject} {lock} single-trial times disagree with {subjects[0]}"
-                )
-            band_idx = _band_indices(
-                handle["bands"].asstr()[:].tolist(),
-                bands,
-                context=f"{subject} {lock} single-trial scores",
-            )
-            for b_pos, (band, file_b) in enumerate(zip(bands, band_idx, strict=True)):
+                times = full_times[win_mask]
+            file_bands = handle["bands"].asstr()[:].tolist()
+            band_idx = [file_bands.index(b) for b in bands]
+            for b_pos, file_b in enumerate(band_idx):
                 arr_win = handle["scores"][file_b, :, :, : config.top_k_check][
                     :, win_mask, :
                 ]
-                if arr_win.shape[0] != len(trials):
-                    raise ValueError(
-                        f"{subject} {lock} {band} score trial count ({arr_win.shape[0]}) "
-                        f"!= trial table ({len(trials)})"
-                    )
                 finite_trial = np.all(np.isfinite(arr_win), axis=(1, 2))
                 filtered_groups: dict[str, np.ndarray] = {}
                 for g_idx, g_name in enumerate(group_names):
@@ -153,27 +132,27 @@ def compute_state_space_geometry(
                 scores_by_band[b_pos].append(arr_win)
                 trial_groups_by_band[b_pos].append(filtered_groups)
 
-    if times is None:
-        raise ValueError("No participants were loaded for trajectory geometry")
+    assert times is not None
     outputs: list[Path] = []
     health_rows: list[dict[str, Any]] = []
     dropped_rows: list[dict[str, Any]] = []
 
     g_items = list(zip(bands, scores_by_band, trial_groups_by_band, strict=True))
-    n_gw = _n_workers(len(g_items), cap=5)
-    print(f"[geometry] {len(bands)} bands with {n_gw} worker(s)", file=sys.stderr, flush=True)
-    geom_pairs = list(
-        _map_tasks(
-            partial(
-                _geometry_band_worker,
-                subjects=subjects,
-                group_names=group_names,
-                times=times,
-                config=config,
-            ),
-            g_items,
-            n_gw,
-        )
+    print(
+        f"[geometry] {len(bands)} bands with {min(workers, len(g_items))} worker(s)",
+        file=sys.stderr,
+        flush=True,
+    )
+    geom_pairs = run_task_batch(
+        g_items,
+        partial(
+            _geometry_band_worker,
+            subjects=subjects,
+            group_names=group_names,
+            times=times,
+            config=config,
+        ),
+        workers,
     )
 
     dropped_by_band_subj_cond: dict[str, dict[str, dict[str, int]]] = {}
@@ -239,7 +218,6 @@ def compute_state_space_geometry(
             )
         outputs.append(g_path)
 
-        # Record structural run-health stats (shapes, dropped counts & NaN counts only).
         main_tag = f"sigma{int(round(config.smooth_sigma_ms))}ms"
         band_dropped_total = int(dropped_counts.sum())
         for space_name in geom["spaces"]:
@@ -259,9 +237,6 @@ def compute_state_space_geometry(
                     "nan_centroid_sep": int(
                         sum(np.isnan(p["centroid_separation"]).sum() for p in pm.values())
                     ),
-                    "nan_mahalanobis_sep": int(
-                        sum(np.isnan(p["mahalanobis_separation"]).sum() for p in pm.values())
-                    ),
                 }
             )
 
@@ -274,7 +249,7 @@ def compute_state_space_geometry(
     pd.DataFrame(dropped_rows).to_csv(dropped_path, sep="\t", index=False)
     outputs.append(dropped_path)
 
-    prov = _write_provenance(
+    prov = write_step_provenance(
         run_layout,
         step="geometry",
         config=config,
@@ -292,7 +267,6 @@ def compute_state_space_geometry(
             "total_nan_speed_main": int(summary_df["nan_speed_main"].sum()),
             "total_nan_turn_main": int(summary_df["nan_turn_main"].sum()),
             "total_nan_centroid_sep": int(summary_df["nan_centroid_sep"].sum()),
-            "total_nan_mahalanobis_sep": int(summary_df["nan_mahalanobis_sep"].sum()),
         },
     )
     outputs.append(prov)

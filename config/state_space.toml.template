@@ -5,7 +5,7 @@
 
 [paths]
 bids_root = "/scratch/hamza97/meg-tokens/BIDS"
-behavior_root = "/scratch/hamza97/meg-tokens-recheck3/BIDS"
+behavior_root = "/scratch/hamza97/meg-tokens/BIDS"
 output_root = "/scratch/hamza97/state-space/main_dss_sloreta"
 task = "tokens"
 # Omit subjects to use every participant present in bids_root for the chosen stream.
@@ -19,10 +19,9 @@ fit_lock = "enter"                                    # "enter" | "go" | "decisi
 project_locks = ["go", "decision", "enter", "feedback"]
 
 [pca]
-condition_set = "4groups"                             # "4groups" | "12classes" | "fast_only" | "slow_only" | "8groups" | "feedback_4groups"
+condition_set = "4groups"                             # "4groups" | "12classes" | "fast_only" | "slow_only" | "8groups"
 fit_window_s = [-1.25, 1.2]
-fit_matrix = "grandaverage"                           # "grandaverage" | "stacked"
-measure = "db_run"                                    # "db_run" | "log10" | "db_trial"
+measure = "db_run"                                    # "db_run" | "log10"
 single_trial_components = 20
 top_k_check = 4
 loo_median_min = 0.90
@@ -42,4 +41,3 @@ turn_window_s = [-1.0, 0.13]
 turn_margin_s = 0.10
 turn_step_ms = 10.0
 turn_wide_window_s = [-1.0, 0.30]
-angular_min_speed_fraction = 0.25

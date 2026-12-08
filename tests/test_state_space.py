@@ -7,9 +7,10 @@ import pandas as pd
 import pytest
 
 from meg_tokens.analysis.geometry import compute_band_geometry
-from meg_tokens.analysis.pca import fit_pca
+from meg_tokens.analysis.pca import fit_pca, pca_replication
 from meg_tokens.analysis.trials import build_condition_groups, join_trial_table
 from meg_tokens.cli.main import build_parser
+from meg_tokens.core import StateSpaceConfig
 
 
 def test_fit_pca_recovers_planted_component():
@@ -34,7 +35,7 @@ def test_fit_pca_recovers_planted_component():
     subj_offsets -= subj_offsets.mean(axis=0, keepdims=True)
     means = ga + 0.1 * subj_offsets
 
-    _, summary = fit_pca(means, fit_matrix="grandaverage")
+    _, summary = fit_pca(means)
     components = summary["components"]
 
     assert np.isclose(abs(float(components[0] @ u1)), 1.0, atol=1e-12)
@@ -61,8 +62,7 @@ def test_compute_band_geometry_returns_known_distance_and_speed():
         "fast-left": sep_d * np.array([0.5, 0.5, -0.5, -0.5], dtype=np.float64),
         "slow-left": sep_d * np.array([0.5, -0.5, -0.5, 0.5], dtype=np.float64),
     }
-    # Zero-mean symmetric perturbations across 8 trials per group give exact means
-    # and a full-rank isotropic covariance for Mahalanobis separation.
+    # Zero-mean symmetric perturbations across 8 trials per group give exact means.
     eps = 0.05
     jitter = np.vstack([eps * np.eye(4), -eps * np.eye(4)])  # (8, 4), mean == 0
     n_per_group = jitter.shape[0]
@@ -144,7 +144,7 @@ def test_join_trial_table_keeps_every_trial_once():
     )
 
     joined, audit = join_trial_table(
-        meg_trials, behavior_features, {"urgency": ssm_pred}
+        meg_trials, behavior_features, ssm_pred, models=("urgency",)
     )
     assert joined["trial_id"].tolist() == ["t1", "t2", "t3", "t4"]
     assert audit == {
@@ -160,11 +160,11 @@ def test_join_trial_table_keeps_every_trial_once():
 
     dup_meg = pd.concat([meg_trials, meg_trials.iloc[[0]]], ignore_index=True)
     with pytest.raises(ValueError, match="duplicate trial_id"):
-        join_trial_table(dup_meg, behavior_features, {"urgency": ssm_pred})
+        join_trial_table(dup_meg, behavior_features, ssm_pred, models=("urgency",))
 
     missing_beh = behavior_features.loc[behavior_features["trial_id"] != "t3"]
     with pytest.raises(ValueError, match="failed to join"):
-        join_trial_table(meg_trials, missing_beh, {"urgency": ssm_pred})
+        join_trial_table(meg_trials, missing_beh, ssm_pred, models=("urgency",))
 
 
 def test_build_condition_groups_gives_expected_groups():
@@ -209,12 +209,6 @@ def test_build_condition_groups_gives_expected_groups():
         "slow-left-correct": [7, 9],
         "slow-left-error": [11],
     }
-    assert as_lists(build_condition_groups(trials, "feedback_4groups")) == {
-        "fast-correct": [0, 1, 2, 3],
-        "fast-error": [4, 5],
-        "slow-correct": [6, 7, 8, 9],
-        "slow-error": [10, 11],
-    }
     assert as_lists(build_condition_groups(trials, "12classes")) == {
         "fast-easy-right": [0],
         "fast-easy-left": [1],
@@ -231,10 +225,51 @@ def test_build_condition_groups_gives_expected_groups():
     }
 
 
+def test_pca_replication_recovers_stable_planted_components():
+    n_subjects, n_groups, n_times, n_regions = 6, 4, 20, 10
+    rng = np.random.default_rng(7)
+    basis, _ = np.linalg.qr(rng.standard_normal((n_regions, 2)))
+    idx = np.arange(n_groups * n_times, dtype=np.float64)
+    z1 = np.cos(2.0 * np.pi * idx / idx.size)
+    z2 = np.sin(2.0 * np.pi * idx / idx.size)
+    ga = (12.0 * np.outer(z1, basis[:, 0]) + 4.0 * np.outer(z2, basis[:, 1])).reshape(
+        1, n_groups, n_times, n_regions
+    )
+    means = ga + 0.05 * rng.standard_normal((n_subjects, n_groups, n_times, n_regions))
+    _, summary = fit_pca(means)
+    loo, sh = pca_replication(means, summary["components"], top_k=2, n_splits=5, seed=0)
+
+    assert loo["abs_cosines"].shape == (n_subjects, 2)
+    assert np.all(loo["passed"])
+    assert np.all(loo["min_abs_cos"] > 0.999)
+    assert sh["abs_cosines"].shape == (5, 2)
+    assert np.all(sh["min_abs_cos"] > 0.995)
+
+
+def test_state_space_config_rejects_invalid_options(tmp_path):
+    bids_root = tmp_path / "bids"
+    out_root = tmp_path / "out"
+    with pytest.raises(ValueError, match="measure"):
+        StateSpaceConfig(
+            bids_root=bids_root,
+            behavior_root=bids_root,
+            output_root=out_root,
+            measure="invalid",
+        )
+    with pytest.raises(ValueError, match="condition_set"):
+        StateSpaceConfig(
+            bids_root=bids_root,
+            behavior_root=bids_root,
+            output_root=out_root,
+            condition_set="invalid",
+        )
+
+
 def test_state_space_cli_parses_all_three_steps():
     parser = build_parser()
     for step in ("trial-tables", "pca", "geometry"):
-        args = parser.parse_args(["--config", "c.toml", "state-space", step])
+        args = parser.parse_args(["--config", "c.toml", "state-space", step, "--n-jobs", "4"])
         assert args.config == "c.toml"
         assert args.domain == "state-space"
         assert args.state_space_command == step
+        assert args.n_jobs == 4
