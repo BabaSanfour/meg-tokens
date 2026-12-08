@@ -27,42 +27,45 @@ from meg_tokens.io import (
 
 
 def _trial_tables_subject_worker(
-    item: tuple[str, pd.DataFrame],
-    *,
-    config: StateSpaceConfig,
-    locks: list[str],
+    item: tuple[str, pd.DataFrame], *, config: StateSpaceConfig, locks: list[str]
 ) -> tuple[list[Path], list[dict[str, Any]]]:
     subject, subj_features = item
     meg_layout = DerivativeLayout(config.bids_root, task=config.task)
     beh_layout = DerivativeLayout(config.behavior_root, task=config.task)
     run_layout = StateSpaceLayout(config.output_root)
 
-    fit_frames, pred_frames = [], []
-    for speed in TASK_CONDITIONS:
-        fit_path = require_file(
-            beh_layout.behavior_subject_analysis(subject, f"ssmcomparison{speed}"),
-            purpose=f"{subject} {speed} SSM comparison fits",
-        )
-        pred_path = require_file(
-            beh_layout.behavior_subject_analysis(subject, f"ssmtrialpredictions{speed}"),
-            purpose=f"{subject} {speed} SSM trial predictions",
-        )
-        fit_frames.append(pd.read_csv(fit_path, sep="\t"))
-        pred_frames.append(pd.read_csv(pred_path, sep="\t"))
-    ssm_fits = pd.concat(fit_frames, ignore_index=True)
-    ssm_preds = pd.concat(pred_frames, ignore_index=True)
+    ssm_fits = pd.concat(
+        [
+            pd.read_csv(
+                require_file(beh_layout.behavior_subject_analysis(subject, f"ssmcomparison{speed}"),
+                             purpose=f"{subject} {speed} SSM comparison fits"),
+                sep="\t",
+            )
+            for speed in TASK_CONDITIONS
+        ],
+        ignore_index=True,
+    )
+    ssm_preds = pd.concat(
+        [
+            pd.read_csv(
+                require_file(beh_layout.behavior_subject_analysis(subject, f"ssmtrialpredictions{speed}"),
+                             purpose=f"{subject} {speed} SSM trial predictions"),
+                sep="\t",
+            )
+            for speed in TASK_CONDITIONS
+        ],
+        ignore_index=True,
+    )
 
     outputs: list[Path] = []
     summary_rows: list[dict[str, Any]] = []
     for lock in locks:
-        meg_trials_path = require_file(
-            meg_layout.band_power_trials(subject=subject, stream=config.stream, lock=lock),
-            purpose=f"{subject} {config.stream} {lock} trial table",
+        meg_trials = pd.read_csv(
+            require_file(meg_layout.band_power_trials(subject=subject, stream=config.stream, lock=lock),
+                         purpose=f"{subject} {config.stream} {lock} trial table"),
+            sep="\t", low_memory=False,
         )
-        meg_trials = pd.read_csv(meg_trials_path, sep="\t", low_memory=False)
-        joined, audit = join_trial_table(
-            meg_trials, subj_features, ssm_preds, models=LATENT_MODELS
-        )
+        joined, audit = join_trial_table(meg_trials, subj_features, ssm_preds, models=LATENT_MODELS)
         latents = trial_latent_time_courses(joined, ssm_fits, models=LATENT_MODELS)
 
         tsv_out = run_layout.trial_table(subject=subject, lock=lock)
@@ -70,36 +73,26 @@ def _trial_tables_subject_worker(
 
         h5_out = run_layout.trial_latents(subject=subject, lock=lock)
         with h5py.File(h5_out, "w") as handle:
-            handle.create_dataset(
-                "trial_id", data=np.array(joined["trial_id"].astype(str), dtype="S")
-            )
-            handle.create_dataset(
-                "model_time_at_lock_zero_s",
-                data=joined["model_time_at_lock_zero_s"].to_numpy(dtype=np.float64),
-            )
+            handle.create_dataset("trial_id", data=np.array(joined["trial_id"].astype(str), dtype="S"))
+            handle.create_dataset("model_time_at_lock_zero_s",
+                                  data=joined["model_time_at_lock_zero_s"].to_numpy(dtype=np.float64))
             for key, arr in latents.items():
                 handle.create_dataset(key, data=arr)
             handle.attrs.update({"subject": subject, "lock": lock, "stream": config.stream})
 
         outputs.extend([tsv_out, h5_out])
-        nan_ev = int(np.isnan(latents["urgency_filtered_evidence_correct"]).sum())
-        summary_rows.append(
-            {
-                "subject": subject,
-                "lock": lock,
-                **audit,
-                "n_model_times": int(latents["times_s"].size),
-                "urgency_post_commit_nans": nan_ev,
-            }
-        )
+        summary_rows.append({
+            "subject": subject,
+            "lock": lock,
+            **audit,
+            "n_model_times": int(latents["times_s"].size),
+            "urgency_post_commit_nans": int(np.isnan(latents["urgency_filtered_evidence_correct"]).sum()),
+        })
     return outputs, summary_rows
 
 
 def build_trial_tables(
-    config: StateSpaceConfig,
-    *,
-    config_path: str | Path | None = None,
-    n_jobs: int = 1,
+    config: StateSpaceConfig, *, config_path: str | Path | None = None, n_jobs: int = 1
 ) -> WorkflowResult:
     """Step 1: join MEG trial tables to behaviour and compute model latents."""
     t0 = time.perf_counter()
@@ -116,40 +109,24 @@ def build_trial_tables(
         else meg_layout.band_power_subjects(stream=config.stream, lock=config.fit_lock)
     )
     if not subjects:
-        raise FileNotFoundError(
-            f"No {config.stream} {config.fit_lock} band-power derivatives under {config.bids_root}"
-        )
+        raise FileNotFoundError(f"No {config.stream} {config.fit_lock} band-power derivatives under {config.bids_root}")
     all_features = read_trial_features(beh_layout.behavior_trial_features())
     locks = list(dict.fromkeys([*config.project_locks, config.fit_lock]))
 
     run_layout.trial_summary().parent.mkdir(parents=True, exist_ok=True)
     subject_col = all_features["subject"].astype(str)
     tasks = [(s, all_features.loc[subject_col == s].copy()) for s in subjects]
-    batch = run_task_batch(
-        tasks,
-        partial(_trial_tables_subject_worker, config=config, locks=locks),
-        workers,
-    )
+    batch = run_task_batch(tasks, partial(_trial_tables_subject_worker, config=config, locks=locks), workers)
 
-    outputs: list[Path] = []
-    summary_rows: list[dict[str, Any]] = []
-    for subj_outputs, subj_rows in batch:
-        outputs.extend(subj_outputs)
-        summary_rows.extend(subj_rows)
-
-    summary_df = pd.DataFrame(summary_rows)
+    outputs = [p for subj_outputs, _ in batch for p in subj_outputs]
+    summary_df = pd.DataFrame([row for _, subj_rows in batch for row in subj_rows])
     summary_path = run_layout.trial_summary()
     summary_df.to_csv(summary_path, sep="\t", index=False)
     outputs.append(summary_path)
 
     prov = write_step_provenance(
-        run_layout,
-        step="trial_tables",
-        config=config,
-        config_path=config_path,
-        elapsed_s=time.perf_counter() - t0,
-        git_at_start=git_at_start,
-        started_utc=started_utc,
+        run_layout, step="trial_tables", config=config, config_path=config_path,
+        elapsed_s=time.perf_counter() - t0, git_at_start=git_at_start, started_utc=started_utc,
         health={
             "n_subjects": len(subjects),
             "locks": locks,
@@ -159,11 +136,7 @@ def build_trial_tables(
         },
     )
     outputs.append(prov)
-    return WorkflowResult(
-        stage="trial_tables",
-        outputs=tuple(outputs),
-        settings=config.to_dict(),
-    )
+    return WorkflowResult(stage="trial_tables", outputs=tuple(outputs), settings=config.to_dict())
 
 
 __all__ = ["build_trial_tables"]
