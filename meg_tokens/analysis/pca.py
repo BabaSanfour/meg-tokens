@@ -75,7 +75,7 @@ def pca_replication(
     loo_pairs = (
         (
             full_components,
-            DimReduction(PCA_METHOD, **PCA_PARAMS)
+            DimReduction(PCA_METHOD, n_components=None, **PCA_PARAMS)
             .fit(((total - means64[i]) / (n_subjects - 1)).reshape(-1, n_regions))
             .get_components(),
         )
@@ -92,10 +92,10 @@ def pca_replication(
         splits = np.array([rng.permutation(n_subjects) for _ in range(n_splits)], dtype=np.int32)
         sh_pairs = (
             (
-                DimReduction(PCA_METHOD, **PCA_PARAMS)
+                DimReduction(PCA_METHOD, n_components=None, **PCA_PARAMS)
                 .fit(means64[perm[:half]].mean(axis=0).reshape(-1, n_regions))
                 .get_components(),
-                DimReduction(PCA_METHOD, **PCA_PARAMS)
+                DimReduction(PCA_METHOD, n_components=None, **PCA_PARAMS)
                 .fit(means64[perm[half:]].mean(axis=0).reshape(-1, n_regions))
                 .get_components(),
             )

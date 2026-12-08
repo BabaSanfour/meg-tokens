@@ -228,21 +228,24 @@ def test_build_condition_groups_gives_expected_groups():
 def test_pca_replication_recovers_stable_planted_components():
     n_subjects, n_groups, n_times, n_regions = 6, 4, 20, 10
     rng = np.random.default_rng(7)
-    basis, _ = np.linalg.qr(rng.standard_normal((n_regions, 2)))
+    basis, _ = np.linalg.qr(rng.standard_normal((n_regions, 4)))
     idx = np.arange(n_groups * n_times, dtype=np.float64)
-    z1 = np.cos(2.0 * np.pi * idx / idx.size)
-    z2 = np.sin(2.0 * np.pi * idx / idx.size)
-    ga = (12.0 * np.outer(z1, basis[:, 0]) + 4.0 * np.outer(z2, basis[:, 1])).reshape(
+    z = np.stack(
+        [np.cos(2.0 * np.pi * (k + 1) * idx / idx.size) for k in range(4)],
+        axis=0,
+    )
+    scales = np.array([20.0, 12.0, 7.0, 4.0])
+    ga = sum(s * np.outer(zk, basis[:, k]) for k, (s, zk) in enumerate(zip(scales, z))).reshape(
         1, n_groups, n_times, n_regions
     )
-    means = ga + 0.05 * rng.standard_normal((n_subjects, n_groups, n_times, n_regions))
+    means = ga + 0.02 * rng.standard_normal((n_subjects, n_groups, n_times, n_regions))
     _, summary = fit_pca(means)
-    loo, sh = pca_replication(means, summary["components"], top_k=2, n_splits=5, seed=0)
+    loo, sh = pca_replication(means, summary["components"], top_k=4, n_splits=5, seed=0)
 
-    assert loo["abs_cosines"].shape == (n_subjects, 2)
+    assert loo["abs_cosines"].shape == (n_subjects, 4)
     assert np.all(loo["passed"])
     assert np.all(loo["min_abs_cos"] > 0.999)
-    assert sh["abs_cosines"].shape == (5, 2)
+    assert sh["abs_cosines"].shape == (5, 4)
     assert np.all(sh["min_abs_cos"] > 0.995)
 
 
