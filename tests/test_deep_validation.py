@@ -1,2029 +1,567 @@
-"""Unit tests for Checkpoint 4 deep-source validation (``meg_tokens.workflows.deep_validation``).
-
-Uses a self-contained, module-scoped synthetic mixed source space (small
-icosahedral cortical hemispheres + spherical volume grid covering all 17
-``VOLUME_LABELS``, 24 magnetometers with anatomical fiducials, free-orientation
-Cartesian forward, rank-deficient oblique cleaning map ``M``, and broadband
-noise covariance) so the suite runs in a few seconds with no external files.
-"""
+"""Exact-number public-contract tests for ``meg_tokens.workflows.deep_validation`` and ``meg_tokens.io.atomic``."""
 
 from __future__ import annotations
 
-import ast
-import inspect
 import json
-import os
-import subprocess
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
+import h5py
+import matplotlib.pyplot as plt
 import mne
 import numpy as np
 import pandas as pd
 import pytest
-from mne.io.constants import FIFF
+from scipy import signal
 
-from meg_tokens.cli.main import build_parser
-from meg_tokens.meg.band_power import half_length
-from meg_tokens.meg.sources import (
-    DEPTH,
-    LOOSE,
-    VOLUME_LABELS,
-    cleaned_forward,
-    cleaned_noise,
-    empirical_band_covariance,
+from meg_tokens.io import DerivativeLayout
+from meg_tokens.io.atomic import (
+    atomic_save_figure,
+    atomic_write_hdf5,
+    atomic_write_json,
+    atomic_write_tsv,
 )
-
-
-def _oblique_cleaning_map(n_channels: int, n_removed: int, seed: int = 7) -> np.ndarray:
-    """Rank-(n_channels - n_removed) oblique projection matrix mimicking DSS/ICA."""
-    rng = np.random.default_rng(seed)
-    patterns = rng.standard_normal((n_channels, n_removed))
-    filters = np.linalg.pinv(patterns) + 0.3 * rng.standard_normal((n_removed, n_channels))
-    filters = np.linalg.solve(filters @ patterns, filters)
-    return np.eye(n_channels) - patterns @ filters
-
-
-def _shaped_colored_noise(
-    rng: np.random.Generator, n_channels: int, n_times: int, sfreq: float, exponent: float = -1.0,
-) -> np.ndarray:
-    """1/f-like colored sensor noise band-limited to 1-90 Hz."""
-    freqs = np.fft.rfftfreq(n_times, 1.0 / sfreq)
-    gain = np.zeros_like(freqs)
-    mask = (freqs >= 1.0) & (freqs <= min(90.0, 0.45 * sfreq))
-    gain[mask] = freqs[mask] ** (exponent / 2.0)
-    noise = np.fft.irfft(
-        np.fft.rfft(rng.standard_normal((n_channels, n_times)), axis=1) * gain,
-        n=n_times,
-        axis=1,
-    )
-    return noise / noise.std(axis=1, keepdims=True)
-
-
-def _extract_field(obj, *names: str):
-    """Read the first matching key (dict) or attribute (object/dataclass)."""
-    for name in names:
-        if isinstance(obj, dict) and name in obj:
-            return obj[name]
-        if hasattr(obj, name):
-            return getattr(obj, name)
-    raise KeyError(f"None of {names!r} found on {type(obj).__name__}: {obj!r}")
-
-
-def _to_records(table) -> list[dict]:
-    """Normalize a list[dict] or pandas.DataFrame into a list of row dicts."""
-    if isinstance(table, pd.DataFrame):
-        return table.to_dict(orient="records")
-    return list(table)
-
-
-@pytest.fixture(scope="module")
-def synth_mixed() -> SimpleNamespace:
-    """Fast synthetic mixed source space, free-orientation forward, cleaning map, and labels."""
-    n_mag = 24
-    n_removed = 4
-    rank = n_mag - n_removed
-    sfreq = 200.0
-
-    # 24 point magnetometers distributed on an upper hemisphere of radius 0.11 m.
-    golden = (1.0 + np.sqrt(5.0)) / 2.0
-    idx = np.arange(n_mag)
-    theta = np.arccos(1.0 - 0.85 * (idx + 0.5) / n_mag)
-    phi = 2.0 * np.pi * idx / golden
-    pos = np.column_stack([
-        0.11 * np.sin(theta) * np.cos(phi),
-        0.11 * np.sin(theta) * np.sin(phi),
-        0.11 * np.cos(theta),
-    ])
-
-    info = mne.create_info([f"MAG{i:02d}" for i in range(n_mag)], sfreq=sfreq, ch_types="mag")
-    with info._unlock():
-        info["dev_head_t"] = mne.transforms.Transform("meg", "head", np.eye(4))
-        for i, ch in enumerate(info["chs"]):
-            ch["coil_type"] = FIFF.FIFFV_COIL_POINT_MAGNETOMETER
-            ch["coord_frame"] = FIFF.FIFFV_COORD_DEVICE
-            ez = pos[i] / np.linalg.norm(pos[i])
-            ref = np.array([1.0, 0.0, 0.0]) if abs(ez[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-            ex = np.cross(ref, ez)
-            ex /= np.linalg.norm(ex)
-            ey = np.cross(ez, ex)
-            loc = np.zeros(12)
-            loc[:3] = pos[i]
-            loc[3:6] = ex
-            loc[6:9] = ey
-            loc[9:12] = ez
-            ch["loc"] = loc
-
-    # Anatomical fiducials in head frame (nasion, LPA, RPA) for Meyer co-registration tests.
-    fid_lpa = np.array([-0.075, 0.0, 0.0])
-    fid_nasion = np.array([0.0, 0.095, 0.0])
-    fid_rpa = np.array([0.075, 0.0, 0.0])
-    montage = mne.channels.make_dig_montage(
-        nasion=fid_nasion, lpa=fid_lpa, rpa=fid_rpa, coord_frame="head",
-    )
-    info.set_montage(montage, verbose=False)
-
-    # Small icosahedral left and right cortical hemispheres (42 vertices each -> 84 cortical sources).
-    ico = mne.surface._get_ico_surface(1)
-
-    def _make_hemi(offset_x: float, hemi_id: int) -> dict:
-        rr = ico["rr"].astype(np.float64) * 0.035
-        rr[:, 0] += offset_x
-        rr[:, 2] += 0.02
-        n_vert = len(rr)
-        return {
-            "id": hemi_id,
-            "type": "surf",
-            "np": n_vert,
-            "ntri": len(ico["tris"]),
-            "coord_frame": FIFF.FIFFV_COORD_MRI,
-            "rr": rr,
-            "nn": ico["nn"].astype(np.float64).copy(),
-            "tris": ico["tris"].astype(np.int32).copy(),
-            "nuse": n_vert,
-            "inuse": np.ones(n_vert, dtype=np.int32),
-            "vertno": np.arange(n_vert, dtype=np.int32),
-            "nuse_tri": len(ico["tris"]),
-            "use_tris": ico["tris"].astype(np.int32).copy(),
-            "nearest": None,
-            "nearest_dist": None,
-            "pinfo": None,
-            "patch_inds": None,
-            "dist": None,
-            "dist_limit": None,
-            "subject_his_id": "synth",
-        }
-
-    lh = _make_hemi(-0.04, FIFF.FIFFV_MNE_SURF_LEFT_HEMI)
-    rh = _make_hemi(+0.04, FIFF.FIFFV_MNE_SURF_RIGHT_HEMI)
-
-    # Genuine volume source space (27 vertices inside a 4.5 cm sphere -> covers all 17 VOLUME_LABELS).
-    vol_src = mne.setup_volume_source_space(
-        subject=None,
-        pos=20.0,
-        sphere=(0.0, 0.0, 0.0, 0.045),
-        add_interpolator=False,
-        verbose=False,
-    )
-    vol_src[0]["type"] = "vol"
-    vol_src[0]["subject_his_id"] = "synth"
-    vol_src[0]["coord_frame"] = FIFF.FIFFV_COORD_MRI
-
-    src = mne.SourceSpaces([lh, rh, vol_src[0]])
-    sphere = mne.make_sphere_model(r0=(0.0, 0.0, 0.0), head_radius=0.095, verbose=False)
-    trans = mne.transforms.Transform("head", "mri", np.eye(4))
-    fwd = mne.make_forward_solution(
-        info, trans=trans, src=src, bem=sphere, meg=True, eeg=False, verbose=False,
-    )
-
-    M = _oblique_cleaning_map(n_mag, n_removed, seed=7)
-    fwd_clean = cleaned_forward(info, fwd, M)
-
-    rng = np.random.default_rng(19)
-    noise_basis = rng.standard_normal((n_mag, n_mag))
-    cov_mat = 1e-26 * (np.eye(n_mag) + 0.05 * (noise_basis @ noise_basis.T) / n_mag)
-    cov_broad = mne.Covariance(cov_mat, list(info.ch_names), [], [], 1000)
-
-    n_lh = int(fwd["src"][0]["nuse"])
-    n_rh = int(fwd["src"][1]["nuse"])
-    n_ctx = n_lh + n_rh
-    n_vol = int(fwd["src"][2]["nuse"])
-    assert n_vol >= len(VOLUME_LABELS)
-
-    # Six disjoint cortical labels (3 lh, 3 rh) tiling all 84 cortical vertices.
-    labels = [
-        mne.Label(np.arange(0, 14), hemi="lh", name="L0-lh", subject="synth"),
-        mne.Label(np.arange(14, 28), hemi="lh", name="L1-lh", subject="synth"),
-        mne.Label(np.arange(28, 42), hemi="lh", name="L2-lh", subject="synth"),
-        mne.Label(np.arange(0, 14), hemi="rh", name="R0-rh", subject="synth"),
-        mne.Label(np.arange(14, 28), hemi="rh", name="R1-rh", subject="synth"),
-        mne.Label(np.arange(28, 42), hemi="rh", name="R2-rh", subject="synth"),
-    ]
-
-    # Partition the 27 volume vertices across all 17 canonical VOLUME_LABELS (non-empty, disjoint).
-    splits = np.array_split(np.arange(n_vol, dtype=int), len(VOLUME_LABELS))
-    structures = {name: arr for name, arr in zip(VOLUME_LABELS, splits)}
-
-    return SimpleNamespace(
-        info=info,
-        trans=trans,
-        src=src,
-        fwd=fwd,
-        fwd_clean=fwd_clean,
-        M=M,
-        rank=rank,
-        cov_broad=cov_broad,
-        labels=labels,
-        structures=structures,
-        n_mag=n_mag,
-        n_lh=n_lh,
-        n_rh=n_rh,
-        n_ctx=n_ctx,
-        n_vol=n_vol,
-        sfreq=sfreq,
-        fiducials_head=np.vstack([fid_lpa, fid_nasion, fid_rpa]),
-    )
-
-
-def test_slice_cortical_forward_preserves_cleaned_gain(synth_mixed):
-    """slice_cortical_forward keeps M G_ctx in sol['data'] and _orig_sol and survives fixed conversion."""
-    from meg_tokens.workflows.deep_validation import slice_cortical_forward
-
-    fwd_ctx = slice_cortical_forward(synth_mixed.fwd_clean, synth_mixed.info.ch_names)
-
-    assert len(fwd_ctx["src"]) == 2
-    assert fwd_ctx["nsource"] == synth_mixed.n_ctx
-    assert list(fwd_ctx["sol"]["row_names"]) == list(synth_mixed.info.ch_names)
-    assert not fwd_ctx["surf_ori"]
-    assert fwd_ctx["source_ori"] == FIFF.FIFFV_MNE_FREE_ORI
-    assert np.array_equal(fwd_ctx["sol"]["data"], fwd_ctx["_orig_sol"])
-
-    expected_mg_ctx = synth_mixed.M @ synth_mixed.fwd["sol"]["data"][:, : 3 * synth_mixed.n_ctx]
-    np.testing.assert_allclose(fwd_ctx["sol"]["data"], expected_mg_ctx, rtol=1e-13, atol=1e-15)
-
-    # Fixed-orientation conversion (use_cps=False) must match direct projection of M G_ctx onto normals.
-    fwd_ctx_fixed = mne.convert_forward_solution(
-        fwd_ctx, surf_ori=True, force_fixed=True, use_cps=False, copy=True, verbose=False,
-    )
-    normals = np.vstack([
-        fwd_ctx["src"][0]["nn"][fwd_ctx["src"][0]["vertno"]],
-        fwd_ctx["src"][1]["nn"][fwd_ctx["src"][1]["vertno"]],
-    ])
-    direct_proj = np.einsum(
-        "ijk,jk->ij",
-        expected_mg_ctx.reshape(synth_mixed.n_mag, synth_mixed.n_ctx, 3),
-        normals,
-    )
-    rel_err = np.abs(fwd_ctx_fixed["sol"]["data"] - direct_proj).max() / np.abs(direct_proj).max()
-    assert rel_err <= 1e-6
-
-    # Conversion with default use_cps=True must also preserve left multiplication by M.
-    fwd_unclean_ctx = slice_cortical_forward(synth_mixed.fwd, synth_mixed.info.ch_names)
-    fwd_unclean_fixed = mne.convert_forward_solution(
-        fwd_unclean_ctx, surf_ori=True, force_fixed=True, use_cps=True, copy=True, verbose=False,
-    )
-    fwd_clean_fixed = mne.convert_forward_solution(
-        fwd_ctx, surf_ori=True, force_fixed=True, use_cps=True, copy=True, verbose=False,
-    )
-    expected_cps = synth_mixed.M @ fwd_unclean_fixed["sol"]["data"]
-    rel_err_cps = np.abs(fwd_clean_fixed["sol"]["data"] - expected_cps).max() / np.abs(expected_cps).max()
-    assert rel_err_cps <= 1e-6
-
-
-def test_get_stc_apply_forward_raw_matches_simulate_raw(synth_mixed):
-    """S5 equivalence: SourceSimulator.get_stc() + apply_forward_raw matches simulate_raw to <= 1e-12."""
-    from meg_tokens.workflows.deep_validation import slice_cortical_forward
-
-    fwd_ctx_mag = slice_cortical_forward(synth_mixed.fwd_clean, synth_mixed.info.ch_names)
-    sfreq = synth_mixed.sfreq
-    n_samp = int(round(1.0 * sfreq))
-    events = np.array([[0, 0, 1]], dtype=int)
-
-    sim_a = mne.simulation.SourceSimulator(
-        fwd_ctx_mag["src"], tstep=1.0 / sfreq, duration=n_samp / sfreq, first_samp=0,
-    )
-    sim_b = mne.simulation.SourceSimulator(
-        fwd_ctx_mag["src"], tstep=1.0 / sfreq, duration=n_samp / sfreq, first_samp=0,
-    )
-
-    rng = np.random.default_rng(101)
-    for label in synth_mixed.labels:
-        wf = 1e-8 * rng.standard_normal(n_samp)
-        sim_a.add_data(label, wf, events)
-        sim_b.add_data(label, wf, events)
-
-    # Route A (public S5 route, zero private _chk_duration attribute).
-    stc = sim_a.get_stc()
-    raw_a = mne.apply_forward_raw(fwd_ctx_mag, stc, synth_mixed.info, verbose=False)
-
-    # Route B (reference simulate_raw).
-    raw_b = mne.simulation.simulate_raw(synth_mixed.info, sim_b, forward=fwd_ctx_mag, verbose=False)
-
-    y_a = raw_a.get_data()
-    y_b = raw_b.get_data()
-    assert y_a.shape == y_b.shape == (synth_mixed.n_mag, n_samp)
-    max_rel_diff = float(np.abs(y_a - y_b).max() / np.abs(y_b).max())
-    assert max_rel_diff <= 1e-12
-
-
-def test_deep_injection_matches_direct_mg_product(synth_mixed):
-    """simulate_deep_injection_raw matches direct M @ G_v @ (ori_unit * sig) to <= 1e-13."""
-    from meg_tokens.workflows.deep_validation import simulate_deep_injection_raw
-
-    vert_in_vol = 5
-    ori_unit = np.array([1.0, -2.0, 0.5], dtype=np.float64)
-    ori_unit /= np.linalg.norm(ori_unit)
-    moment_nam = 20.0
-    band = "beta"
-    n_times = 600
-    onsets = np.array([50, 300], dtype=int)
-    base_len = 100
-    targ_len = 100
-
-    raw_deep, scalar_wave = simulate_deep_injection_raw(
-        synth_mixed.info,
-        synth_mixed.fwd_clean,
-        vert_in_vol,
-        ori_unit,
-        moment_nam,
-        band,
-        n_times,
-        onsets,
-        base_len,
-        targ_len,
-        np.random.default_rng(7),
-    )
-    y = raw_deep.get_data()
-    assert y.shape == (synth_mixed.n_mag, n_times)
-    assert scalar_wave.shape == (n_times,)
-
-    # Exact direct M @ G_v @ (ori_unit * sig) comparison to <= 1e-13 relative error.
-    col0 = 3 * (synth_mixed.n_ctx + vert_in_vol)
-    g_v = synth_mixed.fwd["sol"]["data"][:, col0 : col0 + 3]
-    expected = synth_mixed.M @ g_v @ np.outer(ori_unit, scalar_wave)
-    rel_err = float(np.abs(y - expected).max() / np.abs(expected).max())
-    assert rel_err <= 1e-13
-
-    # Baseline sub-windows must carry zero deep signal; target plateau peak must match 20 nAm.
-    for onset in onsets:
-        assert np.abs(y[:, onset : onset + base_len]).max() == 0.0
-    peak_amp = float(np.abs(scalar_wave).max())
-    assert 0.90 * 20e-9 <= peak_amp <= 20e-9 * (1.0 + 1e-12)
-
-    # Also verify MixedVectorSourceEstimate + apply_forward_raw directly against M @ G_v @ (ori_unit * sig).
-    t = np.arange(n_times) / synth_mixed.sfreq
-    sig = 20e-9 * np.sin(2.0 * np.pi * 20.0 * t)
-    vertno = int(synth_mixed.fwd_clean["src"][2]["vertno"][vert_in_vol])
-    stc_deep = mne.MixedVectorSourceEstimate(
-        np.outer(ori_unit, sig)[np.newaxis, :, :],
-        [np.array([], dtype=int), np.array([], dtype=int), np.array([vertno], dtype=int)],
-        tmin=0.0,
-        tstep=1.0 / synth_mixed.sfreq,
-        subject="synth",
-    )
-    raw_direct = mne.apply_forward_raw(synth_mixed.fwd_clean, stc_deep, synth_mixed.info, verbose=False)
-    expected_direct = synth_mixed.M @ g_v @ np.outer(ori_unit, sig)
-    rel_err_direct = float(
-        np.abs(raw_direct.get_data() - expected_direct).max() / np.abs(expected_direct).max()
-    )
-    assert rel_err_direct <= 1e-13
-
-
-def test_snr_scaling_reproduces_target_snr(synth_mixed):
-    """simulate_cortical_null_raw scales cortical field to hit snr_rec exactly (<= 1e-10)."""
-    from meg_tokens.workflows.deep_validation import (
-        simulate_cortical_null_raw,
-        slice_cortical_forward,
-    )
-
-    band = "beta"
-    snr_rec = 10.0
-    n_times = 1200  # 6.0 s at 200 Hz; half_length(200, "beta") == 165 -> 870 valid interior samples.
-    half = half_length(synth_mixed.sfreq, band)
-    assert n_times - 2 * half > 600
-
-    base_len = 100
-    targ_len = 100
-    onsets = np.array([200, 450, 700], dtype=int)
-    w_base = 1e-9 * np.linspace(1.0, 2.0, len(synth_mixed.labels))
-    w_targ = 1e-9 * np.linspace(1.2, 2.5, len(synth_mixed.labels))
-
-    rng_noise = np.random.default_rng(31)
-    er_seg = synth_mixed.M @ (1e-13 * _shaped_colored_noise(rng_noise, synth_mixed.n_mag, n_times, synth_mixed.sfreq))
-
-    fwd_ctx_mag = slice_cortical_forward(synth_mixed.fwd_clean, synth_mixed.info.ch_names)
-    res = simulate_cortical_null_raw(
-        synth_mixed.info,
-        fwd_ctx_mag,
-        synth_mixed.labels,
-        w_base,
-        w_targ,
-        er_seg,
-        snr_rec,
-        band,
-        onsets,
-        base_len,
-        targ_len,
-        np.random.default_rng(42),
-    )
-    raw_null = res[0] if isinstance(res, tuple) else res
-    y_ctx_scaled = raw_null.get_data() - er_seg
-
-    raw_ctx = mne.io.RawArray(y_ctx_scaled, synth_mixed.info.copy(), verbose=False)
-    raw_er = mne.io.RawArray(er_seg, synth_mixed.info.copy(), verbose=False)
-    cov_ctx, _ = empirical_band_covariance(raw_ctx, band)
-    cov_er, _ = empirical_band_covariance(raw_er, band)
-
-    achieved_snr = float(np.trace(cov_ctx.data) / np.trace(cov_er.data))
-    assert abs(achieved_snr - snr_rec) / snr_rec <= 1e-10
-
-
-def test_leakage_gain_and_fallback_and_nan(synth_mixed):
-    """S7 + D8: leakage gain, 0.05 dB unsigned fallback, NaN denom, and sLORETA/LCMV CTF weights."""
-    from meg_tokens.workflows.deep_validation import (
-        compute_leakage_gain,
-        cortical_ctf_weights,
-    )
-
-    # 1. Exact hand-verified compute_leakage_gain cases:
-    #    - struct 0: normal (|d_signed| = 1.0 >= 0.05) -> g = |-0.08| / |1.0| = 0.08
-    #    - struct 1: sign-cancellation fallback (|d_signed| = 0.0 < 0.05, d_abs = 1.0 >= 0.05) -> g = 0.06
-    #    - struct 2: near-zero total cortical shift (|d_signed| = 0.0, d_abs = 0.01 < 0.05) -> g = NaN
-    ctx_null_db = np.array([1.0, 1.0, 1.0, -1.0, 0.01, -0.01], dtype=np.float64)
-    deep_null_db = np.array([-0.08, 0.06, 0.02], dtype=np.float64)
-    ctf_weights = np.array(
-        [
-            [0.5, 0.5, 0.0, 0.0, 0.0, 0.0],
-            [0.0, 0.0, 0.5, 0.5, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 0.0, 0.5, 0.5],
-        ],
-        dtype=np.float64,
-    )
-
-    out = compute_leakage_gain(deep_null_db, ctx_null_db, ctf_weights, floor_db=0.05)
-    gain = np.asarray(_extract_field(out, "leakage_gain", "gain"), dtype=np.float64)
-    used_fallback = np.asarray(_extract_field(out, "used_abs_fallback"), dtype=bool)
-    is_nan_denom = np.asarray(_extract_field(out, "is_nan_denom"), dtype=bool)
-
-    assert np.isclose(gain[0], 0.08, atol=1e-12)
-    assert not used_fallback[0] and not is_nan_denom[0]
-
-    assert np.isclose(gain[1], 0.06, atol=1e-12)
-    assert used_fallback[1] and not is_nan_denom[1]
-
-    assert np.isnan(gain[2])
-    assert not used_fallback[2] and is_nan_denom[2]
-
-    # 2. cortical_ctf_weights on synthetic sLORETA (3*(n_ctx+n_vol)) and LCMV (n_ctx+n_vol) matrices.
-    n_ctx = synth_mixed.n_ctx
-    n_vol = synth_mixed.n_vol
-    n_tot = n_ctx + n_vol
-    n_labels = len(synth_mixed.labels)
-    n_structs = len(synth_mixed.structures)
-
-    # First source index in each cortical label (0..n_lh-1 for lh, n_lh..n_ctx-1 for rh).
-    label_v0 = []
-    for label in synth_mixed.labels:
-        hemi_idx = 0 if label.hemi == "lh" else 1
-        offset = 0 if hemi_idx == 0 else synth_mixed.n_lh
-        v_in_hemi = int(np.flatnonzero(np.isin(synth_mixed.fwd["src"][hemi_idx]["vertno"], label.vertices))[0])
-        label_v0.append(offset + v_in_hemi)
-
-    # Synthetic sLORETA resolution matrix: shape (3 * n_tot, 3 * n_tot), cortical normal cols at 2::3.
-    res_sloreta = np.zeros((3 * n_tot, 3 * n_tot), dtype=np.float64)
-    expected_sloreta = np.zeros((n_structs, n_labels), dtype=np.float64)
-    for s_idx, where in enumerate(synth_mixed.structures.values()):
-        u = int(where[0])
-        c_a = s_idx % n_labels
-        c_b = (s_idx + 1) % n_labels
-        # Place values 3.0 on x-row for label c_a (energy 9) and 4.0 on y-row for label c_b (energy 16).
-        res_sloreta[3 * (n_ctx + u) + 0, 3 * label_v0[c_a] + 2] = 3.0
-        res_sloreta[3 * (n_ctx + u) + 1, 3 * label_v0[c_b] + 2] = 4.0
-        expected_sloreta[s_idx, c_a] = 9.0 / 25.0
-        expected_sloreta[s_idx, c_b] = 16.0 / 25.0
-
-    w_sloreta = cortical_ctf_weights(
-        res_sloreta, synth_mixed.fwd["src"], synth_mixed.labels, synth_mixed.structures,
-    )
-    assert w_sloreta.shape == (n_structs, n_labels)
-    assert np.all(w_sloreta >= 0.0)
-    np.testing.assert_allclose(w_sloreta.sum(axis=1), 1.0, atol=1e-12)
-    np.testing.assert_allclose(w_sloreta, expected_sloreta, atol=1e-12)
-
-    # Synthetic LCMV resolution matrix: shape (n_tot, 3 * n_tot), cortical normal cols at 2::3.
-    res_lcmv = np.zeros((n_tot, 3 * n_tot), dtype=np.float64)
-    expected_lcmv = np.zeros((n_structs, n_labels), dtype=np.float64)
-    for s_idx, where in enumerate(synth_mixed.structures.values()):
-        u = int(where[0])
-        c_a = s_idx % n_labels
-        c_b = (s_idx + 2) % n_labels
-        # Place values 1.0 (energy 1) and 2.0 (energy 4) -> exact weights 0.2 and 0.8.
-        res_lcmv[n_ctx + u, 3 * label_v0[c_a] + 2] = 1.0
-        res_lcmv[n_ctx + u, 3 * label_v0[c_b] + 2] = 2.0
-        expected_lcmv[s_idx, c_a] = 1.0 / 5.0
-        expected_lcmv[s_idx, c_b] = 4.0 / 5.0
-
-    w_lcmv = cortical_ctf_weights(
-        res_lcmv, synth_mixed.fwd["src"], synth_mixed.labels, synth_mixed.structures,
-    )
-    assert w_lcmv.shape == (n_structs, n_labels)
-    assert np.all(w_lcmv >= 0.0)
-    np.testing.assert_allclose(w_lcmv.sum(axis=1), 1.0, atol=1e-12)
-    np.testing.assert_allclose(w_lcmv, expected_lcmv, atol=1e-12)
-
-
-def test_perturb_fiducials_trans_meyer_method(synth_mixed):
-    """Meyer et al. (2017) random 3-fiducial displacement produces valid rigid transforms (~4.8 mm disp)."""
-    from meg_tokens.workflows.deep_validation import perturb_fiducials_trans
-
-    rng = np.random.default_rng(2026)
-    p_head = synth_mixed.fiducials_head
-    p_mri = mne.transforms.apply_trans(synth_mixed.trans, p_head)
-
-    rigid_disps_mm: list[float] = []
-    reported_disps_mm: list[float] = []
-    for _ in range(200):
-        res = perturb_fiducials_trans(synth_mixed.info, synth_mixed.trans, sd_mm=3.0, rng=rng)
-        if isinstance(res, tuple):
-            trans_pert, meta = res[0], res[1]
-        else:
-            trans_pert, meta = res, None
-
-        assert isinstance(trans_pert, mne.transforms.Transform)
-        mat = np.asarray(trans_pert["trans"], dtype=np.float64)
-        assert mat.shape == (4, 4)
-        rot = mat[:3, :3]
-        np.testing.assert_allclose(rot.T @ rot, np.eye(3), atol=1e-12)
-        np.testing.assert_allclose(np.linalg.det(rot), 1.0, atol=1e-12)
-        np.testing.assert_allclose(mat[3], [0.0, 0.0, 0.0, 1.0], atol=1e-12)
-
-        mapped = mne.transforms.apply_trans(trans_pert, p_head)
-        rigid_disps_mm.extend((np.linalg.norm(mapped - p_mri, axis=1) * 1000.0).tolist())
-
-        if isinstance(meta, dict):
-            for key in ("mean_disp_mm", "fiducial_mean_disp_mm"):
-                if key in meta:
-                    reported_disps_mm.append(float(meta[key]))
-                    break
-
-    mean_rigid = float(np.mean(rigid_disps_mm))
-    assert 3.5 <= mean_rigid <= 6.0
-    if reported_disps_mm:
-        mean_reported = float(np.mean(reported_disps_mm))
-        assert 3.5 <= mean_reported <= 6.0
-
-
-def test_gamma_map_cov_scaling_and_mne_defaults(synth_mixed):
-    """S1: GAMMA_MAP_DEFAULTS match MNE 1.13.2 exact signature defaults and cov/n_seg scaling works."""
-    from meg_tokens.workflows import deep_validation as dv
-
-    sig = inspect.signature(mne.inverse_sparse.gamma_map)
-    assert dv.GAMMA_MAP_DEFAULTS == {
-        "maxit": 10000,
-        "tol": 1e-6,
-        "update_mode": 1,
-    }
-    for key, val in dv.GAMMA_MAP_DEFAULTS.items():
-        assert sig.parameters[key].default == val
-    # MNE 1.13.2 gamma_map has no default for alpha.
-    assert sig.parameters["alpha"].default is inspect.Parameter.empty
-
-    # Verify cleaned_noise / n_seg + cleaned_forward + rank={'mag': rank} runs cleanly at MNE defaults.
-    n_seg = 50
-    n_times = 40
-    t = np.arange(n_times) / synth_mixed.sfreq
-    pulse = 60e-9 * np.exp(-0.5 * ((t - 0.1) / 0.02) ** 2)
-    col0 = 3 * (synth_mixed.n_ctx + 2)
-    g_v_clean = synth_mixed.fwd_clean["sol"]["data"][:, col0 : col0 + 3]
-    ori = np.array([1.0, 0.0, 0.0])
-
-    rng = np.random.default_rng(55)
-    ev_data = g_v_clean @ np.outer(ori, pulse) + synth_mixed.M @ (
-        (1e-14 / np.sqrt(n_seg)) * rng.standard_normal((synth_mixed.n_mag, n_times))
-    )
-    evoked = mne.EvokedArray(ev_data, synth_mixed.info.copy(), tmin=0.0, nave=n_seg, verbose=False)
-
-    cov_unscaled = cleaned_noise(synth_mixed.info, synth_mixed.cov_broad, synth_mixed.M)
-    cov_scaled = cov_unscaled.copy()
-    cov_scaled["data"] = cov_scaled["data"] / float(n_seg)
-
-    stc_scaled = mne.inverse_sparse.gamma_map(
-        evoked,
-        synth_mixed.fwd_clean,
-        cov_scaled,
-        alpha=0.5,
-        loose=LOOSE,
-        depth=DEPTH,
-        rank={"mag": synth_mixed.rank},
-        pca=True,
-        xyz_same_gamma=True,
-        pick_ori=None,
-        **dv.GAMMA_MAP_DEFAULTS,
-        verbose=False,
-    )
-    assert isinstance(stc_scaled, mne.MixedSourceEstimate)
-    assert stc_scaled.data.size > 0
-    assert np.all(np.isfinite(stc_scaled.data))
-
-    # Verify MNE's gamma_map ignores evoked.nave (so explicit cov_clean / n_seg is mandatory).
-    evoked_nave1 = mne.EvokedArray(ev_data, synth_mixed.info.copy(), tmin=0.0, nave=1, verbose=False)
-    stc_nave1 = mne.inverse_sparse.gamma_map(
-        evoked_nave1,
-        synth_mixed.fwd_clean,
-        cov_scaled,
-        alpha=0.5,
-        loose=LOOSE,
-        depth=DEPTH,
-        rank={"mag": synth_mixed.rank},
-        pca=True,
-        xyz_same_gamma=True,
-        pick_ori=None,
-        **dv.GAMMA_MAP_DEFAULTS,
-        verbose=False,
-    )
-    np.testing.assert_array_equal(stc_scaled.data, stc_nave1.data)
-
-    # Unscaled noise_cov (50x larger variance) either prunes all dipoles or yields distinct energy.
-    try:
-        stc_unscaled = mne.inverse_sparse.gamma_map(
-            evoked,
-            synth_mixed.fwd_clean,
-            cov_unscaled,
-            alpha=0.5,
-            loose=LOOSE,
-            depth=DEPTH,
-            rank={"mag": synth_mixed.rank},
-            pca=True,
-            xyz_same_gamma=True,
-            pick_ori=None,
-            **dv.GAMMA_MAP_DEFAULTS,
-            verbose=False,
-        )
-    except Exception as exc:
-        assert "No active dipoles found" in str(exc)
-    else:
-        e_scaled = float(np.sum(stc_scaled.data ** 2))
-        e_unscaled = float(np.sum(stc_unscaled.data ** 2))
-        assert not np.isclose(e_scaled, e_unscaled, rtol=1e-2)
-
-    # Guard against forbidden identifiers in deep_validation.py.
-    source_text = Path(inspect.getfile(dv)).read_text(encoding="utf-8")
-    assert "pass_gmap_rule" not in source_text
-    assert "_chk_duration" not in source_text
-
-
-def _make_decision_cell(
-    structure: str,
-    *,
+from meg_tokens.meg.band_power import BANDS, half_length
+from meg_tokens.meg.sources import (
+    VOLUME_LABELS,
+    empirical_band_covariance,
+    resolution_matrix,
+)
+from meg_tokens.workflows import deep_validation as dv
+
+
+def _decision_cell(
+    structure: str = "Right-Cerebellum-Cortex",
     method: str = "sloreta",
     band: str = "beta",
-    dss_overrides: dict | None = None,
-    ica_overrides: dict | None = None,
-) -> tuple[list[dict], list[dict], list[dict]]:
-    """Build matched synthetic table1, table2, and table5 coreg rows for both streams."""
-    defaults = {
-        "n_subjects": 32,
-        "leakage_gain_med": 0.04,
-        "n_valid_gain": 32,
-        "cohort_auc_db": 0.90,
-        "single_win_auc_pow_med": 0.78,
-        "single_win_auc_pow_q25": 0.72,
-        "single_win_auc_db_med": 0.78,
-        "single_win_auc_db_q25": 0.72,
-        "dle_excess_mm_med": 8.0,
-        "peak_in_target_n": 24,
-        "max_incoming_fpr": 0.08,
-        "max_other_deep_fpr": 0.08,
-        "coreg_auc": 0.82,
-        "coreg_peak_in_n": 18,
-        "include_coreg": True,
-    }
-    t1_rows, t2_rows, t5_rows = [], [], []
-    for stream, ov in (("dss", dss_overrides or {}), ("ica", ica_overrides or {})):
-        cfg = {**defaults, **ov}
-        n_sub = int(cfg["n_subjects"])
-        t1_rows.append({
-            "structure": structure,
-            "method": method,
-            "stream": stream,
-            "band": band,
-            "n_subjects": n_sub,
-            "n_null_blocks": 5,
-            "n_null_trials_per_sub": 250,
-            "snr_rec_med": 10.0,
-            "null_db_med": 0.02,
-            "null_db_iqr": 0.01,
-            "ctx_driver_db_med": 0.50,
-            "leakage_gain_med": cfg["leakage_gain_med"],
-            "leakage_gain_iqr": 0.02,
-            "n_valid_gain": cfg["n_valid_gain"],
-            "n_fallback_abs_denom": 0,
-            "n_nan_denom": n_sub - cfg["n_valid_gain"],
-            "pass_criterion2": bool(
-                cfg["leakage_gain_med"] <= 0.10 and cfg["n_valid_gain"] >= 16
-            ),
-        })
-        t2_rows.append({
-            "structure": structure,
-            "locus": "centroid",
-            "method": method,
-            "stream": stream,
-            "band": band,
-            "moment_nam": 20.0,
-            "n_subjects": n_sub,
-            "inj_sensor_power_ratio_med": 0.15,
-            "inj_sensor_power_ratio_iqr": 0.04,
-            "inj_sensor_snr_db_med": -8.2,
-            "cohort_auc_db": cfg["cohort_auc_db"],
-            "single_win_auc_pow_med": cfg["single_win_auc_pow_med"],
-            "single_win_auc_pow_q25": cfg["single_win_auc_pow_q25"],
-            "single_win_auc_db_med": cfg["single_win_auc_db_med"],
-            "single_win_auc_db_q25": cfg["single_win_auc_db_q25"],
-            "dle_excess_mm_med": cfg["dle_excess_mm_med"],
-            "dle_raw_mm_med": cfg["dle_excess_mm_med"] + 2.0,
-            "peak_in_target_frac": cfg["peak_in_target_n"] / float(n_sub),
-            "peak_in_target_n": cfg["peak_in_target_n"],
-            "peak_in_cortex_frac": 0.05,
-            "max_incoming_fpr": cfg["max_incoming_fpr"],
-            "worst_incoming_source": "Brain-Stem",
-            "max_other_deep_fpr": cfg["max_other_deep_fpr"],
-            "worst_other_deep": "Brain-Stem",
-            "max_cortex_fpr": 0.06,
-            "worst_cortex_roi": "L_V1_ROI-lh",
-        })
-        if cfg["include_coreg"]:
-            t5_rows.append({
-                "control_type": "coreg_fiducial",
-                "injected_locus": structure,
-                "method": method,
-                "stream": stream,
-                "band": band,
-                "moment_nam": 20.0,
-                "n_subjects": n_sub,
-                "fiducial_sd_mm": 3.0,
-                "mean_disp_mm": 4.8,
-                "target_structure": structure,
-                "cohort_auc_or_attr_frac": cfg["coreg_auc"],
-                "fpr_at_p95": 0.05,
-                "dle_mm_med": 10.0,
-                "peak_in_target_frac": cfg["coreg_peak_in_n"] / float(n_sub),
-                "peak_in_target_n": cfg["coreg_peak_in_n"],
-            })
-    return t1_rows, t2_rows, t5_rows
-
-
-def _make_synth_osc_record(
-    subject: str,
-    stream: str,
-    band: str,
     *,
-    structures: tuple[str, ...] = ("Right-Cerebellum-Cortex",),
-    locus: str = "centroid",
-    methods: tuple[str, ...] = ("sloreta", "lcmv"),
-    moment_nam: float = 20.0,
-) -> dict:
-    """Build a minimal valid A1 osc JSON record matching aggregate_and_decide's schema."""
-    n_deep = len(VOLUME_LABELS)
-    sub_num = int(subject[1:]) if subject[1:].isdigit() else 1
-    null_block = {
-        "null_db_mean": [0.02 + 0.0001 * sub_num] * n_deep,
-        "null_b0_db_mean": [0.01 + 0.0001 * sub_num] * n_deep,
-        "ctx_driver_db": [0.50] * n_deep,
-        "leakage_gain": [0.04] * n_deep,
-        "used_abs_fallback": [False] * n_deep,
-        "is_nan_denom": [False] * n_deep,
-    }
-    injections = [
+    c1_cohort: float = 0.90,
+    c1_sw_med: float = 0.80,
+    c1_sw_q25: float = 0.72,
+    c2_gain: float = 0.05,
+    c2_n_valid: int = 32,
+    c3_dle: float = 10.0,
+    c3_peak_n: int = 24,
+    c4_max_in: float = 0.08,
+    max_other_deep: float = 0.08,
+    n_subjects: int = 32,
+) -> tuple[list[dict], list[dict]]:
+    """Build matched DSS + ICA Table 1 and Table 2 rows for one cell."""
+    t1 = [
         {
-            "structure": struct_name,
-            "locus": locus,
-            "method": method,
-            "moment_nam": float(moment_nam),
-            "inj_sensor_power_ratio": 0.15,
-            "inj_sensor_snr_db": -8.2,
-            "inj_db_mean": 2.0 + 0.01 * sub_num,
-            "single_win_auc_pow": 0.84,
-            "single_win_auc_db": 0.78,
-            "dle_excess_mm": 6.0,
-            "dle_raw_mm": 8.0,
-            "peak_in_target": True,
-            "peak_in_cortex": False,
-            "deep_fpr": [0.04] * n_deep,
-            "max_cortex_fpr": 0.05,
-            "worst_cortex_roi": "L_V1_ROI-lh",
+            "structure": structure, "method": method, "stream": s, "band": band,
+            "n_subjects": n_subjects, "leakage_gain_med": c2_gain, "n_valid_gain": c2_n_valid,
         }
-        for method in methods
-        for struct_name in structures
+        for s in ("dss", "ica")
     ]
-    return {
-        "subject": subject,
-        "stream": stream,
-        "band": band,
-        "snr_rec": 10.0,
-        "n_null_blocks": 5,
-        "n_null_trials": 250,
-        "elapsed_s": 10.0,
-        "git_commit": "deadbee",
-        "mne_version": mne.__version__,
-        "centroids_head_m": [[0.01 * i, 0.0, 0.0] for i in range(n_deep)],
-        "null": {"sloreta": null_block, "lcmv": null_block},
-        "injections": injections,
-    }
-
-
-def _make_synth_coreg_record(
-    subject: str,
-    stream: str,
-    band: str,
-    *,
-    structure: str = "Right-Cerebellum-Cortex",
-    methods: tuple[str, ...] = ("sloreta",),
-) -> dict:
-    """Build a minimal valid A4 coreg JSON record matching aggregate_and_decide's schema."""
-    sub_num = int(subject[1:]) if subject[1:].isdigit() else 1
-    return {
-        "subject": subject,
-        "stream": stream,
-        "band": band,
-        "elapsed_s": 5.0,
-        "git_commit": "deadbee",
-        "mne_version": mne.__version__,
-        "perturbation": {"sd_mm": 3.0, "mean_disp_mm": 4.8},
-        "records": [
-            {
-                "structure": structure,
-                "method": method,
-                "inj_db_mean": 2.0 + 0.01 * sub_num,
-                "null_db_mean": 0.02 + 0.0001 * sub_num,
-                "fpr_at_p95": 0.04,
-                "dle_excess_mm": 8.0,
-                "peak_in_target": True,
-            }
-            for method in methods
-        ],
-    }
-
-
-def test_frozen_decision_rule_and_d8_and_centroid_distances():
-    """Frozen §3 decision rule (C1-C5, D8 n_valid_gain >= 16, incoming-only C4) + table8 centroids."""
-    from meg_tokens.workflows.deep_validation import (
-        compute_centroid_distances,
-        evaluate_decision_rule,
-    )
-
-    cases = [
-        # All criteria pass in both streams.
-        ("PASS_ALL", {}, {}),
-        # C1 failures (cohort AUC < 0.80, dB sw median < 0.70, dB sw Q25 < 0.65).
-        ("FAIL_C1_COHORT", {"cohort_auc_db": 0.79}, {"cohort_auc_db": 0.79}),
-        ("FAIL_C1_SW_MED", {"single_win_auc_db_med": 0.69}, {"single_win_auc_db_med": 0.69}),
-        ("FAIL_C1_SW_Q25", {"single_win_auc_db_q25": 0.64}, {"single_win_auc_db_q25": 0.64}),
-        # C2 failure via leakage gain > 0.10.
-        ("FAIL_C2_GAIN", {"leakage_gain_med": 0.11}, {"leakage_gain_med": 0.11}),
-        # D8 failure: gain <= 0.10 but n_valid_gain = 15 < 16.
-        ("FAIL_C2_D8_N15", {"leakage_gain_med": 0.04, "n_valid_gain": 15}, {"leakage_gain_med": 0.04, "n_valid_gain": 15}),
-        # D8 boundary pass: gain <= 0.10 and n_valid_gain = 16.
-        ("PASS_C2_D8_N16", {"leakage_gain_med": 0.04, "n_valid_gain": 16}, {"leakage_gain_med": 0.04, "n_valid_gain": 16}),
-        # C3 failures (DLE > 15 mm, peak_in_target_n < 16).
-        ("FAIL_C3_DLE", {"dle_excess_mm_med": 15.5}, {"dle_excess_mm_med": 15.5}),
-        ("FAIL_C3_PEAK", {"peak_in_target_n": 15}, {"peak_in_target_n": 15}),
-        # C4 incoming failure vs high outgoing spillover passing.
-        ("FAIL_C4_INCOMING", {"max_incoming_fpr": 0.16}, {"max_incoming_fpr": 0.16}),
-        ("PASS_C4_HIGH_OUTGOING", {"max_incoming_fpr": 0.08, "max_other_deep_fpr": 0.80}, {"max_incoming_fpr": 0.08, "max_other_deep_fpr": 0.80}),
-        # C5 failures: passes in dss only (fails in ica -> no coreg in ica), coreg AUC < 0.75, coreg peak < 13.
-        ("FAIL_C5_STREAM_ONLY_DSS", {}, {"cohort_auc_db": 0.72, "include_coreg": False}),
-        ("FAIL_C5_COREG_AUC", {"coreg_auc": 0.74}, {"coreg_auc": 0.80}),
-        ("FAIL_C5_COREG_PEAK", {"coreg_peak_in_n": 18}, {"coreg_peak_in_n": 12}),
-    ]
-
-    t1_all, t2_all, t5_all = [], [], []
-    for name, dss_ov, ica_ov in cases:
-        r1, r2, r5 = _make_decision_cell(name, dss_overrides=dss_ov, ica_overrides=ica_ov)
-        t1_all.extend(r1)
-        t2_all.extend(r2)
-        t5_all.extend(r5)
-
-    verdicts = {row["structure"]: row for row in _to_records(evaluate_decision_rule(t1_all, t2_all, t5_all))}
-
-    assert verdicts["PASS_ALL"]["verdict"] == "INTERPRETABLE"
-    assert verdicts["PASS_ALL"]["failing_criteria"] in ("", "none")
-
-    for name in ("FAIL_C1_COHORT", "FAIL_C1_SW_MED", "FAIL_C1_SW_Q25"):
-        assert verdicts[name]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-        assert "C1" in verdicts[name]["failing_criteria"]
-
-    assert verdicts["FAIL_C2_GAIN"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-    assert "C2" in verdicts["FAIL_C2_GAIN"]["failing_criteria"]
-
-    # D8 rule: n_valid_gain = 15 fails C2 even when leakage_gain_med = 0.04; n_valid_gain = 16 passes.
-    assert verdicts["FAIL_C2_D8_N15"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-    assert "C2" in verdicts["FAIL_C2_D8_N15"]["failing_criteria"]
-    assert verdicts["PASS_C2_D8_N16"]["verdict"] == "INTERPRETABLE"
-    assert verdicts["PASS_C2_D8_N16"]["failing_criteria"] in ("", "none")
-
-    for name in ("FAIL_C3_DLE", "FAIL_C3_PEAK"):
-        assert verdicts[name]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-        assert "C3" in verdicts[name]["failing_criteria"]
-
-    assert verdicts["FAIL_C4_INCOMING"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-    assert "C4" in verdicts["FAIL_C4_INCOMING"]["failing_criteria"]
-    assert verdicts["PASS_C4_HIGH_OUTGOING"]["verdict"] == "INTERPRETABLE"
-    assert verdicts["PASS_C4_HIGH_OUTGOING"]["failing_criteria"] in ("", "none")
-
-    for name in ("FAIL_C5_STREAM_ONLY_DSS", "FAIL_C5_COREG_AUC", "FAIL_C5_COREG_PEAK"):
-        assert verdicts[name]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-        assert "C5" in verdicts[name]["failing_criteria"]
-
-    # table8: compute_centroid_distances across 32 subjects x 17 structures in meters.
-    n_sub = 32
-    n_struct = len(VOLUME_LABELS)
-    subject_centroids: dict[str, np.ndarray] = {}
-    for s in range(n_sub):
-        scale = 1.0 + 0.01 * s
-        coords = np.zeros((n_struct, 3), dtype=np.float64)
-        for i in range(n_struct):
-            coords[i, 0] = i * 0.010 * scale  # meters -> (j - i) * 10 * scale mm
-        subject_centroids[f"H{s + 1:02d}"] = coords
-
-    dist_rows = _to_records(compute_centroid_distances(subject_centroids))
-
-    assert len(dist_rows) == n_struct * (n_struct - 1) // 2 == 136
-    by_pair = {(r["structure_a"], r["structure_b"]): r for r in dist_rows}
-    scales = 1.0 + 0.01 * np.arange(n_sub, dtype=np.float64)
-    for i in range(n_struct):
-        for j in range(i + 1, n_struct):
-            row = by_pair[(VOLUME_LABELS[i], VOLUME_LABELS[j])]
-            d_mm = (j - i) * 10.0 * scales
-            assert row["n_subjects"] == n_sub
-            assert np.isclose(row["centroid_dist_mm_med"], np.median(d_mm), atol=1e-10)
-            assert np.isclose(row["centroid_dist_mm_min"], np.min(d_mm), atol=1e-10)
-            assert np.isclose(row["centroid_dist_mm_max"], np.max(d_mm), atol=1e-10)
-            expected_iqr = float(np.percentile(d_mm, 75) - np.percentile(d_mm, 25))
-            assert np.isclose(row["centroid_dist_mm_iqr"], expected_iqr, atol=1e-10)
-
-
-def test_passing_criteria1_to_4_semicolon_multi_fail():
-    """F1: passing_criteria1_to_4 splits on ';' so multi-fail rows (e.g. 'C1;C3') are excluded."""
-    from meg_tokens.workflows.deep_validation import (
-        evaluate_decision_rule,
-        passing_criteria1_to_4,
-    )
-
-    rows = [
-        {"structure": "Left-Hippocampus", "method": "sloreta", "band": "beta", "failing_criteria": "C1;C3"},
-        {"structure": "Right-Hippocampus", "method": "sloreta", "band": "beta", "failing_criteria": "C2;C4"},
-        {"structure": "Brain-Stem", "method": "lcmv", "band": "beta", "failing_criteria": "C1;C2;C3;C4;C5"},
-        {"structure": "Right-Cerebellum-Cortex", "method": "sloreta", "band": "beta", "failing_criteria": "C5"},
-        {"structure": "Left-Cerebellum-Cortex", "method": "sloreta", "band": "alpha", "failing_criteria": "none"},
-    ]
-
-    passing = passing_criteria1_to_4(rows)
-    passing_all = {s for vals in passing.values() for s in vals}
-
-    assert "Left-Hippocampus" not in passing_all
-    assert "Right-Hippocampus" not in passing_all
-    assert "Brain-Stem" not in passing_all
-    assert "Right-Cerebellum-Cortex" in passing["beta"]
-    assert "Left-Cerebellum-Cortex" in passing["alpha"]
-
-    # End-to-end: evaluate_decision_rule producing "C1;C3" passed directly into passing_criteria1_to_4.
-    r1_fail, r2_fail, r5_fail = _make_decision_cell(
-        "Left-Amygdala",
-        band="beta",
-        dss_overrides={"cohort_auc_db": 0.60, "dle_excess_mm_med": 20.0},
-        ica_overrides={"cohort_auc_db": 0.60, "dle_excess_mm_med": 20.0},
-    )
-    r1_pass, r2_pass, r5_pass = _make_decision_cell(
-        "Right-Thalamus-Proper",
-        band="beta",
-        dss_overrides={"include_coreg": False},
-        ica_overrides={"include_coreg": False},
-    )
-    verdict_rows = _to_records(
-        evaluate_decision_rule(r1_fail + r1_pass, r2_fail + r2_pass, r5_fail + r5_pass)
-    )
-    by_struct = {r["structure"]: r for r in verdict_rows}
-    assert by_struct["Left-Amygdala"]["failing_criteria"] == "C1;C3"
-    assert by_struct["Right-Thalamus-Proper"]["failing_criteria"] == "C5"
-
-    e2e_passing = passing_criteria1_to_4(verdict_rows)
-    assert "Left-Amygdala" not in e2e_passing["beta"]
-    assert "Right-Thalamus-Proper" in e2e_passing["beta"]
-
-
-def test_criterion1_uses_db_shift_not_raw_power():
-    """D9: Criterion 1 evaluates single-window dB-shift AUC, not raw-power AUC, and reports it in table6."""
-    from meg_tokens.workflows.deep_validation import evaluate_decision_rule
-
-    r1_fail, r2_fail, r5_fail = _make_decision_cell(
-        "DB_FAIL_POW_PASS",
-        dss_overrides={
-            "cohort_auc_db": 0.90,
-            "single_win_auc_pow_med": 0.95,
-            "single_win_auc_pow_q25": 0.90,
-            "single_win_auc_db_med": 0.68,
-            "single_win_auc_db_q25": 0.60,
-        },
-        ica_overrides={
-            "cohort_auc_db": 0.90,
-            "single_win_auc_pow_med": 0.95,
-            "single_win_auc_pow_q25": 0.90,
-            "single_win_auc_db_med": 0.68,
-            "single_win_auc_db_q25": 0.60,
-        },
-    )
-    r1_pass, r2_pass, r5_pass = _make_decision_cell(
-        "DB_PASS_POW_FAIL",
-        dss_overrides={
-            "cohort_auc_db": 0.85,
-            "single_win_auc_pow_med": 0.55,
-            "single_win_auc_pow_q25": 0.50,
-            "single_win_auc_db_med": 0.75,
-            "single_win_auc_db_q25": 0.68,
-        },
-        ica_overrides={
-            "cohort_auc_db": 0.85,
-            "single_win_auc_pow_med": 0.55,
-            "single_win_auc_pow_q25": 0.50,
-            "single_win_auc_db_med": 0.75,
-            "single_win_auc_db_q25": 0.68,
-        },
-    )
-
-    verdicts = {
-        row["structure"]: row
-        for row in _to_records(
-            evaluate_decision_rule(r1_fail + r1_pass, r2_fail + r2_pass, r5_fail + r5_pass)
-        )
-    }
-
-    fail_row = verdicts["DB_FAIL_POW_PASS"]
-    assert fail_row["verdict"] == "LEAKAGE_CONTROL_ONLY"
-    assert "C1" in fail_row["failing_criteria"]
-    assert np.isclose(fail_row["c1_sw_auc_med_dss"], 0.68, atol=1e-12)
-    assert np.isclose(fail_row["c1_sw_auc_q25_dss"], 0.60, atol=1e-12)
-
-    pass_row = verdicts["DB_PASS_POW_FAIL"]
-    assert pass_row["verdict"] == "INTERPRETABLE"
-    assert pass_row["failing_criteria"] in ("", "none")
-    assert np.isclose(pass_row["c1_sw_auc_med_dss"], 0.75, atol=1e-12)
-    assert np.isclose(pass_row["c1_sw_auc_q25_dss"], 0.68, atol=1e-12)
-
-
-def test_missing_spillover_matrix_produces_nan_and_fails_c4(tmp_path):
-    """F2: Missing spillover matrix yields max_incoming_fpr=NaN in table2 and fails C4."""
-    from meg_tokens.workflows.deep_validation import (
-        aggregate_and_decide,
-        evaluate_decision_rule,
-    )
-
-    # 1. End-to-end via aggregate_and_decide with lateral-only injections (no centroid spillover matrix).
-    in_dir = tmp_path / "in"
-    out_dir = tmp_path / "out"
-    osc_dir = in_dir / "osc"
-    osc_dir.mkdir(parents=True)
-    rec = _make_synth_osc_record(
-        "H01",
-        "dss",
-        "beta",
-        structures=("Right-Cerebellum-Cortex",),
-        locus="lateral",
-        methods=("sloreta",),
-        moment_nam=20.0,
-    )
-    (osc_dir / "sub-H01_proc-dss_band-beta_osc.json").write_text(
-        json.dumps(rec), encoding="utf-8"
-    )
-
-    aggregate_and_decide(in_dir, out_dir, require_full_cohort=False)
-
-    t2_payload = json.loads(
-        (out_dir / "report" / "table2_injected_detection.json").read_text(encoding="utf-8")
-    )
-    assert len(t2_payload["rows"]) == 1
-    assert np.isnan(float(t2_payload["rows"][0]["max_incoming_fpr"]))
-
-    # 2. Direct evaluate_decision_rule check: max_incoming_fpr=NaN must fail C4.
-    r1, r2, r5 = _make_decision_cell(
-        "NAN_SPILLOVER",
-        dss_overrides={"max_incoming_fpr": float("nan")},
-        ica_overrides={"max_incoming_fpr": 0.08},
-    )
-    verdicts = {row["structure"]: row for row in _to_records(evaluate_decision_rule(r1, r2, r5))}
-    assert verdicts["NAN_SPILLOVER"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-    assert "C4" in verdicts["NAN_SPILLOVER"]["failing_criteria"]
-
-
-def test_aggregate_requires_all_32_subjects_and_records_n_subjects(tmp_path):
-    """F3: aggregate_and_decide enforces 32 subjects for osc/coreg and records n_subjects in tables 2, 5, 6."""
-    from meg_tokens.workflows.deep_validation import (
-        ALL_SUBJECTS,
-        DEEP_VAL_BANDS,
-        STREAMS,
-        aggregate_and_decide,
-    )
-
-    # 1. Incomplete osc (31 subjects H01..H31 for dss/beta, missing H32) raises ValueError naming H32.
-    in_inc_osc = tmp_path / "incomplete_osc"
-    osc_inc_dir = in_inc_osc / "osc"
-    osc_inc_dir.mkdir(parents=True)
-    for sub in ALL_SUBJECTS[:-1]:
-        rec = _make_synth_osc_record(sub, "dss", "beta", structures=("Right-Cerebellum-Cortex",))
-        (osc_inc_dir / f"sub-{sub}_proc-dss_band-beta_osc.json").write_text(
-            json.dumps(rec), encoding="utf-8"
-        )
-    with pytest.raises(ValueError, match="H32"):
-        aggregate_and_decide(in_inc_osc, tmp_path / "out_inc_osc")
-
-    # 2. Complete 32 subjects across all 10 (stream, band) cells (2 streams x 5 bands) + 32 coreg subjects.
-    in_full = tmp_path / "complete"
-    osc_full_dir = in_full / "osc"
-    coreg_full_dir = in_full / "coreg"
-    osc_full_dir.mkdir(parents=True)
-    coreg_full_dir.mkdir(parents=True)
-
-    for stream in STREAMS:
-        for band in DEEP_VAL_BANDS:
-            for sub in ALL_SUBJECTS:
-                rec = _make_synth_osc_record(
-                    sub,
-                    stream,
-                    band,
-                    structures=VOLUME_LABELS,
-                    methods=("sloreta", "lcmv"),
-                    moment_nam=20.0,
-                )
-                (osc_full_dir / f"sub-{sub}_proc-{stream}_band-{band}_osc.json").write_text(
-                    json.dumps(rec), encoding="utf-8"
-                )
-
-    for sub in ALL_SUBJECTS:
-        coreg_rec = _make_synth_coreg_record(
-            sub, "dss", "beta", structure="Right-Cerebellum-Cortex", methods=("sloreta",)
-        )
-        (coreg_full_dir / f"sub-{sub}_proc-dss_band-beta_coreg.json").write_text(
-            json.dumps(coreg_rec), encoding="utf-8"
-        )
-
-    out_full = tmp_path / "out_full"
-    aggregate_and_decide(in_full, out_full)
-
-    report_dir = out_full / "report"
-    t2 = json.loads((report_dir / "table2_injected_detection.json").read_text(encoding="utf-8"))
-    t5 = json.loads((report_dir / "table5_literature_controls.json").read_text(encoding="utf-8"))
-    t6 = json.loads((report_dir / "table6_decision_verdict.json").read_text(encoding="utf-8"))
-    t6b = json.loads((report_dir / "table6b_exploratory_verdict.json").read_text(encoding="utf-8"))
-
-    assert "n_subjects" in t2["columns"]
-    assert "n_subjects" in t5["columns"]
-    assert "n_subjects" in t6["columns"]
-    assert "n_subjects" in t6b["columns"]
-    assert t2["rows"] and all(row["n_subjects"] == 32 for row in t2["rows"])
-    assert t5["rows"] and all(row["n_subjects"] == 32 for row in t5["rows"])
-    assert t6["rows"] and all(row["n_subjects"] == 32 for row in t6["rows"])
-    assert t6b["rows"] and all(row["n_subjects"] == 32 for row in t6b["rows"])
-
-    # 3. Incomplete coreg (missing H17) with complete osc raises ValueError naming H17.
-    (coreg_full_dir / "sub-H17_proc-dss_band-beta_coreg.json").unlink()
-    with pytest.raises(ValueError, match="H17"):
-        aggregate_and_decide(in_full, tmp_path / "out_inc_coreg")
-
-
-def test_launchers_require_expected_commit():
-    """F4/D10: All seven Checkpoint 4 Slurm launchers exit non-zero mentioning EXPECTED_COMMIT when unset."""
-    repo_root = Path(__file__).resolve().parents[1]
-    scripts = (
-        "01_osc.sh",
-        "01b_osc_new_bands.sh",
-        "02_gmap.sh",
-        "03_ctrl.sh",
-        "03b_ctrl_new_bands.sh",
-        "04_coreg.sh",
-        "05_agg.sh",
-    )
-    clean_env = {k: v for k, v in os.environ.items() if k != "EXPECTED_COMMIT"}
-    for name in scripts:
-        script_path = repo_root / "scripts" / "checkpoint4" / name
-        assert script_path.is_file(), f"Missing launcher script: {script_path}"
-        proc = subprocess.run(
-            ["bash", str(script_path)],
-            env=clean_env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode != 0, f"{name} exited 0 without EXPECTED_COMMIT"
-        assert "EXPECTED_COMMIT" in proc.stderr, (
-            f"{name} stderr did not mention EXPECTED_COMMIT: {proc.stderr!r}"
-        )
-
-
-def test_cli_deep_validation_parser():
-    """S6: meg-tokens --config dummy.toml meg deep-validation <mode> parses all 5 modes."""
-    parser = build_parser()
-
-    args_osc = parser.parse_args([
-        "--config", "dummy.toml", "meg", "deep-validation", "osc",
-        "--subject", "H01", "--stream", "dss", "--band", "beta",
-        "--out-dir", "/tmp/cp4", "--n-null-blocks", "5", "--seed", "123",
-    ])
-    assert args_osc.domain == "meg"
-    assert args_osc.meg_command == "deep-validation"
-    assert args_osc.mode == "osc"
-    assert args_osc.subject == "H01"
-    assert args_osc.stream == "dss"
-    assert args_osc.band == "beta"
-    assert args_osc.out_dir == "/tmp/cp4"
-    assert args_osc.n_null_blocks == 5
-    assert args_osc.seed == 123
-
-    args_gmap = parser.parse_args([
-        "--config", "dummy.toml", "meg", "deep-validation", "gmap",
-        "--subject", "H02", "--stream", "ica", "--out-dir", "/tmp/cp4",
-    ])
-    assert args_gmap.mode == "gmap"
-    assert args_gmap.subject == "H02"
-    assert args_gmap.stream == "ica"
-
-    args_ctrl = parser.parse_args([
-        "--config", "dummy.toml", "meg", "deep-validation", "ctrl",
-        "--subject", "H04", "--stream", "dss", "--band", "alpha", "--out-dir", "/tmp/cp4",
-    ])
-    assert args_ctrl.mode == "ctrl"
-    assert args_ctrl.subject == "H04"
-    assert args_ctrl.band == "alpha"
-
-    args_coreg = parser.parse_args([
-        "--config", "dummy.toml", "meg", "deep-validation", "coreg",
-        "--subject", "H01", "--stream", "dss", "--band", "beta",
-        "--out-dir", "/tmp/cp4",
-        "--structures", "Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex",
-    ])
-    assert args_coreg.mode == "coreg"
-    assert args_coreg.structures == ["Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"]
-
-    args_agg = parser.parse_args([
-        "--config", "dummy.toml", "meg", "deep-validation", "aggregate",
-        "--in-dir", "/tmp/cp4", "--out-dir", "/tmp/cp4/report",
-        "--project-copy-dir", "/tmp/proj",
-    ])
-    assert args_agg.mode == "aggregate"
-    assert args_agg.in_dir == "/tmp/cp4"
-    assert args_agg.out_dir == "/tmp/cp4/report"
-    assert args_agg.project_copy_dir == "/tmp/proj"
-
-    with pytest.raises(SystemExit):
-        parser.parse_args([
-            "--config", "dummy.toml", "meg", "deep-validation", "unknown-mode",
-            "--out-dir", "/tmp/cp4",
-        ])
-
-
-def test_no_forbidden_methods_or_private_mne_attrs():
-    """Active code in deep_validation.py must exclude _chk_duration, lcmv-normal, dSPM, pass_gmap_rule."""
-    from meg_tokens.workflows import deep_validation as dv
-
-    # S6: no standalone main() entry point in the workflow module.
-    assert not hasattr(dv, "main")
-
-    source_path = Path(inspect.getfile(dv))
-    tree = ast.parse(source_path.read_text(encoding="utf-8"))
-
-    # Collect docstring Expr nodes so explanatory docstrings do not trigger false positives.
-    docstring_nodes: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if (
-                node.body
-                and isinstance(node.body[0], ast.Expr)
-                and isinstance(node.body[0].value, ast.Constant)
-                and isinstance(node.body[0].value.value, str)
-            ):
-                docstring_nodes.add(id(node.body[0].value))
-
-    forbidden = ("_chk_duration", "lcmv-normal", "dSPM", "pass_gmap_rule")
-    hits: list[str] = []
-    for node in ast.walk(tree):
-        candidates: list[str] = []
-        if isinstance(node, ast.Name):
-            candidates.append(node.id)
-        elif isinstance(node, ast.Attribute):
-            candidates.append(node.attr)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            candidates.append(node.name)
-        elif isinstance(node, ast.arg):
-            candidates.append(node.arg)
-        elif isinstance(node, ast.keyword) and node.arg is not None:
-            candidates.append(node.arg)
-        elif isinstance(node, ast.alias):
-            candidates.append(node.name)
-            if node.asname:
-                candidates.append(node.asname)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstring_nodes:
-            candidates.append(node.value)
-
-        for text in candidates:
-            for token in forbidden:
-                if token in text:
-                    hits.append(f"{token} in {text!r} (line {getattr(node, 'lineno', '?')})")
-
-    assert not hits, f"Forbidden tokens found in active code of {source_path.name}: {hits}"
-
-
-def test_threshold_comparisons_use_1e9_tolerance(tmp_path: Path):
-    """Criterion comparisons apply 1e-9 absolute tolerance in evaluate_decision_rule and Table 1 pass_criterion2."""
-    from meg_tokens.workflows.deep_validation import (
-        ALL_SUBJECTS,
-        DEEP_VAL_BANDS,
-        STREAMS,
-        THRESHOLD_ATOL,
-        aggregate_and_decide,
-        evaluate_decision_rule,
-    )
-
-    assert THRESHOLD_ATOL == pytest.approx(1e-9, rel=0.0, abs=0.0)
-
-    # Exact values on every criterion threshold (and IEEE-754 drift such as (0.14 + 0.16) / 2 = 0.15000000000000002).
-    exact_on_thresholds = {
-        "cohort_auc_db": 0.80,
-        "single_win_auc_db_med": 0.70,
-        "single_win_auc_db_q25": 0.65,
-        "leakage_gain_med": 0.10,
-        "n_valid_gain": 16,
-        "dle_excess_mm_med": 15.0,
-        "peak_in_target_n": 16,
-        "max_incoming_fpr": 0.15,
-        "coreg_auc": 0.75,
-        "coreg_peak_in_n": 13,
-    }
-    ieee_drift_on_thresholds = {
-        "cohort_auc_db": 0.80 - 5e-16,
-        "single_win_auc_db_med": 0.70 - 5e-16,
-        "single_win_auc_db_q25": 0.65 - 5e-16,
-        "leakage_gain_med": 0.10 + 5e-16,
-        "n_valid_gain": 16,
-        "dle_excess_mm_med": 15.0 + 5e-16,
-        "peak_in_target_n": 16,
-        "max_incoming_fpr": (0.14 + 0.16) / 2.0,  # 0.15000000000000002 in float64
-        "coreg_auc": 0.75 - 5e-16,
-        "coreg_peak_in_n": 13,
-    }
-    cases = [
-        ("EXACT_THRESHOLDS", exact_on_thresholds, exact_on_thresholds),
-        ("IEEE_DRIFT_THRESHOLDS", ieee_drift_on_thresholds, ieee_drift_on_thresholds),
-        ("FAIL_C1_BEYOND_TOL", {"cohort_auc_db": 0.80 - 1e-6}, {"cohort_auc_db": 0.80}),
-        ("FAIL_C2_BEYOND_TOL", {"leakage_gain_med": 0.10 + 1e-6}, {"leakage_gain_med": 0.10}),
-        ("FAIL_C3_BEYOND_TOL", {"dle_excess_mm_med": 15.0 + 1e-6}, {"dle_excess_mm_med": 15.0}),
-        ("FAIL_C4_BEYOND_TOL", {"max_incoming_fpr": 0.15 + 1e-6}, {"max_incoming_fpr": 0.15}),
-        ("FAIL_C5_BEYOND_TOL", {"coreg_auc": 0.75 - 1e-6}, {"coreg_auc": 0.75}),
-    ]
-    t1_all, t2_all, t5_all = [], [], []
-    for name, dss_ov, ica_ov in cases:
-        r1, r2, r5 = _make_decision_cell(name, dss_overrides=dss_ov, ica_overrides=ica_ov)
-        t1_all.extend(r1)
-        t2_all.extend(r2)
-        t5_all.extend(r5)
-
-    verdicts = {row["structure"]: row for row in _to_records(evaluate_decision_rule(t1_all, t2_all, t5_all))}
-    assert verdicts["EXACT_THRESHOLDS"]["verdict"] == "INTERPRETABLE"
-    assert verdicts["EXACT_THRESHOLDS"]["failing_criteria"] == "none"
-    assert verdicts["IEEE_DRIFT_THRESHOLDS"]["verdict"] == "INTERPRETABLE"
-    assert verdicts["IEEE_DRIFT_THRESHOLDS"]["failing_criteria"] == "none"
-
-    for name, expected_code in (
-        ("FAIL_C1_BEYOND_TOL", "C1"),
-        ("FAIL_C2_BEYOND_TOL", "C2"),
-        ("FAIL_C3_BEYOND_TOL", "C3"),
-        ("FAIL_C4_BEYOND_TOL", "C4"),
-        ("FAIL_C5_BEYOND_TOL", "C5"),
-    ):
-        assert verdicts[name]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-        assert verdicts[name]["failing_criteria"] == expected_code
-
-    # End-to-end Table 1 pass_criterion2 tolerance check through aggregate_and_decide.
-    osc_dir = tmp_path / "osc"
-    osc_dir.mkdir(parents=True, exist_ok=True)
-    for sub in ALL_SUBJECTS:
-        for stream in STREAMS:
-            for band in DEEP_VAL_BANDS:
-                rec = _make_synth_osc_record(sub, stream, band)
-                # Set Right-Cerebellum-Cortex (index -1) to 0.10 + 5e-16 (within 1e-9 -> pass)
-                # and Left-Cerebellum-Cortex (index 7) to 0.10 + 1e-6 (outside 1e-9 -> fail).
-                r_idx = VOLUME_LABELS.index("Right-Cerebellum-Cortex")
-                l_idx = VOLUME_LABELS.index("Left-Cerebellum-Cortex")
-                for method in ("sloreta", "lcmv"):
-                    rec["null"][method]["leakage_gain"][r_idx] = 0.10 + 5e-16
-                    rec["null"][method]["leakage_gain"][l_idx] = 0.10 + 1e-6
-                (osc_dir / f"sub-{sub}_proc-{stream}_band-{band}_osc.json").write_text(
-                    json.dumps(rec), encoding="utf-8"
-                )
-
-    aggregate_and_decide(tmp_path, tmp_path, require_full_cohort=True)
-    t1_payload = json.loads((tmp_path / "report" / "table1_cortex_only_null.json").read_text(encoding="utf-8"))
-    by_key = {(r["structure"], r["method"], r["stream"], r["band"]): r for r in t1_payload["rows"]}
-    assert by_key[("Right-Cerebellum-Cortex", "lcmv", "dss", "beta")]["pass_criterion2"] is True
-    assert by_key[("Left-Cerebellum-Cortex", "lcmv", "dss", "beta")]["pass_criterion2"] is False
-
-
-def test_exploratory_rule_thresholds_and_tolerance():
-    """D11: EXPLORATORY_RULE (§10) thresholds, 1e-9 tolerance, single-criterion failures, and independent C5."""
-    from meg_tokens.workflows.deep_validation import (
-        EXPLORATORY_RULE,
-        FROZEN_RULE,
-        evaluate_decision_rule,
-    )
-
-    # Verify EXPLORATORY_RULE values match §10.
-    assert EXPLORATORY_RULE["c1_cohort_auc"] == pytest.approx(0.70, rel=0.0, abs=0.0)
-    assert EXPLORATORY_RULE["c1_sw_auc_med"] == pytest.approx(0.60, rel=0.0, abs=0.0)
-    assert EXPLORATORY_RULE["c1_sw_auc_q25"] == pytest.approx(0.55, rel=0.0, abs=0.0)
-    assert EXPLORATORY_RULE["c2_leakage_gain_med"] == pytest.approx(0.50, rel=0.0, abs=0.0)
-    assert EXPLORATORY_RULE["c2_min_valid_gain"] == 16
-    assert EXPLORATORY_RULE["c3_dle_mm_med"] == pytest.approx(20.0, rel=0.0, abs=0.0)
-    assert EXPLORATORY_RULE["c3_min_peak_in_target_n"] == 11
-    assert EXPLORATORY_RULE["c3_min_peak_in_target_frac"] == pytest.approx(11.0 / 32.0, rel=0.0, abs=1e-15)
-    assert EXPLORATORY_RULE["c4_max_incoming_fpr"] == pytest.approx(0.25, rel=0.0, abs=0.0)
-    assert EXPLORATORY_RULE["c5_coreg_cohort_auc"] == pytest.approx(0.65, rel=0.0, abs=0.0)
-    assert EXPLORATORY_RULE["c5_coreg_min_peak_in_target_n"] == 9
-    assert EXPLORATORY_RULE["c5_coreg_min_peak_in_target_frac"] == pytest.approx(9.0 / 32.0, rel=0.0, abs=1e-15)
-
-    exact_on_exploratory = {
-        "cohort_auc_db": 0.70,
-        "single_win_auc_db_med": 0.60,
-        "single_win_auc_db_q25": 0.55,
-        "leakage_gain_med": 0.50,
-        "n_valid_gain": 16,
-        "dle_excess_mm_med": 20.0,
-        "peak_in_target_n": 11,
-        "max_incoming_fpr": 0.25,
-        "coreg_auc": 0.65,
-        "coreg_peak_in_n": 9,
-    }
-    ieee_drift_on_exploratory = {
-        "cohort_auc_db": 0.70 - 5e-16,
-        "single_win_auc_db_med": 0.60 - 5e-16,
-        "single_win_auc_db_q25": 0.55 - 5e-16,
-        "leakage_gain_med": 0.50 + 5e-16,
-        "n_valid_gain": 16,
-        "dle_excess_mm_med": 20.0 + 5e-16,
-        "peak_in_target_n": 11,
-        "max_incoming_fpr": 0.25 + 5e-16,
-        "coreg_auc": 0.65 - 5e-16,
-        "coreg_peak_in_n": 9,
-    }
-
-    individual_failures = [
-        ("FAIL_EXP_C1_COHORT", {"cohort_auc_db": 0.70 - 1e-6}, "C1"),
-        ("FAIL_EXP_C1_SW_MED", {"single_win_auc_db_med": 0.60 - 1e-6}, "C1"),
-        ("FAIL_EXP_C1_SW_Q25", {"single_win_auc_db_q25": 0.55 - 1e-6}, "C1"),
-        ("FAIL_EXP_C2_GAIN", {"leakage_gain_med": 0.50 + 1e-6}, "C2"),
-        ("FAIL_EXP_C2_NVALID", {"n_valid_gain": 15}, "C2"),
-        ("FAIL_EXP_C3_DLE", {"dle_excess_mm_med": 20.0 + 1e-6}, "C3"),
-        ("FAIL_EXP_C3_PEAK", {"peak_in_target_n": 10}, "C3"),
-        ("FAIL_EXP_C4_INCOMING", {"max_incoming_fpr": 0.25 + 1e-6}, "C4"),
-        ("FAIL_EXP_C5_COREG_AUC", {"coreg_auc": 0.65 - 1e-6}, "C5"),
-        ("FAIL_EXP_C5_COREG_PEAK", {"coreg_peak_in_n": 8}, "C5"),
-    ]
-
-    cases = [
-        ("EXACT_EXPLORATORY", exact_on_exploratory, exact_on_exploratory),
-        ("IEEE_DRIFT_EXPLORATORY", ieee_drift_on_exploratory, ieee_drift_on_exploratory),
-        *[
-            (name, {**exact_on_exploratory, **ov}, exact_on_exploratory)
-            for name, ov, _ in individual_failures
-        ],
-        # Passes frozen C1-C4, fails frozen C5 (0.75/13), passes exploratory C5 (0.65/9).
-        (
-            "FROZEN_C14_EXP_C5_ONLY",
-            {"coreg_auc": 0.70, "coreg_peak_in_n": 11},
-            {"coreg_auc": 0.70, "coreg_peak_in_n": 11},
-        ),
-        # Passes exploratory C1-C4 (fails frozen C1-C4), fails C5 under both rules.
-        (
-            "EXP_C14_FAIL_BOTH_C5",
-            {**exact_on_exploratory, "coreg_auc": 0.60, "coreg_peak_in_n": 7},
-            {**exact_on_exploratory, "coreg_auc": 0.60, "coreg_peak_in_n": 7},
-        ),
-    ]
-
-    t1_all, t2_all, t5_all = [], [], []
-    for name, dss_ov, ica_ov in cases:
-        r1, r2, r5 = _make_decision_cell(name, dss_overrides=dss_ov, ica_overrides=ica_ov)
-        t1_all.extend(r1)
-        t2_all.extend(r2)
-        t5_all.extend(r5)
-
-    exp_verdicts = {
-        row["structure"]: row
-        for row in _to_records(
-            evaluate_decision_rule(
-                t1_all,
-                t2_all,
-                t5_all,
-                rule=EXPLORATORY_RULE,
-                pass_label="EXPLORATORY_PASS",
-                fail_label="EXPLORATORY_FAIL",
-            )
-        )
-    }
-    frozen_verdicts = {
-        row["structure"]: row
-        for row in _to_records(evaluate_decision_rule(t1_all, t2_all, t5_all, rule=FROZEN_RULE))
-    }
-
-    # Exact thresholds and IEEE-754 ±5e-16 drift both pass under EXPLORATORY_RULE.
-    for name in ("EXACT_EXPLORATORY", "IEEE_DRIFT_EXPLORATORY"):
-        assert exp_verdicts[name]["verdict"] == "EXPLORATORY_PASS"
-        assert exp_verdicts[name]["failing_criteria"] == "none"
-
-    # Every individual failure beyond 1e-9 fails under EXPLORATORY_RULE with the exact criterion code.
-    for name, _, expected_code in individual_failures:
-        assert exp_verdicts[name]["verdict"] == "EXPLORATORY_FAIL"
-        assert exp_verdicts[name]["failing_criteria"] == expected_code
-
-    # Cell passing EXPLORATORY_RULE while failing FROZEN_RULE across C1-C5.
-    assert frozen_verdicts["EXACT_EXPLORATORY"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-    assert frozen_verdicts["EXACT_EXPLORATORY"]["failing_criteria"] == "C1;C2;C3;C4;C5"
-    assert exp_verdicts["EXACT_EXPLORATORY"]["verdict"] == "EXPLORATORY_PASS"
-    assert exp_verdicts["EXACT_EXPLORATORY"]["failing_criteria"] == "none"
-
-    # C5 judged independently per rule.
-    assert frozen_verdicts["FROZEN_C14_EXP_C5_ONLY"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-    assert frozen_verdicts["FROZEN_C14_EXP_C5_ONLY"]["failing_criteria"] == "C5"
-    assert exp_verdicts["FROZEN_C14_EXP_C5_ONLY"]["verdict"] == "EXPLORATORY_PASS"
-    assert exp_verdicts["FROZEN_C14_EXP_C5_ONLY"]["failing_criteria"] == "none"
-
-    assert frozen_verdicts["EXP_C14_FAIL_BOTH_C5"]["verdict"] == "LEAKAGE_CONTROL_ONLY"
-    assert frozen_verdicts["EXP_C14_FAIL_BOTH_C5"]["failing_criteria"] == "C1;C2;C3;C4;C5"
-    assert exp_verdicts["EXP_C14_FAIL_BOTH_C5"]["verdict"] == "EXPLORATORY_FAIL"
-    assert exp_verdicts["EXP_C14_FAIL_BOTH_C5"]["failing_criteria"] == "C5"
-
-
-def test_new_bands_carriers_cli_and_five_band_aggregation(tmp_path: Path):
-    """D10 + D11: 5 bands/carriers, CLI --band choices, 5-band full-cohort check, and union coreg discovery."""
-    from meg_tokens.cli.main import _meg_deep_validation
-    from meg_tokens.workflows.deep_validation import (
-        ALL_SUBJECTS,
-        DEEP_VAL_BANDS,
-        DEEP_VAL_CARRIERS_HZ,
-        DEEP_VAL_NEW_BANDS,
-        STREAMS,
-        aggregate_and_decide,
-        union_passing_criteria1_to_4,
-    )
-
-    # 1. Verify D10 band tuples and carrier frequencies.
-    assert DEEP_VAL_BANDS == ("theta", "alpha", "beta", "gamma", "highgamma")
-    assert DEEP_VAL_NEW_BANDS == ("theta", "gamma", "highgamma")
-    assert DEEP_VAL_CARRIERS_HZ == {
-        "theta": 6.5,
-        "alpha": 11.0,
-        "beta": 20.0,
-        "gamma": 45.0,
-        "highgamma": 75.0,
-    }
-
-    # 2. Verify CLI parser accepts --band for all 5 bands across osc, ctrl, coreg and rejects invalid bands.
-    parser = build_parser()
-    for mode in ("osc", "ctrl", "coreg"):
-        for band in DEEP_VAL_BANDS:
-            parsed = parser.parse_args([
-                "--config", "dummy.toml", "meg", "deep-validation", mode,
-                "--subject", "H01", "--stream", "dss", "--band", band,
-                "--out-dir", str(tmp_path / "cli_out"),
-            ])
-            assert parsed.band == band
-    with pytest.raises(SystemExit):
-        parser.parse_args([
-            "--config", "dummy.toml", "meg", "deep-validation", "osc",
-            "--subject", "H01", "--stream", "dss", "--band", "delta",
-            "--out-dir", str(tmp_path / "cli_out"),
-        ])
-
-    # 3. Build 5-band synthetic dataset where Right-Cerebellum-Cortex passes FROZEN C1-C4
-    #    and Left-Cerebellum-Cortex passes ONLY EXPLORATORY C1-C4.
-    in_dir = tmp_path / "in_five_band"
-    osc_dir = in_dir / "osc"
-    osc_dir.mkdir(parents=True)
-
-    l_cb_idx = VOLUME_LABELS.index("Left-Cerebellum-Cortex")
-
-    def _make_dual_rule_record(sub: str, stream: str, band: str) -> dict:
-        rec = _make_synth_osc_record(
-            sub,
-            stream,
-            band,
-            structures=("Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"),
-            methods=("sloreta", "lcmv"),
-            moment_nam=20.0,
-        )
-        for method in ("sloreta", "lcmv"):
-            rec["null"][method]["leakage_gain"][l_cb_idx] = 0.30
-        for inj in rec["injections"]:
-            if inj["structure"] == "Left-Cerebellum-Cortex":
-                inj["single_win_auc_db"] = 0.62
-                inj["dle_excess_mm"] = 18.0
-        return rec
-
-    missing_sub = "H19"
-    for stream in STREAMS:
-        for band in DEEP_VAL_BANDS:
-            for sub in ALL_SUBJECTS:
-                if stream == "dss" and band == "gamma" and sub == missing_sub:
-                    continue
-                rec = _make_dual_rule_record(sub, stream, band)
-                (osc_dir / f"sub-{sub}_proc-{stream}_band-{band}_osc.json").write_text(
-                    json.dumps(rec), encoding="utf-8"
-                )
-
-    # Missing a subject in gamma (with full 32 in the other 4 bands) must raise ValueError naming gamma & subject.
-    with pytest.raises(ValueError) as exc_info:
-        aggregate_and_decide(in_dir, tmp_path / "out_missing_gamma", require_full_cohort=True)
-    err_msg = str(exc_info.value)
-    assert "gamma" in err_msg
-    assert missing_sub in err_msg
-
-    # Complete the missing gamma file and run full 5-band aggregation.
-    (osc_dir / f"sub-{missing_sub}_proc-dss_band-gamma_osc.json").write_text(
-        json.dumps(_make_dual_rule_record(missing_sub, "dss", "gamma")), encoding="utf-8"
-    )
-    out_dir = tmp_path / "out_five_band"
-    aggregate_and_decide(in_dir, out_dir, require_full_cohort=True)
-
-    report_dir = out_dir / "report"
-    t6_tsv = report_dir / "table6_decision_verdict.tsv"
-    t6b_tsv = report_dir / "table6b_exploratory_verdict.tsv"
-    passing_frozen_path = report_dir / "passing_criteria1_to_4.json"
-    passing_exp_path = report_dir / "passing_criteria1_to_4_exploratory.json"
-    manifest_path = report_dir / "manifest.json"
-
-    for path in (t6_tsv, t6b_tsv, passing_frozen_path, passing_exp_path, manifest_path):
-        assert path.is_file(), f"Expected aggregation output missing: {path}"
-
-    df_t6 = pd.read_csv(t6_tsv, sep="\t")
-    df_t6b = pd.read_csv(t6b_tsv, sep="\t")
-    assert set(df_t6["band"]) == set(DEEP_VAL_BANDS)
-    assert set(df_t6b["band"]) == set(DEEP_VAL_BANDS)
-
-    # G1: Table 6 keeps frozen labels; Table 6b uses EXPLORATORY_PASS / EXPLORATORY_FAIL only.
-    assert set(df_t6["verdict"]) <= {"INTERPRETABLE", "LEAKAGE_CONTROL_ONLY"}
-    assert set(df_t6b["verdict"]) <= {"EXPLORATORY_PASS", "EXPLORATORY_FAIL"}
-    assert "INTERPRETABLE" not in set(df_t6b["verdict"])
-    assert "LEAKAGE_CONTROL_ONLY" not in set(df_t6b["verdict"])
-
-    passing_frozen = json.loads(passing_frozen_path.read_text(encoding="utf-8"))
-    passing_exp = json.loads(passing_exp_path.read_text(encoding="utf-8"))
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert "exploratory_pass_cells" in manifest
-    assert "exploratory_interpretable_cells" not in manifest
-
-    assert "passing_criteria1_to_4_union" in manifest
-    for band in DEEP_VAL_BANDS:
-        assert passing_frozen["by_band"][band] == ["Right-Cerebellum-Cortex"]
-        assert passing_exp["by_band"][band] == ["Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"]
-        assert manifest["passing_criteria1_to_4_union"][band] == [
-            "Right-Cerebellum-Cortex",
-            "Left-Cerebellum-Cortex",
-        ]
-
-    # 4. Direct unit check of union_passing_criteria1_to_4 deduplication & order preservation.
-    merged = union_passing_criteria1_to_4(
+    t2 = [
         {
-            "theta": ["Right-Cerebellum-Cortex"],
-            "gamma": ["Right-Cerebellum-Cortex", "Left-Thalamus-Proper"],
-        },
-        {
-            "theta": ["Left-Cerebellum-Cortex", "Right-Cerebellum-Cortex"],
-            "gamma": ["Left-Thalamus-Proper", "Right-Putamen"],
-        },
-    )
-    assert tuple(merged.keys()) == DEEP_VAL_BANDS
-    assert merged["theta"] == ["Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"]
-    assert merged["gamma"] == ["Right-Cerebellum-Cortex", "Left-Thalamus-Proper", "Right-Putamen"]
-    assert merged["alpha"] == []
-    assert merged["beta"] == []
-    assert merged["highgamma"] == []
-
-    # 5. CLI `coreg` auto-discovery loads the deduplicated union from both passing files.
-    captured: list[list[str]] = []
-
-    def _fake_coreg(project, *, subject, stream, band, structures_to_test, out_dir, seed):
-        captured.append(list(structures_to_test))
-        return SimpleNamespace(subject=subject, stream=stream, band=band, structures=list(structures_to_test))
-
-    coreg_args = parser.parse_args([
-        "--config", "dummy.toml", "meg", "deep-validation", "coreg",
-        "--subject", "H01", "--stream", "dss", "--band", "gamma",
-        "--out-dir", str(out_dir),
-    ])
-    with patch("meg_tokens.workflows.deep_validation.run_coreg_perturbation", side_effect=_fake_coreg):
-        _meg_deep_validation(SimpleNamespace(), coreg_args)
-    assert captured[-1] == ["Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"]
-
-    # Also verify union when frozen and exploratory each contribute distinct structures.
-    custom_out = tmp_path / "custom_coreg_union"
-    custom_report = custom_out / "report"
-    custom_report.mkdir(parents=True)
-    (custom_report / "passing_criteria1_to_4.json").write_text(
-        json.dumps({"by_band": {"highgamma": ["Right-Cerebellum-Cortex", "Left-Thalamus-Proper"]}}),
-        encoding="utf-8",
-    )
-    (custom_report / "passing_criteria1_to_4_exploratory.json").write_text(
-        json.dumps({"by_band": {"highgamma": ["Left-Thalamus-Proper", "Right-Putamen"]}}),
-        encoding="utf-8",
-    )
-    coreg_args_custom = parser.parse_args([
-        "--config", "dummy.toml", "meg", "deep-validation", "coreg",
-        "--subject", "H01", "--stream", "ica", "--band", "highgamma",
-        "--out-dir", str(custom_out),
-    ])
-    with patch("meg_tokens.workflows.deep_validation.run_coreg_perturbation", side_effect=_fake_coreg):
-        _meg_deep_validation(SimpleNamespace(), coreg_args_custom)
-    assert captured[-1] == ["Right-Cerebellum-Cortex", "Left-Thalamus-Proper", "Right-Putamen"]
+            "structure": structure, "locus": "centroid", "method": method, "stream": s,
+            "band": band, "moment_nam": 20.0, "n_subjects": n_subjects,
+            "cohort_auc_db": c1_cohort, "single_win_auc_pow_med": c1_sw_med,
+            "single_win_auc_pow_q25": c1_sw_q25, "single_win_auc_db_med": c1_sw_med,
+            "single_win_auc_db_q25": c1_sw_q25, "dle_excess_mm_med": c3_dle,
+            "peak_in_target_n": c3_peak_n, "peak_in_target_frac": c3_peak_n / float(n_subjects),
+            "max_incoming_fpr": c4_max_in, "max_other_deep_fpr": max_other_deep,
+        }
+        for s in ("dss", "ica")
+    ]
+    return t1, t2
 
 
-def test_table6b_exploratory_pass_and_fail_labels_end_to_end(tmp_path: Path):
-    """G1: End-to-end aggregation writes EXPLORATORY_PASS / EXPLORATORY_FAIL in table6b and exploratory_pass_cells in manifest."""
-    from meg_tokens.workflows.deep_validation import (
-        ALL_SUBJECTS,
-        DEEP_VAL_BANDS,
-        STREAMS,
-        aggregate_and_decide,
-    )
-
-    in_dir = tmp_path / "in_g1"
-    osc_dir = in_dir / "osc"
-    coreg_dir = in_dir / "coreg"
-    osc_dir.mkdir(parents=True)
-    coreg_dir.mkdir(parents=True)
-
-    l_cb_idx = VOLUME_LABELS.index("Left-Cerebellum-Cortex")
-    for stream in STREAMS:
-        for band in DEEP_VAL_BANDS:
-            for sub in ALL_SUBJECTS:
-                rec = _make_synth_osc_record(
-                    sub,
-                    stream,
-                    band,
-                    structures=("Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"),
-                    methods=("sloreta",),
-                    moment_nam=20.0,
-                )
-                rec["null"]["sloreta"]["leakage_gain"][l_cb_idx] = 0.30
-                (osc_dir / f"sub-{sub}_proc-{stream}_band-{band}_osc.json").write_text(
-                    json.dumps(rec), encoding="utf-8"
-                )
-
-    for stream in STREAMS:
-        for sub in ALL_SUBJECTS:
-            sub_num = int(sub[1:])
-            crec = {
-                "subject": sub,
-                "stream": stream,
-                "band": "beta",
-                "elapsed_s": 5.0,
-                "git_commit": "deadbee",
-                "mne_version": mne.__version__,
-                "perturbation": {"sd_mm": 3.0, "mean_disp_mm": 4.8},
-                "records": [
-                    {
-                        "structure": struct,
-                        "method": "sloreta",
-                        "inj_db_mean": 2.0 + 0.01 * sub_num,
-                        "null_db_mean": 0.02 + 0.0001 * sub_num,
-                        "fpr_at_p95": 0.04,
-                        "dle_excess_mm": 8.0,
-                        "peak_in_target": True,
-                    }
-                    for struct in ("Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex")
-                ],
-            }
-            (coreg_dir / f"sub-{sub}_proc-{stream}_band-beta_coreg.json").write_text(
-                json.dumps(crec), encoding="utf-8"
-            )
-
-    out_dir = tmp_path / "out_g1"
-    aggregate_and_decide(in_dir, out_dir, require_full_cohort=True)
-
-    report_dir = out_dir / "report"
-    df_t6 = pd.read_csv(report_dir / "table6_decision_verdict.tsv", sep="\t")
-    df_t6b = pd.read_csv(report_dir / "table6b_exploratory_verdict.tsv", sep="\t")
-    manifest = json.loads((report_dir / "manifest.json").read_text(encoding="utf-8"))
-
-    # Frozen table6 keeps INTERPRETABLE / LEAKAGE_CONTROL_ONLY.
-    assert set(df_t6["verdict"]) == {"INTERPRETABLE", "LEAKAGE_CONTROL_ONLY"}
-    # Exploratory table6b uses ONLY EXPLORATORY_PASS / EXPLORATORY_FAIL.
-    assert set(df_t6b["verdict"]) == {"EXPLORATORY_PASS", "EXPLORATORY_FAIL"}
-    assert "INTERPRETABLE" not in set(df_t6b["verdict"])
-    assert "LEAKAGE_CONTROL_ONLY" not in set(df_t6b["verdict"])
-
-    # Left-Cerebellum-Cortex beta passes exploratory (leakage_gain=0.30) while failing frozen.
-    r_f = df_t6[(df_t6["structure"] == "Left-Cerebellum-Cortex") & (df_t6["band"] == "beta") & (df_t6["method"] == "sloreta")].iloc[0]
-    r_e = df_t6b[(df_t6b["structure"] == "Left-Cerebellum-Cortex") & (df_t6b["band"] == "beta") & (df_t6b["method"] == "sloreta")].iloc[0]
-    assert r_f["verdict"] == "LEAKAGE_CONTROL_ONLY"
-    assert r_e["verdict"] == "EXPLORATORY_PASS"
-
-    assert "exploratory_pass_cells" in manifest
-    assert "exploratory_interpretable_cells" not in manifest
-    exp_structs = {(c["structure"], c["band"], c["method"]) for c in manifest["exploratory_pass_cells"]}
-    assert ("Left-Cerebellum-Cortex", "beta", "sloreta") in exp_structs
-    assert ("Right-Cerebellum-Cortex", "beta", "sloreta") in exp_structs
-
-
-def test_plotting_helpers_p1_p2_p3(tmp_path: Path):
-    """P1-P3: Fig 1 hollow markers for n_valid_gain < 16; per-band Fig 3; per-band Fig 5 with explicit A4 message."""
-    from meg_tokens.workflows import deep_validation as dv
-
-    # Capture matplotlib figures right before _save_fig_pair closes them.
-    captured_figs: dict[str, object] = {}
-    orig_save = dv._save_fig_pair
-
-    def _capturing_save(fig, report_dir, stem):
-        captured_figs[stem] = fig
-        return orig_save(fig, report_dir, stem)
-
-    report_dir = tmp_path / "report"
-    report_dir.mkdir(parents=True)
-
-    # ------------------------------------------------------------------
-    # P1: Fig 1 — highgamma sLORETA has n_valid_gain < 16 (n=1 and n=0); beta has n_valid_gain == 32.
-    # ------------------------------------------------------------------
-    osc_records = []
-    for sub_i in range(1, 33):
-        sub = f"H{sub_i:02d}"
-        for stream in dv.STREAMS:
-            for band in ("beta", "highgamma"):
-                rec = _make_synth_osc_record(sub, stream, band, structures=("Right-Cerebellum-Cortex",))
-                if band == "highgamma":
-                    # Make sLORETA DSS have n_valid_gain = 0 for Left-Accumbens-area and 1 for Brain-Stem.
-                    bs_idx = VOLUME_LABELS.index("Brain-Stem")
-                    la_idx = VOLUME_LABELS.index("Left-Accumbens-area")
-                    if stream == "dss":
-                        gains = [float("nan")] * len(VOLUME_LABELS)
-                        if sub_i == 1:
-                            gains[bs_idx] = 0.32
-                        gains[la_idx] = float("nan")
-                        rec["null"]["sloreta"]["leakage_gain"] = gains
-                    else:
-                        gains = [0.85 if sub_i <= 14 else float("nan")] * len(VOLUME_LABELS)
-                        rec["null"]["sloreta"]["leakage_gain"] = gains
-                osc_records.append(rec)
-
-    table1_rows = []
-    for stream in dv.STREAMS:
-        for band in ("beta", "highgamma"):
-            for method in ("sloreta", "lcmv"):
-                for struct_name in dv.TIERED_STRUCTURES:
-                    if band == "highgamma" and method == "sloreta":
-                        if stream == "dss":
-                            n_val = 1 if struct_name == "Brain-Stem" else 0
-                            g_med = 0.32 if n_val == 1 else float("nan")
-                        else:
-                            n_val = 14
-                            g_med = 0.85
-                    else:
-                        n_val = 32
-                        g_med = 0.80
-                    table1_rows.append(
-                        {
-                            "structure": struct_name,
-                            "method": method,
-                            "stream": stream,
-                            "band": band,
-                            "n_subjects": 32,
-                            "n_null_blocks": 5,
-                            "n_null_trials_per_sub": 250,
-                            "snr_rec_med": 5.0,
-                            "null_db_med": -0.10,
-                            "null_db_iqr": 0.05,
-                            "ctx_driver_db_med": -0.12,
-                            "leakage_gain_med": g_med,
-                            "leakage_gain_iqr": 0.10,
-                            "n_valid_gain": n_val,
-                            "n_fallback_abs_denom": 0,
-                            "n_nan_denom": 32 - n_val,
-                            "pass_criterion2": False,
-                        }
-                    )
-
-    # ------------------------------------------------------------------
-    # P2: Fig 3 — all 5 bands, both streams, both methods.
-    # ------------------------------------------------------------------
-    table2_rows = []
-    spillover_med = {}
+def _osc_record(subject: str, stream: str, band: str, idx: int, *, include_injections: bool = True) -> dict:
+    """Minimal valid oscillatory JSON record for aggregation tests."""
     n_deep = len(VOLUME_LABELS)
-    for band in dv.DEEP_VAL_BANDS:
-        for stream in dv.STREAMS:
-            for method in ("sloreta", "lcmv"):
-                mat = np.full((n_deep, n_deep), 0.05, dtype=np.float64)
-                mat[0, 1] = 0.25
-                spillover_med[(method, stream, band, 20.0)] = mat
-                for struct_name in dv.TIERED_STRUCTURES:
-                    table2_rows.append(
-                        {
-                            "structure": struct_name,
-                            "locus": "centroid",
-                            "method": method,
-                            "stream": stream,
-                            "band": band,
-                            "moment_nam": 20.0,
-                            "cohort_auc_db": 0.85,
-                            "dle_excess_mm_med": 12.0,
-                            "peak_in_target_n": 20,
-                        }
-                    )
+    null = {
+        m: {
+            "null_db_mean": [0.1 + 0.01 * idx] * n_deep,
+            "null_b0_db_mean": [0.05 + 0.005 * idx] * n_deep,
+            "ctx_driver_db": [1.0] * n_deep,
+            "leakage_gain": [0.05] * n_deep,
+            "used_abs_fallback": [False] * n_deep,
+            "is_nan_denom": [False] * n_deep,
+            "tau_pow": [1.0] * n_deep,
+        }
+        for m in ("sloreta", "lcmv")
+    }
+    injections = []
+    if include_injections:
+        for m in ("sloreta", "lcmv"):
+            for s_idx, name in enumerate(VOLUME_LABELS):
+                fpr = [0.04] * n_deep
+                fpr[s_idx] = 0.80
+                injections.append(
+                    {
+                        "structure": name, "locus": "centroid", "method": m, "moment_nam": 20.0,
+                        "inj_sensor_power_ratio": 0.2, "inj_sensor_snr_db": -7.0,
+                        "inj_db_mean": 1.5 + 0.01 * idx, "inj_pow_mean": 2.0,
+                        "single_win_auc_pow": 0.85, "single_win_auc_db": 0.82,
+                        "dle_excess_mm": 10.0, "dle_raw_mm": 14.0,
+                        "peak_in_target": True, "peak_in_other_deep": False, "peak_in_cortex": False,
+                        "deep_fpr": fpr, "max_other_deep_fpr": 0.04,
+                        "worst_other_deep": VOLUME_LABELS[(s_idx + 1) % n_deep],
+                        "max_cortex_fpr": 0.06, "worst_cortex_roi": "L_AVI_ROI-lh",
+                    }
+                )
+    centroids = np.column_stack([np.arange(n_deep) * 0.01, np.zeros(n_deep), np.zeros(n_deep)])
+    return {
+        "git_commit": "abc1234", "mne_version": mne.__version__, "subject": subject,
+        "stream": stream, "band": band, "seed": 20261206, "rank": 20, "sfreq": 200.0,
+        "n_sim": 6000, "n_null_blocks": 5, "n_trials_per_block": 50, "n_null_trials": 250,
+        "snr_rec": 2.0, "centroids_head_m": centroids.tolist(), "null": null,
+        "injections": injections, "elapsed_s": 10.0 + idx,
+    }
 
-    # ------------------------------------------------------------------
-    # P3: Fig 5 — all 5 bands, omitted + nearest-cortex controls, NO coreg rows.
-    # ------------------------------------------------------------------
-    table5_rows = []
-    for band in dv.DEEP_VAL_BANDS:
-        for stream in dv.STREAMS:
-            for method in ("sloreta", "lcmv"):
-                for locus in dv.OMITTED_CONTROL_STRUCTURES:
-                    for struct_name in dv.TIERED_STRUCTURES:
-                        table5_rows.append(
-                            {
-                                "control_type": "omitted_structure",
-                                "injected_locus": locus,
-                                "method": method,
-                                "stream": stream,
-                                "band": band,
-                                "moment_nam": 20.0,
-                                "n_subjects": 4,
-                                "fiducial_sd_mm": 0.0,
-                                "mean_disp_mm": 0.0,
-                                "target_structure": struct_name,
-                                "cohort_auc_or_attr_frac": 0.25,
-                                "fpr_at_p95": 0.15,
-                                "dle_mm_med": 15.0,
-                                "peak_in_target_frac": 0.25,
-                                "peak_in_target_n": 1,
-                            }
-                        )
-                for target_name in dv.NEAREST_CORTEX_TARGETS:
-                    for ctype in ("nearest_cortex", "nearest_cortex_true_deep"):
-                        table5_rows.append(
-                            {
-                                "control_type": ctype,
-                                "injected_locus": target_name,
-                                "method": method,
-                                "stream": stream,
-                                "band": band,
-                                "moment_nam": 20.0,
-                                "n_subjects": 4,
-                                "fiducial_sd_mm": 0.0,
-                                "mean_disp_mm": 0.0,
-                                "target_structure": target_name,
-                                "cohort_auc_or_attr_frac": 0.90,
-                                "fpr_at_p95": 0.30,
-                                "dle_mm_med": 12.0,
-                                "peak_in_target_frac": 0.0,
-                                "peak_in_target_n": 0,
-                            }
-                        )
 
-    with patch.object(dv, "_save_fig_pair", side_effect=_capturing_save):
-        fig1_paths = dv._plot_fig1_cortex_only_null(osc_records, table1_rows, report_dir)
-        fig3_paths = dv._plot_fig3_localisation_and_spillover(table2_rows, spillover_med, report_dir)
-        fig5_paths = dv._plot_fig5_literature_controls(table2_rows, table5_rows, report_dir)
-        fig5_empty_paths = dv._plot_fig5_literature_controls(table2_rows, [], report_dir)
+def test_atomic_writers_roundtrip_and_rollback_on_error(tmp_path):
+    """Atomic JSON, TSV, HDF5, and figure writers round-trip exact values and roll back on failure."""
+    jp = atomic_write_json(tmp_path / "a.json", {"arr": np.array([1.0, 2.0]), "p": Path("x/y")})
+    assert json.loads(jp.read_text(encoding="utf-8")) == {"arr": [1.0, 2.0], "p": "x/y"}
 
-    # Verify P1 on Fig 1
-    assert all(p.is_file() and p.stat().st_size > 0 for p in fig1_paths)
-    fig1 = captured_figs["fig1_cortex_only_null"]
-    # Panel layout is (len(DEEP_VAL_BANDS), 2): row 2 = beta, row 4 = highgamma; col 0 = sloreta, col 1 = lcmv.
-    beta_idx = dv.DEEP_VAL_BANDS.index("beta")
-    hg_idx = dv.DEEP_VAL_BANDS.index("highgamma")
-    ax_beta_sl = fig1.axes[beta_idx * 2 + 0]
-    ax_hg_sl = fig1.axes[hg_idx * 2 + 0]
+    tp = atomic_write_tsv(
+        tmp_path / "t.tsv",
+        [{"b": True, "i": 7, "f": 1.25, "nan": float("nan"), "none": None}],
+    )
+    assert tp.read_text(encoding="utf-8") == "b\ti\tf\tnan\tnone\nTrue\t7\t1.25\tNaN\tn/a\n"
 
-    # Beta sLORETA (n_valid_gain=32) must have solid black diamond markers;
-    # highgamma sLORETA (n_valid_gain < 16) must have ZERO diamonds and hollow markers only for rows with finite gains (1 DSS + 17 ICA).
-    beta_diamonds = [ln for ln in ax_beta_sl.lines if ln.get_marker() == "D"]
-    hg_diamonds = [ln for ln in ax_hg_sl.lines if ln.get_marker() == "D"]
-    hg_hollow = [
-        ln for ln in ax_hg_sl.lines if ln.get_marker() == "o" and ln.get_markerfacecolor() == "none"
-    ]
-    assert len(beta_diamonds) == 2 * len(dv.TIERED_STRUCTURES)
-    assert len(hg_diamonds) == 0
-    assert len(hg_hollow) == 1 + len(dv.TIERED_STRUCTURES)
-    hg_texts = " ".join(t.get_text() for t in ax_hg_sl.texts)
-    assert "not evaluable (n < 16" in hg_texts
-    hg_leg = ax_hg_sl.get_legend()
-    assert hg_leg is not None
-    assert any("not evaluable (n < 16)" in t.get_text() for t in hg_leg.get_texts())
+    hp = atomic_write_hdf5(tmp_path / "h.h5", lambda f: f.create_dataset("x", data=np.array([3.0, 4.0])))
+    with h5py.File(hp, "r") as handle:
+        np.testing.assert_array_equal(handle["x"][:], [3.0, 4.0])
 
-    # Verify P2 on Fig 3: one PNG+PDF pair per band (10 files total), naming band + DSS & ICA.
-    assert len(fig3_paths) == 2 * len(dv.DEEP_VAL_BANDS)
-    for band in dv.DEEP_VAL_BANDS:
-        stem = f"fig3_{band}_localisation_and_spillover"
-        assert (report_dir / f"{stem}.png").is_file()
-        assert (report_dir / f"{stem}.pdf").is_file()
-        fig3_b = captured_figs[stem]
-        titles = " ".join(ax.get_title() for ax in fig3_b.axes)
-        assert band.capitalize() in titles
-        assert "DSS" in titles and "ICA" in titles
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1])
+    fp = atomic_save_figure(fig, tmp_path / "f.png", dpi=50)
+    plt.close(fig)
+    assert fp.stat().st_size > 0
 
-    # Verify P3 on Fig 5: one PNG+PDF pair per band, naming band + DSS & ICA in A/B and exact A4 text in C.
-    expected_c_msg = "A4 not run: no structure passed criteria 1–4 under either rule"
-    assert len(fig5_paths) == 2 * len(dv.DEEP_VAL_BANDS)
-    for band in dv.DEEP_VAL_BANDS:
-        stem = f"fig5_{band}_literature_controls"
-        assert (report_dir / f"{stem}.png").is_file()
-        assert (report_dir / f"{stem}.pdf").is_file()
-        fig5_b = captured_figs[stem]
-        ax_a, ax_b, ax_c = fig5_b.axes[:3]
-        for ax in (ax_a, ax_b):
-            title = ax.get_title()
-            assert band.capitalize() in title
-            assert "DSS" in title and "ICA" in title
-        c_texts = [t.get_text() for t in ax_c.texts]
-        assert expected_c_msg in c_texts
+    # Rollback preserves prior contents and cleans up temporary file.
+    def _fail(_handle):
+        raise RuntimeError("boom")
 
-    # Empty table5 fallback also writes fig5_literature_controls with exact A4 message.
-    assert len(fig5_empty_paths) == 2
-    fig5_empty = captured_figs["fig5_literature_controls"]
-    assert expected_c_msg in [t.get_text() for t in fig5_empty.axes[2].texts]
+    with pytest.raises(RuntimeError, match="boom"):
+        atomic_write_hdf5(hp, _fail)
+    with h5py.File(hp, "r") as handle:
+        np.testing.assert_array_equal(handle["x"][:], [3.0, 4.0])
+    assert not list(tmp_path.glob("*.tmp*"))
 
+
+def test_slice_cortical_forward_preserves_cleaned_gain(synth_deep_mixed):
+    """slice_cortical_forward keeps exact M @ G_ctx in both sol['data'] and _orig_sol across fixed conversions."""
+    fwd_ctx = dv.slice_cortical_forward(synth_deep_mixed.fwd_clean)
+    n_cols = 3 * synth_deep_mixed.n_cortex
+    expected = synth_deep_mixed.M @ synth_deep_mixed.fwd["sol"]["data"][:, :n_cols]
+
+    assert fwd_ctx["nsource"] == synth_deep_mixed.n_cortex
+    assert len(fwd_ctx["src"]) == 2
+    np.testing.assert_allclose(fwd_ctx["sol"]["data"], expected, rtol=1e-13, atol=1e-18)
+    np.testing.assert_array_equal(fwd_ctx["sol"]["data"], fwd_ctx["_orig_sol"])
+
+    for use_cps in (False, True):
+        fixed_direct = mne.convert_forward_solution(
+            fwd_ctx, surf_ori=True, force_fixed=True, use_cps=use_cps, copy=True, verbose=False
+        )
+        raw_ctx = dv.slice_cortical_forward(synth_deep_mixed.fwd)
+        fixed_ref = mne.convert_forward_solution(
+            raw_ctx, surf_ori=True, force_fixed=True, use_cps=use_cps, copy=True, verbose=False
+        )
+        np.testing.assert_allclose(
+            fixed_direct["sol"]["data"], synth_deep_mixed.M @ fixed_ref["sol"]["data"], rtol=1e-4, atol=1e-16
+        )
+
+
+def test_cortical_task_weights_trial_weighted_and_excludes_deep(tmp_path):
+    """cortical_task_weights computes exact trial-weighted sqrt(mean) on go/enter and ignores deep rows 360:377."""
+    layout = DerivativeLayout(tmp_path / "BIDS", task="tokens")
+    times = np.linspace(-0.6, 0.2, 17)
+    for lock, p0, p1 in (("go", 4.0, 16.0), ("enter", 9.0, 25.0)):
+        path = layout.band_power_means(subject="H01", stream="dss", lock=lock)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cond_pow = np.full((3, 1, 377, times.size), np.nan, dtype=np.float64)
+        cond_pow[0, 0, :360, :] = p0
+        cond_pow[1, 0, :360, :] = p1
+        cond_pow[2, 0, :360, :] = 1e6  # zero trials -> must be ignored
+        cond_pow[:, 0, 360:, :] = 1e12  # deep rows -> must be ignored
+        with h5py.File(path, "w") as handle:
+            handle.create_dataset("bands", data=np.array(["beta"], dtype="S"))
+            handle.create_dataset("times", data=times)
+            handle.create_dataset("condition_n", data=np.array([1, 3, 0], dtype=np.int64))
+            handle.create_dataset("condition_power", data=cond_pow)
+
+    w_base, w_targ = dv.cortical_task_weights(layout, "H01", "dss", "beta")
+    assert w_base.shape == (360,) and w_targ.shape == (360,)
+    # (1*4 + 3*16)/4 = 13 -> sqrt(13); (1*9 + 3*25)/4 = 21 -> sqrt(21)
+    np.testing.assert_allclose(w_base, np.sqrt(13.0), rtol=1e-12)
+    np.testing.assert_allclose(w_targ, np.sqrt(21.0), rtol=1e-12)
+
+
+def test_recorded_band_snr_exact_excess_and_floor(synth_deep_mixed):
+    """recorded_band_snr equals exact alpha**2 for orthogonal signal + noise and floors at 0.1."""
+    n_ch, sfreq = len(synth_deep_mixed.info.ch_names), synth_deep_mixed.sfreq
+    t = np.arange(int(round(12.0 * sfreq)), dtype=np.float64) / sfreq
+    noise = np.tile(np.sin(2.0 * np.pi * 18.0 * t), (n_ch, 1)) * 1e-13
+    sig = np.tile(np.sin(2.0 * np.pi * 24.0 * t), (n_ch, 1)) * 1e-13  # orthogonal inside beta (13-30 Hz)
+    er_raw = mne.io.RawArray(noise, synth_deep_mixed.info.copy(), verbose=False)
+    real_raw = mne.io.RawArray(noise + 2.0 * sig, synth_deep_mixed.info.copy(), verbose=False)
+
+    assert dv.recorded_band_snr(real_raw, er_raw, "beta") == pytest.approx(4.0, rel=1e-2)
+    assert dv.recorded_band_snr(er_raw, er_raw, "beta") == pytest.approx(0.1, abs=1e-12)
+    zero_raw = mne.io.RawArray(np.zeros_like(noise), synth_deep_mixed.info.copy(), verbose=False)
+    with pytest.raises(ValueError, match="positive"):
+        dv.recorded_band_snr(real_raw, zero_raw, "beta")
+
+
+def test_make_trial_grid_exact_geometry_and_short_error():
+    """make_trial_grid places exact non-overlapping 1 s trials inside FIR margins and rejects short spans."""
+    hl = half_length(200.0, "beta")
+    onsets, base_len, targ_len = dv.make_trial_grid(200.0, 12800, hl, 50)
+    margin = hl + 40
+    assert (base_len, targ_len, len(onsets)) == (100, 100, 50)
+    assert onsets[0] == margin
+    assert np.all(np.diff(onsets) == (12800 - 2 * margin) // 50)
+    assert onsets[-1] + base_len + targ_len <= 12800 - margin
+    with pytest.raises(ValueError, match="cannot fit"):
+        dv.make_trial_grid(200.0, 2 * margin + 100, hl, 50)
+
+
+def test_simulate_cortical_null_raw_matches_target_snr(synth_deep_mixed):
+    """simulate_cortical_null_raw rescales cortical sensor field so trace(cov_ctx)/trace(cov_er) == snr_rec."""
+    n_sim = 2400
+    onsets, base_len, targ_len = dv.make_trial_grid(
+        synth_deep_mixed.sfreq, n_sim, half_length(synth_deep_mixed.sfreq, "beta"), 5
+    )
+    er_seg = synth_deep_mixed.er_clean[:, :n_sim]
+    w = np.full(len(synth_deep_mixed.labels), 1e-10)
+    raw_null, scale = dv.simulate_cortical_null_raw(
+        synth_deep_mixed.info, synth_deep_mixed.fwd_ctx_mag, synth_deep_mixed.labels,
+        w, 1.5 * w, er_seg, 10.0, "beta", onsets, base_len, targ_len, np.random.default_rng(1),
+    )
+    assert scale > 0.0
+    ctx_only = mne.io.RawArray(raw_null.get_data() - er_seg, synth_deep_mixed.info.copy(), verbose=False)
+    er_raw = mne.io.RawArray(er_seg.copy(), synth_deep_mixed.info.copy(), verbose=False)
+    cov_ctx, _ = empirical_band_covariance(ctx_only, "beta", n_jobs=1)
+    cov_er, _ = empirical_band_covariance(er_raw, "beta", n_jobs=1)
+    assert float(np.trace(cov_ctx.data) / np.trace(cov_er.data)) == pytest.approx(10.0, rel=1e-10)
+
+
+@pytest.mark.parametrize("mode", ["mixed_vol", "vol_only", "cortex"])
+def test_simulate_burst_raw_exact_mg_projection_and_carrier(synth_deep_mixed, mode):
+    """Unified simulate_burst_raw projects exact M @ G_v @ wave with zero baseline and BANDS midpoint carrier."""
+    n_times, onsets, base_len, targ_len = 800, np.array([100, 400]), 50, 100
+    band, moment_nam = "beta", 20.0
+    assert dv.DEEP_VAL_CARRIERS_HZ[band] == pytest.approx(0.5 * sum(BANDS[band]), abs=1e-12)
+    rng_a, rng_b = np.random.default_rng(42), np.random.default_rng(42)
+
+    if mode == "mixed_vol":
+        ori = np.array([0.6, 0.8, 0.0])
+        raw = dv.simulate_burst_raw(
+            synth_deep_mixed.info, synth_deep_mixed.fwd_clean, 3, moment_nam, band,
+            n_times, onsets, base_len, targ_len, rng_a, ori_unit=ori,
+        )
+        col0 = 3 * (synth_deep_mixed.n_cortex + 3)
+        leadfield = synth_deep_mixed.fwd_clean["sol"]["data"][:, col0 : col0 + 3] @ ori
+    elif mode == "vol_only":
+        ori = np.array([0.0, 0.6, 0.8])
+        vol_fwd = mne.make_forward_solution(
+            synth_deep_mixed.info, trans=synth_deep_mixed.trans, src=synth_deep_mixed.src[2:],
+            bem=synth_deep_mixed.sphere, meg=True, eeg=False, verbose=False,
+        )
+        vol_clean = mne.Forward(vol_fwd)
+        vol_clean["sol"]["data"] = synth_deep_mixed.M @ vol_fwd["sol"]["data"]
+        vol_clean["_orig_sol"] = vol_clean["sol"]["data"].copy()
+        raw = dv.simulate_burst_raw(
+            synth_deep_mixed.info, vol_clean, 2, moment_nam, band,
+            n_times, onsets, base_len, targ_len, rng_a, ori_unit=ori,
+        )
+        leadfield = vol_clean["sol"]["data"][:, 6:9] @ ori
+    else:
+        raw = dv.simulate_burst_raw(
+            synth_deep_mixed.info, synth_deep_mixed.fwd_ctx_mag, 5, moment_nam, band,
+            n_times, onsets, base_len, targ_len, rng_a,
+        )
+        fwd_fix = mne.convert_forward_solution(
+            synth_deep_mixed.fwd_ctx_mag, surf_ori=True, force_fixed=True, copy=True, verbose=False
+        )
+        leadfield = fwd_fix["sol"]["data"][:, 5]
+
+    sfreq = synth_deep_mixed.sfreq
+    win = signal.windows.tukey(targ_len, alpha=min(1.0, 2.0 * int(round(0.1 * sfreq)) / targ_len))
+    t_win = np.arange(targ_len, dtype=np.float64) / sfreq
+    wave = np.zeros(n_times, dtype=np.float64)
+    for o in onsets:
+        phi = float(rng_b.uniform(0.0, 2.0 * np.pi))
+        wave[o + base_len : o + base_len + targ_len] = (moment_nam * 1e-9) * win * np.sin(
+            2.0 * np.pi * dv.DEEP_VAL_CARRIERS_HZ[band] * t_win + phi
+        )
+    expected = np.outer(leadfield, wave)
+    data = raw.get_data()
+    np.testing.assert_allclose(data, expected, rtol=1e-12, atol=1e-22)
+    assert np.all(data[:, :150] == 0.0)
+
+
+def test_full_brain_target_power_matches_direct_time_average():
+    """Covariance quadratic form matches direct time-averaged |W @ Z|^2 for scalar and vector-volume weights."""
+    rng = np.random.default_rng(13)
+    n_ch, n_ctx, n_vol, n_t = 12, 10, 5, 200
+    sig = rng.standard_normal((n_ch, n_t)) + 1j * rng.standard_normal((n_ch, n_t))
+
+    w_scalar = rng.standard_normal((n_ctx + n_vol, n_ch))
+    direct_scalar = np.mean(np.abs(w_scalar @ sig) ** 2, axis=1)
+    np.testing.assert_allclose(dv.full_brain_target_power(w_scalar, sig, n_vol=0), direct_scalar, rtol=1e-12)
+
+    w_vec = rng.standard_normal((n_ctx + 3 * n_vol, n_ch))
+    p_all = np.mean(np.abs(w_vec @ sig) ** 2, axis=1)
+    direct_vec = np.concatenate([p_all[:n_ctx], p_all[n_ctx:].reshape(n_vol, 3).sum(axis=1)])
+    np.testing.assert_allclose(dv.full_brain_target_power(w_vec, sig, n_vol=n_vol), direct_vec, rtol=1e-12)
+
+
+def test_cortical_ctf_weights_via_get_cross_talk_exact(synth_deep_mixed):
+    """cortical_ctf_weights matches analytical 0.36/0.64 fractions and real sLORETA resolution_matrix."""
+    src, labels = synth_deep_mixed.fwd["src"], synth_deep_mixed.labels
+    n_tot = synth_deep_mixed.n_cortex + synth_deep_mixed.n_vol
+    p0_v = int(synth_deep_mixed.avg_mat.getrow(0).indices[0])
+    p1_v = int(synth_deep_mixed.avg_mat.getrow(1).indices[0])
+    deep_v = synth_deep_mixed.n_cortex + int(synth_deep_mixed.structures[VOLUME_LABELS[0]][0])
+
+    # Analytical vector-row resolution matrix: energy 3^2=9 in parcel 0 and 4^2=16 in parcel 1 -> 0.36 / 0.64.
+    res = np.zeros((3 * n_tot, 3 * n_tot), dtype=np.float64)
+    res[3 * deep_v + 0, 3 * p0_v + 2] = 3.0
+    res[3 * deep_v + 1, 3 * p1_v + 2] = 4.0
+    w_deep, energy = dv.cortical_ctf_weights(
+        res, src, labels, synth_deep_mixed.structures, avg_mat=synth_deep_mixed.avg_mat, return_row_energy=True
+    )
+    assert energy[0] == pytest.approx(25.0, abs=1e-12)
+    assert w_deep[0, 0] == pytest.approx(0.36, abs=1e-12)
+    assert w_deep[0, 1] == pytest.approx(0.64, abs=1e-12)
+
+    # Real sLORETA resolution matrix has non-negative unit-sum rows across all 17 deep structures.
+    res_sl = resolution_matrix(synth_deep_mixed.info, synth_deep_mixed.inv, synth_deep_mixed.fwd, synth_deep_mixed.M)
+    w_sl = dv.cortical_ctf_weights(res_sl, synth_deep_mixed.inv["src"], labels, synth_deep_mixed.structures, avg_mat=synth_deep_mixed.avg_mat)
+    assert w_sl.shape == (len(VOLUME_LABELS), len(labels))
+    assert np.all(w_sl >= 0.0)
+    np.testing.assert_allclose(w_sl.sum(axis=1), 1.0, atol=1e-12)
+
+
+def test_compute_leakage_gain_signed_fallback_and_nan():
+    """compute_leakage_gain handles normal signed denom, 0.05 dB abs fallback, and near-zero NaN denom."""
+    deep = np.array([0.08, 0.06, 0.04])
+    ctx = np.array([1.0, -1.0, 0.01])
+    w = np.array([[1.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 0.0, 1.0]])
+    out = dv.compute_leakage_gain(deep, ctx, w)
+
+    assert out["leakage_gain"][0] == pytest.approx(0.08, abs=1e-12)
+    assert out["leakage_gain"][1] == pytest.approx(0.06, abs=1e-12)
+    assert np.isnan(out["leakage_gain"][2])
+    np.testing.assert_array_equal(out["used_abs_fallback"], [False, True, False])
+    np.testing.assert_array_equal(out["is_nan_denom"], [False, False, True])
+
+
+def test_score_injection_exact_snr_auc_fpr_and_dle():
+    """score_injection returns exact sensor SNR, ROC-AUC with ties, strict > FPR, and distinct excess/raw DLE."""
+    n_trials, n_ctx, n_deep = 20, 2, 2
+    all_rr = np.array(
+        [[0.0, 0.0, 0.0], [0.012, 0.0, 0.0], [0.0, 0.0, 0.0], [0.003, 0.004, 0.0]], dtype=np.float64
+    )  # ctx: 0,1; deep: 2 (origin), 3 (5 mm from origin); raw peak at ctx 1 (12 mm)
+    null_pow = np.ones((n_trials, n_ctx + n_deep))
+    inj_pow = np.ones((n_trials, n_ctx + n_deep))
+    inj_pow[:7, n_ctx + 0] = 11.0  # 7 values > 10.0 -> FPR = 0.35
+    inj_pow[7, n_ctx + 0] = 10.0   # equality must NOT count
+    tau = np.full(n_ctx + n_deep, 10.0)
+    # ROC-AUC with ties: null=[0]*20, inj=[1]*10 + [0]*10 -> 0.5*1 + 0.5*0.5 = 0.75
+    null_db = np.zeros((n_trials, n_ctx + n_deep))
+    inj_db = np.zeros((n_trials, n_ctx + n_deep))
+    inj_db[:10, n_ctx + 0] = 1.0
+
+    y_null = np.tile([1.0, -1.0], (2, 5))  # var = 1.0
+    sc = dv.score_injection(
+        {"targ_power": null_pow, "db": null_db, "full_targ_power": np.array([0.0, 50.0, 0.0, 0.0])},
+        {"targ_power": inj_pow, "db": inj_db, "full_targ_power": np.array([0.0, 51.0, 1.0, 9.0])},
+        2.0 * y_null, y_null, n_ctx + 0, all_rr[2], all_rr, n_ctx, np.array([2]), np.arange(10), tau, n_ctx_labels=n_ctx,
+    )
+    assert sc["inj_sensor_power_ratio"] == pytest.approx(4.0, abs=1e-12)
+    assert sc["inj_sensor_snr_db"] == pytest.approx(10.0 * np.log10(4.0), abs=1e-12)
+    assert sc["single_win_auc_db"] == pytest.approx(0.75, abs=1e-12)
+    assert sc["deep_fpr"][0] == pytest.approx(0.35, abs=1e-12)
+    assert sc["dle_excess_mm"] == pytest.approx(5.0, abs=1e-12)
+    assert sc["dle_raw_mm"] == pytest.approx(12.0, abs=1e-12)
+    assert sc["peak_in_target"] is False and sc["peak_in_other_deep"] is True and sc["peak_in_cortex"] is False
+
+
+def test_build_omitted_structure_forward_fails_on_mindist_without_retry(synth_deep_mixed):
+    """build_omitted_structure_forward fails when all vertices violate MINDIST_MM (no silent mindist=0 retry)."""
+    # Sphere origin is (0, 0, -0.005) with radius 0.095 m -> top inner-skull is at z=0.090 m.
+    # Place active volume vertices at z=0.088 m (2 mm from skull < MINDIST_MM=5 mm) so all are excluded.
+    out_vol = mne.setup_volume_source_space(
+        subject=None, pos=2.0, sphere=(0.0, 0.0, 0.088, 0.004), mindist=0.0, add_interpolator=False, verbose=False
+    )
+    out_vol[0]["type"] = "vol"
+    assert out_vol[0]["nuse"] > 0
+    with pytest.raises((ValueError, RuntimeError)):
+        dv.build_omitted_structure_forward(
+            synth_deep_mixed.info, out_vol, synth_deep_mixed.sphere, synth_deep_mixed.trans,
+            synth_deep_mixed.M, omitted_name="Outside-Test",
+        )
+
+
+def test_evaluate_decision_rule_frozen_c1_to_c4_and_c5_not_run():
+    """Frozen rule evaluates C1-C4 across both streams, tolerates outgoing spillover, and marks C5 not run."""
+    t1, t2 = _decision_cell(max_other_deep=0.95)  # high outgoing spillover must still pass C4
+    row = dv.evaluate_decision_rule(t1, t2)[0]
+    assert row["verdict"] == "INTERPRETABLE"
+    assert row["failing_criteria"] == "none"
+    assert row["c5_coreg"] == "not run"
+
+    # Single-stream failure (ICA only) fails C2; n_valid=15 fails C2; NaN incoming fails C4.
+    t1_fail, t2_fail = _decision_cell(c2_n_valid=15, c4_max_in=float("nan"))
+    row_fail = dv.evaluate_decision_rule(t1_fail, t2_fail)[0]
+    assert row_fail["verdict"] == "LEAKAGE_CONTROL_ONLY"
+    assert row_fail["failing_criteria"] == "C2;C4"
+    assert row_fail["c5_coreg"] == "not run"
+
+
+def test_evaluate_decision_rule_uses_db_shift_not_raw_power():
+    """C1 evaluates single_win_auc_db (not single_win_auc_pow)."""
+    t1, t2 = _decision_cell(c1_sw_med=0.60, c1_sw_q25=0.55)
+    for r in t2:
+        r["single_win_auc_pow_med"] = 0.99
+        r["single_win_auc_pow_q25"] = 0.99
+    assert dv.evaluate_decision_rule(t1, t2)[0]["failing_criteria"] == "C1"
+
+
+def test_evaluate_decision_rule_exploratory_thresholds_and_tolerance():
+    """Exploratory rule applies its relaxed thresholds and 1e-9 boundary tolerance with C5 not run."""
+    t1, t2 = _decision_cell(
+        c1_cohort=0.70 - 5e-16, c1_sw_med=0.60, c1_sw_q25=0.55,
+        c2_gain=0.50 + 5e-16, c3_dle=20.0, c3_peak_n=11, c4_max_in=(0.24 + 0.26) / 2.0,
+    )
+    row = dv.evaluate_decision_rule(
+        t1, t2, rule=dv.EXPLORATORY_RULE, pass_label="EXPLORATORY_PASS", fail_label="EXPLORATORY_FAIL"
+    )[0]
+    assert row["verdict"] == "EXPLORATORY_PASS"
+    assert row["failing_criteria"] == "none"
+    assert row["c5_coreg"] == "not run"
+
+    t1_bad, t2_bad = _decision_cell(c4_max_in=0.25 + 1e-6)
+    bad = dv.evaluate_decision_rule(
+        t1_bad, t2_bad, rule=dv.EXPLORATORY_RULE, pass_label="EXPLORATORY_PASS", fail_label="EXPLORATORY_FAIL"
+    )[0]
+    assert bad["verdict"] == "EXPLORATORY_FAIL" and bad["failing_criteria"] == "C4"
+
+
+def test_compute_centroid_distances_exact_136_pairs():
+    """compute_centroid_distances yields 136 pairs with exact median, min, max, and IQR in mm."""
+    n_s = len(VOLUME_LABELS)
+    sub_c = {
+        f"H{i + 1:02d}": np.column_stack([np.arange(n_s) * (0.010 + 0.001 * i), np.zeros(n_s), np.zeros(n_s)])
+        for i in range(4)
+    }
+    rows = dv.compute_centroid_distances(sub_c)
+    assert len(rows) == 136
+    # Adjacent structures have distances [10, 11, 12, 13] mm -> med=11.5, min=10, max=13, iqr=1.5
+    adj = [r for r in rows if r["structure_a"] == VOLUME_LABELS[0] and r["structure_b"] == VOLUME_LABELS[1]][0]
+    assert adj["centroid_dist_mm_med"] == pytest.approx(11.5, abs=1e-10)
+    assert adj["centroid_dist_mm_min"] == pytest.approx(10.0, abs=1e-10)
+    assert adj["centroid_dist_mm_max"] == pytest.approx(13.0, abs=1e-10)
+    assert adj["centroid_dist_mm_iqr"] == pytest.approx(1.5, abs=1e-10)
+
+
+def test_aggregate_and_decide_writes_tsv_only_real_table7_and_no_a4(tmp_path):
+    """aggregate_and_decide writes TSVs (zero JSON twins, no manifest/passing files) and real Table 7 without A4."""
+    osc_dir = tmp_path / "in" / "osc"
+    osc_dir.mkdir(parents=True)
+    for idx, sub in enumerate(dv.ALL_SUBJECTS):
+        for stream in ("dss", "ica"):
+            for band in dv.DEEP_VAL_BANDS:
+                atomic_write_json(
+                    osc_dir / f"sub-{sub}_proc-{stream}_band-{band}_osc.json",
+                    _osc_record(sub, stream, band, idx, include_injections=(band == "beta")),
+                )
+
+    # Without slurm_jobs.json: Table 7 omits A4 and drops unmeasured Slurm columns (never writes 'local' or 0 RSS).
+    out_no_sacct = tmp_path / "out_no_sacct"
+    dv.aggregate_and_decide(tmp_path / "in", out_no_sacct, require_full_cohort=True)
+    rep = out_no_sacct / "report"
+    assert not list(rep.glob("*.json"))
+    t7_plain = pd.read_csv(rep / "table7_provenance_and_jobs.tsv", sep="\t")
+    assert list(t7_plain["array_name"]) == ["A1_cp4-osc"]
+    assert "job_id" not in t7_plain.columns and "maxrss_max_gib" not in t7_plain.columns
+    t6 = pd.read_csv(rep / "table6_decision_verdict.tsv", sep="\t")
+    assert set(t6["c5_coreg"]) == {"not run"}
+    assert not any("C5" in str(x) for x in t6["failing_criteria"])
+
+    # With slurm_jobs.json: Table 7 records real sacct accounting for A1-A3 and omits A4.
+    atomic_write_json(
+        tmp_path / "in" / "slurm_jobs.json",
+        {
+            "A1_cp4-osc": {
+                "job_id": "8847737,8940042", "n_tasks": 320, "completed_ok": 320, "failed": 0,
+                "maxrss_max_gib": 9.825, "core_hours": 437.008, "account": "rrg-kjerbi_cpu",
+            }
+        },
+    )
+    out_sacct = tmp_path / "out_sacct"
+    dv.aggregate_and_decide(tmp_path / "in", out_sacct, require_full_cohort=True)
+    t7 = pd.read_csv(out_sacct / "report" / "table7_provenance_and_jobs.tsv", sep="\t")
+    assert list(t7["array_name"]) == ["A1_cp4-osc"]
+    assert t7.loc[0, "job_id"] == "8847737,8940042"
+    assert t7.loc[0, "maxrss_max_gib"] == pytest.approx(9.825, abs=1e-6)
+    assert t7.loc[0, "core_hours"] == pytest.approx(437.008, abs=1e-6)
+
+
+def test_aggregate_requires_full_32_subject_cohort(tmp_path):
+    """aggregate_and_decide raises ValueError naming missing band and subject when cohort is incomplete."""
+    osc_dir = tmp_path / "osc"
+    osc_dir.mkdir()
+    for idx, sub in enumerate(dv.ALL_SUBJECTS):
+        for stream in ("dss", "ica"):
+            for band in dv.DEEP_VAL_BANDS:
+                if (sub, stream, band) == ("H19", "dss", "gamma"):
+                    continue
+                atomic_write_json(
+                    osc_dir / f"sub-{sub}_proc-{stream}_band-{band}_osc.json",
+                    _osc_record(sub, stream, band, idx, include_injections=False),
+                )
+    with pytest.raises(ValueError, match="gamma.*H19"):
+        dv.aggregate_and_decide(tmp_path, tmp_path / "out", require_full_cohort=True)
+
+
+def test_figures_draw_missing_values_as_nan_and_use_rule_labels():
+    """Public build_validation_figures draws missing bars as NaN (never 0), reads rule labels, and notes A4 not run."""
+    t1_row = {
+        "structure": "Right-Cerebellum-Cortex", "method": "sloreta", "stream": "dss", "band": "beta",
+        "n_subjects": 32, "null_db_med": 0.2, "n_valid_gain": 10, "n_fallback_abs_denom": 0,
+    }
+    t2_row = {
+        "structure": "Right-Cerebellum-Cortex", "locus": "centroid", "method": "sloreta", "stream": "dss",
+        "band": "beta", "moment_nam": 20.0, "inj_sensor_power_ratio_med": 0.2, "cohort_auc_db": 0.9,
+        "single_win_auc_db_med": 0.8, "single_win_auc_db_q25": 0.7, "dle_excess_mm_med": 12.0,
+        "peak_in_target_n": 20,
+    }
+    t4_row = {
+        "structure": "Right-Cerebellum-Cortex", "hand": "right", "stream": "dss", "alpha": 0.5,
+        "moment_nam": 20.0, "null_active_frac": 0.1, "converged_frac": 0.9,
+        "cohort_auc_energy": 0.8, "dle_all_mm_med": float("nan"), "active_in_target_frac": 0.5,
+    }
+    t5_row = {
+        "control_type": "omitted_structure", "injected_locus": "Right-VentralDC", "method": "sloreta",
+        "stream": "dss", "band": "beta", "target_structure": "Right-Cerebellum-Cortex", "fpr_at_p95": 0.12,
+    }
+    figs = dv.build_validation_figures([], [t1_row], [t2_row], {}, [t4_row], [t5_row])
+    try:
+        # Fig 3 DLE panel: only 1 of 17 structures present -> the 16 missing bars must be NaN (never 0.0).
+        ax_dle = figs["fig3_beta_localisation_and_spillover"].axes[0]
+        widths = [p.get_width() for p in ax_dle.patches[:17]]
+        assert widths[0] == pytest.approx(12.0)
+        assert all(np.isnan(w) for w in widths[1:])
+        leg_texts = [t.get_text() for t in ax_dle.get_legend().get_texts()]
+        assert f"Frozen C3 ({dv.FROZEN_RULE['c3_dle_mm_med']:g} mm)" in leg_texts
+
+        # Fig 4 Panel C: non-finite DLE drawn as NaN, missing structures drawn as NaN.
+        ax_4c = figs["fig4_gamma_map_evoked"].axes[2]
+        assert all(np.isnan(p.get_width()) for p in ax_4c.patches)
+
+        # Fig 5 Panel C: A4 not run note present, missing omitted bars drawn as NaN.
+        ax_5a, _, ax_5c = figs["fig5_beta_literature_controls"].axes[:3]
+        assert np.isnan(ax_5a.patches[1].get_width())
+        assert any("A4 not run" in t.get_text() for t in ax_5c.texts)
+    finally:
+        for fig in figs.values():
+            plt.close(fig)

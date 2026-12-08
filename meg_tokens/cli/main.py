@@ -392,34 +392,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     deep_validation = meg_commands.add_parser(
         "deep-validation",
-        help="Deep-source validation (osc, gmap, ctrl, coreg, aggregate, closed-loop, v5-controls, check-blind).",
+        help="Deep-source validation (osc, gmap, ctrl, aggregate, closed-loop, v5-controls, check-blind).",
     )
     deep_validation.add_argument(
         "mode",
-        choices=(
-            "osc",
-            "gmap",
-            "ctrl",
-            "coreg",
-            "aggregate",
-            "closed-loop",
-            "v5-controls",
-            "check-blind",
-        ),
+        choices=("osc", "gmap", "ctrl", "aggregate", "closed-loop", "v5-controls", "check-blind"),
         help="Validation stage to run.",
     )
-    deep_validation.add_argument("--subject", help="Single subject ID (required for osc, gmap, ctrl, coreg, closed-loop, v5-controls).")
-    deep_validation.add_argument("--stream", choices=STREAMS, help="Cleaning stream (required for osc, gmap, ctrl, coreg, closed-loop, v5-controls).")
-    deep_validation.add_argument("--band", choices=("theta", "alpha", "beta", "gamma", "highgamma"), help="Frequency band (required for osc, ctrl, coreg, closed-loop, v5-controls, check-blind).")
+    deep_validation.add_argument("--subject", help="Single subject ID.")
+    deep_validation.add_argument("--stream", choices=STREAMS, help="Cleaning stream.")
+    deep_validation.add_argument("--band", choices=("theta", "alpha", "beta", "gamma", "highgamma"), help="Frequency band.")
     deep_validation.add_argument("--out-dir", dest="out_dir", required=True, help="Output directory for validation files.")
     deep_validation.add_argument("--in-dir", dest="in_dir", help="Input directory for aggregate (default: --out-dir).")
-    deep_validation.add_argument("--structures", nargs="+", help="Structures to test in coreg mode (default: read from passing list).")
-    deep_validation.add_argument("--seed", type=int, default=20261206, help="Base RNG seed.")
-    deep_validation.add_argument("--n-null-blocks", dest="n_null_blocks", type=int, default=5, help="Part (a) null blocks per cell (default: 5).")
-    deep_validation.add_argument("--project-copy-dir", dest="project_copy_dir", help="Optional /project directory to mirror report tables and figures.")
-    deep_validation.add_argument("--tier", choices=("canary", "tier1d", "tier2b", "tier2b_addon"), default="tier1d", help="Closed-loop validation tier (default: tier1d).")
-    deep_validation.add_argument("--r-leak", dest="r_leak", type=int, default=5, help="Number of closed-loop leakage realisations per recording (default: 5).")
-    deep_validation.add_argument("--cp4-dir", dest="cp4_dir", help="Optional read-only Checkpoint 4 directory to reuse osc/*.json snr_rec.")
+    deep_validation.add_argument("--seed", type=int, default=None, help="Base RNG seed.")
+    deep_validation.add_argument("--n-null-blocks", dest="n_null_blocks", type=int, default=5, help="Null blocks per cell (default: 5).")
+    deep_validation.add_argument("--tier", choices=("canary", "tier1d", "tier2b"), default="tier1d", help="Closed-loop tier (default: tier1d).")
+    deep_validation.add_argument("--r-leak", dest="r_leak", type=int, default=5, help="Closed-loop leakage realisations per recording (default: 5).")
+    deep_validation.add_argument("--cp4-dir", dest="cp4_dir", help="Optional read-only directory to reuse osc/*.json snr_rec.")
+    deep_validation.add_argument("--moment-nam", dest="moment_nam", type=float, default=None, help="Dipole moment in nAm for v5-controls (default: 20.0).")
     deep_validation.add_argument("--canary", action="store_true", help="Run canary subset (v5-controls or check-blind).")
 
     features = domains.add_parser("features", help="Neural feature extraction.")
@@ -1074,9 +1064,18 @@ def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> o
 def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> object:
     import json
 
+    from meg_tokens.core import WorkflowResult
+    from meg_tokens.workflows.deep_closed_loop import (
+        DEFAULT_CLOSED_LOOP_SEED,
+        check_blind_outputs,
+        resolve_deep_validation_seed,
+        run_closed_loop_subject_band,
+        run_v5_buried_cortex_controls,
+    )
     from meg_tokens.workflows.deep_validation import (
+        BENCHMARK_MOMENT_NAM,
+        DEFAULT_SEED,
         aggregate_and_decide,
-        run_coreg_perturbation,
         run_gamma_map_subject,
         run_omitted_and_nearest_controls,
         run_oscillatory_subject_band,
@@ -1084,27 +1083,19 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
 
     mode = args.mode
     if mode == "aggregate":
-        return aggregate_and_decide(
-            args.in_dir or args.out_dir,
-            args.out_dir,
-            project_copy_dir=args.project_copy_dir,
-        )
+        return aggregate_and_decide(args.in_dir or args.out_dir, args.out_dir)
     if mode == "check-blind":
-        from meg_tokens.core import WorkflowResult
-        from meg_tokens.workflows.deep_closed_loop import check_blind_outputs
-
         if not args.band:
             raise ValueError("Mode 'check-blind' requires: --band.")
-        subjects = (normalize_subject_id(args.subject),) if args.subject else None
-        streams = (args.stream,) if args.stream else ("dss", "ica")
         kwargs: dict[str, object] = {
             "band": args.band,
             "tier": args.tier,
-            "streams": streams,
+            "streams": (args.stream,) if args.stream else ("dss", "ica"),
             "canary": bool(args.canary),
+            "moment_nam": BENCHMARK_MOMENT_NAM if args.moment_nam is None else float(args.moment_nam),
         }
-        if subjects is not None:
-            kwargs["subjects"] = subjects
+        if args.subject:
+            kwargs["subjects"] = (normalize_subject_id(args.subject),)
         report = check_blind_outputs(args.out_dir, **kwargs)
         print(json.dumps(report, indent=2, sort_keys=True))
         if not report["ok"]:
@@ -1116,23 +1107,20 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
         )
 
     sub = normalize_subject_id(args.subject) if args.subject else None
-    missing = []
-    if not sub:
-        missing.append("--subject")
-    if not args.stream:
-        missing.append("--stream")
-    if mode in ("osc", "ctrl", "coreg", "closed-loop", "v5-controls") and not args.band:
-        missing.append("--band")
+    missing = [
+        flag
+        for flag, present in (
+            ("--subject", bool(sub)),
+            ("--stream", bool(args.stream)),
+            ("--band", mode == "gmap" or bool(args.band)),
+        )
+        if not present
+    ]
     if missing:
         raise ValueError(f"Mode '{mode}' requires: {', '.join(missing)}.")
 
+    seed = resolve_deep_validation_seed(mode, args.seed, default_cp4=DEFAULT_SEED, default_cl=DEFAULT_CLOSED_LOOP_SEED)
     if mode == "closed-loop":
-        from meg_tokens.workflows.deep_closed_loop import (
-            DEFAULT_CLOSED_LOOP_SEED,
-            run_closed_loop_subject_band,
-        )
-
-        cl_seed = DEFAULT_CLOSED_LOOP_SEED if args.seed == 20261206 else args.seed
         return run_closed_loop_subject_band(
             project,
             subject=sub,
@@ -1141,27 +1129,21 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
             out_dir=args.out_dir,
             tier=args.tier,
             r_leak=args.r_leak,
-            seed=cl_seed,
+            seed=seed,
             cp4_dir=args.cp4_dir,
         )
     if mode == "v5-controls":
-        from meg_tokens.workflows.deep_closed_loop import (
-            DEFAULT_CLOSED_LOOP_SEED,
-            run_v5_buried_cortex_controls,
-        )
-
-        v5_seed = DEFAULT_CLOSED_LOOP_SEED if args.seed == 20261206 else args.seed
         return run_v5_buried_cortex_controls(
             project,
             subject=sub,
             stream=args.stream,
             band=args.band,
             out_dir=args.out_dir,
+            moment_nam=BENCHMARK_MOMENT_NAM if args.moment_nam is None else float(args.moment_nam),
             canary=bool(args.canary),
-            seed=v5_seed,
+            seed=seed,
             cp4_dir=args.cp4_dir,
         )
-
     if mode == "osc":
         return run_oscillatory_subject_band(
             project,
@@ -1169,93 +1151,14 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
             stream=args.stream,
             band=args.band,
             out_dir=args.out_dir,
-            seed=args.seed,
+            seed=seed,
             n_null_blocks=args.n_null_blocks,
         )
     if mode == "gmap":
-        return run_gamma_map_subject(
-            project,
-            subject=sub,
-            stream=args.stream,
-            out_dir=args.out_dir,
-            seed=args.seed,
-        )
+        return run_gamma_map_subject(project, subject=sub, stream=args.stream, out_dir=args.out_dir, seed=seed)
     if mode == "ctrl":
         return run_omitted_and_nearest_controls(
-            project,
-            subject=sub,
-            stream=args.stream,
-            band=args.band,
-            out_dir=args.out_dir,
-            seed=args.seed,
-        )
-    if mode == "coreg":
-        structures = args.structures
-        if structures is None:
-            def _extract_band_structures(payload: object, band: str) -> list[str]:
-                if isinstance(payload, list):
-                    if payload and isinstance(payload[0], dict):
-                        return list(
-                            dict.fromkeys(
-                                entry["structure"]
-                                for entry in payload
-                                if "structure" in entry and entry.get("band") in (None, band)
-                            )
-                        )
-                    return [str(s) for s in payload]
-                if isinstance(payload, dict):
-                    by_band = payload.get("by_band")
-                    if isinstance(by_band, dict) and band in by_band:
-                        return [str(s) for s in by_band[band]]
-                    if band in payload and isinstance(payload[band], list):
-                        return [str(s) for s in payload[band]]
-                    for key in ("structures", "passing_structures", "passing"):
-                        val = payload.get(key)
-                        if isinstance(val, list):
-                            if val and isinstance(val[0], dict):
-                                return list(
-                                    dict.fromkeys(
-                                        entry["structure"]
-                                        for entry in val
-                                        if "structure" in entry
-                                        and entry.get("band") in (None, band)
-                                    )
-                                )
-                            return [str(s) for s in val]
-                raise ValueError("unrecognized passing structures format")
-
-            report_dir = Path(args.out_dir) / "report"
-            passing_path = report_dir / "passing_criteria1_to_4.json"
-            if not passing_path.is_file():
-                raise FileNotFoundError(
-                    f"Passing structures file not found: {passing_path}. "
-                    "Run 'meg deep-validation aggregate' first or pass --structures."
-                )
-            paths_to_read = [passing_path]
-            exploratory_path = report_dir / "passing_criteria1_to_4_exploratory.json"
-            if exploratory_path.is_file():
-                paths_to_read.append(exploratory_path)
-
-            merged: list[str] = []
-            for path in paths_to_read:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                try:
-                    extracted = _extract_band_structures(payload, args.band)
-                except ValueError as exc:
-                    raise ValueError(
-                        f"Unrecognized passing structures format in {path}; "
-                        "pass --structures explicitly."
-                    ) from exc
-                merged.extend(extracted)
-            structures = list(dict.fromkeys(merged))
-        return run_coreg_perturbation(
-            project,
-            subject=sub,
-            stream=args.stream,
-            band=args.band,
-            structures_to_test=structures,
-            out_dir=args.out_dir,
-            seed=args.seed,
+            project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir, seed=seed
         )
     raise ValueError(f"Unsupported deep-validation mode: {mode}")
 
