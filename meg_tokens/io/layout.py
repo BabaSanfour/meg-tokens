@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from meg_tokens.core import normalize_subject_id, parse_run_label
+from meg_tokens.core.constants import DEFAULT_APERIODIC_MODE, DEFAULT_TASK, PARCELLATION
 
 from .contract import derivative_path
 
@@ -25,13 +26,13 @@ class DerivativeLayout:
     """Build exact MEG Tokens derivative paths from canonical entities."""
 
     root: Path
-    task: str = "tokens"
+    task: str = DEFAULT_TASK
 
     def __init__(
         self,
         root: str | Path,
         *,
-        task: str = "tokens",
+        task: str = DEFAULT_TASK,
     ) -> None:
         object.__setattr__(self, "root", Path(root))
         object.__setattr__(self, "task", task)
@@ -293,23 +294,6 @@ class DerivativeLayout:
             extension=".tsv",
         )
 
-    def find_epochs(
-        self,
-        *,
-        subject: str,
-        run: str,
-        condition: Optional[str],
-        alignment: str,
-        stream: str,
-    ) -> Path:
-        """The epoch derivative for one run, lock and stream, which must exist."""
-        path = self.epochs(
-            subject=subject, run=run, condition=condition, alignment=alignment, stream=stream,
-        )
-        if not path.is_file():
-            raise FileNotFoundError(f"No epochs at {path}. Run `meg-tokens meg epoch` first.")
-        return path
-
     def source(
         self,
         *,
@@ -387,7 +371,7 @@ class DerivativeLayout:
     def band_power_means(self, *, subject: str, stream: str, lock: str, variant: Optional[str] = None) -> Path:
         """A subject's mean band power per condition and per decision-time quintile, around one lock."""
         return self.path(
-            subject=subject, processing=stream, space="HCPMMP1", description=_description(lock, variant),
+            subject=subject, processing=stream, space=PARCELLATION, description=_description(lock, variant),
             suffix="powermeans", extension=".h5",
         )
 
@@ -453,11 +437,22 @@ class DerivativeLayout:
     ) -> Path:
         """The cohort's band choice from spectral peaks: the specparam model (``specparam``, ``.json``), its
         readings (``bands``, ``.h5``) and their figures (``datatype="fig"``); a knee is named, the fixed
-        aperiodic component (the preprint's) is not."""
+        aperiodic component (default) is not."""
         return self.path(
             subject="group", datatype=datatype, processing=stream,
-            description=_description(lock, None if aperiodic == "fixed" else aperiodic), suffix=suffix,
+            description=_description(lock, None if aperiodic == DEFAULT_APERIODIC_MODE else aperiodic), suffix=suffix,
             extension=extension,
+        )
+
+    def band_power_subjects(self, *, stream: str, lock: str) -> list[str]:
+        """Sorted subject IDs with assembled band-power trial tables for ``stream`` and ``lock``."""
+        pattern = f"sub-*/meg/sub-*_task-{self.task}_proc-{stream}_desc-{lock}_trials.tsv"
+        return sorted(
+            {
+                normalize_subject_id(path.name.split("_", 1)[0].removeprefix("sub-"))
+                for path in self.derivatives_root.glob(pattern)
+                if path.is_file()
+            }
         )
 
 

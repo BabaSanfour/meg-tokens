@@ -10,7 +10,9 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-STREAM_ORDER: Final[tuple[str, ...]] = ("dss", "ica")
+from meg_tokens.core.constants import STREAMS
+
+STREAM_ORDER: Final[tuple[str, ...]] = STREAMS
 STREAM_COLORS: Final[Mapping[str, str]] = {
     "dss": "#6250d6",  # violet
     "ica": "#c98500",  # dark yellow

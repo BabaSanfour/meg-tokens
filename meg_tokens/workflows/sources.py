@@ -11,7 +11,7 @@ import mne
 import numpy as np
 
 from meg_tokens.core import STREAMS, ProjectConfig, RunSpec, WorkflowResult
-from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
+from meg_tokens.io import DerivativeLayout, provenance_metadata, require_file, save_sidecar
 from meg_tokens.meg.meg_bids import nearest_emptyroom, task_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
@@ -27,7 +27,6 @@ from meg_tokens.meg.sources import (
     head_model,
     inverse,
     preprocess_emptyroom,
-    provenance_metadata,
 )
 
 

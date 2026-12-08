@@ -12,15 +12,19 @@ import mne
 import numpy as np
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
-from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
-from meg_tokens.meg.band_power import LOCKS, PARCELLATION, fsaverage_morph, hcp_labels, morph_map
-from meg_tokens.meg.epoching import WINDOWS
-from meg_tokens.meg.evoked import CONDITIONS, condition_masks, source_time_courses
+from meg_tokens.core.constants import (
+    EPOCH_LOCKS,
+    FSAVERAGE_SPACE,
+    PARCELLATION,
+    TWELVE_CONDITIONS,
+    WINDOWS,
+)
+from meg_tokens.io import DerivativeLayout, provenance_metadata, require_file, save_sidecar
+from meg_tokens.meg.band_power import fsaverage_morph, hcp_labels, morph_map
+from meg_tokens.meg.evoked import condition_masks, source_time_courses
 from meg_tokens.meg.meg_bids import epoched_meg_runs
 from meg_tokens.meg.preprocessing import HIGH_PASS, LOW_PASS
-from meg_tokens.meg.sources import (
-    LAMBDA2, METHOD, VOLUME_LABELS, aseg_path, provenance_metadata,
-)
+from meg_tokens.meg.sources import LAMBDA2, METHOD, VOLUME_LABELS, aseg_path
 
 
 def evoked_subject(
@@ -28,7 +32,7 @@ def evoked_subject(
     subject: str,
     *,
     stream: str,
-    locks: Sequence[str] = LOCKS,
+    locks: Sequence[str] = EPOCH_LOCKS,
     source_root: Optional[str | Path] = None,
     output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
@@ -48,7 +52,7 @@ def evoked_subject(
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     outputs, labels, deep, morph = [], None, None, None
     for lock in locks:
-        totals, counts, times = {}, dict.fromkeys(CONDITIONS, 0), None
+        totals, counts, times = {}, dict.fromkeys(TWELVE_CONDITIONS, 0), None
         for run, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream):
             inv_path = require_file(
                 sources_layout.inverse(subject=run.subject, run=run.run, condition=run.condition, stream=stream),
@@ -87,12 +91,12 @@ def evoked_subject(
 
         shapes = [(len(labels), times.size), (len(VOLUME_LABELS), 3, times.size), (morph.morph_mat.shape[0], times.size)]
         regions, structures, fsaverage = (
-            np.full((len(CONDITIONS), *shape), np.nan, dtype=np.float32) for shape in shapes
+            np.full((len(TWELVE_CONDITIONS), *shape), np.nan, dtype=np.float32) for shape in shapes
         )
-        for index, name in enumerate(CONDITIONS):
+        for index, name in enumerate(TWELVE_CONDITIONS):
             if counts[name]:
                 regions[index], structures[index], fsaverage[index] = (total / counts[name] for total in totals[name])
-        n_trials = np.array([counts[name] for name in CONDITIONS])
+        n_trials = np.array([counts[name] for name in TWELVE_CONDITIONS])
         attrs = {
             "subject": subject, "stream": stream, "lock": lock, "method": METHOD, "lambda2": LAMBDA2,
             "nave": 1, "filter": f"{HIGH_PASS:g}-{LOW_PASS:g} Hz as cleaned", "baseline": "none",
@@ -104,18 +108,18 @@ def evoked_subject(
             handle.create_dataset("erp", data=regions)
             handle.create_dataset("deep", data=structures)
             handle.create_dataset("n_trials", data=n_trials)
-            handle.create_dataset("conditions", data=np.array(CONDITIONS, dtype="S"))
+            handle.create_dataset("conditions", data=np.array(TWELVE_CONDITIONS, dtype="S"))
             handle.create_dataset("sources", data=np.array([label.name for label in labels], dtype="S"))
             handle.create_dataset("deep_sources", data=np.array(VOLUME_LABELS, dtype="S"))
             handle.create_dataset("deep_axes", data=np.array(["x", "y", "z"], dtype="S"))
             handle.create_dataset("times", data=times)
             handle.attrs.update({**attrs, "orientation": "cortex normal, mean_flip; deep x, y, z (head), mean",
                                  "parcellation": PARCELLATION})
-        fsaverage_path = destination.evoked(subject=subject, stream=stream, lock=lock, space="fsaverage")
+        fsaverage_path = destination.evoked(subject=subject, stream=stream, lock=lock, space=FSAVERAGE_SPACE)
         with h5py.File(fsaverage_path, "w") as handle:
             handle.create_dataset("erp", data=fsaverage, chunks=(1, min(fsaverage.shape[1], 1024), times.size))
             handle.create_dataset("n_trials", data=n_trials)
-            handle.create_dataset("conditions", data=np.array(CONDITIONS, dtype="S"))
+            handle.create_dataset("conditions", data=np.array(TWELVE_CONDITIONS, dtype="S"))
             handle.create_dataset("vertices_lh", data=morph.vertices_to[0])
             handle.create_dataset("vertices_rh", data=morph.vertices_to[1])
             handle.create_dataset("times", data=times)
@@ -125,7 +129,7 @@ def evoked_subject(
             "subject": subject, "stream": stream, "lock": lock, "analysis_window_s": list(WINDOWS[lock]),
             "regions": "cortex normal component, mean_flip per HCP-MMP1 region",
             "deep": "mean of each of x, y, z (head coordinates) per aseg structure",
-            "n_trials": {name: counts[name] for name in CONDITIONS},
+            "n_trials": {name: counts[name] for name in TWELVE_CONDITIONS},
         })
         outputs.extend([path, fsaverage_path])
     return WorkflowResult(

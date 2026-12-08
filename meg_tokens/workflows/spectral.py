@@ -20,8 +20,8 @@ from meg_tokens.analysis.bands import (
     resampled_bands,
 )
 from meg_tokens.core import BandChoiceConfig, ProjectConfig, WorkflowResult
+from meg_tokens.core.constants import BAND_CHOICE_MIN_R2, BANDS, DEFAULT_FIT_LOCK
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
-from meg_tokens.meg.band_power import BANDS
 from meg_tokens.meg.meg_bids import epoched_meg_runs, staged_subjects
 
 SPECTRAL_FMIN = 1.0
@@ -33,7 +33,6 @@ BAND_CHOICE_FMIN = 1.0
 BAND_CHOICE_FMAX = 35.0
 BAND_CHOICE_BIN_HZ = 1.0
 BAND_CHOICE_N_RESAMPLES = 2000
-BAND_CHOICE_MIN_R2 = 0.9
 
 # The lines of the sweep, in multiples of the histogram's mean bin.
 SWEEP_LINES = np.linspace(0.5, 2.0, 61)
@@ -44,7 +43,7 @@ def sensor_spectra(
     subject: str,
     *,
     stream: str,
-    lock: str = "enter",
+    lock: str = DEFAULT_FIT_LOCK,
     output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """One subject's magnetometer spectra around one lock, trial-averaged over every Fast and Slow run.
@@ -58,8 +57,6 @@ def sensor_spectra(
     total, count, freqs, channels, inputs = 0.0, 0, None, None, []
     for _, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream):
         epochs = mne.read_epochs(path, preload=True, verbose=False)
-        if not len(epochs):
-            continue
         spectrum = epochs.compute_psd(
             method="welch",
             fmin=SPECTRAL_FMIN,
@@ -112,7 +109,7 @@ def band_choice(
     n_resamples: int = BAND_CHOICE_N_RESAMPLES,
     min_r2: float = BAND_CHOICE_MIN_R2,
 ) -> WorkflowResult:
-    """The preprint's band choice (its Fig S1) on the cohort's sensor spectra, and the checks of it.
+    """Cohort frequency-band selection from sensor spectral peaks via specparam.
 
     One specparam model of every subject's magnetometer spectra (FOOOF's
     defaults, ``settings.aperiodic``), saved as specparam's own JSON (its
@@ -121,7 +118,7 @@ def band_choice(
     ``freqs``) and its 95 % interval over resampled subjects; each subject's
     peaks per bin (``shares``, subjects x bins between ``edges``) and its
     interval; the bands above the mean bin (``bands``, NaN where none holds a
-    preprint band's centre), their edges in each resample (``bands_resampled``)
+    canonical band's centre), their edges in each resample (``bands_resampled``)
     and their 95 % intervals (``bands_interval``, bands x 2 x 2); which bins
     lie above each line of the sweep (``sweep``, ``lines`` x bins); and per
     spectrum the ``exponent``, ``r2`` and ``subject``.
@@ -168,13 +165,15 @@ def band_choice(
     periodic = np.stack([periodic[owner == s].mean(axis=0) for s in range(n)])
     edges = np.arange(BAND_CHOICE_FMIN, BAND_CHOICE_FMAX + BAND_CHOICE_BIN_HZ / 2, BAND_CHOICE_BIN_HZ)
     shares = peak_shares(centre, peak_owner, n, edges)
-    preprint = {name: band for name, band in BANDS.items() if band[1] <= BAND_CHOICE_FMAX}
+    reference_bands = {
+        name: band for name, band in BANDS.items() if band[1] <= BAND_CHOICE_FMAX
+    }
     resamples = np.random.default_rng(0).integers(0, n, (n_resamples, n))
-    resampled_shares, resampled = resampled_bands(shares, edges, preprint, resamples)
+    resampled_shares, resampled = resampled_bands(shares, edges, reference_bands, resamples)
     found = bands_above(shares.mean(axis=0), edges, shares.mean())
-    chosen = np.array([band_at(found, band) or (np.nan, np.nan) for band in preprint.values()])
-    bands_resampled = np.stack([resampled[name] for name in preprint])
-    bands_interval = np.full((len(preprint), 2, 2), np.nan)
+    chosen = np.array([band_at(found, band) or (np.nan, np.nan) for band in reference_bands.values()])
+    bands_resampled = np.stack([resampled[name] for name in reference_bands])
+    bands_interval = np.full((len(reference_bands), 2, 2), np.nan)
     for i, draws in enumerate(bands_resampled):
         finite = draws[np.all(np.isfinite(draws), axis=1)]
         if finite.size:
@@ -193,12 +192,12 @@ def band_choice(
                                                [2.5, 97.5], axis=0),
             "edges": edges, "shares": shares, "shares_interval": np.percentile(resampled_shares, [2.5, 97.5], axis=0),
             "bands": chosen, "bands_resampled": bands_resampled, "bands_interval": bands_interval,
-            "preprint_bands": np.array(list(preprint.values())), "lines": SWEEP_LINES,
+            "reference_bands": np.array(list(reference_bands.values())), "lines": SWEEP_LINES,
             "sweep": line_sweep(shares.mean(axis=0), SWEEP_LINES), "exponent": aperiodic[:, -1], "r2": r2,
             "error": error, "subject": owner,
         }.items():
             handle.create_dataset(name, data=data)
-        handle.create_dataset("band_names", data=np.array(list(preprint), dtype="S"))
+        handle.create_dataset("band_names", data=np.array(list(reference_bands), dtype="S"))
         handle.create_dataset("subjects", data=np.array(selected, dtype="S"))
 
     resolved = {
@@ -220,11 +219,11 @@ def band_choice(
         "r2_range": [round(float(r2.min()), 3), round(float(r2.max()), 3)],
         "spectra_below_min_r2": int((r2 < min_r2).sum()),
         "bands_above_mean_bin": [list(band) for band in found],
-        "bands": {name: {"preprint": list(band), "here": None if np.isnan(edge[0]) else edge.tolist(),
+        "bands": {name: {"reference": list(band), "here": None if np.isnan(edge[0]) else edge.tolist(),
                          "lower_edge_95": None if np.isnan(ci[0, 0]) else ci[0].round(1).tolist(),
                          "upper_edge_95": None if np.isnan(ci[1, 0]) else ci[1].round(1).tolist(),
                          "resamples_without": round(float(np.isnan(resampled[name][:, 0]).mean()), 3)}
-                  for (name, band), edge, ci in zip(preprint.items(), chosen, bands_interval)},
+                  for (name, band), edge, ci in zip(reference_bands.items(), chosen, bands_interval)},
         "resamples_theta_alpha_one_band": round(float(np.mean(np.all(resampled["theta"] == resampled["alpha"], axis=1))), 3)
         if {"theta", "alpha"} <= set(resampled) else None,
         "model": str(model_path), "inputs": [str(p) for p in inputs],

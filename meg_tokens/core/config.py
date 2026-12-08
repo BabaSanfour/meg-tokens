@@ -7,6 +7,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Mapping, Optional
 
+from .constants import DEFAULT_TASK
 from .entities import normalize_subject_id
 
 
@@ -16,7 +17,7 @@ class ProjectConfig:
 
     data_root: Path
     subjects_dir: Optional[Path] = None
-    task: str = "tokens"
+    task: str = DEFAULT_TASK
     behavior_ignore_files: tuple[str, ...] = ()
     subject_exclusions: tuple[str, ...] = ()
     # Classify random ('x') trials from the correct-target design profile.

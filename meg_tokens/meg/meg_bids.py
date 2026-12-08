@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from meg_tokens.io import DerivativeLayout
 
 from meg_tokens.core import RunSpec
+from meg_tokens.core.constants import DEFAULT_TASK, TASK_CONDITION_LABELS
 
 #: Every recording the Tokens protocol acquires per subject, in protocol order.
 RAW_MEG_RUNS = (
@@ -47,7 +48,7 @@ def raw_meg_path(
     condition: str,
     run: int | str,
     *,
-    task: str = "tokens",
+    task: str = DEFAULT_TASK,
     suffix: Optional[str] = "meg",
     extension: Optional[str] = ".ds",
 ) -> BIDSPath:
@@ -68,7 +69,7 @@ def raw_meg_sessions(
     bids_root: str | Path,
     subject: str,
     *,
-    task: str = "tokens",
+    task: str = DEFAULT_TASK,
 ) -> list[tuple[RunSpec, Path]]:
     """Every staged recording for one subject, with its identity.
 
@@ -87,13 +88,13 @@ def task_meg_sessions(
     bids_root: str | Path,
     subject: str,
     *,
-    task: str = "tokens",
+    task: str = DEFAULT_TASK,
 ) -> list[tuple[RunSpec, Path]]:
     """Every staged Fast or Slow recording for one subject, in protocol order."""
     return [
         (run, path)
         for run, path in raw_meg_sessions(bids_root, subject, task=task)
-        if run.condition in ("Fast", "Slow")
+        if run.condition in TASK_CONDITION_LABELS
     ]
 
 
@@ -277,8 +278,8 @@ def write_emptyroom_bids(
 ) -> BIDSPath:
     """Copy one empty-room recording under the standard BIDS ``sub-emptyroom`` tree.
 
-    Empty-room noise was acquired once per recording day (the legacy
-    ``NOISE_noise_<YYYYMMDD>_01.ds`` convention) and is shared by whichever
+    Empty-room noise was acquired once per recording day (the CTF
+    ``NOISE_noise_<YYYYMMDD>_01.ds`` acquisition convention) and is shared by whichever
     subject(s) were recorded that day, so it belongs to no subject. BIDS
     reserves ``sub-emptyroom`` with the acquisition date as the session
     label for exactly this, and mne_bids only recognises a recording as

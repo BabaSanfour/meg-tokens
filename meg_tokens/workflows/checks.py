@@ -14,13 +14,14 @@ import mne
 import numpy as np
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
+from meg_tokens.core.constants import CLEANING_CHECK_BANDS, STREAMS
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.checks import (
     artifact_locked, clean_spectra, line_noise, line_noise_qa, random_times, rim_index, tonic_muscle_mask,
 )
 from meg_tokens.meg.meg_bids import raw_meg_path, raw_meg_sessions, staged_subjects
 from meg_tokens.meg.preprocessing import (
-    STREAMS, artifact_events, magnetometer_names, magnetometer_picks, read_staged_raw, repair_flux_jumps, stream_paths,
+    artifact_events, magnetometer_names, magnetometer_picks, read_staged_raw, repair_flux_jumps, stream_paths,
 )
 
 CHECKS = ("cleaning",)
@@ -160,7 +161,7 @@ def checks_group(
         return values[:, (f >= lo) & (f <= hi)].mean(axis=1)
 
     numbers = {"stream_change_db": {}, "artifact_peak_db": {}}
-    # Median over subjects of each subject's mean over runs; absent for cohorts checked before these were stored.
+    # Median over subjects of each subject's mean over runs.
     numbers["line_qa"] = {
         key: {"median": round(float(np.median([np.mean(v) for v in per.values()])), 3), "n_subjects": len(per)}
         for key, per in qa.items()
@@ -168,7 +169,7 @@ def checks_group(
     for place in ("median", "rim"):
         for stream in STREAMS:
             change = 10 * (by_subject[f"{stream}_{place}"] - by_subject[f"trunk_{place}"])
-            for lo, hi, name in ((9, 13, "alpha"), (16, 24, "beta"), (65, 100, "65-100")):
+            for name, (lo, hi) in CLEANING_CHECK_BANDS:
                 numbers["stream_change_db"][f"{place}_{stream}_{name}"] = {
                     label: round(float(np.median(band(change[members], freqs, lo, hi))), 2) if members.any() else None
                     for label, members in (("the_23", ~nine), ("the_nine", nine))}

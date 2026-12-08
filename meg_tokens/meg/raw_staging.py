@@ -65,7 +65,7 @@ _HIST_DATE_RE = re.compile(
 )
 _NOISE_TEMPLATE = "NOISE_noise_{date}_{index:02d}.ds"
 
-# Dates where the legacy-convention NOISE_noise_<date>_01.ds recording exists
+# Dates where the default NOISE_noise_<date>_01.ds recording exists
 # on media but is corrupt -- CTF failed to write head coil positions, so any
 # read of it unconditionally raises `RuntimeError: HPI information not
 # available`. An operator retake at a different index is used instead.
@@ -264,7 +264,7 @@ def discover_raw_sessions(
 
 
 def discover_noise_session(raw_root: Path, date: str) -> Optional[Path]:
-    """The one legacy-convention empty-room recording for a recording date, if any.
+    """The empty-room CTF recording for a recording date, if any.
 
     Defaults to index 1 (``NOISE_noise_<date>_01.ds``); ``KNOWN_NOISE_OVERRIDES``
     redirects specific dates whose default recording is corrupt on media.

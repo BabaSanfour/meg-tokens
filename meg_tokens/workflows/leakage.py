@@ -26,14 +26,13 @@ import mne
 import numpy as np
 
 from meg_tokens.core import STREAMS, ProjectConfig, RunSpec
-from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
+from meg_tokens.io import DerivativeLayout, provenance_metadata, require_file, save_sidecar
 from meg_tokens.meg.meg_bids import task_meg_sessions
 from meg_tokens.meg.sources import (
     beamformer,
     deep_structures,
     empirical_band_covariance,
     leakage_from_resolution,
-    provenance_metadata,
     resolution_matrix,
 )
 from meg_tokens.workflows.beamformer_power import pooled_covariances

@@ -28,8 +28,8 @@ import mne
 import numpy as np
 
 from meg_tokens.core import ProjectConfig, RunSpec, WorkflowResult
+from meg_tokens.core.constants import EPOCH_LOCKS, PARCELLATION, POWER_VARIANT_LCMV
 from meg_tokens.io import DerivativeLayout, require_file
-from meg_tokens.meg.band_power import LOCKS, PARCELLATION
 from meg_tokens.meg.meg_bids import task_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
@@ -41,7 +41,8 @@ from meg_tokens.meg.sources import (
 from meg_tokens.workflows.band_power import band_power_run
 from meg_tokens.workflows.sources import load_cleaning_map
 
-VARIANT = "lcmv"
+LOCKS = EPOCH_LOCKS
+VARIANT = POWER_VARIANT_LCMV
 # Samples passed through the filters at once: sources x CHUNK complex values in memory.
 CHUNK = 6000
 

@@ -7,12 +7,13 @@ analysis tensors, and TSV/CSV tables with JSON sidecars.
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 from typing import Any, Mapping, Optional, Union
 
 import numpy as np
 import pandas as pd
+
+from meg_tokens.core.constants import DEFAULT_TASK
 
 
 PathLike = Union[str, Path]
@@ -60,7 +61,7 @@ def derivative_path(
     suffix: str,
     extension: str,
     datatype: str = "meg",
-    task: str = "tokens",
+    task: str = DEFAULT_TASK,
     run: Optional[Union[str, int]] = None,
     processing: Optional[str] = None,
     space: Optional[str] = None,
@@ -143,29 +144,7 @@ def load_table(
     """Load a tabular derivative without applying domain-specific semantics."""
     table_path = require_file(path, purpose="tabular derivative")
     sep = "\t" if table_path.suffix == ".tsv" else ","
-    return pd.read_csv(table_path, sep=sep, converters=converters)
-
-
-def git_provenance() -> dict[str, Any]:
-    """Return the package repository HEAD commit and dirty flag."""
-    repo_root = Path(__file__).resolve().parents[2]
-    commit = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    dirty = bool(
-        subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-    )
-    return {"git_commit": commit, "git_dirty": dirty}
+    return pd.read_csv(table_path, sep=sep, converters=converters, low_memory=False)
 
 
 def save_sidecar(path: PathLike, metadata: Mapping[str, Any]) -> Path:

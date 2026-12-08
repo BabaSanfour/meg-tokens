@@ -22,16 +22,9 @@ import mne
 import numpy as np
 from scipy import sparse
 
-from meg_tokens.core import EPOCH_LOCKS, WINDOWS
+from meg_tokens.core.constants import BANDS, EPOCH_LOCKS, PARCELLATION, WINDOWS
 from meg_tokens.meg.sources import SPACING, VOLUME_LABELS
 
-BANDS = {
-    "theta": (5.0, 8.0),
-    "alpha": (9.0, 13.0),
-    "beta": (16.0, 24.0),
-    "gamma": (30.0, 60.0),
-    "highgamma": (60.0, 90.0),
-}
 # Transition widths below and above each band, in Hz. A zero-phase FIR is down
 # 6 dB half a transition outside the band, so neighbouring bands meet without
 # overlapping: theta 4.5-8.5, alpha 8.5-14, beta 15-26, gamma 28-61, high gamma
@@ -45,7 +38,6 @@ TRANSITIONS = {
     "highgamma": (2.0, 5.0),
 }
 LOCKS = EPOCH_LOCKS
-PARCELLATION = "HCPMMP1"
 # Steps the filter spreads into the samples around them; the trunk repairs
 # flux jumps, but what is left of one is still a step.
 INVALID_NEAR = ("BAD_jump",)

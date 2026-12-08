@@ -19,11 +19,12 @@ import numpy as np
 from matplotlib.figure import Figure
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
+from meg_tokens.core.constants import FIGURE_FORMATS
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.checks import tonic_muscle_mask
 from meg_tokens.reports import style
 
-FORMATS = (".pdf", ".png")
+FORMATS = FIGURE_FORMATS
 VERSION_COLORS = {"raw": style.INK_MUTED, "trunk": style.INK_SECONDARY, **style.STREAM_COLORS}
 VERSION_LABELS = {"raw": "raw", "trunk": "no cleaning", **style.STREAM_LABELS}
 

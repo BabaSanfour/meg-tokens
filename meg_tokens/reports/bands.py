@@ -1,10 +1,9 @@
 """The band choice from spectral peaks, drawn (``workflows/spectral.py``, ``band_choice``).
 
-Two figures per stream: specparam's own group report of the model, the layout
-of the preprint's Fig S1; and the band choice on one frequency axis, the
-spectrum above its aperiodic fit, the peak frequencies, the bands and how they
-move with the line, beside the fit's quality. One stream per figure, in ink:
-colour carries no identity there.
+Two figures per stream: specparam's own group report of the spectral model; and
+the band choice on one frequency axis, the spectrum above its aperiodic fit, the
+peak frequencies, the bands and how they move with the line, beside the fit's
+quality. One stream per figure, in ink: colour carries no identity there.
 """
 
 from __future__ import annotations
@@ -20,12 +19,13 @@ from matplotlib.figure import Figure
 from specparam import SpectralGroupModel
 
 from meg_tokens.core import BandChoiceConfig, ProjectConfig, WorkflowResult
+from meg_tokens.core.constants import BAND_CHOICE_MIN_R2, FIGURE_FORMATS
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.reports import style
 
 BAND_SHADE = "#f0efec"
-FORMATS = (".pdf", ".png")
-DEFAULT_MIN_R2 = 0.9
+FORMATS = FIGURE_FORMATS
+DEFAULT_MIN_R2 = BAND_CHOICE_MIN_R2
 
 
 def plot_band_choice(path: str | Path, *, min_r2: float = DEFAULT_MIN_R2) -> Figure:
@@ -48,14 +48,14 @@ def plot_band_choice(path: str | Path, *, min_r2: float = DEFAULT_MIN_R2) -> Fig
         right = grid[:, 1].subgridspec(2, 1)
         ax_d, ax_e = fig.add_subplot(right[0]), fig.add_subplot(right[1])
         for ax in (ax_a, ax_bars, ax_b, ax_c):
-            for lo, hi in data["preprint_bands"]:
+            for lo, hi in data["reference_bands"]:
                 ax.axvspan(lo, hi, color=BAND_SHADE, lw=0, zorder=0)
 
         ax_a.fill_between(freqs, *data["periodic_interval"], color=style.INK_MUTED, alpha=0.35, lw=0)
         ax_a.plot(freqs, data["periodic"].mean(axis=0), color=style.INK)
         ax_a.set_ylabel("Power above\naperiodic fit (log$_{10}$)")
         top = ax_a.secondary_xaxis("top")
-        top.set_xticks(data["preprint_bands"].mean(axis=1), [symbols.get(name, name) for name in names])
+        top.set_xticks(data["reference_bands"].mean(axis=1), [symbols.get(name, name) for name in names])
         top.tick_params(length=0)
         top.spines["top"].set_visible(False)
 

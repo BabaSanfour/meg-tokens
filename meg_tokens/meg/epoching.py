@@ -25,12 +25,13 @@ from mne_bids.read import events_file_to_annotation_kwargs
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 from meg_tokens.behavior.trials import started_trials
 from meg_tokens.core import WINDOWS, ProjectConfig, RunSpec
+from meg_tokens.core.constants import TASK_CONDITION_LABELS
 from meg_tokens.io import save_sidecar
 from meg_tokens.meg.meg_bids import raw_meg_path
 from meg_tokens.meg.preprocessing import magnetometer_names
 
 
-# Each lock's offset from the go cue in milliseconds (windows live in core/settings.py).
+# Each lock's offset from the go cue in milliseconds (windows live in core/constants.py).
 _OFFSETS = {
     "go": lambda m: np.zeros(len(m)),
     "enter": lambda m: m["rawRT"].to_numpy(dtype=float),
@@ -47,7 +48,7 @@ OUTLIER_REASON = "OUTLIER"
 
 # The RT blocks measure the motor baseline that decision time subtracts; their
 # trials are not analysed, so they are not epoched.
-EPOCH_CONDITIONS = ("Fast", "Slow")
+EPOCH_CONDITIONS = TASK_CONDITION_LABELS
 
 # Stage 1 timing columns carried next to the trial features.
 TIMING_COLUMNS = ["tGO", "tEnterTarget", "tTrialEnd"]

@@ -1,12 +1,9 @@
-"""Frequency bands read off spectral peaks, as the preprint chose its own (its Fig S1), and the checks of it.
+"""Frequency bands derived from cohort sensor spectral peaks via specparam, with bootstrap edge intervals.
 
-The preprint fitted specparam (then FOOOF) to every subject's sensor spectra
-and kept the bands where the histogram of peak centre frequencies rose above a
-line it did not define. Here the line is the histogram's mean bin and every
-subject weighs the same (each subject's peaks as shares of its own); the
-edges' intervals come from resampling subjects. Neither MNE nor specparam reads
-bands off a histogram, so the thresholding, the shares and the resampling are
-written here; the spectra are MNE's and the model specparam's.
+Fits specparam to every subject's sensor spectra and keeps the bands where the
+histogram of peak centre frequencies rises above its mean bin, weighting every
+subject equally (each subject's peaks as shares of its own); edge intervals
+come from resampling subjects.
 """
 
 from __future__ import annotations
@@ -15,7 +12,7 @@ from typing import Mapping
 
 import numpy as np
 
-# FOOOF's defaults, which the preprint ran with: peaks 0.5-12 Hz wide, as many as found, any height above 2 SD.
+# specparam peak-fitting defaults: peaks 0.5-12 Hz wide, unbounded count, peak threshold 2 SD.
 FOOOF_SETTINGS = dict(peak_width_limits=(0.5, 12.0), max_n_peaks=np.inf, min_peak_height=0.0, peak_threshold=2.0)
 
 

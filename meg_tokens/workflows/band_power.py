@@ -15,12 +15,27 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.core import ProjectConfig, RunSpec, WorkflowResult
-from meg_tokens.io import DerivativeLayout, require_file, save_sidecar, sidecar_path
-from meg_tokens.meg.band_power import (
+from meg_tokens.core.constants import (
     BANDS,
-    INVALID_NEAR,
-    LOCKS,
+    GO_BASELINE_WINDOW_S,
+    EPOCH_LOCKS,
+    FSAVERAGE_PART_BLOCK,
     PARCELLATION,
+    POWER_MEANS_MEASURES,
+    POWER_MEANS_TRIAL_BLOCK,
+    QUINTILE_COUNT,
+    TASK_CONDITION_LABELS,
+    WINDOWS,
+)
+from meg_tokens.io import (
+    DerivativeLayout,
+    provenance_metadata,
+    require_file,
+    save_sidecar,
+    sidecar_path,
+)
+from meg_tokens.meg.band_power import (
+    INVALID_NEAR,
     TRANSITIONS,
     analytic,
     averaging_matrix,
@@ -34,11 +49,15 @@ from meg_tokens.meg.band_power import (
     validated_epoch_samples,
     window,
 )
-from meg_tokens.meg.epoching import WINDOWS, paired_trials, task_events
+from meg_tokens.meg.epoching import paired_trials, task_events
 from meg_tokens.meg.meg_bids import epoched_meg_runs
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
-    LAMBDA2, METHOD, VOLUME_LABELS, deep_structures, inverse_matrix, provenance_metadata,
+    LAMBDA2,
+    METHOD,
+    VOLUME_LABELS,
+    deep_structures,
+    inverse_matrix,
 )
 
 
@@ -48,7 +67,7 @@ def band_power_run(
     *,
     stream: str,
     bands: Sequence[str] = tuple(BANDS),
-    locks: Sequence[str] = LOCKS,
+    locks: Sequence[str] = EPOCH_LOCKS,
     fsaverage_root: Optional[str | Path] = None,
     source_root: Optional[str | Path] = None,
     output_root: Optional[str | Path] = None,
@@ -205,7 +224,7 @@ def band_power_merge(
     subject: str,
     *,
     stream: str,
-    locks: Sequence[str] = LOCKS,
+    locks: Sequence[str] = EPOCH_LOCKS,
     output_root: Optional[str | Path] = None,
     induced: bool = False,
     variant: Optional[str] = None,
@@ -299,14 +318,14 @@ def band_power_merge(
     )
 
 
-QUANTILES = 5
+QUANTILES = QUINTILE_COUNT
 
 # The trajectory primer's baseline: each trial's mean power over the 200 ms
 # before the first token, taken from its go epoch whatever the lock.
-BASELINE = (-0.2, 0.0)
+BASELINE = GO_BASELINE_WINDOW_S
 
 # The three forms of power averaged per condition and quintile.
-MEASURES = ("power", "log10", "db")
+MEASURES = POWER_MEANS_MEASURES
 _MEANS_ATTRS = {
     "power": "linear |z|^2, mean of trials",
     "log10": "log10 of each trial's power, mean of trials",
@@ -315,7 +334,7 @@ _MEANS_ATTRS = {
 }
 
 # Trials read at once by the passes over every trial of a file.
-BLOCK = 32
+BLOCK = POWER_MEANS_TRIAL_BLOCK
 
 
 def _groups(trials: pd.DataFrame) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
@@ -325,7 +344,7 @@ def _groups(trials: pd.DataFrame) -> tuple[dict[str, np.ndarray], dict[str, np.n
 
     groups = {name: np.flatnonzero(mask) for name, mask in condition_masks(trials).items()}
     quantiles = {}
-    for speed in ("Fast", "Slow"):
+    for speed in TASK_CONDITION_LABELS:
         rows = trials.index[(trials["condition"] == speed) & trials["dt_ms"].notna()]
         bins = pd.qcut(trials.loc[rows, "dt_ms"].rank(method="first"), QUANTILES, labels=False)
         for q in range(QUANTILES):
@@ -343,7 +362,7 @@ def band_power_means(
     subject: str,
     *,
     stream: str,
-    locks: Sequence[str] = LOCKS,
+    locks: Sequence[str] = EPOCH_LOCKS,
     output_root: Optional[str | Path] = None,
     induced: bool = False,
     variant: Optional[str] = None,
@@ -446,7 +465,7 @@ def band_power_means(
 
 
 # Trials of a fsaverage file read at once (each about 69 MB at the longer locks).
-PART_BLOCK = 8
+PART_BLOCK = FSAVERAGE_PART_BLOCK
 
 
 def band_power_means_fsaverage(
@@ -456,7 +475,7 @@ def band_power_means_fsaverage(
     stream: str,
     band: str,
     fsaverage_root: str | Path,
-    locks: Sequence[str] = LOCKS,
+    locks: Sequence[str] = EPOCH_LOCKS,
     output_root: Optional[str | Path] = None,
     induced: bool = False,
     variant: Optional[str] = None,

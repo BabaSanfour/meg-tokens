@@ -98,7 +98,7 @@ def test_band_choice_finds_the_cohorts_bands_and_draws_them(tmp_path):
     assert chosen["alpha"][0] <= 10 < chosen["alpha"][1] and chosen["theta"][0] <= 6 < chosen["theta"][1]
     np.testing.assert_allclose(intervals["alpha"], np.nanpercentile(alpha_resampled, [2.5, 97.5], axis=0).T)
     sidecar = json.loads(bands.with_suffix(".json").read_text())
-    assert sidecar["n_spectra"] == 48 and sidecar["bands"]["alpha"]["preprint"] == [9.0, 13.0]
+    assert sidecar["n_spectra"] == 48 and sidecar["bands"]["alpha"]["reference"] == [9.0, 13.0]
     assert sidecar["bands"]["alpha"]["lower_edge_95"] == intervals["alpha"][0].round(1).tolist()
     assert sidecar["bands"]["alpha"]["upper_edge_95"] == intervals["alpha"][1].round(1).tolist()
 

@@ -21,17 +21,19 @@ from __future__ import annotations
 import mne
 import numpy as np
 
+from meg_tokens.core.constants import (
+    DEFAULT_CONDITION_SET,
+    SIDE_LABELS,
+    SIDE_NAMES,
+    TASK_CONDITIONS,
+    TRIAL_CLASSES,
+    TWELVE_CONDITIONS,
+)
 from meg_tokens.meg.sources import LAMBDA2, METHOD
 
-CLASSES = ("easy", "ambiguous", "misleading")
-# Response side 1 is the right hand and target, side 2 the left (docs/behavior.md).
-SIDES = {1: "right", 2: "left"}
-CONDITIONS = tuple(
-    f"{speed}-{trial_class}-{side}"
-    for speed in ("fast", "slow")
-    for trial_class in CLASSES
-    for side in SIDES.values()
-)
+CLASSES = TRIAL_CLASSES
+SIDES = SIDE_NAMES
+CONDITIONS = TWELVE_CONDITIONS
 
 
 def condition_masks(metadata) -> dict[str, np.ndarray]:
@@ -42,6 +44,62 @@ def condition_masks(metadata) -> dict[str, np.ndarray]:
     return {
         name: (speed == name.split("-")[0]) & (trial_class == name.split("-")[1]) & (side == name.split("-")[2])
         for name in CONDITIONS
+    }
+
+
+def build_condition_groups(
+    trials, condition_set: str = DEFAULT_CONDITION_SET
+) -> dict[str, np.ndarray]:
+    """Return ordered mapping ``group_name -> sorted trial row indices``."""
+    if condition_set == "12classes":
+        return {name: np.flatnonzero(mask) for name, mask in condition_masks(trials).items()}
+
+    speed = trials["condition"].astype(str).str.strip().str.lower().to_numpy()
+    side = trials["chosen_side_label"].astype(str).to_numpy()
+
+    if condition_set in ("4groups", "fast_only", "slow_only"):
+        speeds = (
+            TASK_CONDITIONS
+            if condition_set == "4groups"
+            else (condition_set.removesuffix("_only"),)
+        )
+        return {
+            f"{sp}-{sd}": np.flatnonzero((speed == sp) & (side == sd))
+            for sp in speeds
+            for sd in SIDE_LABELS
+        }
+    if condition_set == "8groups":
+        is_correct = trials["isCorrect"].astype("boolean")
+        outcomes = (
+            ("correct", is_correct.fillna(False).to_numpy(dtype=bool)),
+            ("error", (~is_correct).fillna(False).to_numpy(dtype=bool)),
+        )
+        return {
+            f"{sp}-{sd}-{outcome}": np.flatnonzero((speed == sp) & (side == sd) & mask)
+            for sp in TASK_CONDITIONS
+            for sd in SIDE_LABELS
+            for outcome, mask in outcomes
+        }
+    raise ValueError(f"Unknown condition_set: {condition_set!r}")
+
+
+def build_error_groups(trials) -> dict[str, dict[str, np.ndarray]]:
+    """Error trials sorted by evidence side at commitment and by chosen side."""
+    speed = trials["condition"].astype(str).str.strip().str.lower().to_numpy()
+    is_error = (~trials["isCorrect"].astype("boolean")).fillna(False).to_numpy(dtype=bool)
+    chosen = trials["chosen_side_label"].astype(str).to_numpy()
+    ev_side = trials["evidence_side_at_commitment"].astype(str).to_numpy()
+    return {
+        "by_evidence_side": {
+            f"{sp}-err-ev_{sd}": np.flatnonzero(is_error & (speed == sp) & (ev_side == sd))
+            for sp in TASK_CONDITIONS
+            for sd in SIDE_LABELS
+        },
+        "by_chosen_side": {
+            f"{sp}-err-ch_{sd}": np.flatnonzero(is_error & (speed == sp) & (chosen == sd))
+            for sp in TASK_CONDITIONS
+            for sd in SIDE_LABELS
+        },
     }
 
 

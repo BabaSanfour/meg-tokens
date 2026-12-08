@@ -8,8 +8,8 @@ import h5py
 import mne
 import numpy as np
 
-from meg_tokens.meg import sources as sources_domain
-from meg_tokens.meg.sources import package_provenance, provenance_metadata
+from meg_tokens.io import provenance as provenance_io
+from meg_tokens.io.provenance import package_provenance, provenance_metadata
 
 
 def test_provenance_metadata_git_states(tmp_path, monkeypatch):
@@ -25,19 +25,19 @@ def test_provenance_metadata_git_states(tmp_path, monkeypatch):
     git("config", "user.name", "Test")
     git("config", "user.email", "test@example.com")
     tracked = repo / "tracked.txt"
-    tracked.write_text("v1\n", encoding="utf-8")
+    tracked.write_text("initial\n", encoding="utf-8")
     git("add", "tracked.txt")
     git("commit", "-m", "init")
     sha = git("rev-parse", "HEAD").stdout.strip()
     assert len(sha) == 40
 
-    monkeypatch.setattr(sources_domain, "_GIT_DIR", repo)
+    monkeypatch.setattr(provenance_io, "REPO_ROOT", repo)
     assert provenance_metadata() == {"git_commit": sha, "git_dirty": False, "mne_version": mne.__version__}
 
     (repo / "untracked.txt").write_text("ignored\n", encoding="utf-8")
     assert provenance_metadata()["git_dirty"] is False
 
-    tracked.write_text("v2\n", encoding="utf-8")
+    tracked.write_text("modified\n", encoding="utf-8")
     assert provenance_metadata()["git_dirty"] is True
     h5_probe = tmp_path / "probe.h5"
     with h5py.File(h5_probe, "w") as handle:
@@ -46,7 +46,7 @@ def test_provenance_metadata_git_states(tmp_path, monkeypatch):
         assert isinstance(handle.attrs["git_dirty"], (bool, np.bool_)) and bool(handle.attrs["git_dirty"]) is True
         assert handle.attrs["git_commit"] == sha
 
-    monkeypatch.setattr(sources_domain, "_GIT_DIR", tmp_path)
+    monkeypatch.setattr(provenance_io, "REPO_ROOT", tmp_path)
     assert provenance_metadata() == {"git_commit": None, "mne_version": mne.__version__}
     assert provenance_metadata(hdf5=True) == {"git_commit": "", "mne_version": mne.__version__}
 
@@ -54,7 +54,7 @@ def test_provenance_metadata_git_states(tmp_path, monkeypatch):
 def test_package_provenance_rejects_nested_directory(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "tracked.txt").write_text("v1\n", encoding="utf-8")
+    (repo / "tracked.txt").write_text("initial\n", encoding="utf-8")
     for args in (
         ("init",),
         ("config", "user.name", "Test"),
