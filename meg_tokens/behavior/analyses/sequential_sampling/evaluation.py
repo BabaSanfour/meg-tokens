@@ -42,8 +42,8 @@ from .models import (
     ROBUSTNESS_CONFIGURATIONS,
     TIME_COURSE_STEP_S,
     FitSettings,
-    _build_model,
-    _mean_decision_variable,
+    build_model,
+    mean_decision_variable,
 )
 
 
@@ -151,7 +151,7 @@ def heldout_model_evaluation(
                 rows.append({**row, "fit_error": fit["fit_error"] or "optimizer_not_converged"})
                 continue
             _sample(test, settings)  # the horizon check
-            model = _build_model(
+            model = build_model(
                 model_name,
                 {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]},
                 settings=settings,
@@ -479,7 +479,7 @@ def _cell_predictions(
     """Evaluate one fitted subject, condition and model over its own trials."""
     model_name = str(fit["model"])
     values = {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]}
-    model = _build_model(model_name, values, settings=settings)
+    model = build_model(model_name, values, settings=settings)
     step = settings.solver_step_s
     times = np.asarray(model.t_domain(), dtype=float)
     bound = model.get_dependence("bound")
@@ -491,7 +491,7 @@ def _cell_predictions(
     trajectories = {}
     for path in frame["lead_path"].unique():
         solutions[path] = model.solve(conditions={"lead_path": path})
-        trajectories[path] = _mean_decision_variable(model, path)
+        trajectories[path] = mean_decision_variable(model, path)
 
     stride = max(1, int(round(TIME_COURSE_STEP_S / step)))
     edges = np.append(times, times[-1] + step)

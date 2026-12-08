@@ -20,6 +20,7 @@ from meg_tokens.behavior.schema import (
     validate_trial_features,
 )
 from meg_tokens.behavior.trials import OUTCOME_LABELS
+from meg_tokens.core.constants import SIDE_NAMES
 
 
 def calculate_motor_baseline(rt_dfs: list[pd.DataFrame]) -> float:
@@ -255,3 +256,42 @@ def build_trial_features(
     features = pd.DataFrame(rows)
     validate_trial_features(features)
     return features
+
+
+def chosen_frame_token_lead(
+    token_lead: pd.Series,
+    is_correct: pd.Series,
+) -> pd.Series:
+    """Token lead at commitment referenced to the chosen target (positive favours chosen)."""
+    lead = pd.to_numeric(token_lead, errors="coerce").to_numpy(dtype=float)
+    correct = is_correct.astype("boolean")
+    sign = np.where(correct.fillna(False).to_numpy(dtype=bool), 1.0, -1.0)
+    values = np.where(
+        correct.notna().to_numpy(dtype=bool) & np.isfinite(lead),
+        sign * lead,
+        np.nan,
+    )
+    return pd.Series(values, index=token_lead.index, dtype=float)
+
+
+def evidence_side_at_commitment(
+    token_lead: pd.Series,
+    correct_side: pd.Series,
+) -> pd.Series:
+    """Target side favoured by token lead at commitment: ``'right'``, ``'left'``, ``'tie'``, or ``''``."""
+    lead = pd.to_numeric(token_lead, errors="coerce")
+    side = pd.to_numeric(correct_side, errors="coerce")
+    valid = side.isin(SIDE_NAMES) & lead.notna()
+    return pd.Series(
+        np.select(
+            [valid & (lead > 0), valid & (lead < 0), valid],
+            [
+                side.map(SIDE_NAMES).fillna(""),
+                (3 - side).map(SIDE_NAMES).fillna(""),
+                "tie",
+            ],
+            default="",
+        ),
+        index=token_lead.index,
+        dtype="object",
+    )

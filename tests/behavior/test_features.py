@@ -5,7 +5,9 @@ import pytest
 
 from meg_tokens.behavior.features import (
     build_trial_features,
+    chosen_frame_token_lead,
     decision_token_count,
+    evidence_side_at_commitment,
 )
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 
@@ -95,3 +97,16 @@ def test_spd_is_15_token_success_probability_of_chosen_target():
 
     other = _built(raw_rts=[1000.0], choices=[2], token_directions="111" + "2" * 12).iloc[0]
     assert other["spd"] == pytest.approx(794 / 4096)
+
+
+def test_chosen_frame_token_lead_and_evidence_side_at_commitment():
+    lead = pd.Series([3.0, 2.0, 0.0, -2.0, float("nan")])
+    correct = pd.Series([True, False, False, False, True], dtype="boolean")
+    target = pd.Series([1, 1, 2, 1, 1])
+
+    chosen = chosen_frame_token_lead(lead, correct)
+    assert chosen.iloc[:4].tolist() == pytest.approx([3.0, -2.0, 0.0, 2.0])
+    assert pd.isna(chosen.iloc[4])
+
+    side = evidence_side_at_commitment(lead, target)
+    assert side.tolist() == ["right", "right", "tie", "left", ""]

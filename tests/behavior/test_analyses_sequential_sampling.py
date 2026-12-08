@@ -43,9 +43,9 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     robustness_statistics,
 )
 from meg_tokens.behavior.analyses.sequential_sampling.models import (
-    _build_model,
     _evidence,
-    _lead_path,
+    build_model,
+    lead_path,
 )
 from meg_tokens.workflows.sequential_sampling import (
     _ssm_fit_metadata,
@@ -71,7 +71,7 @@ def _model(name, **values):
     """Build a model at mid-range parameters, overriding those a test fixes."""
     pytest.importorskip("pyddm")
     defaults = {parameter: sum(PARAMETER_RANGES[parameter]) / 2 for parameter in MODEL_PARAMETERS[name]}
-    return _build_model(name, {**defaults, **values})
+    return build_model(name, {**defaults, **values})
 
 
 _UNEQUAL_FOLDS = pd.DataFrame([
@@ -94,24 +94,24 @@ _UNEQUAL_FOLDS = pd.DataFrame([
 
 
 def test_the_evidence_is_the_correct_target_lead_stepping_on_each_jump_and_holding():
-    """The evidence signal every model integrates (``_lead_path``,
+    """The evidence signal every model integrates (``lead_path``,
     ``_evidence``): the signed running lead of the correct target, updated on
     each jump's own solver step and held at the last lead after the final jump.
 
     Jump times such as 0.6 s are not exact binary fractions (0.6 / 0.2 is just
     under 3), so each jump is checked on its own step.
     """
-    assert _lead_path("1121", correct_target=1) == (1, 2, 1, 2)
-    assert _lead_path("1121", correct_target=2) == (-1, -2, -1, -2)
+    assert lead_path("1121", correct_target=1) == (1, 2, 1, 2)
+    assert lead_path("1121", correct_target=2) == (-1, -2, -1, -2)
 
-    lead_path = tuple(range(1, 16))
-    assert _evidence(0.0, lead_path) == 0.0
+    path = tuple(range(1, 16))
+    assert _evidence(0.0, path) == 0.0
     for jump in range(1, 16):
         t = round(jump * TOKEN_INTERVAL_S, 2)
-        assert _evidence(t, lead_path) == float(jump)
-        assert _evidence(t - 0.01, lead_path) == float(jump - 1)
+        assert _evidence(t, path) == float(jump)
+        assert _evidence(t - 0.01, path) == float(jump - 1)
     for t in (16 * TOKEN_INTERVAL_S, 30 * TOKEN_INTERVAL_S):
-        assert _evidence(t, lead_path) == 15.0
+        assert _evidence(t, path) == 15.0
     # The held value is the last lead, not the largest one.
     assert _evidence(10 * TOKEN_INTERVAL_S, (1, 2, 1)) == 1.0
 
@@ -130,7 +130,7 @@ def test_log_odds_evidence_is_the_design_success_probability_as_log_odds():
     from meg_tokens.behavior.math.probability import success_probability_profile
 
     sequence = "121121122112212"
-    path = _lead_path(sequence, correct_target=1)
+    path = lead_path(sequence, correct_target=1)
     profile = success_probability_profile([int(c) for c in sequence], target=1)
     assert _evidence_log_odds(0.0, path) == 0.0
     for jump, sp in enumerate(profile, start=1):
@@ -220,9 +220,9 @@ def test_the_free_filter_is_the_published_filter_at_200_ms_and_integrates_when_l
     free = {"leak_gain": 10.0, "filter_tau_s": 0.2, "urgency_scale": 1.0,
             "urgency_onset_s": 0.5, "nondecision_s": 0.0}
     long = dict(free, filter_tau_s=1e6)
-    fixed = _build_model("urgency", urgency).get_dependence("drift")
-    leak = _build_model("urgency_free_tau", free).get_dependence("drift")
-    integrator = _build_model("urgency_free_tau", long).get_dependence("drift")
+    fixed = build_model("urgency", urgency).get_dependence("drift")
+    leak = build_model("urgency_free_tau", free).get_dependence("drift")
+    integrator = build_model("urgency_free_tau", long).get_dependence("drift")
     for t, x in ((0.5, 0.3), (1.1, -0.2)):
         conditions = {"lead_path": PATH}
         assert leak.get_drift(t=t, x=x, conditions=conditions) == pytest.approx(
@@ -240,13 +240,13 @@ def test_variability_models_reduce_to_their_base_without_variability():
     urgency = {"drift_scale": 1.5, "urgency_scale": 0.8, "urgency_onset_s": 0.4, "nondecision_s": 0.1}
     none = {"start_fraction": 0.0, "nondecision_spread_s": 0.0}
     for base, values in (("ddm", ddm), ("urgency", urgency)):
-        reference = _build_model(base, values).solve(conditions={"lead_path": path})
-        same = _build_model(f"{base}_variability", {**values, **none}).solve(
+        reference = build_model(base, values).solve(conditions={"lead_path": path})
+        same = build_model(f"{base}_variability", {**values, **none}).solve(
             conditions={"lead_path": path}
         )
         assert np.allclose(same.pdf("correct"), reference.pdf("correct"), atol=1e-8)
         # With variability the prediction changes but stays a distribution.
-        spread = _build_model(
+        spread = build_model(
             f"{base}_variability",
             {**values, "start_fraction": 0.5, "nondecision_spread_s": 0.1},
         ).solve(conditions={"lead_path": path})
@@ -257,8 +257,8 @@ def test_variability_models_reduce_to_their_base_without_variability():
     # The delay is uniform on [nondecision_s, nondecision_s + spread]: nothing
     # moves before nondecision_s, so no decision mass is shifted off the grid.
     values = {**ddm, "nondecision_s": 0.0, "start_fraction": 0.0, "nondecision_spread_s": 0.3}
-    delayed = _build_model("ddm_variability", values).solve(conditions={"lead_path": path})
-    base = _build_model("ddm", {**ddm, "nondecision_s": 0.0}).solve(
+    delayed = build_model("ddm_variability", values).solve(conditions={"lead_path": path})
+    base = build_model("ddm", {**ddm, "nondecision_s": 0.0}).solve(
         conditions={"lead_path": path}
     )
     lost = (base.prob("correct") + base.prob("error")) - (
@@ -282,10 +282,10 @@ def test_the_fit_recovers_a_planted_urgency_signal():
         "urgency_scale": 0.6,
         "urgency_onset_s": 0.15,
     }
-    model = _build_model("urgency", planted)
+    model = build_model("urgency", planted)
     decision_times, correct, directions = [], [], []
     for sequence in ("111211121112111", "121212121212121", "211211211221122"):
-        solution = model.solve(conditions={"lead_path": _lead_path(sequence, correct_target=1)})
+        solution = model.solve(conditions={"lead_path": lead_path(sequence, correct_target=1)})
         sample = solution.resample(400, seed=1)
         for times, outcome in ((sample.choice_upper, True), (sample.choice_lower, False)):
             decision_times.extend(float(value) * 1000.0 for value in times)
@@ -573,7 +573,7 @@ def test_heldout_folds_are_stratified_deterministic_and_scored_by_pyddm(monkeypa
     aggregate = evaluation.heldout_model_evaluation(features, models=("ddm",), folds=2)
     assert set(aggregate["n_starts"]) == {FIT_N_STARTS}
     aggregate = aggregate.loc[aggregate["condition"] == "all"]
-    model = _build_model("ddm", values)
+    model = build_model("ddm", values)
     for row in aggregate.itertuples():
         test = assigned.loc[assigned["fold"] == row.fold, ["rt", "correct", "lead_path"]]
         sample = pyddm.Sample.from_pandas_dataframe(
@@ -655,8 +655,8 @@ def test_trial_predictions_are_read_where_the_accumulator_commits():
     assert trials["decision_variable_at_decision"].to_numpy() == pytest.approx(0.3 * 0.15)
     assert trials["criterion_at_decision"].eq(4.0).all()
 
-    solution = _build_model("ddm", values).solve(
-        conditions={"lead_path": _lead_path("121121122112212", 1)}
+    solution = build_model("ddm", values).solve(
+        conditions={"lead_path": lead_path("121121122112212", 1)}
     )
     correct, error = solution.prob("correct"), solution.prob("error")
     assert correct + error < 0.99  # an undecided share the conditioning removes
@@ -710,7 +710,7 @@ def test_recovery_simulates_each_truth_on_its_source_cells_own_trials():
     simulated = _synthetic_frame("ddm", values, cell, seed=3)
     assert simulated["lead_path"].value_counts().to_dict() == cell["lead_path"].value_counts().to_dict()
     # Mirrored token strings appear as mirrored paths, never relabelled.
-    assert _lead_path("112211221122112", 2) in set(simulated["lead_path"])
+    assert lead_path("112211221122112", 2) in set(simulated["lead_path"])
     assert simulated["rt"].max() < DEFAULT_SETTINGS.t_dur_s
     again = _synthetic_frame("ddm", values, cell, seed=3)
     assert simulated.equals(again)
@@ -1100,8 +1100,8 @@ def test_evaluate_thura2012_checks_complete_fits_before_running_heldout(
 
 def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_path):
     """``aggregate_mechanistic_evaluation`` writes all four group tables with
-    provenance, tolerates an empty canary commit on a matching source hash,
-    and rejects 1-start contamination, hash mismatches, commit conflicts, and
+    provenance, tolerates an empty git_commit on a matching source hash,
+    and rejects single-start fits, hash mismatches, commit conflicts, and
     empty subject tables."""
     from meg_tokens.core import ProjectConfig
     from meg_tokens.io import DerivativeLayout, load_table, save_table, sidecar_path
@@ -1198,7 +1198,7 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
         assert meta["required_n_starts"] == FIT_N_STARTS
         assert len(meta["git_commit"]) == 40
 
-    # 1-start v3 contamination is rejected.
+    # Single-start fits are rejected when multi-start diagnostics are required.
     save_table(
         layout.behavior_subject_analysis("H02", "ssmheldout"),
         _subject_heldout("H02", 1, n_starts=1),
@@ -1246,7 +1246,7 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
     """``aggregate_robustness_stage`` writes pooled robustness tables with
     per-configuration settings (no misleading default top-level solver or
     parameter ranges), records repo provenance from any cwd, tolerates an
-    empty canary commit on a matching hash, and enforces diagnostics and hash
+    empty git_commit on a matching hash, and enforces diagnostics and hash
     consistency."""
     from meg_tokens.behavior.analyses.sequential_sampling.evaluation import (
         robustness_settings,
@@ -1303,7 +1303,7 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
     for s_idx, subject in enumerate(subjects):
         for configuration in ROBUSTNESS_CONFIGURATIONS:
             name = "ssmrobustness" + configuration.replace("_", "")
-            # Mirror the real v4 canary: sub-H01 solver_20ms has empty git_commit.
+            # Empty git_commit on a matching source hash is tolerated.
             row_commit = "" if (subject == "H01" and configuration == "solver_20ms") else commit
             save_table(
                 layout.behavior_subject_analysis(subject, name),
@@ -1364,7 +1364,7 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
     assert "filter_tau_s" not in all_cfg_meta
     assert set(all_cfg_meta["configuration_settings"]) == set(ROBUSTNESS_CONFIGURATIONS)
 
-    # 1-start contamination is rejected.
+    # Single-start fits are rejected.
     save_table(
         layout.behavior_subject_analysis("H02", "ssmrobustnesssolver20ms"),
         _subject_robustness("H02", 1, "solver_20ms", n_starts=1),
@@ -1381,3 +1381,10 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
     )
     with pytest.raises(ValueError, match="different source trees"):
         wf.aggregate_robustness_stage(project)
+
+
+def test_fit_tasks_rejects_zero_n_jobs():
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _fit_tasks
+
+    with pytest.raises(ValueError, match="n_jobs"):
+        _fit_tasks([], n_jobs=0)

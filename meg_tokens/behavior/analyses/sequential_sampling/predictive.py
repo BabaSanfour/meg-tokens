@@ -12,15 +12,22 @@ scored by the same code.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import hashlib
 
 import numpy as np
 import pandas as pd
 
 from meg_tokens.behavior.features import _design_evidence, design_spd_at_decision
-from meg_tokens.behavior.math.evidence import log_posterior_odds
+from meg_tokens.behavior.math.evidence import (
+    evidence_after_tokens,
+    log_posterior_odds,
+)
 from meg_tokens.behavior.math.inference import paired_subject_statistics
+from meg_tokens.behavior.math.probability import success_probability_profile
+from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.behavior.trials import task_trials
+from meg_tokens.core.constants import LATENT_MODELS, TASK_CONDITIONS
 
 from .models import (
     DEFAULT_SETTINGS,
@@ -28,11 +35,12 @@ from .models import (
     MODEL_PARAMETERS,
     TOKEN_INTERVAL_S,
     FitSettings,
-    _build_model,
-    _lead_path,
+    build_model,
+    lead_path,
+    mean_decision_variable,
 )
 
-SIMULATED_CONDITIONS = ("fast", "slow")
+SIMULATED_CONDITIONS = TASK_CONDITIONS
 
 
 def tokens_seen(decision_time_s: float, n_tokens: int) -> int:
@@ -105,10 +113,10 @@ def simulated_trial_features(
         if cell.empty:
             continue
         values = {name: float(fit[name]) for name in parameters}
-        solver = _build_model(model, values, settings=settings)
+        solver = build_model(model, values, settings=settings)
         paths = pd.Series(
             [
-                _lead_path(directions, int(target))
+                lead_path(directions, int(target))
                 for directions, target in zip(cell["token_directions"], cell["nCorrectChoice"])
             ],
             index=cell.index,
@@ -191,9 +199,9 @@ def urgency_time_course(
     """Urgency signal ``max(t + urgency_onset_s, 0.2 s) / urgency_scale`` of each fit.
 
     Matches the solver's one-token-interval denominator floor in
-    :func:`.models._build_model`.
+    :func:`.models.build_model`.
     """
-    if model not in ("urgency", "urgency_logodds"):
+    if model not in LATENT_MODELS:
         raise ValueError("urgency_time_course needs a multiplicative-urgency model")
     times = np.round(np.arange(0.0, 3.0001, 0.05), 3) if times_s is None else np.asarray(times_s)
     selected = fits.loc[
@@ -249,3 +257,101 @@ def urgency_time_course_statistics(
                 **paired_subject_statistics(at["fast"], at["slow"]),
             })
     return pd.DataFrame(rows)
+
+
+def running_success_probability(
+    directions: str,
+    target: int,
+    times_s: Sequence[float] | np.ndarray,
+) -> np.ndarray:
+    """Running 15-token success probability of ``target`` on the model clock ``times_s``."""
+    profile = success_probability_profile(
+        parse_token_directions(directions), target=target
+    )
+    n_tokens = len(profile)
+    return np.array(
+        [
+            evidence_after_tokens(profile, tokens_seen(float(t), n_tokens), prior=0.5)
+            for t in times_s
+        ],
+        dtype=np.float64,
+    )
+
+
+def trial_urgency_trajectories(
+    trials: pd.DataFrame,
+    fits: pd.DataFrame,
+    *,
+    model: str = "urgency",
+    settings: FitSettings = DEFAULT_SETTINGS,
+) -> dict[str, np.ndarray]:
+    """Per-trial filtered evidence, urgency, their product (correct-target frame), and commit index."""
+    if model not in LATENT_MODELS:
+        raise ValueError(f"Expected multiplicative-urgency model, got {model!r}")
+    n_trials = len(trials)
+    step = float(settings.solver_step_s)
+    n_times = int(round(settings.t_dur_s / step)) + 1
+    times_s = np.arange(n_times, dtype=np.float64) * step
+
+    filtered_evidence = np.full((n_trials, n_times), np.nan, dtype=np.float64)
+    urgency = np.full((n_trials, n_times), np.nan, dtype=np.float64)
+    decision_variable = np.full((n_trials, n_times), np.nan, dtype=np.float64)
+    commit_index = np.full(n_trials, -1, dtype=np.int32)
+
+    cond_lower = trials["condition"].astype(str).str.strip().str.lower().to_numpy()
+    dt_s = pd.to_numeric(trials["dt_ms"], errors="coerce").to_numpy(dtype=float) / 1000.0
+    has_correct = trials["isCorrect"].astype("boolean").notna().to_numpy(dtype=bool)
+    directions_col = trials["token_directions"].astype(str).to_numpy()
+    correct_target_col = pd.to_numeric(trials["nCorrectChoice"], errors="coerce").to_numpy()
+
+    for speed in TASK_CONDITIONS:
+        row_indices = np.flatnonzero(cond_lower == speed)
+        if row_indices.size == 0:
+            continue
+        fit_rows = fits.loc[
+            (fits["model"].astype(str) == model)
+            & (fits["condition"].astype(str).str.lower() == speed)
+            & fits["converged"].astype(bool)
+        ]
+        if len(fit_rows) != 1:
+            raise ValueError(
+                f"Expected exactly 1 converged {speed!r} fit for model={model!r}, found {len(fit_rows)}"
+            )
+        fit = fit_rows.iloc[0]
+        values = {name: float(fit[name]) for name in MODEL_PARAMETERS[model]}
+        solver = build_model(model, values, settings=settings)
+        solver_times = np.asarray(solver.t_domain(), dtype=np.float64)
+        u_course = urgency_time_course(
+            fit_rows, model=model, times_s=solver_times
+        )["urgency"].to_numpy(dtype=np.float64)
+        delay = values["nondecision_s"]
+
+        path_cache: dict[tuple[int, ...], np.ndarray] = {}
+        for idx in row_indices:
+            rt = dt_s[idx]
+            c_target = correct_target_col[idx]
+            if (
+                not np.isfinite(rt)
+                or rt <= 0.0
+                or not has_correct[idx]
+                or not np.isfinite(c_target)
+            ):
+                continue
+            path = lead_path(directions_col[idx], int(c_target))
+            if path not in path_cache:
+                path_cache[path] = mean_decision_variable(solver, path)
+            e_vec = path_cache[path]
+            commit_index[idx] = int(
+                np.clip(np.floor((rt - delay) / step + 1e-9), 0, solver_times.size - 1)
+            )
+            filtered_evidence[idx] = e_vec
+            urgency[idx] = u_course
+            decision_variable[idx] = e_vec * u_course
+
+    return {
+        "times_s": times_s,
+        "filtered_evidence": filtered_evidence,
+        "urgency": urgency,
+        "decision_variable": decision_variable,
+        "commit_index": commit_index,
+    }

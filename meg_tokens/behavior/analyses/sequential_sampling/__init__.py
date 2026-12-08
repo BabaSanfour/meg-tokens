@@ -48,6 +48,13 @@ from .models import (
     TOKEN_INTERVAL_S,
     VARIABILITY_BASE,
     FitSettings,
+    build_model,
+    lead_path,
+    mean_decision_variable,
+)
+from .predictive import (
+    running_success_probability,
+    trial_urgency_trajectories,
 )
 from .recovery import (
     fitted_truth_values,
@@ -94,6 +101,11 @@ __all__ = [
     "TOKEN_INTERVAL_S",
     "VARIABILITY_BASE",
     "FitSettings",
+    "build_model",
+    "lead_path",
+    "mean_decision_variable",
+    "running_success_probability",
+    "trial_urgency_trajectories",
     "fitted_truth_values",
     "model_recovery",
     "model_recovery_confusion",

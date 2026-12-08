@@ -26,7 +26,7 @@ from .models import (
     MECHANISTIC_MODELS,
     MODEL_PARAMETERS,
     FitSettings,
-    _build_model,
+    build_model,
 )
 
 
@@ -60,7 +60,7 @@ def _synthetic_frame(
         is undecided and has no row, as a real trial without a response has
         none.
     """
-    model = _build_model(model_name, values, settings=settings)
+    model = build_model(model_name, values, settings=settings)
     rows = []
     counts = cell["lead_path"].value_counts()
     for index, path in enumerate(sorted(counts.index)):

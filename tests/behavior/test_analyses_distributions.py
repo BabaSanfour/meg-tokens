@@ -39,11 +39,10 @@ def _distribution_session(subject="H01", shift=0.0):
 
 
 def test_the_distributions_are_built_from_dt_ms_and_ignore_rawrt():
-    """Regression guard for the defect rule 2 exists to fix (docs/behavior.md,
-    Figure conventions: decision time is `dt_ms`, never `rawRT`).
+    """Decision-time distributions must use motor-corrected ``dt_ms``, never
+    ``rawRT`` (docs/behavior.md, Figure conventions).
 
-    The preprint's analysis used ``rawRT``, which carries the motor component.
-    This asserts the property rather than the spelling: the quantiles track
+    Asserts the property rather than the spelling: the quantiles track
     ``dt_ms`` exactly, and perturbing ``rawRT`` alone changes nothing. The
     figure-level check can only inspect a declared column name, which is why
     the real guarantee lives here.

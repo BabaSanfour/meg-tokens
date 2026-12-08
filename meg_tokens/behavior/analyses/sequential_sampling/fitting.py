@@ -8,9 +8,10 @@ the Fast-versus-Slow urgency contrast.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from functools import partial
 import json
 
+from coco_pipe.utils import resolve_n_jobs, run_task_batch
 import numpy as np
 import pandas as pd
 from statsmodels.tools.numdiff import approx_hess3
@@ -25,6 +26,7 @@ from meg_tokens.behavior.trials import (
     subject_condition_groups,
     task_trials,
 )
+from meg_tokens.core.constants import BEHAVIOR_ANALYSIS_CONDITIONS, LATENT_MODELS
 
 from .models import (
     DEFAULT_SETTINGS,
@@ -40,9 +42,9 @@ from .models import (
     NESTED_LIMITS,
     PARAMETER_RANGES,
     FitSettings,
-    _build_model,
     base_model,
-    _lead_path,
+    build_model,
+    lead_path,
 )
 
 
@@ -75,7 +77,7 @@ def _decision_frame(trials: pd.DataFrame) -> pd.DataFrame:
             "rt": pd.to_numeric(trials["dt_ms"], errors="coerce") / 1000.0,
             "correct": trials["isCorrect"].astype("boolean"),
             "lead_path": [
-                _lead_path(directions, int(target))
+                lead_path(directions, int(target))
                 for directions, target in zip(
                     trials["token_directions"], trials["nCorrectChoice"]
                 )
@@ -229,7 +231,7 @@ def _standard_errors(
     def loss(values: np.ndarray) -> float:
         return float(
             pyddm.get_model_loss(
-                _build_model(model, dict(zip(names, values)), settings=settings),
+                build_model(model, dict(zip(names, values)), settings=settings),
                 sample,
                 lossfunction=pyddm.LossLikelihood,
             )
@@ -267,7 +269,7 @@ def _fit_start(
     try:
         fitted = pyddm.fit_adjust_model(
             sample,
-            _build_model(model, settings=settings),
+            build_model(model, settings=settings),
             lossfunction=pyddm.LossLikelihood,
             fitparams={"seed": int(seed + start), "maxiter": FIT_MAXITER},
             verbose=False,
@@ -404,6 +406,34 @@ def _fit_cost(model: str, frame: pd.DataFrame) -> float:
     )
 
 
+def _run_start(
+    item: tuple[str, pd.DataFrame, int],
+    *,
+    seed: int,
+    settings: FitSettings,
+) -> dict[str, object]:
+    model, frame, start = item
+    return _fit_start(model, frame, start, seed=seed, settings=settings)
+
+
+def _run_finish(
+    item: tuple[str, pd.DataFrame, list[dict[str, object]]],
+    *,
+    n_starts: int,
+    compute_uncertainty: bool,
+    settings: FitSettings,
+) -> dict[str, float | str | int | bool]:
+    model, frame, starts = item
+    return _finish_fit(
+        model,
+        frame,
+        starts,
+        n_starts=n_starts,
+        compute_uncertainty=compute_uncertainty,
+        settings=settings,
+    )
+
+
 def _fit_tasks(
     tasks: Sequence[tuple[str, pd.DataFrame]],
     *,
@@ -413,49 +443,58 @@ def _fit_tasks(
     compute_uncertainty: bool = True,
     settings: FitSettings = DEFAULT_SETTINGS,
 ) -> list[dict[str, float | str | int | bool]]:
-    """Fit every ``(model, frame)`` task, in this process or in a pool.
-
-    ``n_jobs == 1`` fits in this process; otherwise every seeded start is its
-    own pool task (``n_jobs`` workers, every CPU when negative), submitted
-    most expensive first (:func:`_fit_cost`) so the workers stay busy to the
-    end, and as soon as a fit's starts are back one more task picks its best
-    start and computes the standard errors. Start ``k`` is seeded
-    ``seed + k`` and the tie rule is that of :func:`_fit_one`, so the results
-    are the same either way. Results come back in task order.
-    """
-    if n_jobs == 0:
-        raise ValueError("n_jobs must not be zero")
-    if n_jobs == 1:
+    """Fit every ``(model, frame)`` task serially or via ``coco_pipe.utils.run_task_batch``."""
+    workers = resolve_n_jobs(n_jobs)
+    if workers == 1:
         return [
-            _fit_one(model, frame, n_starts=n_starts, seed=seed,
-                     compute_uncertainty=compute_uncertainty, settings=settings)
+            _fit_one(
+                model,
+                frame,
+                n_starts=n_starts,
+                seed=seed,
+                compute_uncertainty=compute_uncertainty,
+                settings=settings,
+            )
             for model, frame in tasks
         ]
     n_starts = max(1, int(n_starts))
     order = sorted(range(len(tasks)), key=lambda position: -_fit_cost(*tasks[position]))
-    results: list[dict] = [{} for _ in tasks]
+    start_keys = [(position, start) for position in order for start in range(n_starts)]
+    start_items = [(*tasks[position], start) for position, start in start_keys]
+    start_results = run_task_batch(
+        start_items,
+        partial(_run_start, seed=seed, settings=settings),
+        workers,
+    )
     collected: list[list[dict[str, object]]] = [[] for _ in tasks]
-    with ProcessPoolExecutor(max_workers=None if n_jobs < 0 else n_jobs) as pool:
-        pending = {
-            pool.submit(_fit_start, *tasks[position], start, seed=seed, settings=settings):
-                ("start", position)
+    for (position, _), result in zip(start_keys, start_results):
+        collected[position].append(result)
+    finish_items = [(*tasks[position], collected[position]) for position in order]
+    if compute_uncertainty:
+        finished = run_task_batch(
+            finish_items,
+            partial(
+                _run_finish,
+                n_starts=n_starts,
+                compute_uncertainty=True,
+                settings=settings,
+            ),
+            workers,
+        )
+    else:
+        finished = [
+            _finish_fit(
+                *tasks[position],
+                collected[position],
+                n_starts=n_starts,
+                compute_uncertainty=False,
+                settings=settings,
+            )
             for position in order
-            for start in range(n_starts)
-        }
-        while pending:
-            done, _ = wait(pending, return_when=FIRST_COMPLETED)
-            for future in done:
-                kind, position = pending.pop(future)
-                if kind == "finish":
-                    results[position] = future.result()
-                    continue
-                collected[position].append(future.result())
-                if len(collected[position]) == n_starts:
-                    pending[pool.submit(
-                        _finish_fit, *tasks[position], collected[position],
-                        n_starts=n_starts, compute_uncertainty=compute_uncertainty,
-                        settings=settings,
-                    )] = ("finish", position)
+        ]
+    results: list[dict[str, float | str | int | bool]] = [{} for _ in tasks]
+    for position, result in zip(order, finished):
+        results[position] = result
     return results
 
 
@@ -477,8 +516,7 @@ def fit_sequential_sampling_models(
     Cells with fewer than :data:`MINIMUM_FIT_TRIALS` scorable trials are
     reported with ``NaN`` estimates and ``converged=False``.
     """
-    if n_jobs == 0:
-        raise ValueError("n_jobs must not be zero")
+    resolve_n_jobs(n_jobs)
     models = tuple(models)
     if not models or "ddm" not in models:
         raise ValueError("models must be non-empty and include the fixed ddm baseline")
@@ -486,7 +524,7 @@ def fit_sequential_sampling_models(
     if unknown:
         raise ValueError(f"unknown sequential-sampling models: {sorted(unknown)}")
     if conditions is not None and (
-        not conditions or set(conditions).difference({"all", "fast", "slow"})
+        not conditions or set(conditions).difference(BEHAVIOR_ANALYSIS_CONDITIONS)
     ):
         raise ValueError(f"conditions must be from all/fast/slow, got {list(conditions)}")
     settings = DEFAULT_SETTINGS if settings is None else settings
@@ -650,7 +688,7 @@ def boundary_convergence_audit(fits: pd.DataFrame) -> pd.DataFrame:
 def urgency_condition_contrast(fits: pd.DataFrame) -> pd.DataFrame:
     """Paired Fast-minus-Slow contrast of converged ``urgency`` / ``urgency_logodds`` fits."""
     rows = []
-    for model in ("urgency", "urgency_logodds"):
+    for model in LATENT_MODELS:
         selected = fits.loc[fits["model"] == model]
         if "converged" in selected:
             selected = selected.loc[selected["converged"].astype(bool)]

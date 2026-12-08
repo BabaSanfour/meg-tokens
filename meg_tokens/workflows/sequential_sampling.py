@@ -9,7 +9,6 @@ from functools import partial
 from pathlib import Path
 import hashlib
 import json
-from importlib.metadata import PackageNotFoundError, version
 import sys
 from typing import Any, Mapping, Optional, Sequence
 
@@ -56,6 +55,7 @@ from meg_tokens.io import (
     git_provenance,
     load_table,
     require_file,
+    runtime_versions,
     save_table,
     sidecar_path,
 )
@@ -132,12 +132,9 @@ def _model_provenance(
     """Shared model, solver, likelihood, and software provenance."""
     if settings is not None and configuration_settings is not None:
         raise ValueError("pass either settings or configuration_settings, not both")
-    software = {}
-    for name in ("pyddm", "numpy", "pandas", "scipy"):
-        try:
-            software[name] = version(name)
-        except PackageNotFoundError:
-            software[name] = "unavailable"
+    software = runtime_versions(
+        ("pyddm", "numpy", "pandas", "scipy"), missing="unavailable"
+    )
     provenance: dict[str, object] = {
         "model_parameters": {model: list(names) for model, names in MODEL_PARAMETERS.items()},
         "condition_parameterization": (
@@ -562,13 +559,10 @@ def _validate_primary_fit_diagnostics(
     subject: str,
     required_n_starts: int = FIT_N_STARTS,
 ) -> None:
-    """Reject smoke/legacy fits before production pooling.
+    """Require complete multi-start fit diagnostics on every cell before pooling.
 
-    The subject array is deliberately restartable, so an old one-start smoke
-    derivative can otherwise look structurally complete and silently
-    contaminate the group table.  Production pooling requires every cell to
-    carry the full requested restart diagnostics, including one objective and
-    convergence flag per start.
+    Every cell must carry the full requested restart diagnostics, including one
+    objective and convergence flag per start.
     """
     required_columns = {
         "n_starts",

@@ -48,24 +48,11 @@ EXPECTED_ANALYSES = {
     "withinblockdecile",
 }
 
-REMOVED_ANALYSES = {
-    "conditionalaccuracystats",
-    "continuousevidenceorder",
-    "criteriondecline",
-    "extremedttrials",
-    "speciescomparison",
-    "timeontask",
-    "timeontaskstats",
-    "urgency",
-    "withinblockdecilestats",
-}
-
-
-def test_characterization_writes_only_kept_tables_and_no_ssm_derivatives(
+def test_characterization_writes_only_expected_tables_and_no_ssm_derivatives(
     tmp_path, monkeypatch
 ):
-    """Characterization produces the 30 kept analysis tables, writes no removed
-    or ``ssm*`` tables, and carries Greenhouse--Geisser columns in ANOVA stats."""
+    """Characterization produces the 30 behavioral analysis tables, writes no
+    ``ssm*`` tables, and carries Greenhouse--Geisser columns in ANOVA stats."""
     project = ProjectConfig(data_root=tmp_path)
     stage_behavior(project.bids_root)
     monkeypatch.chdir(tmp_path)
@@ -74,19 +61,18 @@ def test_characterization_writes_only_kept_tables_and_no_ssm_derivatives(
     result = analyze_behavior_characterization(project)
 
     assert set(result.settings["analyses"]) == EXPECTED_ANALYSES
-    assert not (set(result.settings["analyses"]) & REMOVED_ANALYSES)
     assert "sequential_sampling_subjects_missing" not in result.settings
 
     written = {path.name for path in result.outputs}
     assert not [name for name in written if "desc-ssm" in name], written
 
     layout = DerivativeLayout(project.bids_root)
-    for name in REMOVED_ANALYSES | {
+    for name in (
         "ssmcomparison",
         "ssmcomparisonstats",
         "ssmtimecourse",
         "ssmtrialpredictions",
-    }:
+    ):
         assert not layout.behavior_analysis(name).is_file(), name
 
     anova = load_table(layout.behavior_analysis("conditionclassstats"))
@@ -97,8 +83,8 @@ def test_characterization_writes_only_kept_tables_and_no_ssm_derivatives(
         assert isinstance(meta.get("git_commit"), str) and len(meta["git_commit"]) == 40
 
 
-def test_ingest_subject_behavior_drops_legacy_columns(tmp_path):
-    """Re-ingesting staged raw BIDS tables drops legacy LabVIEW fields."""
+def test_ingest_subject_behavior_drops_unused_labview_columns(tmp_path):
+    """Re-ingesting staged raw BIDS tables drops unused LabVIEW fields."""
     bids_root = tmp_path / "BIDS"
     raw = stage1_run(
         subject="H01",

@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +43,8 @@ from meg_tokens.behavior.analyses.sequential_sampling.predictive import (
 )
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.behavior.trials import subject_condition_groups, task_trials
+from meg_tokens.core.constants import LATENT_MODELS
+from meg_tokens.io import git_provenance
 
 DEFAULT_MODELS = (
     "ddm",
@@ -104,15 +105,13 @@ def main() -> None:
     fits = pd.read_csv(args.fits, sep="\t")
 
     course = pd.concat(
-        [urgency_time_course(fits, model=m) for m in ("urgency", "urgency_logodds")],
+        [urgency_time_course(fits, model=m) for m in LATENT_MODELS],
         ignore_index=True,
     )
     course.to_csv(out / "urgency_time_course.tsv", sep="\t", index=False)
     urgency_time_course_statistics(course).to_csv(out / "urgency_time_course_stats.tsv", sep="\t", index=False)
     if args.urgency_only:
-        commit = subprocess.run(
-            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
-        ).stdout.strip()
+        commit = git_provenance()["git_commit"]
         (out / "urgency_provenance.json").write_text(json.dumps({
             "fits": str(args.fits), "commit": commit,
             "outputs": ["urgency_time_course.tsv", "urgency_time_course_stats.tsv"],
@@ -139,9 +138,7 @@ def main() -> None:
     pd.concat(summary, ignore_index=True).to_csv(out / "predictive_summary.tsv", sep="\t", index=False)
     _high_spd_errors(features).to_csv(out / "high_spd_errors.tsv", sep="\t", index=False)
 
-    commit = subprocess.run(
-        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
-    ).stdout.strip()
+    commit = git_provenance()["git_commit"]
     (out / "provenance.json").write_text(json.dumps({
         "features": str(args.features), "fits": str(args.fits),
         "replicates": args.replicates, "models": args.models, "commit": commit,

@@ -238,7 +238,7 @@ HESSIAN_STEP_FRACTION: Final[float] = 0.01
 HESSIAN_MIN_SOLVER_STEPS: Final[int] = 3
 
 
-def _lead_path(directions: str, correct_target: int) -> tuple[int, ...]:
+def lead_path(directions: str, correct_target: int) -> tuple[int, ...]:
     """Running token lead of ``correct_target``, jump by jump."""
     return tuple(token_lead_profile(parse_token_directions(directions), target=correct_target))
 
@@ -281,7 +281,7 @@ def _evidence(t: float, lead_path: tuple[int, ...]) -> float:
     return float(lead_path[min(jump, len(lead_path)) - 1])
 
 
-def _build_model(
+def build_model(
     model: str,
     values: dict[str, float] | None = None,
     *,
@@ -375,7 +375,7 @@ def _build_model(
     )
 
 
-def _mean_decision_variable(model, lead_path: tuple[int, ...]) -> np.ndarray:
+def mean_decision_variable(model, lead_path: tuple[int, ...]) -> np.ndarray:
     """Integrate a built model's noise-free decision variable over its time grid.
 
     Forward Euler on the solver step with the model's own drift: entry ``i``

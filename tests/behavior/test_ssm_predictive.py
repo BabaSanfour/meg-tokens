@@ -4,9 +4,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from meg_tokens.behavior.analyses.sequential_sampling.evaluation import (
+    fitted_predictions,
+)
 from meg_tokens.behavior.analyses.sequential_sampling.predictive import (
+    running_success_probability,
     simulated_trial_features,
     tokens_seen,
+    trial_urgency_trajectories,
     urgency_time_course,
 )
 from meg_tokens.behavior.features import design_spd_at_decision
@@ -116,3 +121,80 @@ def test_fast_minus_slow_urgency_is_tested_at_each_requested_time():
     assert (stats["mean_difference"] > 0).all()
     assert stats.loc[2.0, "mean_difference"] > stats.loc[0.0, "mean_difference"]
     assert (stats["n_subjects"] == 5).all()
+
+
+@pytest.mark.parametrize("model", ("urgency", "urgency_logodds"))
+def test_trial_urgency_trajectories_match_fitted_predictions_at_commitment(model):
+    """Per-trial trajectories reproduce stored ``fitted_predictions`` at commitment."""
+    pytest.importorskip("pyddm")
+    features = trial_features(
+        trial_id=[f"t{i}" for i in range(4)],
+        condition=["Fast", "Fast", "Slow", "Slow"],
+        dt_ms=[550.0, 1120.0, 840.0, 1450.0],
+        isCorrect=[True, False, True, False],
+        nCorrectChoice=[1, 2, 1, 2],
+        correct_side=[1, 2, 1, 2],
+        token_directions=[
+            "111211121112111",
+            "121212121212121",
+            "211211211221122",
+            "112211221122112",
+        ],
+    )
+    fits = pd.DataFrame(
+        [
+            {
+                "subject": "H01",
+                "condition": "fast",
+                "model": model,
+                "converged": True,
+                "drift_scale": 0.9,
+                "nondecision_s": 0.12,
+                "urgency_scale": 0.65,
+                "urgency_onset_s": 0.25,
+            },
+            {
+                "subject": "H01",
+                "condition": "slow",
+                "model": model,
+                "converged": True,
+                "drift_scale": 0.7,
+                "nondecision_s": 0.15,
+                "urgency_scale": 1.10,
+                "urgency_onset_s": 0.35,
+            },
+        ]
+    )
+    _, trial_preds, _ = fitted_predictions(features, fits)
+    trial_preds = trial_preds.set_index("trial_id").loc[features["trial_id"]]
+
+    traj = trial_urgency_trajectories(features, fits, model=model)
+    idx = traj["commit_index"]
+    assert (idx >= 0).all()
+
+    rows = np.arange(len(features))
+    ev_at_commit = traj["filtered_evidence"][rows, idx]
+    criterion_at_commit = 1.0 / traj["urgency"][rows, idx]
+    stored_dv = trial_preds["decision_variable_at_decision"].to_numpy(dtype=float)
+    stored_crit = trial_preds["criterion_at_decision"].to_numpy(dtype=float)
+    assert np.allclose(ev_at_commit, stored_dv, atol=1e-12)
+    assert np.allclose(criterion_at_commit, stored_crit, atol=1e-12)
+    assert np.allclose(
+        traj["decision_variable"][rows, idx], stored_dv / stored_crit, atol=1e-12
+    )
+
+
+def test_running_success_probability_steps_at_token_jumps_and_holds():
+    seq = "111" + "2" * 12
+    times_s = np.array([0.0, 0.19, 0.20, 0.60, 4.0])
+    sp_t1 = running_success_probability(seq, 1, times_s)
+    sp_t2 = running_success_probability(seq, 2, times_s)
+
+    # Before first jump: 0.5; after 1 jump for target 1 (1-0, 14 left): 0.5 + C(14,7)/2^15 / ? exact binomial:
+    # 3-0 after 3 jumps (0.60 s): 3302 / 4096; after all 15 jumps (3 for t1, 12 for t2): 0.0 for t1, 1.0 for t2.
+    assert sp_t1[0] == pytest.approx(0.5)
+    assert sp_t1[1] == pytest.approx(0.5)
+    assert sp_t1[2] > 0.5
+    assert sp_t1[3] == pytest.approx(3302 / 4096)
+    assert sp_t1[4] == pytest.approx(0.0)
+    assert np.allclose(sp_t1 + sp_t2, 1.0)
