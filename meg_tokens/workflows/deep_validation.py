@@ -364,12 +364,13 @@ def cleaned_emptyroom_data(
     operator: np.ndarray,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Load the nearest empty-room recording, preprocess it identically, and project through ``M``."""
-    er_path, hours = nearest_emptyroom(project.bids_root, subject, task=project.task)
-    er_raw = preprocess_emptyroom(er_path, sim_info)
-    mag_names = list(sim_info["ch_names"])
-    er_clean = np.ascontiguousarray(operator @ er_raw.get_data(picks=mag_names), dtype=np.float64)
+    er_path, hours = nearest_emptyroom(project.bids_root, subject)
+    er_raw, er_record = preprocess_emptyroom(er_path)
+    mag_names = magnetometer_names(sim_info)
+    er_mag = er_raw.get_data(picks=mag_names).astype(np.float64, copy=False)
+    er_clean = np.ascontiguousarray(operator @ er_mag, dtype=np.float64)
     return er_clean, {
-        "file": er_path.name,
+        **er_record,
         "hours_from_recording": round(float(hours), 1),
         "sfreq": float(er_raw.info["sfreq"]),
         "n_times": int(er_clean.shape[1]),
