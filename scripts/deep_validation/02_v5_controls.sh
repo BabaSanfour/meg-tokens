@@ -15,6 +15,4 @@ source "${REPO:-/home/hamza97/meg-tokens}/scripts/_slurm_common.sh"
 BAND="${BAND:-beta}"
 decode_task_id
 
-/usr/bin/time -v "$PY" -m meg_tokens.cli.main --config "$CFG" meg deep-validation v5-controls \
-  --subject "$SUB" --stream "$STREAM" --band "$BAND" \
-  --cp4-dir "$CP4_DIR" --out-dir "$OUT_DIR"
+run_dv v5-controls --subject "$SUB" --stream "$STREAM" --band "$BAND" --cp4-dir "$CP4_DIR" --out-dir "$OUT_DIR"

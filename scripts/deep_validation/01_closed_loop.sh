@@ -1,5 +1,5 @@
 #!/bin/bash
-# Closed-loop validation array (default Tier 2b, beta, 32 subjects x 2 streams = 64 tasks).
+# Closed-loop validation array (10 injections, beta, 32 subjects x 2 streams = 64 tasks).
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=dv-cloop
@@ -13,9 +13,6 @@
 OUT_DIR="${OUT_DIR:-/scratch/hamza97/meg-deep-validation}"
 source "${REPO:-/home/hamza97/meg-tokens}/scripts/_slurm_common.sh"
 BAND="${BAND:-beta}"
-TIER="${TIER:-tier2b}"
 decode_task_id
 
-/usr/bin/time -v "$PY" -m meg_tokens.cli.main --config "$CFG" meg deep-validation closed-loop \
-  --subject "$SUB" --stream "$STREAM" --band "$BAND" --tier "$TIER" \
-  --cp4-dir "$CP4_DIR" --out-dir "$OUT_DIR"
+run_dv closed-loop --subject "$SUB" --stream "$STREAM" --band "$BAND" --cp4-dir "$CP4_DIR" --out-dir "$OUT_DIR"

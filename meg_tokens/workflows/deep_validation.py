@@ -21,7 +21,7 @@ from typing import Any
 import h5py
 import mne
 import numpy as np
-from scipy import signal
+from scipy import signal, stats
 from sklearn.metrics import roc_auc_score
 
 from meg_tokens.core import STREAMS, ProjectConfig, RunSpec, WorkflowResult
@@ -89,6 +89,7 @@ CEREBELLAR_LATERAL_STRUCTURES: tuple[str, ...] = ("Right-Cerebellum-Cortex", "Le
 OMITTED_CONTROL_STRUCTURES: tuple[str, ...] = ("Right-VentralDC", "Right-Cerebellum-White-Matter")
 NEAREST_CORTEX_TARGETS: tuple[str, ...] = ("Left-Hippocampus", "Left-Amygdala")
 ALL_SUBJECTS: tuple[str, ...] = tuple(f"H{i:02d}" for i in range(1, 33))
+CTRL_SUBJECTS: tuple[str, ...] = ("H01", "H04", "H13", "H26")
 
 STRUCTURE_TIERS: dict[str, tuple[str, ...]] = {
     "Tier 1: Cerebellum": ("Right-Cerebellum-Cortex", "Left-Cerebellum-Cortex"),
@@ -162,15 +163,6 @@ def _roc_auc(pos: np.ndarray, neg: np.ndarray) -> float:
     return float(roc_auc_score(y_true, np.concatenate([p, n])))
 
 
-def _iqr(values: Sequence[float] | np.ndarray) -> float:
-    arr = np.asarray(values, dtype=np.float64)
-    arr = arr[np.isfinite(arr)]
-    if arr.size == 0:
-        return float("nan")
-    q75, q25 = np.percentile(arr, [75.0, 25.0])
-    return float(q75 - q25)
-
-
 def _decode_str(value: Any) -> str:
     return value.decode("utf-8") if isinstance(value, (bytes, np.bytes_)) else str(value)
 
@@ -187,14 +179,15 @@ def _tukey_envelope(length: int, ramp_samples: int) -> np.ndarray:
     return signal.windows.tukey(length, alpha=min(1.0, (2.0 * ramp) / float(length))).astype(np.float64)
 
 
-def _weighted_finite_mean(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    w = weights.reshape((-1,) + (1,) * (values.ndim - 1))
-    valid = np.isfinite(values) & (w > 0.0)
-    w_valid = np.where(valid, w, 0.0)
-    denom = w_valid.sum(axis=0)
-    out = np.zeros(values.shape[1:], dtype=np.float64)
-    np.divide(np.where(valid, values * w_valid, 0.0).sum(axis=0), denom, out=out, where=denom > 0.0)
-    return out
+def _weighted_mean(values: np.ndarray, weights: np.ndarray, *, context: str = "") -> np.ndarray:
+    w = np.asarray(weights, dtype=np.float64)
+    keep = w > 0.0
+    if not np.any(keep):
+        raise ValueError(f"No conditions with positive trial count{context}")
+    vals = np.asarray(values, dtype=np.float64)[keep]
+    if not np.all(np.isfinite(vals)):
+        raise ValueError(f"Non-finite cortical values in positive-weight conditions{context}")
+    return np.average(vals, axis=0, weights=w[keep])
 
 
 def _vol_to_struct(n_vol: int, structures: Mapping[str, np.ndarray]) -> np.ndarray:
@@ -204,14 +197,20 @@ def _vol_to_struct(n_vol: int, structures: Mapping[str, np.ndarray]) -> np.ndarr
     return mapping
 
 
-def _passes_c2(gain_med: float | None, n_valid: int | None, rule: Mapping[str, float | int] = FROZEN_RULE) -> bool:
-    return bool(
-        gain_med is not None
-        and n_valid is not None
-        and n_valid >= int(rule["c2_min_valid_gain"])
-        and np.isfinite(gain_med)
-        and gain_med <= float(rule["c2_leakage_gain_med"]) + THRESHOLD_ATOL
-    )
+def _passes_c2(gain_med: float, n_valid: int, rule: Mapping[str, float | int] = FROZEN_RULE) -> bool:
+    return bool(n_valid >= int(rule["c2_min_valid_gain"]) and gain_med <= float(rule["c2_leakage_gain_med"]) + THRESHOLD_ATOL)
+
+
+def nearest_centroid_vertex(
+    all_rr: np.ndarray, indices: Sequence[int] | np.ndarray | None = None,
+) -> tuple[int, np.ndarray]:
+    """Return ``(vertex_index, coords)`` for the vertex closest to the Euclidean centroid."""
+    idx = np.arange(len(all_rr), dtype=int) if indices is None else np.asarray(indices, dtype=int)
+    if idx.size == 0:
+        raise ValueError("Cannot select centroid vertex for an empty vertex set")
+    rr = np.asarray(all_rr[idx], dtype=np.float64)
+    best = int(np.argmin(np.linalg.norm(rr - rr.mean(axis=0), axis=1)))
+    return int(idx[best]), rr[best].copy()
 
 
 def _median_where(
@@ -310,7 +309,7 @@ def cortical_task_weights(layout: DerivativeLayout, subject: str, stream: str, b
                 raise ValueError(f"No samples in [{tmin}, {tmax}] s for {path}")
             cond_n = np.asarray(handle["condition_n"][:], dtype=np.float64)
             cond_pow = np.asarray(handle["condition_power"][:, band_idx, :360, :][:, :, span], dtype=np.float64)
-        return np.sqrt(np.maximum(_weighted_finite_mean(np.nanmean(cond_pow, axis=-1), cond_n), 0.0))
+        return np.sqrt(np.maximum(_weighted_mean(cond_pow.mean(axis=-1), cond_n, context=f" in {path}"), 0.0))
 
     return _load_window_amp("go", -0.2, 0.0), _load_window_amp("enter", -0.5, 0.0)
 
@@ -448,16 +447,24 @@ def simulate_cortical_null_raw(
     std = filtered.std(axis=1, keepdims=True)
     unit_waves = np.divide(filtered, np.where(std > 0.0, std, 1.0))
 
+    w_b, w_t = np.asarray(w_base, dtype=np.float64), np.asarray(w_targ, dtype=np.float64)
+    if not (np.all(np.isfinite(w_b)) and np.all(np.isfinite(w_t))):
+        raise ValueError("Cortical weights must be finite")
+    w_max = float(max(np.max(np.abs(w_b)), np.max(np.abs(w_t))))
+    if w_max <= 0.0:
+        raise ValueError(f"Cortical weights must have positive max magnitude (got {w_max!r})")
+    pre = 1e-9 / w_max
+
     sim = mne.simulation.SourceSimulator(fwd_ctx_mag["src"], tstep=1.0 / sfreq, duration=n_sim / sfreq, first_samp=0)
     events = np.array([[0, 0, 1]], dtype=int)
     n_added = 0
     for idx, label in enumerate(labels):
         hemi = 0 if label.hemi == "lh" else 1
         n_vert = int(np.isin(fwd_ctx_mag["src"][hemi]["vertno"], label.vertices).sum())
-        wb, wt = float(w_base[idx]), float(w_targ[idx])
+        wb, wt = float(w_b[idx]), float(w_t[idx])
         if n_vert == 0 or (wb == 0.0 and wt == 0.0):
             continue
-        sim.add_data(label, unit_waves[idx] * (((1.0 - env) * wb + env * wt) / float(n_vert)), events)
+        sim.add_data(label, unit_waves[idx] * (((1.0 - env) * (wb * pre) + env * (wt * pre)) / float(n_vert)), events)
         n_added += 1
     if n_added == 0:
         raise ValueError("No cortical labels had both source-space vertices and non-zero weights")
@@ -474,8 +481,8 @@ def simulate_cortical_null_raw(
     if p_ctx <= 0.0 or p_er <= 0.0:
         raise ValueError(f"Non-positive simulated band power trace (p_ctx={p_ctx}, p_er={p_er})")
 
-    scale_ctx = float(np.sqrt(float(snr_rec) * p_er / p_ctx))
-    return mne.io.RawArray(scale_ctx * y_ctx + er_seg, sim_info.copy(), verbose=False), scale_ctx
+    scale_sim = float(np.sqrt(float(snr_rec) * p_er / p_ctx))
+    return mne.io.RawArray(scale_sim * y_ctx + er_seg, sim_info.copy(), verbose=False), scale_sim * pre
 
 
 def cortical_ctf_weights(
@@ -515,6 +522,27 @@ def cortical_ctf_weights(
     return (weights, row_energy) if return_row_energy else weights
 
 
+def resolution_ctf_by_method(
+    assets: SubjectRun1Assets,
+    lcmv_filters: mne.beamformer.Beamformer,
+    target_sets: Mapping[str, Mapping[str, np.ndarray] | Sequence[Sequence[int]]],
+    *,
+    return_row_energy: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Compute cortical CTF weights per method (sLORETA, LCMV), freeing each resolution matrix."""
+    out: dict[str, dict[str, Any]] = {}
+    for method, estimator, src_ref in (("sloreta", assets.inv, assets.inv["src"]), ("lcmv", lcmv_filters, assets.fwd["src"])):
+        resmat = resolution_matrix(assets.sim_info, estimator, assets.fwd, assets.operator)
+        out[method] = {
+            key: cortical_ctf_weights(
+                resmat, src_ref, assets.labels, targets, avg_mat=assets.avg_mat, return_row_energy=return_row_energy
+            )
+            for key, targets in target_sets.items()
+        }
+        del resmat
+    return out
+
+
 def compute_leakage_gain(
     deep_null_db: np.ndarray,
     ctx_null_db: np.ndarray,
@@ -527,22 +555,17 @@ def compute_leakage_gain(
     w = np.asarray(ctf_weights, dtype=np.float64)
     if w.shape != (deep.size, ctx.size):
         raise ValueError(f"ctf_weights shape {w.shape} does not match ({deep.size}, {ctx.size})")
+    if not (np.all(np.isfinite(deep)) and np.all(np.isfinite(ctx))):
+        raise ValueError("Non-finite cortical or deep null dB values in compute_leakage_gain")
 
-    ctx_safe = np.where(np.isfinite(ctx), ctx, 0.0)
-    driver_signed, driver_abs = w @ ctx_safe, w @ np.abs(ctx_safe)
+    driver_signed, driver_abs = w @ ctx, w @ np.abs(ctx)
+    d_signed = np.abs(driver_signed)
+    use_signed = d_signed >= floor_db
+    used_abs = (~use_signed) & (driver_abs >= floor_db)
+    is_nan = ~(use_signed | used_abs)
+    denom = np.where(use_signed, d_signed, driver_abs)
     gain = np.full(deep.size, np.nan, dtype=np.float64)
-    used_abs = np.zeros(deep.size, dtype=bool)
-    is_nan = np.zeros(deep.size, dtype=bool)
-    for s_idx in range(deep.size):
-        num = abs(float(deep[s_idx]))
-        d_signed, d_abs = abs(float(driver_signed[s_idx])), float(driver_abs[s_idx])
-        if d_signed >= floor_db:
-            gain[s_idx] = num / d_signed
-        elif d_abs >= floor_db:
-            used_abs[s_idx] = True
-            gain[s_idx] = num / d_abs
-        else:
-            is_nan[s_idx] = True
+    np.divide(np.abs(deep), denom, out=gain, where=~is_nan)
     return {"leakage_gain": gain, "ctx_driver_db": driver_signed, "used_abs_fallback": used_abs, "is_nan_denom": is_nan}
 
 
@@ -554,20 +577,37 @@ def select_deep_dipole(
     if where.size == 0:
         raise ValueError(f"Structure {name!r} has no volume vertices")
     n_cortex = int(fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"])
-    rr = np.asarray(fwd["source_rr"][n_cortex + where], dtype=np.float64)
-
     if locus == "centroid":
-        target = rr.mean(axis=0)
-    elif locus == "lateral":
-        abs_x = np.abs(rr[:, 0])
-        q75 = float(np.percentile(abs_x, 75.0))
-        lat = rr[abs_x >= q75]
-        sign_x = 1.0 if float(np.mean(lat[:, 0])) >= 0.0 else -1.0
-        target = np.array([sign_x * q75, *lat[:, 1:].mean(axis=0)], dtype=np.float64)
-    else:
+        global_v, pos = nearest_centroid_vertex(fwd["source_rr"], n_cortex + where)
+        return int(global_v - n_cortex), pos
+    if locus != "lateral":
         raise ValueError(f"Unsupported locus {locus!r}; expected 'centroid' or 'lateral'")
+    rr = np.asarray(fwd["source_rr"][n_cortex + where], dtype=np.float64)
+    abs_x = np.abs(rr[:, 0])
+    q75 = float(np.percentile(abs_x, 75.0))
+    lat = rr[abs_x >= q75]
+    sign_x = 1.0 if float(np.mean(lat[:, 0])) >= 0.0 else -1.0
+    target = np.array([sign_x * q75, *lat[:, 1:].mean(axis=0)], dtype=np.float64)
     best = int(np.argmin(np.linalg.norm(rr - target, axis=1)))
     return int(where[best]), rr[best].copy()
+
+
+def _volume_vector_stc(
+    src: mne.SourceSpaces, vert_idx: int, ori_unit: np.ndarray, wave: np.ndarray, *, tmin: float = 0.0, tstep: float,
+) -> mne.MixedVectorSourceEstimate | mne.VolVectorSourceEstimate:
+    ori = np.asarray(ori_unit, dtype=np.float64)
+    vec_data = ((ori / float(np.linalg.norm(ori)))[:, None] * wave[None, :])[None, :, :]
+    if len(src) == 3:
+        vol_vno = int(src[2]["vertno"][int(vert_idx)])
+        return mne.MixedVectorSourceEstimate(
+            vec_data,
+            vertices=[np.array([], dtype=int), np.array([], dtype=int), np.array([vol_vno], dtype=int)],
+            tmin=tmin, tstep=tstep,
+        )
+    if len(src) == 1:
+        vol_vno = int(src[0]["vertno"][int(vert_idx)])
+        return mne.VolVectorSourceEstimate(vec_data, vertices=[np.array([vol_vno], dtype=int)], tmin=tmin, tstep=tstep)
+    raise ValueError(f"Unsupported forward space count {len(src)} for vector burst injection")
 
 
 def simulate_burst_raw(
@@ -607,23 +647,7 @@ def simulate_burst_raw(
         stc = mne.SourceEstimate(wave[None, :], vertices=verts, tmin=0.0, tstep=1.0 / sfreq)
         return mne.apply_forward_raw(fwd_mag, stc, sim_info, verbose=False)
 
-    ori = np.asarray(ori_unit, dtype=np.float64)
-    vec_data = ((ori / float(np.linalg.norm(ori)))[:, None] * wave[None, :])[None, :, :]
-    if len(src) == 3:
-        vol_vno = int(src[2]["vertno"][int(vert_idx)])
-        stc_vec: Any = mne.MixedVectorSourceEstimate(
-            vec_data,
-            vertices=[np.array([], dtype=int), np.array([], dtype=int), np.array([vol_vno], dtype=int)],
-            tmin=0.0,
-            tstep=1.0 / sfreq,
-        )
-    elif len(src) == 1:
-        vol_vno = int(src[0]["vertno"][int(vert_idx)])
-        stc_vec = mne.VolVectorSourceEstimate(
-            vec_data, vertices=[np.array([vol_vno], dtype=int)], tmin=0.0, tstep=1.0 / sfreq
-        )
-    else:
-        raise ValueError(f"Unsupported forward space count {len(src)} for vector burst injection")
+    stc_vec = _volume_vector_stc(src, vert_idx, ori_unit, wave, tmin=0.0, tstep=1.0 / sfreq)
     return mne.apply_forward_raw(fwd_mag, stc_vec, sim_info, verbose=False)
 
 
@@ -730,17 +754,7 @@ def score_injection(
 
     fpr_all = np.mean(inj_pow > np.asarray(tau_pow, dtype=np.float64)[None, :], axis=0)
     ctx_fpr, deep_fpr = fpr_all[:n_ctx_labels].astype(np.float64), fpr_all[n_ctx_labels:].astype(np.float64)
-    other_mask = np.ones(int(deep_fpr.size), dtype=bool)
-    deep_local = int(target_col) - int(n_ctx_labels)
-    if 0 <= deep_local < other_mask.size:
-        other_mask[deep_local] = False
-    if np.any(other_mask):
-        other_idx = np.flatnonzero(other_mask)
-        best_other = int(other_idx[int(np.argmax(deep_fpr[other_idx]))])
-        max_other_deep_fpr = float(deep_fpr[best_other])
-    else:
-        best_other, max_other_deep_fpr = -1, 0.0
-    best_ctx = int(np.argmax(ctx_fpr)) if ctx_fpr.size > 0 else -1
+    best_ctx = int(np.argmax(ctx_fpr))
 
     return {
         "inj_sensor_power_ratio": power_ratio, "inj_sensor_snr_db": snr_db,
@@ -749,13 +763,10 @@ def score_injection(
         "inj_db_mean": float(np.mean(inj_db[:, target_col])),
         "dle_excess_mm": float(1000.0 * np.linalg.norm(rr[v_peak] - pos)),
         "dle_raw_mm": float(1000.0 * np.linalg.norm(rr[v_raw] - pos)),
-        "v_peak_excess": v_peak, "v_peak_raw": v_raw, "peak_pos_head_m": rr[v_peak].copy(),
-        "peak_in_target": peak_in_target,
-        "peak_in_other_deep": bool((not peak_in_cortex) and (not peak_in_target)),
-        "peak_in_cortex": peak_in_cortex,
+        "v_peak_excess": v_peak, "peak_pos_head_m": rr[v_peak].copy(),
+        "peak_in_target": peak_in_target, "peak_in_cortex": peak_in_cortex,
         "ctx_fpr": ctx_fpr, "deep_fpr": deep_fpr,
-        "max_other_deep_fpr": max_other_deep_fpr, "worst_other_deep_idx": best_other,
-        "max_cortex_fpr": float(ctx_fpr[best_ctx]) if best_ctx >= 0 else 0.0, "worst_cortex_idx": best_ctx,
+        "max_cortex_fpr": float(ctx_fpr[best_ctx]), "worst_cortex_idx": best_ctx,
     }
 
 
@@ -803,6 +814,38 @@ def load_run1_assets(
         er_clean=er_clean, er_meta=er_meta, noise_cov_path=noise_cov_path,
         band_noise_cov=band_noise_cov, snr_rec=snr_val,
     )
+
+
+def load_band_assets(
+    project: ProjectConfig,
+    subject: str,
+    stream: str,
+    band: str,
+    *,
+    cp4_dir: str | Path | None = None,
+    assets: SubjectRun1Assets | None = None,
+) -> tuple[SubjectRun1Assets, str]:
+    """Load run-1 assets with optional CP4 SNR reuse and strict positive-SNR validation."""
+    if assets is not None:
+        run_assets, snr_source = assets, "provided"
+    elif cp4_dir is not None:
+        osc_json = Path(cp4_dir) / "osc" / f"sub-{subject}_proc-{stream}_band-{band}_osc.json"
+        if not osc_json.is_file():
+            raise FileNotFoundError(f"Expected Checkpoint 4 oscillatory JSON for SNR lookup: {osc_json}")
+        raw_snr = json.loads(osc_json.read_text(encoding="utf-8")).get("snr_rec")
+        try:
+            snr_val = float(raw_snr)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid snr_rec ({raw_snr!r}) in {osc_json}") from exc
+        if not np.isfinite(snr_val) or snr_val <= 0.0:
+            raise ValueError(f"Invalid snr_rec ({raw_snr!r}) in {osc_json}")
+        run_assets = load_run1_assets(project, subject, stream, band=band, snr_rec=snr_val)
+        snr_source = "osc_json"
+    else:
+        run_assets, snr_source = load_run1_assets(project, subject, stream, band=band), "computed"
+    if run_assets.snr_rec is None or not np.isfinite(float(run_assets.snr_rec)) or float(run_assets.snr_rec) <= 0.0:
+        raise ValueError(f"snr_rec must be finite and positive; got {run_assets.snr_rec!r}.")
+    return run_assets, snr_source
 
 
 def run_null_blocks(
@@ -914,12 +957,10 @@ def run_oscillatory_subject_band(
     centroids_head_m = np.array(
         [all_rr[assets.n_cortex + assets.structures[name]].mean(axis=0) for name in VOLUME_LABELS], dtype=np.float64
     )
-    ctf_w: dict[str, np.ndarray] = {}
-    for m, estimator, src_ref in (("sloreta", assets.inv, assets.inv["src"]), ("lcmv", null_res["lcmv_filters_0"], assets.fwd["src"])):
-        resmat = resolution_matrix(assets.sim_info, estimator, assets.fwd, assets.operator)
-        ctf_w[m] = cortical_ctf_weights(resmat, src_ref, assets.labels, assets.structures, avg_mat=assets.avg_mat)
-        del resmat
-    del null_res["lcmv_filters_0"]
+    ctf_w = {
+        m: res["deep"]
+        for m, res in resolution_ctf_by_method(assets, null_res.pop("lcmv_filters_0"), {"deep": assets.structures}).items()
+    }
 
     n_ctx_labels = len(assets.labels)
     label_names = [label.name for label in assets.labels]
@@ -964,12 +1005,10 @@ def run_oscillatory_subject_band(
                     **{k: sc[k] for k in (
                         "inj_sensor_power_ratio", "inj_sensor_snr_db", "inj_db_mean",
                         "single_win_auc_pow", "single_win_auc_db", "dle_excess_mm", "dle_raw_mm",
-                        "peak_in_target", "peak_in_other_deep", "peak_in_cortex",
-                        "max_other_deep_fpr", "max_cortex_fpr",
+                        "peak_in_target", "peak_in_cortex", "max_cortex_fpr",
                     )},
                     "deep_fpr": sc["deep_fpr"].tolist(),
-                    "worst_other_deep": VOLUME_LABELS[sc["worst_other_deep_idx"]] if sc["worst_other_deep_idx"] >= 0 else "none",
-                    "worst_cortex_roi": label_names[sc["worst_cortex_idx"]] if sc["worst_cortex_idx"] >= 0 else "none",
+                    "worst_cortex_roi": label_names[sc["worst_cortex_idx"]],
                 })
             del rec_inj, y_deep_band
 
@@ -1046,7 +1085,11 @@ def simulate_button_press_evoked(
         erp_sub = np.asarray(handle["erp"][cond_idx, :360, :][:, :, t_mask], dtype=np.float64)
         weights = n_trials[cond_idx]
 
-    ctx_erp = _weighted_finite_mean(erp_sub, weights)
+    ctx_erp = _weighted_mean(erp_sub, weights, context=f" in {erp_path}")
+    max_erp = float(np.max(np.abs(ctx_erp)))
+    if max_erp <= 0.0:
+        raise ValueError("Simulated cortical evoked waveform must be non-zero")
+    ctx_erp = ctx_erp * (1e-9 / max_erp)
     active_labels, scaled_rows = [], []
     for idx, label in enumerate(labels):
         hemi = 0 if label.hemi == "lh" else 1
@@ -1157,20 +1200,6 @@ def run_gamma_map_evoked(
     }
 
 
-def _simulate_deep_evoked_transient(
-    sim_info: mne.Info, fwd_mag: mne.Forward, vert_in_vol: int, ori_unit: np.ndarray, moment_nam: float, times: np.ndarray,
-) -> mne.EvokedArray:
-    sigma = 0.050 / (2.0 * np.sqrt(2.0 * np.log(2.0)))
-    pulse = (float(moment_nam) * 1e-9) * np.exp(-0.5 * (times / sigma) ** 2)
-    vol_vno = int(fwd_mag["src"][2]["vertno"][int(vert_in_vol)])
-    stc_deep = mne.MixedVectorSourceEstimate(
-        (ori_unit[:, None] * pulse[None, :])[None, :, :],
-        vertices=[np.array([], dtype=int), np.array([], dtype=int), np.array([vol_vno], dtype=int)],
-        tmin=float(times[0]), tstep=1.0 / float(sim_info["sfreq"]),
-    )
-    return mne.simulation.simulate_evoked(fwd_mag, stc_deep, sim_info, cov=None, verbose=False)
-
-
 def run_gamma_map_subject(
     project: ProjectConfig, *, subject: str, stream: str, out_dir: str | Path, seed: int = DEFAULT_SEED,
 ) -> WorkflowResult:
@@ -1217,7 +1246,13 @@ def run_gamma_map_subject(
         if ori_key not in ori_cache:
             ori_cache[ori_key] = random_unit_vector(child_rng(seed, subject, stream, "gmap_ori", hand, struct_name))
         ori_unit = ori_cache[ori_key]
-        ev_deep = _simulate_deep_evoked_transient(assets.sim_info, assets.fwd_mag, vert_in_vol, ori_unit, moment_nam, ev_null.times)
+        sigma = 0.050 / (2.0 * np.sqrt(2.0 * np.log(2.0)))
+        pulse = (float(moment_nam) * 1e-9) * np.exp(-0.5 * (ev_null.times / sigma) ** 2)
+        stc_deep = _volume_vector_stc(
+            assets.fwd_mag["src"], vert_in_vol, ori_unit, pulse,
+            tmin=float(ev_null.times[0]), tstep=1.0 / float(assets.sim_info["sfreq"]),
+        )
+        ev_deep = mne.simulation.simulate_evoked(assets.fwd_mag, stc_deep, assets.sim_info, cov=None, verbose=False)
         ev_inj = mne.EvokedArray(
             ev_null.data + ev_deep.data[:, : ev_null.data.shape[1]], assets.sim_info.copy(),
             tmin=float(ev_null.times[0]), nave=int(ev_null.nave), comment=f"{hand}-{struct_name}-{moment_nam:g}nAm", verbose=False,
@@ -1258,9 +1293,8 @@ def build_omitted_structure_forward(
         sim_info, trans=trans, src=vol_src, bem=bem, meg=True, eeg=False, mindist=MINDIST_MM, verbose=False,
     )
     fwd_omit_clean = cleaned_forward(sim_info, fwd_omit, operator)
-    rr = np.asarray(fwd_omit_clean["source_rr"], dtype=np.float64)
-    best_idx = int(np.argmin(np.linalg.norm(rr - rr.mean(axis=0), axis=1)))
-    return fwd_omit_clean, best_idx, rr[best_idx].copy()
+    best_idx, pos = nearest_centroid_vertex(fwd_omit_clean["source_rr"])
+    return fwd_omit_clean, best_idx, pos
 
 
 def run_omitted_and_nearest_controls(
@@ -1412,24 +1446,16 @@ def compute_centroid_distances(subject_centroids: Mapping[str, np.ndarray]) -> l
         if coords.shape != (n_struct, 3):
             raise ValueError(f"Subject {sub} centroids shape {coords.shape}, expected ({n_struct}, 3)")
         cleaned.append(coords)
-
+    stack = np.stack(cleaned, axis=0)
     rows: list[dict[str, Any]] = []
     for i in range(n_struct):
         for j in range(i + 1, n_struct):
-            dists = [
-                float(np.linalg.norm(c[i] - c[j]) * 1000.0)
-                for c in cleaned
-                if np.all(np.isfinite(c[i])) and np.all(np.isfinite(c[j]))
-            ]
-            if dists:
-                arr_d = np.asarray(dists, dtype=np.float64)
-                med, dmin, dmax, diqr = float(np.median(arr_d)), float(np.min(arr_d)), float(np.max(arr_d)), _iqr(arr_d)
-            else:
-                med = dmin = dmax = diqr = float("nan")
+            d = np.linalg.norm(stack[:, i] - stack[:, j], axis=1) * 1000.0
+            d = d[np.isfinite(d)]
             rows.append({
-                "structure_a": VOLUME_LABELS[i], "structure_b": VOLUME_LABELS[j], "n_subjects": len(dists),
-                "centroid_dist_mm_med": med, "centroid_dist_mm_min": dmin,
-                "centroid_dist_mm_max": dmax, "centroid_dist_mm_iqr": diqr,
+                "structure_a": VOLUME_LABELS[i], "structure_b": VOLUME_LABELS[j], "n_subjects": int(d.size),
+                "centroid_dist_mm_med": float(np.median(d)), "centroid_dist_mm_min": float(np.min(d)),
+                "centroid_dist_mm_max": float(np.max(d)), "centroid_dist_mm_iqr": float(stats.iqr(d)),
             })
     rows.sort(key=lambda r: (r["centroid_dist_mm_med"], r["structure_a"], r["structure_b"]))
     return rows
@@ -1439,83 +1465,50 @@ def evaluate_decision_rule(
     table1_rows: list[dict[str, Any]],
     table2_rows: list[dict[str, Any]],
     *,
-    n_subjects: int = 32,
-    rule: Mapping[str, float | int] | None = None,
+    rule: Mapping[str, float | int] = FROZEN_RULE,
     pass_label: str = "INTERPRETABLE",
     fail_label: str = "LEAKAGE_CONTROL_ONLY",
 ) -> list[dict[str, Any]]:
     """Evaluate Criteria 1-4 across both streams at ``BENCHMARK_MOMENT_NAM`` (C5 not run)."""
-    active_rule = FROZEN_RULE if rule is None else rule
     t1_idx = {(str(r["structure"]), str(r["method"]), str(r["stream"]), str(r["band"])): r for r in table1_rows}
     t2_idx = {
         (str(r["structure"]), str(r["method"]), str(r["stream"]), str(r["band"])): r
         for r in table2_rows
-        if str(r.get("locus", "centroid")) == "centroid"
-        and abs(float(r["moment_nam"]) - BENCHMARK_MOMENT_NAM) <= 1e-6
+        if str(r.get("locus", "centroid")) == "centroid" and abs(float(r["moment_nam"]) - BENCHMARK_MOMENT_NAM) <= 1e-6
     }
-
-    struct_rank = {name: i for i, name in enumerate(TIERED_STRUCTURES)}
-    method_rank = {name: i for i, name in enumerate(OSC_METHODS)}
-    band_rank = {name: i for i, name in enumerate(DEEP_VAL_BANDS)}
     ordered_combos = sorted(
         {(s, m, b) for (s, m, _, b) in (*t1_idx, *t2_idx)},
-        key=lambda x: (struct_rank.get(x[0], 999), x[0], method_rank.get(x[1], 99), band_rank.get(x[2], 99)),
+        key=lambda x: (TIERED_STRUCTURES.index(x[0]), OSC_METHODS.index(x[1]), DEEP_VAL_BANDS.index(x[2])),
     )
-
-    def _fval(row: dict[str, Any] | None, key: str) -> float | None:
-        return None if row is None or row.get(key) is None else float(row[key])
-
-    def _ival(row: dict[str, Any] | None, key: str) -> int | None:
-        return None if row is None or row.get(key) is None else int(row[key])
-
-    def _pass_c1(r2: dict[str, Any] | None) -> bool:
-        vals = (_fval(r2, "cohort_auc_db"), _fval(r2, "single_win_auc_db_med"), _fval(r2, "single_win_auc_db_q25"))
-        if any(v is None or not np.isfinite(v) for v in vals):
-            return False
-        auc_c, sw_med, sw_q25 = vals
-        return bool(
-            auc_c >= float(active_rule["c1_cohort_auc"]) - THRESHOLD_ATOL
-            and sw_med >= float(active_rule["c1_sw_auc_med"]) - THRESHOLD_ATOL
-            and sw_q25 >= float(active_rule["c1_sw_auc_q25"]) - THRESHOLD_ATOL
-        )
-
-    def _pass_c3(r2: dict[str, Any] | None) -> bool:
-        dle, pk_n, pk_f = _fval(r2, "dle_excess_mm_med"), _ival(r2, "peak_in_target_n"), _fval(r2, "peak_in_target_frac")
-        return bool(
-            dle is not None and pk_n is not None and pk_f is not None and np.isfinite(dle)
-            and dle <= float(active_rule["c3_dle_mm_med"]) + THRESHOLD_ATOL
-            and pk_n >= int(active_rule["c3_min_peak_in_target_n"])
-            and pk_f >= float(active_rule["c3_min_peak_in_target_frac"]) - THRESHOLD_ATOL
-        )
-
-    def _pass_c4(r2: dict[str, Any] | None) -> bool:
-        max_in = _fval(r2, "max_incoming_fpr")
-        return bool(max_in is not None and np.isfinite(max_in) and max_in <= float(active_rule["c4_max_incoming_fpr"]) + THRESHOLD_ATOL)
-
     verdicts: list[dict[str, Any]] = []
     for structure, method, band in ordered_combos:
-        r1_d, r1_i = t1_idx.get((structure, method, "dss", band)), t1_idx.get((structure, method, "ica", band))
-        r2_d, r2_i = t2_idx.get((structure, method, "dss", band)), t2_idx.get((structure, method, "ica", band))
-        failing = [
-            code for code, passed in (
-                ("C1", _pass_c1(r2_d) and _pass_c1(r2_i)),
-                ("C2", _passes_c2(_fval(r1_d, "leakage_gain_med"), _ival(r1_d, "n_valid_gain"), active_rule)
-                 and _passes_c2(_fval(r1_i, "leakage_gain_med"), _ival(r1_i, "n_valid_gain"), active_rule)),
-                ("C3", _pass_c3(r2_d) and _pass_c3(r2_i)),
-                ("C4", _pass_c4(r2_d) and _pass_c4(r2_i)),
-            ) if not passed
-        ]
-        n_vals = [v for row in (r1_d, r1_i, r2_d, r2_i) if (v := _ival(row, "n_subjects")) is not None]
+        r1_d, r1_i = t1_idx[(structure, method, "dss", band)], t1_idx[(structure, method, "ica", band)]
+        r2_d, r2_i = t2_idx[(structure, method, "dss", band)], t2_idx[(structure, method, "ica", band)]
+        c1_ok = all(
+            float(r["cohort_auc_db"]) >= float(rule["c1_cohort_auc"]) - THRESHOLD_ATOL
+            and float(r["single_win_auc_db_med"]) >= float(rule["c1_sw_auc_med"]) - THRESHOLD_ATOL
+            and float(r["single_win_auc_db_q25"]) >= float(rule["c1_sw_auc_q25"]) - THRESHOLD_ATOL
+            for r in (r2_d, r2_i)
+        )
+        c2_ok = all(_passes_c2(float(r["leakage_gain_med"]), int(r["n_valid_gain"]), rule) for r in (r1_d, r1_i))
+        c3_ok = all(
+            float(r["dle_excess_mm_med"]) <= float(rule["c3_dle_mm_med"]) + THRESHOLD_ATOL
+            and int(r["peak_in_target_n"]) >= int(rule["c3_min_peak_in_target_n"])
+            and float(r["peak_in_target_frac"]) >= float(rule["c3_min_peak_in_target_frac"]) - THRESHOLD_ATOL
+            for r in (r2_d, r2_i)
+        )
+        c4_ok = all(float(r["max_incoming_fpr"]) <= float(rule["c4_max_incoming_fpr"]) + THRESHOLD_ATOL for r in (r2_d, r2_i))
+        failing = [code for code, passed in (("C1", c1_ok), ("C2", c2_ok), ("C3", c3_ok), ("C4", c4_ok)) if not passed]
         verdicts.append({
             "structure": structure, "method": method, "band": band,
-            "n_subjects": min(n_vals) if n_vals else int(n_subjects),
-            "c1_cohort_auc_dss": _fval(r2_d, "cohort_auc_db"), "c1_cohort_auc_ica": _fval(r2_i, "cohort_auc_db"),
-            "c1_sw_auc_med_dss": _fval(r2_d, "single_win_auc_db_med"), "c1_sw_auc_med_ica": _fval(r2_i, "single_win_auc_db_med"),
-            "c1_sw_auc_q25_dss": _fval(r2_d, "single_win_auc_db_q25"), "c1_sw_auc_q25_ica": _fval(r2_i, "single_win_auc_db_q25"),
-            "c2_leak_gain_dss": _fval(r1_d, "leakage_gain_med"), "c2_leak_gain_ica": _fval(r1_i, "leakage_gain_med"),
-            "c3_dle_dss": _fval(r2_d, "dle_excess_mm_med"), "c3_dle_ica": _fval(r2_i, "dle_excess_mm_med"),
-            "c3_peak_in_n_dss": _ival(r2_d, "peak_in_target_n"), "c3_peak_in_n_ica": _ival(r2_i, "peak_in_target_n"),
-            "c4_max_in_spill_dss": _fval(r2_d, "max_incoming_fpr"), "c4_max_in_spill_ica": _fval(r2_i, "max_incoming_fpr"),
+            "n_subjects": min(int(r["n_subjects"]) for r in (r1_d, r1_i, r2_d, r2_i)),
+            "c1_cohort_auc_dss": float(r2_d["cohort_auc_db"]), "c1_cohort_auc_ica": float(r2_i["cohort_auc_db"]),
+            "c1_sw_auc_med_dss": float(r2_d["single_win_auc_db_med"]), "c1_sw_auc_med_ica": float(r2_i["single_win_auc_db_med"]),
+            "c1_sw_auc_q25_dss": float(r2_d["single_win_auc_db_q25"]), "c1_sw_auc_q25_ica": float(r2_i["single_win_auc_db_q25"]),
+            "c2_leak_gain_dss": float(r1_d["leakage_gain_med"]), "c2_leak_gain_ica": float(r1_i["leakage_gain_med"]),
+            "c3_dle_dss": float(r2_d["dle_excess_mm_med"]), "c3_dle_ica": float(r2_i["dle_excess_mm_med"]),
+            "c3_peak_in_n_dss": int(r2_d["peak_in_target_n"]), "c3_peak_in_n_ica": int(r2_i["peak_in_target_n"]),
+            "c4_max_in_spill_dss": float(r2_d["max_incoming_fpr"]), "c4_max_in_spill_ica": float(r2_i["max_incoming_fpr"]),
             "c5_coreg": "not run",
             "verdict": pass_label if not failing else fail_label,
             "failing_criteria": ";".join(failing) if failing else "none",
@@ -1830,11 +1823,6 @@ def build_validation_figures(
     return figs
 
 
-def _most_common_label(items: Sequence[str]) -> str:
-    clean = [str(x) for x in items if x and str(x) != "none"]
-    return Counter(clean).most_common(1)[0][0] if clean else "none"
-
-
 def _build_table1(osc_by_sb: dict[tuple[str, str], list[dict[str, Any]]]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for stream in STREAMS:
@@ -1856,11 +1844,11 @@ def _build_table1(osc_by_sb: dict[tuple[str, str], list[dict[str, Any]]]) -> lis
                     valid_gains = [g for g in gains_all if np.isfinite(g)]
                     n_valid = len(valid_gains)
                     gain_med = float(np.median(valid_gains)) if valid_gains else float("nan")
-                    gain_iqr = _iqr(valid_gains) if valid_gains else float("nan")
+                    gain_iqr = float(stats.iqr(valid_gains)) if valid_gains else float("nan")
                     rows.append({
                         "structure": struct_name, "method": method, "stream": stream, "band": band,
                         "n_subjects": len(recs), "n_null_blocks": n_blocks_med, "n_null_trials_per_sub": n_trials_sub,
-                        "snr_rec_med": snr_med, "null_db_med": float(np.median(null_dbs)), "null_db_iqr": _iqr(null_dbs),
+                        "snr_rec_med": snr_med, "null_db_med": float(np.median(null_dbs)), "null_db_iqr": float(stats.iqr(null_dbs)),
                         "ctx_driver_db_med": float(np.median(drivers)), "leakage_gain_med": gain_med,
                         "leakage_gain_iqr": gain_iqr, "n_valid_gain": n_valid,
                         "n_fallback_abs_denom": int(sum(fallbacks)), "n_nan_denom": int(sum(nan_flags)),
@@ -1880,20 +1868,13 @@ def _build_spillover_and_table2(
     for (stream, band), recs in sorted(osc_by_sb.items()):
         mats_by_mm: dict[tuple[str, float], list[np.ndarray]] = {}
         for r in recs:
-            seen_in_rec: set[tuple[str, str, str, float]] = set()
             rec_mats: dict[tuple[str, float], np.ndarray] = {}
             for inj in r["injections"]:
-                struct, locus, method = str(inj["structure"]), str(inj["locus"]), str(inj["method"])
-                mom = next((m for m in DEEP_VAL_MOMENTS_NAM if abs(float(inj["moment_nam"]) - m) < 1e-6), None)
-                if mom is None:
-                    continue
+                struct, locus, method, mom = str(inj["structure"]), str(inj["locus"]), str(inj["method"]), float(inj["moment_nam"])
                 if locus == "centroid":
                     mat = rec_mats.setdefault((method, mom), np.zeros((n_deep, n_deep), dtype=np.float64))
                     mat[_VOLUME_INDEX[struct], :] = np.asarray(inj["deep_fpr"], dtype=np.float64)
-                rk = (struct, locus, method, mom)
-                if rk not in seen_in_rec:
-                    seen_in_rec.add(rk)
-                    inj_index.setdefault((stream, band, method, struct, locus, mom), []).append((r, inj))
+                inj_index.setdefault((stream, band, method, struct, locus, mom), []).append((r, inj))
             for mm_key, mat in rec_mats.items():
                 mats_by_mm.setdefault(mm_key, []).append(mat)
         for (method, mom), mats in mats_by_mm.items():
@@ -1905,8 +1886,6 @@ def _build_spillover_and_table2(
     loci_plan = [(s, "centroid") for s in TIERED_STRUCTURES] + [(s, "lateral") for s in CEREBELLAR_LATERAL_STRUCTURES]
     for stream in STREAMS:
         for band in DEEP_VAL_BANDS:
-            if not osc_by_sb.get((stream, band)):
-                continue
             for method in OSC_METHODS:
                 for struct_name, locus in loci_plan:
                     s_idx = _VOLUME_INDEX[struct_name]
@@ -1925,18 +1904,13 @@ def _build_spillover_and_table2(
                         pk_targ = [bool(inj["peak_in_target"]) for _, inj in matched]
                         pk_ctx = [bool(inj["peak_in_cortex"]) for _, inj in matched]
 
-                        sp_mat = spillover_med.get((method, stream, band, mom))
-                        if sp_mat is not None:
-                            in_col = sp_mat[:, s_idx].copy()
-                            in_col[s_idx] = -1.0
-                            in_best = int(np.argmax(in_col))
-                            max_in_fpr, worst_in_src = float(max(in_col[in_best], 0.0)), VOLUME_LABELS[in_best]
-                        else:
-                            max_in_fpr, worst_in_src = float("nan"), "none"
-
+                        sp_mat = spillover_med[(method, stream, band, mom)]
+                        in_col = sp_mat[:, s_idx].copy()
+                        in_col[s_idx] = -1.0
+                        in_best = int(np.argmax(in_col))
                         out_vec = (
                             sp_mat[s_idx, :].copy()
-                            if (locus == "centroid" and sp_mat is not None)
+                            if locus == "centroid"
                             else np.median(np.stack([np.asarray(inj["deep_fpr"], dtype=np.float64) for _, inj in matched], axis=0), axis=0)
                         )
                         out_vec[s_idx] = -1.0
@@ -1944,17 +1918,17 @@ def _build_spillover_and_table2(
                         table2_rows.append({
                             "structure": struct_name, "locus": locus, "method": method, "stream": stream,
                             "band": band, "moment_nam": float(mom), "n_subjects": len(matched),
-                            "inj_sensor_power_ratio_med": float(np.median(ratios)), "inj_sensor_power_ratio_iqr": _iqr(ratios),
+                            "inj_sensor_power_ratio_med": float(np.median(ratios)), "inj_sensor_power_ratio_iqr": float(stats.iqr(ratios)),
                             "inj_sensor_snr_db_med": float(np.median(snrs)), "cohort_auc_db": _roc_auc(pos_db, neg_db),
                             "single_win_auc_pow_med": float(np.median(sw_pow)), "single_win_auc_pow_q25": float(np.percentile(sw_pow, 25.0)),
                             "single_win_auc_db_med": float(np.median(sw_db)), "single_win_auc_db_q25": float(np.percentile(sw_db, 25.0)),
                             "dle_excess_mm_med": float(np.median(dle_ex)), "dle_raw_mm_med": float(np.median(dle_raw)),
                             "peak_in_target_frac": float(np.mean(pk_targ)), "peak_in_target_n": int(sum(pk_targ)),
                             "peak_in_cortex_frac": float(np.mean(pk_ctx)),
-                            "max_incoming_fpr": max_in_fpr, "worst_incoming_source": worst_in_src,
+                            "max_incoming_fpr": float(max(in_col[in_best], 0.0)), "worst_incoming_source": VOLUME_LABELS[in_best],
                             "max_other_deep_fpr": float(max(out_vec[out_best], 0.0)), "worst_other_deep": VOLUME_LABELS[out_best],
                             "max_cortex_fpr": float(np.median([float(inj["max_cortex_fpr"]) for _, inj in matched])),
-                            "worst_cortex_roi": _most_common_label([str(inj["worst_cortex_roi"]) for _, inj in matched]),
+                            "worst_cortex_roi": Counter(str(inj["worst_cortex_roi"]) for _, inj in matched).most_common(1)[0][0],
                         })
     return table2_rows, spillover_med, spillover_q75
 
@@ -1979,17 +1953,11 @@ def _build_table4(gmap_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 else:
                     inj_calls.setdefault((hand, alpha_v, str(c["structure"]), float(c["moment_nam"])), []).append(c)
 
-        tau_gmap = {
-            key: np.percentile(np.array([c["structure_energies"] for c in nlist], dtype=np.float64), 95.0, axis=0)
-            for key, nlist in null_calls.items()
-        }
         for hand, alpha_v in sorted({(h, a) for (h, a, _, _) in inj_calls}):
-            nlist = null_calls.get((hand, alpha_v), [])
-            if not nlist:
-                continue
+            nlist = null_calls[(hand, alpha_v)]
             null_e_mat = np.array([c["structure_energies"] for c in nlist], dtype=np.float64)
             null_tot = np.array([max(float(c["total_energy"]), 1e-30) for c in nlist], dtype=np.float64)
-            tau_vec = tau_gmap[(hand, alpha_v)]
+            tau_vec = np.percentile(null_e_mat, 95.0, axis=0)
             avail = [s for s in TIERED_STRUCTURES if any((hand, alpha_v, s, m) in inj_calls for m in DEEP_VAL_MOMENTS_NAM)]
             for mom in DEEP_VAL_MOMENTS_NAM:
                 exceed = {
@@ -2004,12 +1972,10 @@ def _build_table4(gmap_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     s_idx = _VOLUME_INDEX[struct_name]
                     inj_e = np.array([float(c["structure_energies"][s_idx]) for c in clist], dtype=np.float64)
                     null_e = null_e_mat[:, s_idx]
-                    dle_all = [float(c["dle_all_mm"]) for c in clist if c.get("dle_all_mm") is not None and np.isfinite(c["dle_all_mm"])]
-                    dle_vol = [float(c["dle_vol_mm"]) for c in clist if c.get("dle_vol_mm") is not None and np.isfinite(c["dle_vol_mm"])]
-                    best_in_val, best_in_src = 0.0, "none"
-                    for s_src, ex_vec in exceed.items():
-                        if s_src != struct_name and (float(ex_vec[s_idx]) > best_in_val or best_in_src == "none"):
-                            best_in_val, best_in_src = float(ex_vec[s_idx]), s_src
+                    dle_all = [float(c["dle_all_mm"]) for c in clist if np.isfinite(c["dle_all_mm"])]
+                    dle_vol = [float(c["dle_vol_mm"]) for c in clist if np.isfinite(c["dle_vol_mm"])]
+                    incoming = [(float(ex_vec[s_idx]), s_src) for s_src, ex_vec in exceed.items() if s_src != struct_name]
+                    best_in_val, best_in_src = max(incoming, key=lambda x: x[0]) if incoming else (0.0, "none")
                     out_vec = exceed[struct_name].copy()
                     out_vec[s_idx] = -1.0
                     out_best = int(np.argmax(out_vec))
@@ -2033,9 +1999,9 @@ def _build_table5(ctrl_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     omit_buckets: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
     near_buckets: dict[tuple[str, str, str, str, str, str], list[dict[str, Any]]] = {}
     for rec in ctrl_records:
-        for item in rec.get("omitted_controls", []):
+        for item in rec["omitted_controls"]:
             omit_buckets.setdefault((str(item["injected_locus"]), str(item["method"]), str(rec["stream"]), str(rec["band"])), []).append(item)
-        for item in rec.get("nearest_cortex_controls", []):
+        for item in rec["nearest_cortex_controls"]:
             near_buckets.setdefault((
                 str(item["control_type"]), str(item["injected_locus"]), str(item["target_structure"]),
                 str(item["method"]), str(rec["stream"]), str(rec["band"]),
@@ -2096,44 +2062,49 @@ def aggregate_and_decide(in_dir: str | Path, out_dir: str | Path) -> WorkflowRes
     report_dir = Path(out_dir) / "report"
     report_dir.mkdir(parents=True, exist_ok=True)
 
-    osc_paths = sorted((in_root / "osc").glob("sub-*_proc-*_band-*_osc.json")) if (in_root / "osc").is_dir() else []
-    gmap_paths = sorted((in_root / "gmap").glob("sub-*_proc-*_gmap.json")) if (in_root / "gmap").is_dir() else []
-    ctrl_paths = sorted((in_root / "ctrl").glob("sub-*_proc-*_band-*_ctrl.json")) if (in_root / "ctrl").is_dir() else []
+    osc_paths = sorted((in_root / "osc").glob("sub-*_proc-*_band-*_osc.json"))
+    gmap_paths = sorted((in_root / "gmap").glob("sub-*_proc-*_gmap.json"))
+    ctrl_paths = sorted((in_root / "ctrl").glob("sub-*_proc-*_band-*_ctrl.json"))
     osc_records = [json.loads(p.read_text(encoding="utf-8")) for p in osc_paths]
     gmap_records = [json.loads(p.read_text(encoding="utf-8")) for p in gmap_paths]
     ctrl_records = [json.loads(p.read_text(encoding="utf-8")) for p in ctrl_paths]
 
-    osc_by_sb: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    subject_centroids: dict[str, np.ndarray] = {}
-    for rec in osc_records:
-        osc_by_sb.setdefault((str(rec["stream"]), str(rec["band"])), []).append(rec)
-        sub = str(rec["subject"])
-        if sub not in subject_centroids and "centroids_head_m" in rec:
-            subject_centroids[sub] = np.asarray(rec["centroids_head_m"], dtype=np.float64)
-
-    expected = set(ALL_SUBJECTS)
+    osc_seen = {(str(r["stream"]), str(r["band"]), str(r["subject"])) for r in osc_records}
+    gmap_seen = {(str(r["stream"]), str(r["subject"])) for r in gmap_records}
+    ctrl_seen = {(str(r["stream"]), str(r["band"]), str(r["subject"])) for r in ctrl_records}
     missing_entries = [
-        f"osc({stream}, {band}): missing {len(missing)}/{len(ALL_SUBJECTS)} [{', '.join(missing)}]"
-        for stream in STREAMS
-        for band in DEEP_VAL_BANDS
-        if (missing := sorted(expected - {str(r["subject"]) for r in osc_by_sb.get((stream, band), [])}))
+        *(
+            f"osc({stream}, {band}): missing {len(m)}/{len(ALL_SUBJECTS)} [{', '.join(m)}]"
+            for stream in STREAMS for band in DEEP_VAL_BANDS
+            if (m := [s for s in ALL_SUBJECTS if (stream, band, s) not in osc_seen])
+        ),
+        *(
+            f"gmap({stream}): missing {len(m)}/{len(ALL_SUBJECTS)} [{', '.join(m)}]"
+            for stream in STREAMS
+            if (m := [s for s in ALL_SUBJECTS if (stream, s) not in gmap_seen])
+        ),
+        *(
+            f"ctrl({stream}, {band}): missing {len(m)}/{len(CTRL_SUBJECTS)} [{', '.join(m)}]"
+            for stream in STREAMS for band in DEEP_VAL_BANDS
+            if (m := [s for s in CTRL_SUBJECTS if (stream, band, s) not in ctrl_seen])
+        ),
     ]
     if missing_entries:
-        raise ValueError(
-            f"Incomplete cohort for Table 6 decision verdict (expected {len(ALL_SUBJECTS)} participants): "
-            + "; ".join(missing_entries)
-        )
+        raise ValueError("Incomplete deep-validation cohort: " + "; ".join(missing_entries))
+
+    subject_centroids: dict[str, np.ndarray] = {}
+    for rec in osc_records:
+        subject_centroids.setdefault(str(rec["subject"]), np.asarray(rec["centroids_head_m"], dtype=np.float64))
 
     table1_rows, table2_rows, spillover_med, spillover_q75, table4_rows, table5_rows = build_validation_tables(
         osc_records, gmap_records, ctrl_records
     )
-    n_subjects_obs = max((len(v) for v in osc_by_sb.values()), default=len(ALL_SUBJECTS))
-    table6_rows = evaluate_decision_rule(table1_rows, table2_rows, n_subjects=n_subjects_obs, rule=FROZEN_RULE)
+    table6_rows = evaluate_decision_rule(table1_rows, table2_rows, rule=FROZEN_RULE)
     table6b_rows = evaluate_decision_rule(
-        table1_rows, table2_rows, n_subjects=n_subjects_obs, rule=EXPLORATORY_RULE,
+        table1_rows, table2_rows, rule=EXPLORATORY_RULE,
         pass_label="EXPLORATORY_PASS", fail_label="EXPLORATORY_FAIL",
     )
-    table8_rows = compute_centroid_distances(subject_centroids) if subject_centroids else []
+    table8_rows = compute_centroid_distances(subject_centroids)
 
     outputs: list[Path] = [
         atomic_write_tsv(report_dir / f"{stem}.tsv", rows)

@@ -11,7 +11,4 @@
 
 source "${REPO:-/home/hamza97/meg-tokens}/scripts/_slurm_common.sh"
 
-echo "[$(date -Is)] cp4-agg commit=${COMMIT_SHORT}"
-/usr/bin/time -v "$PY" -m meg_tokens.cli.main --config "$CFG" meg deep-validation aggregate \
-  --in-dir "$OUT_DIR" --out-dir "$OUT_DIR"
-echo "[$(date -Is)] DONE cp4-agg"
+run_dv aggregate --in-dir "$OUT_DIR" --out-dir "$OUT_DIR"

@@ -13,7 +13,4 @@
 source "${REPO:-/home/hamza97/meg-tokens}/scripts/_slurm_common.sh"
 decode_task_id
 
-echo "[$(date -Is)] cp4-gmap task=${SLURM_ARRAY_TASK_ID} subject=${SUB} stream=${STREAM} commit=${COMMIT_SHORT}"
-/usr/bin/time -v "$PY" -m meg_tokens.cli.main --config "$CFG" meg deep-validation gmap \
-  --subject "$SUB" --stream "$STREAM" --out-dir "$OUT_DIR"
-echo "[$(date -Is)] DONE cp4-gmap ${SUB} ${STREAM}"
+run_dv gmap --subject "$SUB" --stream "$STREAM" --out-dir "$OUT_DIR"

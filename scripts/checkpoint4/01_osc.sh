@@ -15,7 +15,4 @@ source "${REPO:-/home/hamza97/meg-tokens}/scripts/_slurm_common.sh"
 BANDS="${BANDS:-beta alpha}"
 decode_task_id "$BANDS"
 
-echo "[$(date -Is)] cp4-osc task=${SLURM_ARRAY_TASK_ID} subject=${SUB} stream=${STREAM} band=${BAND} commit=${COMMIT_SHORT}"
-/usr/bin/time -v "$PY" -m meg_tokens.cli.main --config "$CFG" meg deep-validation osc \
-  --subject "$SUB" --stream "$STREAM" --band "$BAND" --out-dir "$OUT_DIR"
-echo "[$(date -Is)] DONE cp4-osc ${SUB} ${STREAM} ${BAND}"
+run_dv osc --subject "$SUB" --stream "$STREAM" --band "$BAND" --out-dir "$OUT_DIR"

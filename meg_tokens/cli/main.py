@@ -407,7 +407,6 @@ def build_parser() -> argparse.ArgumentParser:
     deep_validation.add_argument("--out-dir", dest="out_dir", help="Output directory for validation files.")
     deep_validation.add_argument("--in-dir", dest="in_dir", help="Input directory for aggregate (default: --out-dir).")
     deep_validation.add_argument("--seed", type=int, default=None, help="Base RNG seed.")
-    deep_validation.add_argument("--tier", choices=("tier2b",), default="tier2b", help="Closed-loop tier (default: tier2b).")
     deep_validation.add_argument("--cp4-dir", dest="cp4_dir", help="Optional read-only directory to reuse osc/*.json snr_rec.")
 
     features = domains.add_parser("features", help="Neural feature extraction.")
@@ -1091,7 +1090,6 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
         report = check_blind_outputs(
             args.out_dir,
             band=args.band,
-            tier=args.tier,
             streams=(args.stream,) if args.stream else STREAMS,
             **({"subjects": (normalize_subject_id(args.subject),)} if args.subject else {}),
         )
@@ -1114,7 +1112,7 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
     if mode == "closed-loop":
         return run_closed_loop_subject_band(
             project, subject=sub, stream=args.stream, band=args.band,
-            out_dir=args.out_dir, tier=args.tier, seed=seed, cp4_dir=args.cp4_dir,
+            out_dir=args.out_dir, seed=seed, cp4_dir=args.cp4_dir,
         )
     if mode == "v5-controls":
         return run_v5_buried_cortex_controls(

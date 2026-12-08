@@ -16,7 +16,4 @@ SUBJECTS=(H01 H04 H13 H26)
 BANDS="${BANDS:-beta alpha}"
 decode_task_id "$BANDS"
 
-echo "[$(date -Is)] cp4-ctrl task=${SLURM_ARRAY_TASK_ID} subject=${SUB} stream=${STREAM} band=${BAND} commit=${COMMIT_SHORT}"
-/usr/bin/time -v "$PY" -m meg_tokens.cli.main --config "$CFG" meg deep-validation ctrl \
-  --subject "$SUB" --stream "$STREAM" --band "$BAND" --out-dir "$OUT_DIR"
-echo "[$(date -Is)] DONE cp4-ctrl ${SUB} ${STREAM} ${BAND}"
+run_dv ctrl --subject "$SUB" --stream "$STREAM" --band "$BAND" --out-dir "$OUT_DIR"
