@@ -5,7 +5,7 @@
 #SBATCH --job-name=dv-v5ctrl
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16000M
-#SBATCH --time=00:45:00
+#SBATCH --time=01:00:00
 #SBATCH --array=0-63
 #SBATCH --output=/scratch/hamza97/meg-deep-validation/logs/dv-v5ctrl_%A_%a.out
 #SBATCH --error=/scratch/hamza97/meg-deep-validation/logs/dv-v5ctrl_%A_%a.err

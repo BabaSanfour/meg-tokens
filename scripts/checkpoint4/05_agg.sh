@@ -1,5 +1,5 @@
 #!/bin/bash
-# Job A5: cohort aggregation, decision-rule evaluation, tables, and figures.
+# Cohort aggregation, decision-rule evaluation, tables, and figures.
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=cp4-agg

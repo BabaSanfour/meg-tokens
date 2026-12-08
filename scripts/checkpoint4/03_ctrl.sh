@@ -1,5 +1,5 @@
 #!/bin/bash
-# Array A3: omitted-structure and nearest-cortex controls (4 subjects x 2 streams x BANDS).
+# Omitted-structure and nearest-cortex controls (4 subjects x 2 streams x BANDS).
 # Default BANDS="beta alpha" (0-15). For 3 bands: BANDS="theta gamma highgamma" --array=0-23.
 
 #SBATCH --account=rrg-kjerbi_cpu

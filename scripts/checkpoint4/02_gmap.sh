@@ -1,5 +1,5 @@
 #!/bin/bash
-# Array A2: Gamma-MAP on averaged button-press evoked windows (32 subjects x 2 streams = 64 tasks).
+# Gamma-MAP on averaged button-press evoked windows (32 subjects x 2 streams = 64 tasks).
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=cp4-gmap

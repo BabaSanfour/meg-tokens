@@ -1,267 +1,208 @@
-"""Exact-number public-contract tests for ``meg_tokens.workflows.deep_closed_loop``."""
+"""Public contract tests for meg_tokens.workflows.deep_closed_loop."""
 
 from __future__ import annotations
 
-import inspect
 import json
+from dataclasses import replace
+from types import SimpleNamespace
 
 import h5py
-import mne
 import numpy as np
 import pytest
 
-from meg_tokens.meg.band_power import half_length
+from meg_tokens.io import DerivativeLayout
 from meg_tokens.meg.sources import VOLUME_LABELS
 from meg_tokens.workflows import deep_closed_loop as dcl
 from meg_tokens.workflows import deep_validation as dv
 
 
-def test_estimate_cortical_weights_exact_sqrt_mean_and_clipping():
-    """estimate_cortical_weights computes sqrt(max(mean_finite, 0)) per parcel."""
-    base = np.array([[4.0, -1.0, 9.0, np.nan], [16.0, -3.0, np.nan, np.nan]], dtype=np.float64)
-    targ = np.array([[1.0, 0.0, 25.0, 4.0], [9.0, 0.0, 75.0, 12.0]], dtype=np.float64)
-    w_base, w_targ = dcl.estimate_cortical_weights(base, targ)
-    np.testing.assert_allclose(w_base, [np.sqrt(10.0), 0.0, 3.0, 0.0], rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(w_targ, [np.sqrt(5.0), 0.0, np.sqrt(50.0), np.sqrt(8.0)], rtol=1e-12, atol=1e-12)
+def test_estimate_cortical_weights_exact_and_rejects_nonfinite():
+    base = np.array([[4.0, 9.0], [16.0, 9.0]])
+    targ = np.array([[1.0, 25.0], [9.0, 25.0]])
+    wb, wt = dcl.estimate_cortical_weights(base, targ)
+    np.testing.assert_allclose(wb, [np.sqrt(10.0), 3.0], rtol=1e-12)
+    np.testing.assert_allclose(wt, [np.sqrt(5.0), 5.0], rtol=1e-12)
+    with pytest.raises(ValueError, match="Non-finite"):
+        dcl.estimate_cortical_weights(np.array([[1.0, np.nan], [1.0, 2.0]]), targ)
+    with pytest.raises(ValueError, match="Non-finite"):
+        dcl.estimate_cortical_weights(base, np.array([[1.0, np.nan], [2.0, np.nan]]))
 
 
-def test_extract_deep_unit_metrics_linear_sum_merged_striatum_pallidum():
-    """Merged Left/Right-Striatum-Pallidum sums linear powers before 10*log10 and excludes Accumbens."""
-    n_ctx = 3
-    base = np.ones((2, n_ctx + len(VOLUME_LABELS)), dtype=np.float64)
-    targ = np.ones((2, n_ctx + len(VOLUME_LABELS)), dtype=np.float64)
-    cols = [n_ctx + VOLUME_LABELS.index(m) for m in ("Left-Pallidum", "Left-Caudate", "Left-Putamen")]
-    base[0, cols], targ[0, cols] = [1.0, 2.0, 7.0], [10.0, 20.0, 70.0]
-    base[1, cols], targ[1, cols] = [1.0, 1.0, 8.0], [1.0, 1.0, 98.0]  # linear-sum dB = +10.0 != mean(dB) = 3.627
-    targ[:, n_ctx + VOLUME_LABELS.index("Left-Accumbens-area")] = 1e6
-
-    unit_base, unit_targ, unit_db = dcl.extract_deep_unit_metrics(base, targ, n_ctx)
-    l_idx = dcl.DEEP_UNITS.index("Left-Striatum-Pallidum")
-    r_idx = dcl.DEEP_UNITS.index("Right-Striatum-Pallidum")
-    assert unit_base.shape == (2, 19)
-    np.testing.assert_allclose(unit_base[:, l_idx], [10.0, 10.0], rtol=1e-12)
-    np.testing.assert_allclose(unit_targ[:, l_idx], [100.0, 100.0], rtol=1e-12)
-    np.testing.assert_allclose(unit_db[:, l_idx], [10.0, 10.0], rtol=1e-12)
-    np.testing.assert_allclose(unit_db[:, r_idx], [0.0, 0.0], atol=1e-12)
+def test_extract_deep_unit_metrics_merged_striatum_pallidum():
+    n_ctx = 4
+    base, targ = np.ones((2, n_ctx + 17)), np.ones((2, n_ctx + 17))
+    for name, bval, tval in (("Left-Pallidum", 2.0, 20.0), ("Left-Caudate", 3.0, 30.0), ("Left-Putamen", 5.0, 50.0)):
+        col = n_ctx + VOLUME_LABELS.index(name)
+        base[:, col], targ[:, col] = bval, tval
+    base[:, n_ctx + VOLUME_LABELS.index("Left-Accumbens-area")] = 999.0
+    ub, ut, udb = dcl.extract_deep_unit_metrics(base, targ, n_ctx)
+    assert ub.shape == (2, 19)
+    l_idx, r_idx = dcl.DEEP_UNITS.index("Left-Striatum-Pallidum"), dcl.DEEP_UNITS.index("Right-Striatum-Pallidum")
+    np.testing.assert_allclose(ub[:, l_idx], 10.0, rtol=1e-12)
+    np.testing.assert_allclose(ut[:, l_idx], 100.0, rtol=1e-12)
+    np.testing.assert_allclose(udb[:, l_idx], 10.0, rtol=1e-12)
+    np.testing.assert_allclose(udb[:, r_idx], 0.0, atol=1e-12)
 
 
-def test_deep_unit_structures_and_merged_centroid_selection(synth_deep_mixed):
-    """deep_unit_structures forms the exact Pallidum+Caudate+Putamen union for centroid selection."""
-    unit_structs = dcl.deep_unit_structures(synth_deep_mixed.structures)
-    expected = np.unique(
-        np.concatenate([synth_deep_mixed.structures[m] for m in ("Left-Pallidum", "Left-Caudate", "Left-Putamen")])
-    )
-    np.testing.assert_array_equal(unit_structs["Left-Striatum-Pallidum"], expected)
-    vert_in_vol, pos_m = dv.select_deep_dipole(synth_deep_mixed.fwd, unit_structs, "Left-Striatum-Pallidum")
-    assert vert_in_vol in expected and pos_m.shape == (3,) and np.all(np.isfinite(pos_m))
+def test_deep_unit_structures_union_and_centroid(synth_deep_mixed):
+    s = synth_deep_mixed
+    u_structs = dcl.deep_unit_structures(s.structures)
+    expected = np.unique(np.concatenate([s.structures[m] for m in ("Left-Pallidum", "Left-Caudate", "Left-Putamen")]))
+    np.testing.assert_array_equal(u_structs["Left-Striatum-Pallidum"], expected)
+    vert, pos = dv.select_deep_dipole(s.fwd, u_structs, "Left-Striatum-Pallidum", locus="centroid")
+    assert vert in set(expected.tolist()) and pos.shape == (3,) and np.all(np.isfinite(pos))
 
 
-def test_er_segment_and_closed_loop_shifts_nonwrap_and_cyclic():
-    """Shift helpers give 30 distinct non-wrapping starts for long ER and decorrelated cyclic shifts for short ER."""
+def test_er_segment_and_cyclic_shifts_decorrelated():
     er = np.arange(20, dtype=np.float64)[None, :]
-    np.testing.assert_array_equal(dcl.er_segment_at_shift(er, 5, 3)[0], [3, 4, 5, 6, 7])
-    np.testing.assert_array_equal(dcl.er_segment_at_shift(er, 5, 18)[0], [18, 19, 0, 1, 2])
-    cf = dcl.er_segment_at_shift(er, 5, 18, crossfade_samples=2)[0]
-    assert cf.shape == (5,) and np.isfinite(cf).all()
-
-    n_sim = 38_400
-    long_all = []
+    np.testing.assert_array_equal(dv.emptyroom_segment(er, 8, shift=4), np.arange(4, 12, dtype=np.float64)[None, :])
+    np.testing.assert_array_equal(dv.emptyroom_segment(er, 8, shift=16), np.array([[16, 17, 18, 19, 0, 1, 2, 3]], dtype=np.float64))
+    cf = dv.emptyroom_segment(er, 10, shift=16, crossfade_samples=4)
+    theta = np.linspace(0.0, 0.5 * np.pi, 4)
+    np.testing.assert_allclose(cf[0, :4], np.cos(theta) * np.arange(16, 20) + np.sin(theta) * np.arange(0, 4), rtol=1e-12)
+    all_shifts = []
     for b in range(5):
-        obs_s, leak_s = dcl.closed_loop_null_shifts(180_000, b, 5, 5, n_sim=n_sim)
-        assert obs_s + n_sim <= 180_000 and all(s + n_sim <= 180_000 for s in leak_s)
-        long_all.extend([obs_s, *leak_s])
-    assert len(set(long_all)) == 30
-
-    short_all = []
-    for b in range(5):
-        obs_s, leak_s = dcl.closed_loop_null_shifts(40_800, b, 5, 5, n_sim=n_sim)
-        assert all(min((s - obs_s) % 40_800, (obs_s - s) % 40_800) >= 6_800 for s in leak_s)
-        short_all.extend([obs_s, *leak_s])
-    assert len(set(short_all)) == 30
+        obs_s, leak_s = dv.closed_loop_null_shifts(40800, b, 5, 5)
+        all_shifts.extend([obs_s, *leak_s])
+        for ls in leak_s:
+            assert min((ls - obs_s) % 40800, (obs_s - ls) % 40800) >= 40800 // 6
+    assert len(set(all_shifts)) == 30
 
 
-def test_run_closed_loop_recording_unpatched_isolation_and_exact_surplus(synth_deep_mixed):
-    """Unpatched run_closed_loop_recording takes no ground truth and computes exact surplus_db & leak_db_sd."""
-    params = set(inspect.signature(dcl.run_closed_loop_recording).parameters)
-    assert "w_base_true" not in params and "w_targ_true" not in params
+def test_closed_loop_leakage_ignores_true_cortical_weights(synth_deep_mixed, tmp_path):
+    s = synth_deep_mixed
+    layouts = []
+    for tag, val in (("a", 1.0), ("b", 100.0)):
+        lay = DerivativeLayout(tmp_path / tag, task="tokens")
+        for lock in ("go", "enter"):
+            p = lay.band_power_means(subject="H01", stream="dss", lock=lock)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with h5py.File(p, "w") as h:
+                h.create_dataset("bands", data=np.array([b"beta"]))
+                h.create_dataset("times", data=np.linspace(-0.5, 0.0, 6))
+                h.create_dataset("condition_n", data=np.array([10]))
+                h.create_dataset("condition_power", data=np.full((1, 1, 377, 6), val))
+        layouts.append(lay)
+    wb_a, _ = dv.cortical_task_weights(layouts[0], "H01", "dss", "beta")
+    wb_b, _ = dv.cortical_task_weights(layouts[1], "H01", "dss", "beta")
+    assert not np.allclose(wb_a, wb_b)
 
-    assets = synth_deep_mixed.assets
-    n_sim = 2400
-    onsets, base_len, targ_len = dv.make_trial_grid(
-        synth_deep_mixed.sfreq, n_sim, half_length(synth_deep_mixed.sfreq, "beta"), 4
+    onsets, bl, tl = dv.make_trial_grid(s.sfreq, s.er_clean.shape[1], 100, n_trials=50)
+    raw_obs, _ = dv.simulate_cortical_null_raw(
+        s.info, s.fwd_ctx_mag, s.labels, 1e-9 * np.ones(len(s.labels)), 2e-9 * np.ones(len(s.labels)),
+        s.er_clean, 1.8, "beta", onsets, bl, tl, np.random.default_rng(101),
     )
-    raw_obs = mne.io.RawArray(assets.er_clean[:, :n_sim].copy(), assets.sim_info.copy(), verbose=False)
-    rec_ref = dv.reconstruct_oscillatory(raw_obs, assets, "beta", onsets, base_len, targ_len)
-    expected_wb, expected_wt = dcl.estimate_cortical_weights(
-        rec_ref["sloreta"]["base_power"][:, : len(assets.labels)],
-        rec_ref["sloreta"]["targ_power"][:, : len(assets.labels)],
+    out_a = dcl.run_closed_loop_recording(
+        raw_obs, replace(s.assets, layout=layouts[0]), band="beta", onsets=onsets, base_len=bl, targ_len=tl,
+        leak_er_shifts=[2000, 5000], leak_rngs=[np.random.default_rng(1), np.random.default_rng(2)],
     )
-
-    res = dcl.run_closed_loop_recording(
-        raw_obs, assets, band="beta", onsets=onsets, base_len=base_len, targ_len=targ_len,
-        leak_er_shifts=[300, 600], leak_rngs=[np.random.default_rng(1), np.random.default_rng(2)],
+    out_b = dcl.run_closed_loop_recording(
+        raw_obs, replace(s.assets, layout=layouts[1]), band="beta", onsets=onsets, base_len=bl, targ_len=tl,
+        leak_er_shifts=[2000, 5000], leak_rngs=[np.random.default_rng(1), np.random.default_rng(2)],
     )
-    np.testing.assert_allclose(res["w_base_hat"], expected_wb, rtol=1e-12)
-    np.testing.assert_allclose(res["w_targ_hat"], expected_wt, rtol=1e-12)
-    for m in ("sloreta", "lcmv"):
-        out_m = res["methods"][m]
-        np.testing.assert_allclose(out_m["surplus_db"], out_m["obs_db_mean"] - out_m["leak_db_mean"].mean(axis=0), atol=1e-12)
-        np.testing.assert_allclose(out_m["leak_db_sd"], out_m["leak_db_mean"].std(axis=0, ddof=1), atol=1e-12)
+    np.testing.assert_array_equal(out_a["w_base_hat"], out_b["w_base_hat"])
+    np.testing.assert_array_equal(out_a["w_targ_hat"], out_b["w_targ_hat"])
+    for m in dv.OSC_METHODS:
+        np.testing.assert_array_equal(out_a["methods"][m]["leak_db_mean"], out_b["methods"][m]["leak_db_mean"])
+        np.testing.assert_array_equal(out_a["methods"][m]["surplus_db"], out_b["methods"][m]["surplus_db"])
+        np.testing.assert_allclose(out_a["methods"][m]["surplus_db"], out_a["methods"][m]["obs_db_mean"] - out_a["methods"][m]["leak_db_mean"].mean(axis=0), rtol=1e-12)
+        np.testing.assert_allclose(out_a["methods"][m]["leak_db_sd"], out_a["methods"][m]["leak_db_mean"].std(axis=0, ddof=1), rtol=1e-12)
 
 
-def test_closed_loop_runner_blind_unpatched(synth_deep_mixed, tmp_path, capsys):
-    """Unpatched run_closed_loop_subject_band writes finite HDF5, allowlisted JSON, and silent stdout."""
-    n_ctx = len(synth_deep_mixed.labels)
+def test_closed_loop_subject_band_blind_outputs_and_tier2b_default(synth_deep_mixed, tmp_path, capsys):
+    assert "tier1d" not in dcl.CLOSED_LOOP_TIERS and set(dcl.CLOSED_LOOP_TIERS) == {"tier2b"}
+    assert len(dcl.CLOSED_LOOP_TIERS["tier2b"]["injections"]) == 10
+    s = synth_deep_mixed
+    proj = SimpleNamespace(bids_root=tmp_path, subjects_dir=tmp_path, task="tokens")
+    with pytest.raises(ValueError, match="Unknown tier"):
+        dcl.run_closed_loop_subject_band(proj, subject="H01", stream="dss", band="beta", out_dir=tmp_path, tier="tier1d", assets=s.assets)
     res = dcl.run_closed_loop_subject_band(
-        project=None, subject="H01", stream="dss", band="beta", out_dir=tmp_path,
-        tier="canary", r_leak=2, seed=20261207, assets=synth_deep_mixed.assets,
-        cortical_weights=(np.full(n_ctx, 1e-10), np.full(n_ctx, 1.5e-10)),
+        proj, subject="H01", stream="dss", band="beta", out_dir=tmp_path, r_leak=1, seed=20261207,
+        assets=s.assets, cortical_weights=(1e-9 * np.ones(len(s.labels)), 2e-9 * np.ones(len(s.labels))),
     )
-    captured = capsys.readouterr()
-    for token in ("surplus_db", "fpr_at_p95", "dle_excess_mm", "single_win_auc"):
-        assert token not in captured.out and token not in captured.err
+    out_text = capsys.readouterr().out
+    assert all(tok not in out_text for tok in ("surplus_db", "obs_db_mean", "leak_db_mean"))
+    jp, hp = res.outputs
+    meta = json.loads(jp.read_text(encoding="utf-8"))
+    assert meta["tier"] == "tier2b" and set(meta) <= dcl.BLIND_CLOSED_LOOP_JSON_KEYS
+    with h5py.File(hp, "r") as h:
+        assert h["null/sloreta/surplus_db"].shape == (5, 19)
+        assert h["injections/sloreta/surplus_db"].shape == (10, 19)
+        assert "obs_db" not in h["null/sloreta"] and "leak_db" not in h["null/sloreta"]
 
-    meta = json.loads(res.outputs[0].read_text(encoding="utf-8"))
-    assert set(meta) <= dcl.BLIND_CLOSED_LOOP_JSON_KEYS
-    assert meta["n_recons"] == 6 and meta["n_nan"] == 0 and meta["n_inf"] == 0
+
+def test_closed_loop_hard_failures_short_er_missing_cp4_and_bad_snr(synth_deep_mixed, tmp_path):
+    s = synth_deep_mixed
+    proj = SimpleNamespace(bids_root=tmp_path, subjects_dir=tmp_path, task="tokens")
+    w = (1e-9 * np.ones(len(s.labels)), 2e-9 * np.ones(len(s.labels)))
+    for bad_snr in (0.0, -1.0, float("nan")):
+        with pytest.raises(ValueError, match="snr_rec"):
+            dcl.run_closed_loop_subject_band(proj, subject="H01", stream="dss", band="beta", out_dir=tmp_path, assets=replace(s.assets, snr_rec=bad_snr), cortical_weights=w)
+    short_assets = replace(s.assets, er_clean=s.er_clean[:, :4000])
+    with pytest.raises(ValueError, match="shorter than 64 s"):
+        dcl.run_closed_loop_subject_band(proj, subject="H01", stream="dss", band="beta", out_dir=tmp_path, assets=short_assets, cortical_weights=w)
+    with pytest.raises(ValueError, match="shorter than 64 s"):
+        dv.run_null_blocks(short_assets, subject="H01", stream="dss", band="beta", seed=1, cortical_weights=w)
+    with pytest.raises(FileNotFoundError, match="osc.json"):
+        dcl.run_closed_loop_subject_band(proj, subject="H01", stream="dss", band="beta", out_dir=tmp_path, cp4_dir=tmp_path / "missing_cp4")
 
 
-def test_resolve_v5_parcels_exact_counts_and_missing_error(synth_deep_mixed):
-    """resolve_v5_parcels resolves all 42 Glasser V5 labels and raises KeyError when any label is missing."""
-    assert dcl.hcp_label_name("lh", "AVI") == "L_AVI_ROI-lh"
-    assert dcl.hcp_label_name("rh", "p24pr") == "R_p24pr_ROI-rh"
+def test_resolve_v5_parcels_and_nearest_opercular_distance(synth_deep_mixed):
     v5 = dcl.resolve_v5_parcels(synth_deep_mixed.labels)
     assert (len(v5["insula_idx"]), len(v5["opercular_lid_idx"]), len(v5["medial_all_idx"])) == (6, 20, 16)
-    with pytest.raises(KeyError):
-        dcl.resolve_v5_parcels(synth_deep_mixed.labels[:-1])
+    with pytest.raises(KeyError, match="Missing HCP-MMP1 labels"):
+        dcl.resolve_v5_parcels(synth_deep_mixed.labels[1:])
+    rr = np.array([[0.0, 0.0, 0.0], [0.020, 0.0, 0.0], [0.005, 0.0, 0.0], [0.012, 0.0, 0.0]])
+    v_op, p_op, _, dist_mm = dcl.select_nearest_opercular_vertex(rr, np.zeros(3), [1, 2], [[0], [1], [2, 3]])
+    assert (v_op, p_op) == (2, 2) and dist_mm == pytest.approx(5.0, abs=1e-12)
 
 
-def test_select_centroid_and_nearest_opercular_exact_distance():
-    """select_cortex_parcel_centroid and select_nearest_opercular_vertex return exact Euclidean distances."""
-    all_rr = np.array(
-        [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [-0.01, 0.0, 0.0], [0.0, 0.005, 0.0], [0.0, 0.012, 0.0], [0.0, 0.025, 0.0]]
-    )
-    v_c, pos_c = dcl.select_cortex_parcel_centroid(all_rr, np.array([0, 1, 2]))
-    assert v_c == 0 and np.allclose(pos_c, [0.0, 0.0, 0.0])
-    v_op, p_op, pos_op, dist_mm = dcl.select_nearest_opercular_vertex(
-        all_rr, pos_c, [2, 3], [np.array([0, 1, 2]), np.array([3]), np.array([4]), np.array([5])]
-    )
-    assert (v_op, p_op) == (4, 2)
-    assert dist_mm == pytest.approx(12.0, abs=1e-12)
-    np.testing.assert_allclose(pos_op, [0.0, 0.012, 0.0], atol=1e-12)
-
-
-def test_v5_cortical_ctf_reuses_get_cross_talk_exact_vector_and_scalar(synth_deep_mixed):
-    """Shared cortical_ctf_weights yields exact 0.36/0.64 fractions for both sLORETA and LCMV cortical targets."""
-    src, labels = synth_deep_mixed.fwd["src"], synth_deep_mixed.labels
-    n_tot = synth_deep_mixed.n_cortex + synth_deep_mixed.n_vol
-    p0_verts = synth_deep_mixed.avg_mat.getrow(0).indices
-    p1_verts = synth_deep_mixed.avg_mat.getrow(1).indices
-    v0, v1 = int(p0_verts[0]), int(p1_verts[0])
-
-    res_sl = np.zeros((3 * n_tot, 3 * n_tot), dtype=np.float64)
-    res_sl[3 * v0 + 2, 3 * v0 + 2] = 3.0
-    res_sl[3 * v0 + 2, 3 * v1 + 2] = 4.0
-    ctf_sl, e_sl = dv.cortical_ctf_weights(
-        res_sl, src, labels, [p0_verts], avg_mat=synth_deep_mixed.avg_mat, return_row_energy=True
-    )
-    assert (e_sl[0], ctf_sl[0, 0], ctf_sl[0, 1]) == pytest.approx((25.0, 0.36, 0.64), abs=1e-12)
-
-    res_lc = np.zeros((n_tot, 3 * n_tot), dtype=np.float64)
-    res_lc[v0, 3 * v0 + 2] = 3.0
-    res_lc[v0, 3 * v1 + 2] = 4.0
-    ctf_lc, e_lc = dv.cortical_ctf_weights(
-        res_lc, src, labels, [p0_verts], avg_mat=synth_deep_mixed.avg_mat, return_row_energy=True
-    )
-    assert (e_lc[0], ctf_lc[0, 0], ctf_lc[0, 1]) == pytest.approx((25.0, 0.36, 0.64), abs=1e-12)
+def test_v5_schedule_includes_10_20_40_for_insula_and_operculum(synth_deep_mixed):
+    v5 = dcl.resolve_v5_parcels(synth_deep_mixed.labels)
+    z6, p6, z16, p16 = np.arange(6, dtype=np.int32), np.zeros((6, 3)), np.arange(16, dtype=np.int32), np.zeros((16, 3))
+    sched = dcl.build_v5_schedule(v5, z6, p6, z6 + 10, z6, p6, z16, p16)
+    assert len(sched) == 52
+    assert sorted({row[6] for row in sched if row[0] == "insula"}) == [10.0, 20.0, 40.0]
+    assert sorted({row[6] for row in sched if row[0] == "opercular"}) == [10.0, 20.0, 40.0]
+    assert sorted({row[6] for row in sched if row[0] in ("medial_roi", "medial_neighbour")}) == [20.0]
 
 
 def test_v5_pools_null_threshold_over_five_blocks(synth_deep_mixed, tmp_path):
-    """V5 pools tau_pow_ctx over n_null_blocks=5 blocks (250-trial pool)."""
-    n_ctx = len(synth_deep_mixed.labels)
+    s = synth_deep_mixed
+    proj = SimpleNamespace(bids_root=tmp_path, subjects_dir=tmp_path, task="tokens")
     res = dcl.run_v5_buried_cortex_controls(
-        project=None, subject="H01", stream="dss", band="beta", out_dir=tmp_path,
-        canary=True, n_null_blocks=5, seed=20261206, assets=synth_deep_mixed.assets,
-        cortical_weights=(np.full(n_ctx, 1e-10), np.full(n_ctx, 1.5e-10)),
+        proj, subject="H01", stream="dss", band="beta", out_dir=tmp_path, seed=20261207,
+        assets=s.assets, cortical_weights=(1e-9 * np.ones(len(s.labels)), 2e-9 * np.ones(len(s.labels))),
     )
-    meta = json.loads(res.outputs[0].read_text(encoding="utf-8"))
-    assert meta["n_null_blocks"] == 5 and meta["n_recons"] == 6
-    assert set(meta) <= dcl.BLIND_V5_JSON_KEYS
-    with h5py.File(res.outputs[1], "r") as handle:
-        for m in ("sloreta", "lcmv"):
-            tp = handle[m]["null_ctx_targ_power"][:]
-            assert tp.shape == (5 * meta["n_trials"], n_ctx)
-            np.testing.assert_allclose(handle[m]["tau_pow_ctx"][:], np.percentile(tp, 95.0, axis=0), atol=1e-12)
+    jp, hp = res.outputs
+    meta = json.loads(jp.read_text(encoding="utf-8"))
+    assert meta["n_null_blocks"] == 5 and meta["n_injections"] == 52 and set(meta) <= dcl.BLIND_V5_JSON_KEYS
+    with h5py.File(hp, "r") as h:
+        tp = h["sloreta/null_ctx_targ_power"][:]
+        assert tp.shape == (250, len(s.labels))
+        np.testing.assert_allclose(h["sloreta/tau_pow_ctx"][:], np.percentile(tp, 95.0, axis=0), rtol=1e-12, atol=1e-12)
+        assert "null_ctx_db" not in h["sloreta"] and "ctf_insula_opercular" not in h["sloreta"] and "medial_spillover_fpr" not in h["sloreta"]
 
 
-def test_v5_schedule_includes_10_20_40_insula_and_custom_moment_override(synth_deep_mixed, tmp_path):
-    """Full V5 schedule runs 10/20/40 nAm insula + 20 nAm opercular/medial (40 inj); custom moment_nam overrides."""
-    v5 = dcl.resolve_v5_parcels(synth_deep_mixed.labels)
-    zeros_6 = np.zeros(6, dtype=np.int32)
-    pos_6 = np.zeros((6, 3), dtype=np.float64)
-    zeros_16 = np.zeros(16, dtype=np.int32)
-    pos_16 = np.zeros((16, 3), dtype=np.float64)
+def test_check_blind_outputs_default_tier2b_and_failure_modes(tmp_path):
+    cl_dir = tmp_path / "closed_loop"
+    cl_dir.mkdir(parents=True)
+    stem = "sub-H01_proc-dss_band-beta_tier-tier2b_closedloop"
+    jp, hp = cl_dir / f"{stem}.json", cl_dir / f"{stem}.h5"
+    meta = {"subject": "H01", "stream": "dss", "band": "beta", "tier": "tier2b", "snr_rec": 2.0, "lcmv_imag_ratio_max": 0.0, "wall_s": 1.0}
+    jp.write_text(json.dumps(meta), encoding="utf-8")
+    with h5py.File(hp, "w") as h:
+        h.create_dataset("x", data=np.array([1.0, 2.0]))
+    ok_rep = dcl.check_blind_outputs(tmp_path, band="beta", subjects=("H01",), streams=("dss",), suites=("closed_loop",))
+    assert ok_rep["ok"] is True and ok_rep["tier"] == "tier2b" and "suite-closed_loop" in ok_rep["report_path"]
 
-    sched_full, ins_moms = dcl.build_v5_schedule(
-        v5, zeros_6, pos_6, zeros_6, zeros_6, pos_6, zeros_16, pos_16, canary=False, moment_nam=20.0
-    )
-    assert ins_moms == (10.0, 20.0, 40.0)
-    assert len(sched_full) == 40  # 18 insula + 6 opercular + 8 medial ROI + 8 medial neighbour
-    assert sorted({row[6] for row in sched_full if row[0] == "insula"}) == [10.0, 20.0, 40.0]
+    jp.write_text(json.dumps({**meta, "snr_rec": 0.0}), encoding="utf-8")
+    assert dcl.check_blind_outputs(tmp_path, band="beta", subjects=("H01",), streams=("dss",), suites=("closed_loop",))["ok"] is False
 
-    # Custom moment_nam writes a non-colliding filename and records moment_nam in blind JSON.
-    n_ctx = len(synth_deep_mixed.labels)
-    res_q = dcl.run_v5_buried_cortex_controls(
-        project=None, subject="H01", stream="dss", band="beta", out_dir=tmp_path,
-        moment_nam=10.0, canary=True, seed=20261206, assets=synth_deep_mixed.assets,
-        cortical_weights=(np.full(n_ctx, 1e-10), np.full(n_ctx, 1.5e-10)),
-    )
-    assert "_q10nam" in res_q.outputs[0].name
-    assert json.loads(res_q.outputs[0].read_text(encoding="utf-8"))["moment_nam"] == pytest.approx(10.0)
+    jp.write_text(json.dumps({**meta, "surplus_db": 0.1}), encoding="utf-8")
+    assert dcl.check_blind_outputs(tmp_path, band="beta", subjects=("H01",), streams=("dss",), suites=("closed_loop",))["ok"] is False
 
-
-def test_resolve_deep_validation_seed_preserves_explicit_20261206():
-    """Explicit --seed 20261206 is never overwritten for closed-loop or v5-controls."""
-    assert dcl.resolve_deep_validation_seed("closed-loop", None) == dcl.DEFAULT_CLOSED_LOOP_SEED
-    assert dcl.resolve_deep_validation_seed("v5-controls", None) == dcl.DEFAULT_CLOSED_LOOP_SEED
-    assert dcl.resolve_deep_validation_seed("osc", None) == dv.DEFAULT_SEED
-    assert dcl.resolve_deep_validation_seed("closed-loop", 20261206) == 20261206
-    assert dcl.resolve_deep_validation_seed("v5-controls", 20261206) == 20261206
-
-
-def test_check_blind_outputs_passes_valid_and_flags_missing_partial_nan_extra_key(tmp_path):
-    """check_blind_outputs validates complete blind suites and flags missing, .partial, NaN, and non-blind JSON keys."""
-    cl_dir, v5_dir = tmp_path / "closed_loop", tmp_path / "v5_controls"
-    cl_dir.mkdir()
-    v5_dir.mkdir()
-    cl_stem = "sub-H01_proc-dss_band-beta_tier-tier1d_closedloop"
-    v5_stem = "sub-H01_proc-dss_band-beta_v5controls"
-    (cl_dir / f"{cl_stem}.json").write_text(json.dumps({"subject": "H01", "snr_rec": 1.5, "wall_s": 10.0}), encoding="utf-8")
-    (v5_dir / f"{v5_stem}.json").write_text(json.dumps({"subject": "H01", "snr_rec": 1.5, "wall_s": 12.0}), encoding="utf-8")
-    for p in (cl_dir / f"{cl_stem}.h5", v5_dir / f"{v5_stem}.h5"):
-        with h5py.File(p, "w") as h:
-            h.create_dataset("arr", data=np.array([0.1, 0.2]))
-
-    assert dcl.check_blind_outputs(tmp_path, band="beta", tier="tier1d", subjects=("H01",), streams=("dss",))["ok"] is True
-
-    # Missing tasks
-    miss = dcl.check_blind_outputs(tmp_path, band="beta", tier="tier1d", subjects=dv.ALL_SUBJECTS, streams=("dss", "ica"))
-    assert miss["ok"] is False and len(miss["closed_loop"]["missing"]) == 63
-
-    # Partial file
-    part = cl_dir / "stray.h5.partial"
-    part.write_text("x", encoding="utf-8")
-    assert dcl.check_blind_outputs(tmp_path, band="beta", tier="tier1d", subjects=("H01",), streams=("dss",))["n_partial_or_tmp"] == 1
-    part.unlink()
-
-    # Non-blind extra key
-    (cl_dir / f"{cl_stem}.json").write_text(json.dumps({"subject": "H01", "surplus_db": 0.4}), encoding="utf-8")
-    bad_key = dcl.check_blind_outputs(tmp_path, band="beta", tier="tier1d", subjects=("H01",), streams=("dss",))
-    assert bad_key["ok"] is False and bad_key["closed_loop"]["bad_json_keys"][0]["extra_keys"] == ["surplus_db"]
-    (cl_dir / f"{cl_stem}.json").write_text(json.dumps({"subject": "H01", "snr_rec": 1.5}), encoding="utf-8")
-
-    # HDF5 NaN
-    with h5py.File(cl_dir / f"{cl_stem}.h5", "w") as h:
-        h.create_dataset("arr", data=np.array([0.1, np.nan]))
-    nan_rep = dcl.check_blind_outputs(tmp_path, band="beta", tier="tier1d", subjects=("H01",), streams=("dss",))
-    assert nan_rep["ok"] is False and nan_rep["closed_loop"]["n_nan"] == 1
+    jp.write_text(json.dumps(meta), encoding="utf-8")
+    with h5py.File(hp, "w") as h:
+        h.create_dataset("x", data=np.array([1.0, np.nan]))
+    assert dcl.check_blind_outputs(tmp_path, band="beta", subjects=("H01",), streams=("dss",), suites=("closed_loop",))["ok"] is False

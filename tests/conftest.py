@@ -422,20 +422,20 @@ def synth_deep_mixed():
 
     codes = dcl.V5_INSULA_CODES + dcl.V5_OPERCULAR_LID_CODES + dcl.V5_MEDIAL_ROI_CODES + dcl.V5_MEDIAL_NEIGHBOUR_CODES
     labels = [
-        mne.Label(verts, hemi=hemi, name=dcl.hcp_label_name(hemi, code), subject="synth")
+        mne.Label(verts, hemi=hemi, name=f"{'L' if hemi == 'lh' else 'R'}_{code}_ROI-{hemi}", subject="synth")
         for hemi, n_h in (("lh", int(src[0]["nuse"])), ("rh", int(src[1]["nuse"])))
         for code, verts in zip(codes, np.array_split(np.arange(n_h, dtype=int), len(codes)))
     ]
     structures = dict(zip(VOLUME_LABELS, np.array_split(np.arange(n_vol, dtype=int), len(VOLUME_LABELS))))
-    avg_mat, avg_counts = averaging_matrix(fwd["src"], labels, structures)
-    er_clean = M @ (1e-13 * rng.standard_normal((n_mag, int(round(30.0 * sfreq)))))
+    avg_mat, _ = averaging_matrix(fwd["src"], labels, structures)
+    er_clean = M @ (1e-13 * rng.standard_normal((n_mag, int(round(64.0 * sfreq)))))
 
     assets = SubjectRun1Assets(
         layout=None, subjects_dir=Path("."), operator=M, rank=rank, fwd_path=Path("fwd.fif"),
         inv_path=Path("inv.fif"), fwd=fwd, inv=inv, fwd_clean=fwd_clean, fwd_mag=fwd_clean,
         fwd_ctx_mag=fwd_ctx_mag, inv_names=inv_names, mag_names=list(info.ch_names), k_inv=k_inv,
         n_cortex=n_cortex, n_vol=n_vol, sim_info=info, anatomy="synth", labels=labels,
-        structures=structures, avg_mat=avg_mat, avg_counts=avg_counts, er_clean=er_clean,
+        structures=structures, avg_mat=avg_mat, er_clean=er_clean,
         er_meta={"file": "er.fif"}, band_noise_cov=cov_broad, snr_rec=1.8,
     )
     return SimpleNamespace(

@@ -27,17 +27,18 @@ CP4_DIR="${CP4_DIR:-/scratch/hamza97/meg-checkpoint4}"
 OUT_DIR="${OUT_DIR:-/scratch/hamza97/meg-checkpoint4}"
 mkdir -p "$OUT_DIR/logs"
 
-SUBJECTS=(
-  H01 H02 H03 H04 H05 H06 H07 H08
-  H09 H10 H11 H12 H13 H14 H15 H16
-  H17 H18 H19 H20 H21 H22 H23 H24
-  H25 H26 H27 H28 H29 H30 H31 H32
-)
+SUBJECTS=()
 STREAMS=(dss ica)
 
 # Decode SLURM_ARRAY_TASK_ID into SUB, STREAM (and BAND when $1 lists bands).
 decode_task_id() {
   local task_id="${SLURM_ARRAY_TASK_ID:?SLURM_ARRAY_TASK_ID must be set}"
+  if [ -z "${SUBJECTS+x}" ] || (( ${#SUBJECTS[@]} == 0 )); then
+    local _sub_out _s
+    _sub_out=$("$PY" -m meg_tokens.cli.main --config "$CFG" meg deep-validation subjects)
+    while IFS= read -r _s; do [ -n "$_s" ] && SUBJECTS+=("$_s"); done <<< "$_sub_out"
+    (( ${#SUBJECTS[@]} > 0 )) || { echo "ERROR: empty subject list from CLI" >&2; exit 1; }
+  fi
   local n_str="${#STREAMS[@]}" n_b=1
   local -a bands=()
   if [ -n "${1:-}" ]; then
@@ -46,6 +47,10 @@ decode_task_id() {
     (( n_b > 0 )) || { echo "ERROR: BANDS must not be empty" >&2; exit 1; }
   fi
   local stride=$((n_str * n_b)) total=$((${#SUBJECTS[@]} * n_str * n_b))
+  if [ -n "${SLURM_ARRAY_TASK_COUNT:-}" ] && (( SLURM_ARRAY_TASK_COUNT != total || ${SLURM_ARRAY_TASK_MIN:-0} != 0 || ${SLURM_ARRAY_TASK_MAX:-$((total - 1))} != total - 1 )); then
+    echo "ERROR: array ${SLURM_ARRAY_TASK_MIN:-?}-${SLURM_ARRAY_TASK_MAX:-?} (count=${SLURM_ARRAY_TASK_COUNT}) != expected 0-$((total - 1)) (${#SUBJECTS[@]}x${n_str}x${n_b}=${total})" >&2
+    exit 1
+  fi
   (( task_id >= 0 && task_id < total )) || {
     echo "ERROR: SLURM_ARRAY_TASK_ID=$task_id out of range [0, $((total - 1))]" >&2
     exit 1

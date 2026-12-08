@@ -1,5 +1,5 @@
 #!/bin/bash
-# Array A1: null blocks + 76 injected cells (32 subjects x 2 streams x BANDS).
+# Oscillatory null blocks + 76 deep-dipole injections (32 subjects x 2 streams x BANDS).
 # Default BANDS="beta alpha" (0-127). For 3 bands: BANDS="theta gamma highgamma" --array=0-191.
 
 #SBATCH --account=rrg-kjerbi_cpu

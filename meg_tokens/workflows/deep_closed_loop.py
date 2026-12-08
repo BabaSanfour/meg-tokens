@@ -1,8 +1,7 @@
 """Closed-loop deep-source validation (V1-V4) and V5 buried/medial cortex controls.
 
-Implements the blind simulation validation protocol: numerical arrays are written
-silently inside HDF5, while JSON sidecars and logs record only technical
-integrity counters (file counts, NaN/Inf, SNR, wall time, and provenance).
+Numerical arrays are written inside HDF5, while JSON sidecars and logs record
+only technical integrity counters (file counts, SNR, wall time, and provenance).
 """
 
 from __future__ import annotations
@@ -17,38 +16,37 @@ import h5py
 import mne
 import numpy as np
 
-from meg_tokens.core import ProjectConfig, WorkflowResult
-from meg_tokens.io.atomic import atomic_write_hdf5, atomic_write_json
-from meg_tokens.meg.band_power import BANDS, half_length
+from meg_tokens.core import STREAMS, ProjectConfig, WorkflowResult
+from meg_tokens.io.atomic import atomic_write_json
+from meg_tokens.meg.band_power import BANDS
 from meg_tokens.meg.sources import VOLUME_LABELS, provenance_metadata, resolution_matrix
 from meg_tokens.workflows.deep_validation import (
     ALL_SUBJECTS,
     BENCHMARK_MOMENT_NAM,
     DEFAULT_N_NULL_BLOCKS,
-    DEFAULT_N_TRIALS_PER_BLOCK,
-    DEFAULT_SEED,
+    OSC_METHODS,
     SubjectRun1Assets,
-    _child_rng,
-    _OSC_METHODS,
-    _random_unit_vector,
+    child_rng,
+    closed_loop_injection_leak_shifts,
+    closed_loop_null_shifts,
     cortical_ctf_weights,
-    cortical_task_weights,
+    emptyroom_segment,
     inject_and_reconstruct,
     load_run1_assets,
-    make_trial_grid,
+    random_unit_vector,
     reconstruct_oscillatory,
     run_null_blocks,
     score_injection,
     select_deep_dipole,
     simulate_burst_raw,
     simulate_cortical_null_raw,
+    write_hdf5_tree,
 )
 
 DEFAULT_CLOSED_LOOP_SEED: int = 20261207
 DEFAULT_R_LEAK: int = 5
 CLOSED_LOOP_MOMENTS_NAM: tuple[float, ...] = (20.0, 40.0)
-V5_INSULA_MOMENTS_NAM: tuple[float, ...] = (10.0, 20.0, 40.0)
-_MIN_NONWRAP_SEP: int = 3000
+V5_MOMENTS_NAM: tuple[float, ...] = (10.0, 20.0, 40.0)
 
 MERGED_DEEP_UNITS: dict[str, tuple[str, ...]] = {
     "Left-Striatum-Pallidum": ("Left-Pallidum", "Left-Caudate", "Left-Putamen"),
@@ -56,114 +54,50 @@ MERGED_DEEP_UNITS: dict[str, tuple[str, ...]] = {
 }
 DEEP_UNITS: tuple[str, ...] = VOLUME_LABELS + tuple(MERGED_DEEP_UNITS)
 _MERGED_MEMBER_INDICES: tuple[tuple[int, ...], ...] = tuple(
-    tuple(VOLUME_LABELS.index(member) for member in members)
-    for members in MERGED_DEEP_UNITS.values()
+    tuple(VOLUME_LABELS.index(member) for member in members) for members in MERGED_DEEP_UNITS.values()
 )
 
-_TIER1D_UNITS = ("Left-Cerebellum-Cortex", "Right-Cerebellum-Cortex")
-_TIER2B_EXTRA = ("Left-Striatum-Pallidum", "Right-Striatum-Pallidum", "Brain-Stem")
+CLOSED_LOOP_UNITS: tuple[str, ...] = (
+    "Left-Cerebellum-Cortex",
+    "Right-Cerebellum-Cortex",
+    "Left-Striatum-Pallidum",
+    "Right-Striatum-Pallidum",
+    "Brain-Stem",
+)
 CLOSED_LOOP_TIERS: dict[str, dict[str, Any]] = {
-    "canary": {"n_null_blocks": 1, "injections": (("Right-Cerebellum-Cortex", 20.0),)},
-    "tier1d": {
-        "n_null_blocks": DEFAULT_N_NULL_BLOCKS,
-        "injections": tuple((u, q) for u in _TIER1D_UNITS for q in CLOSED_LOOP_MOMENTS_NAM),
-    },
     "tier2b": {
         "n_null_blocks": DEFAULT_N_NULL_BLOCKS,
-        "injections": tuple(
-            (u, q) for u in (*_TIER1D_UNITS, *_TIER2B_EXTRA) for q in CLOSED_LOOP_MOMENTS_NAM
-        ),
+        "injections": tuple((u, q) for u in CLOSED_LOOP_UNITS for q in CLOSED_LOOP_MOMENTS_NAM),
     },
 }
 
-# Frozen V5 HCP-MMP1 parcel sets.
 V5_INSULA_CODES: tuple[str, ...] = ("AVI", "AAIC", "MI")
-V5_OPERCULAR_LID_CODES: tuple[str, ...] = (
-    "FOP4", "FOP5", "FOP2", "FOP3", "FOP1", "43", "OP4", "44", "45", "47l",
-)
+V5_OPERCULAR_LID_CODES: tuple[str, ...] = ("FOP4", "FOP5", "FOP2", "FOP3", "FOP1", "43", "OP4", "44", "45", "47l")
 V5_MEDIAL_ROI_CODES: tuple[str, ...] = ("8BM", "SCEF", "24dv", "p24pr")
 V5_MEDIAL_NEIGHBOUR_CODES: tuple[str, ...] = ("6ma", "24dd", "a24pr", "p32pr")
 V5_MEDIAL_ALL_CODES: tuple[str, ...] = V5_MEDIAL_ROI_CODES + V5_MEDIAL_NEIGHBOUR_CODES
 
-_COMMON_BLIND_KEYS: frozenset[str] = frozenset(
-    {
-        "subject", "stream", "band", "seed", "snr_rec", "snr_source",
-        "n_null_blocks", "n_injections", "n_recons", "n_sim", "sfreq", "rank",
-        "n_nan", "n_inf", "lcmv_imag_ratio_max", "wall_s", "h5_file",
-        "git_commit", "git_dirty", "mne_version",
-    }
-)
-BLIND_CLOSED_LOOP_JSON_KEYS: frozenset[str] = _COMMON_BLIND_KEYS | frozenset(
-    {"tier", "r_leak", "n_trials_per_block", "n_deep_units", "n_er_samples"}
-)
-BLIND_V5_JSON_KEYS: frozenset[str] = _COMMON_BLIND_KEYS | frozenset(
-    {"mode", "canary", "moment_nam", "insula_moments_nam", "n_trials"}
-)
+_COMMON_BLIND_KEYS: frozenset[str] = frozenset({
+    "subject", "stream", "band", "seed", "snr_rec", "snr_source",
+    "n_null_blocks", "n_injections", "n_recons", "n_sim", "sfreq", "rank",
+    "lcmv_imag_ratio_max", "wall_s", "h5_file", "git_commit", "git_dirty", "mne_version",
+})
+BLIND_CLOSED_LOOP_JSON_KEYS: frozenset[str] = _COMMON_BLIND_KEYS | frozenset({
+    "tier", "r_leak", "n_trials_per_block", "n_deep_units", "n_er_samples",
+})
+BLIND_V5_JSON_KEYS: frozenset[str] = _COMMON_BLIND_KEYS | frozenset({
+    "mode", "buried_moments_nam", "n_trials",
+})
 
 
-def resolve_deep_validation_seed(
-    mode: str,
-    explicit_seed: int | None,
-    *,
-    default_cp4: int = DEFAULT_SEED,
-    default_cl: int = DEFAULT_CLOSED_LOOP_SEED,
-) -> int:
-    """Resolve the CLI ``--seed`` without overwriting an explicit seed."""
-    if explicit_seed is not None:
-        return int(explicit_seed)
-    return int(default_cl if mode in ("closed-loop", "v5-controls") else default_cp4)
-
-
-def _count_nonfinite(arrays: Sequence[np.ndarray]) -> tuple[int, int]:
-    n_nan = n_inf = 0
-    for arr in arrays:
-        a = np.asarray(arr)
-        if np.issubdtype(a.dtype, np.floating):
-            n_nan += int(np.isnan(a).sum())
-            n_inf += int(np.isinf(a).sum())
-    return n_nan, n_inf
-
-
-def _read_cp4_snr(
-    cp4_dir: str | Path | None,
-    subject: str,
-    stream: str,
-    band: str,
-) -> float | None:
-    if cp4_dir is None:
-        return None
+def _read_cp4_snr(cp4_dir: str | Path, subject: str, stream: str, band: str) -> float:
     osc_json = Path(cp4_dir) / "osc" / f"sub-{subject}_proc-{stream}_band-{band}_osc.json"
     if not osc_json.is_file():
-        return None
-    payload = json.loads(osc_json.read_text(encoding="utf-8"))
-    raw_snr = payload.get("snr_rec")
-    if raw_snr is not None and np.isfinite(float(raw_snr)) and float(raw_snr) > 0.0:
-        return float(raw_snr)
-    return None
-
-
-def _load_assets_optional_cp4(
-    project: ProjectConfig,
-    subject: str,
-    stream: str,
-    band: str,
-    cp4_dir: str | Path | None,
-    assets: SubjectRun1Assets | None,
-) -> tuple[SubjectRun1Assets, str]:
-    if assets is not None:
-        return assets, "provided"
-    snr = _read_cp4_snr(cp4_dir, subject, stream, band)
-    return (
-        load_run1_assets(project, subject, stream, band=band, snr_rec=snr),
-        "osc_json" if snr is not None else "computed",
-    )
-
-
-def _v5_stem_suffix(canary: bool, moment_nam: float) -> str:
-    suffix = "v5controls_canary" if canary else "v5controls"
-    if abs(float(moment_nam) - BENCHMARK_MOMENT_NAM) > 1e-6:
-        suffix = f"{suffix}_q{float(moment_nam):g}nam"
-    return suffix
+        raise FileNotFoundError(f"Expected Checkpoint 4 oscillatory JSON for SNR lookup: {osc_json}")
+    raw_snr = json.loads(osc_json.read_text(encoding="utf-8")).get("snr_rec")
+    if raw_snr is None or not np.isfinite(float(raw_snr)) or float(raw_snr) <= 0.0:
+        raise ValueError(f"Invalid snr_rec ({raw_snr!r}) in {osc_json}")
+    return float(raw_snr)
 
 
 def _write_blind_json(path: Path, meta: dict[str, Any], allowlist: frozenset[str]) -> Path:
@@ -173,44 +107,19 @@ def _write_blind_json(path: Path, meta: dict[str, Any], allowlist: frozenset[str
     return atomic_write_json(path, meta)
 
 
-def _blind_prov_fields() -> dict[str, Any]:
-    prov = provenance_metadata(hdf5=True)
-    return {
-        "git_commit": str(prov.get("git_commit") or ""),
-        "git_dirty": bool(prov.get("git_dirty", False)),
-        "mne_version": str(prov.get("mne_version") or mne.__version__),
-    }
-
-
-# ---------------------------------------------------------------------------
-# Closed-loop validation (V1-V4)
-# ---------------------------------------------------------------------------
-
-
-def estimate_cortical_weights(
-    base_power_ctx: np.ndarray,
-    targ_power_ctx: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Closed-loop cortical amplitude weights ``sqrt(max(mean_finite, 0))`` per parcel."""
+def estimate_cortical_weights(base_power_ctx: np.ndarray, targ_power_ctx: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Closed-loop cortical amplitude weights ``sqrt(max(mean, 0))`` per parcel; raises on non-finite values."""
     base = np.asarray(base_power_ctx, dtype=np.float64)
     targ = np.asarray(targ_power_ctx, dtype=np.float64)
     if base.ndim != 2 or targ.ndim != 2 or base.shape != targ.shape or base.size == 0:
         raise ValueError(f"Expected non-empty matching 2D arrays; got base={base.shape}, targ={targ.shape}.")
-
-    def _amp(power: np.ndarray) -> np.ndarray:
-        valid = np.isfinite(power)
-        counts = valid.sum(axis=0)
-        mean_pow = np.zeros(power.shape[1], dtype=np.float64)
-        np.divide(np.where(valid, power, 0.0).sum(axis=0), counts, out=mean_pow, where=counts > 0)
-        return np.sqrt(np.maximum(mean_pow, 0.0))
-
-    return _amp(base), _amp(targ)
+    if not np.all(np.isfinite(base)) or not np.all(np.isfinite(targ)):
+        raise ValueError("Non-finite cortical power values encountered in estimate_cortical_weights.")
+    return np.sqrt(np.maximum(base.mean(axis=0), 0.0)), np.sqrt(np.maximum(targ.mean(axis=0), 0.0))
 
 
 def extract_deep_unit_metrics(
-    base_power: np.ndarray,
-    targ_power: np.ndarray,
-    n_ctx: int,
+    base_power: np.ndarray, targ_power: np.ndarray, n_ctx: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per-trial base power, target power, and dB for 17 ``VOLUME_LABELS`` + 2 merged striatopallidal units."""
     base_17 = np.asarray(base_power, dtype=np.float64)[:, n_ctx:]
@@ -233,78 +142,6 @@ def deep_unit_structures(structures: dict[str, np.ndarray]) -> dict[str, np.ndar
     return out
 
 
-def er_segment_at_shift(
-    er_clean: np.ndarray,
-    n_sim: int,
-    shift: int,
-    *,
-    crossfade_samples: int = 0,
-) -> np.ndarray:
-    """Extract ``(n_ch, n_sim)`` starting at ``shift % n_er`` with optional wrap crossfade."""
-    n_er = int(er_clean.shape[1])
-    if n_sim > n_er:
-        raise ValueError(f"n_sim ({n_sim}) exceeds empty-room length ({n_er}).")
-    start = int(shift) % n_er
-    end = start + n_sim
-    if end <= n_er:
-        return np.ascontiguousarray(er_clean[:, start:end], dtype=np.float64)
-    head_len = end - n_er
-    cf = min(int(crossfade_samples), n_er - start, n_er - n_sim)
-    if cf > 0 and head_len + cf <= n_er:
-        theta = np.linspace(0.0, 0.5 * np.pi, cf, dtype=np.float64)
-        seam = (
-            np.cos(theta)[None, :] * er_clean[:, n_er - cf : n_er]
-            + np.sin(theta)[None, :] * er_clean[:, :cf]
-        )
-        return np.ascontiguousarray(
-            np.concatenate([er_clean[:, start : n_er - cf], seam, er_clean[:, cf : head_len + cf]], axis=1),
-            dtype=np.float64,
-        )
-    return np.ascontiguousarray(
-        np.concatenate([er_clean[:, start:], er_clean[:, :head_len]], axis=1), dtype=np.float64
-    )
-
-
-def closed_loop_null_shifts(
-    n_er: int,
-    block_idx: int,
-    n_null_blocks: int,
-    r_leak: int,
-    *,
-    n_sim: int | None = None,
-) -> tuple[int, list[int]]:
-    """Return ``(obs_shift, leak_shifts)`` for one closed-loop null block."""
-    k_ref = max(int(n_null_blocks), DEFAULT_N_NULL_BLOCKS)
-    n_slots = 1 + int(r_leak)
-    if n_sim is not None and (int(n_er) - int(n_sim)) >= n_slots * _MIN_NONWRAP_SEP:
-        band_w = (int(n_er) - int(n_sim)) // n_slots
-        offset = (int(block_idx) * band_w) // k_ref
-        return offset, [offset + (r + 1) * band_w for r in range(int(r_leak))]
-    step_r = max(int(n_er) // n_slots, 1)
-    obs_shift = (int(block_idx) * int(n_er)) // k_ref
-    return obs_shift, [(obs_shift + (r + 1) * step_r) % int(n_er) for r in range(int(r_leak))]
-
-
-def closed_loop_injection_leak_shifts(
-    n_er: int,
-    r_leak: int,
-    rng: np.random.Generator,
-    *,
-    n_sim: int | None = None,
-) -> list[int]:
-    """Return ``r_leak`` empty-room shifts separated from Block 0 (shift 0) and each other."""
-    n_slots = 1 + int(r_leak)
-    if n_sim is not None and (int(n_er) - int(n_sim)) >= n_slots * _MIN_NONWRAP_SEP:
-        band_w = (int(n_er) - int(n_sim)) // n_slots
-        max_jitter = max(band_w // 4, 0)
-        jitter = int(rng.integers(0, max_jitter + 1)) if max_jitter > 0 else 0
-        return [(r + 1) * band_w + jitter for r in range(int(r_leak))]
-    step_r = max(int(n_er) // n_slots, 1)
-    max_jitter = step_r // 4
-    jitter = int(rng.integers(-max_jitter, max_jitter + 1)) if max_jitter > 0 else 0
-    return [((r + 1) * step_r + jitter) % int(n_er) for r in range(int(r_leak))]
-
-
 def run_closed_loop_recording(
     raw_obs: mne.io.BaseRaw,
     assets: SubjectRun1Assets,
@@ -318,44 +155,35 @@ def run_closed_loop_recording(
 ) -> dict[str, Any]:
     """Run one 3-step closed-loop validation recording (``1 + R`` reconstructions).
 
-    Accepts no ground-truth cortical weights: step 2 derives ``(w_base_hat, w_targ_hat)``
-    from step 1's sLORETA cortical estimates (``0:n_ctx``), then step 3 simulates ``R``
-    cortex-only leakage realisations from those estimated envelopes.
+    Derives ``(w_base_hat, w_targ_hat)`` from step 1's sLORETA cortical
+    estimates (``0:n_ctx``), then simulates ``R`` cortex-only leakage
+    realisations from those estimated envelopes.
     """
     r_leak = len(leak_rngs)
     if len(leak_er_shifts) != r_leak or r_leak < 1:
         raise ValueError(f"leak_er_shifts ({len(leak_er_shifts)}) and leak_rngs ({r_leak}) must match and be >= 1.")
-    n_ctx = len(assets.labels)
-    n_sim = int(raw_obs.n_times)
+    n_ctx, n_sim = len(assets.labels), int(raw_obs.n_times)
 
     rec_obs = reconstruct_oscillatory(raw_obs, assets, band, onsets, base_len, targ_len)
     imag_max = float(rec_obs["lcmv"]["imag_ratio"])
     w_base_hat, w_targ_hat = estimate_cortical_weights(
-        rec_obs["sloreta"]["base_power"][:, :n_ctx],
-        rec_obs["sloreta"]["targ_power"][:, :n_ctx],
+        rec_obs["sloreta"]["base_power"][:, :n_ctx], rec_obs["sloreta"]["targ_power"][:, :n_ctx]
     )
 
     method_out: dict[str, dict[str, Any]] = {}
-    for m in _OSC_METHODS:
+    for m in OSC_METHODS:
         obs_b, obs_t, obs_db = extract_deep_unit_metrics(rec_obs[m]["base_power"], rec_obs[m]["targ_power"], n_ctx)
         method_out[m] = {
-            "obs_base_power": obs_b,
-            "obs_targ_power": obs_t,
-            "obs_db": obs_db,
-            "obs_db_mean": obs_db.mean(axis=0),
-            "obs_ctx_db_mean": rec_obs[m]["db"][:, :n_ctx].mean(axis=0),
-            "leak_base_power": [],
-            "leak_targ_power": [],
-            "leak_db": [],
-            "leak_db_mean": [],
-            "leak_ctx_db_mean": [],
+            "obs_base_power": obs_b, "obs_targ_power": obs_t,
+            "obs_db_mean": obs_db.mean(axis=0), "obs_ctx_db_mean": rec_obs[m]["db"][:, :n_ctx].mean(axis=0),
+            "leak_base_power": [], "leak_targ_power": [], "leak_db_mean": [], "leak_ctx_db_mean": [],
         }
     del rec_obs
 
     crossfade = max(int(round(0.05 * float(assets.sim_info["sfreq"]))), 0)
     scale_ctx_leak = np.empty(r_leak, dtype=np.float64)
     for r in range(r_leak):
-        er_seg_r = er_segment_at_shift(assets.er_clean, n_sim, int(leak_er_shifts[r]), crossfade_samples=crossfade)
+        er_seg_r = emptyroom_segment(assets.er_clean, n_sim, shift=int(leak_er_shifts[r]), crossfade_samples=crossfade)
         raw_leak_r, scale_r = simulate_cortical_null_raw(
             assets.sim_info, assets.fwd_ctx_mag, assets.labels, w_base_hat, w_targ_hat,
             er_seg_r, float(assets.snr_rec), band, onsets, base_len, targ_len, leak_rngs[r],
@@ -363,17 +191,16 @@ def run_closed_loop_recording(
         scale_ctx_leak[r] = float(scale_r)
         rec_leak_r = reconstruct_oscillatory(raw_leak_r, assets, band, onsets, base_len, targ_len)
         imag_max = max(imag_max, float(rec_leak_r["lcmv"]["imag_ratio"]))
-        for m in _OSC_METHODS:
+        for m in OSC_METHODS:
             lb, lt, ldb = extract_deep_unit_metrics(rec_leak_r[m]["base_power"], rec_leak_r[m]["targ_power"], n_ctx)
             method_out[m]["leak_base_power"].append(lb)
             method_out[m]["leak_targ_power"].append(lt)
-            method_out[m]["leak_db"].append(ldb)
             method_out[m]["leak_db_mean"].append(ldb.mean(axis=0))
             method_out[m]["leak_ctx_db_mean"].append(rec_leak_r[m]["db"][:, :n_ctx].mean(axis=0))
         del raw_leak_r, rec_leak_r
 
-    for m in _OSC_METHODS:
-        for key in ("leak_base_power", "leak_targ_power", "leak_db", "leak_db_mean", "leak_ctx_db_mean"):
+    for m in OSC_METHODS:
+        for key in ("leak_base_power", "leak_targ_power", "leak_db_mean", "leak_ctx_db_mean"):
             method_out[m][key] = np.stack(method_out[m][key], axis=0)
         leak_means = method_out[m]["leak_db_mean"]
         method_out[m]["surplus_db"] = method_out[m]["obs_db_mean"] - leak_means.mean(axis=0)
@@ -382,18 +209,15 @@ def run_closed_loop_recording(
         )
 
     return {
-        "w_base_hat": w_base_hat,
-        "w_targ_hat": w_targ_hat,
-        "scale_ctx_leak": scale_ctx_leak,
-        "lcmv_imag_ratio_max": imag_max,
-        "methods": method_out,
+        "w_base_hat": w_base_hat, "w_targ_hat": w_targ_hat, "scale_ctx_leak": scale_ctx_leak,
+        "lcmv_imag_ratio_max": imag_max, "methods": method_out,
     }
 
 
 def _stack_method_records(records: list[dict[str, Any]]) -> dict[str, dict[str, np.ndarray]]:
     return {
         m: {key: np.stack([rec["methods"][m][key] for rec in records], axis=0) for key in records[0]["methods"][m]}
-        for m in _OSC_METHODS
+        for m in OSC_METHODS
     }
 
 
@@ -404,7 +228,7 @@ def run_closed_loop_subject_band(
     stream: str,
     band: str,
     out_dir: str | Path,
-    tier: str = "tier1d",
+    tier: str = "tier2b",
     r_leak: int = DEFAULT_R_LEAK,
     seed: int = DEFAULT_CLOSED_LOOP_SEED,
     cp4_dir: str | Path | None = None,
@@ -421,44 +245,38 @@ def run_closed_loop_subject_band(
 
     t0 = time.monotonic()
     spec = CLOSED_LOOP_TIERS[tier]
-    n_null_blocks = int(spec["n_null_blocks"])
+    n_null_blocks, r_leak_int = int(spec["n_null_blocks"]), int(r_leak)
     injections: tuple[tuple[str, float], ...] = spec["injections"]
-    r_leak_int = int(r_leak)
 
-    run_assets, snr_source = _load_assets_optional_cp4(project, subject, stream, band, cp4_dir, assets)
-    w_base_true, w_targ_true = (
-        cortical_task_weights(run_assets.layout, subject, stream, band)
-        if cortical_weights is None
-        else cortical_weights
-    )
+    if assets is not None:
+        run_assets, snr_source = assets, "provided"
+    elif cp4_dir is not None:
+        run_assets = load_run1_assets(project, subject, stream, band=band, snr_rec=_read_cp4_snr(cp4_dir, subject, stream, band))
+        snr_source = "osc_json"
+    else:
+        run_assets, snr_source = load_run1_assets(project, subject, stream, band=band), "computed"
+    if run_assets.snr_rec is None or not np.isfinite(float(run_assets.snr_rec)) or float(run_assets.snr_rec) <= 0.0:
+        raise ValueError(f"snr_rec must be finite and positive; got {run_assets.snr_rec!r}.")
+
     sfreq = float(run_assets.sim_info["sfreq"])
     n_er = int(run_assets.er_clean.shape[1])
-    n_sim = min(int(round(64.0 * sfreq)), n_er)
-    onsets, base_len, targ_len = make_trial_grid(sfreq, n_sim, half_length(sfreq, band), DEFAULT_N_TRIALS_PER_BLOCK)
     crossfade = max(int(round(0.05 * sfreq)), 0)
+    shifts_by_block = [closed_loop_null_shifts(n_er, b, n_null_blocks, r_leak_int) for b in range(n_null_blocks)]
 
-    null_results: list[dict[str, Any]] = []
-    null_scale_obs = np.empty(n_null_blocks, dtype=np.float64)
-    y_null_0: np.ndarray | None = None
-    for b in range(n_null_blocks):
-        obs_shift, leak_shifts = closed_loop_null_shifts(n_er, b, n_null_blocks, r_leak_int, n_sim=n_sim)
-        er_seg_b = er_segment_at_shift(run_assets.er_clean, n_sim, obs_shift, crossfade_samples=crossfade)
-        raw_null_b, scale_b = simulate_cortical_null_raw(
-            run_assets.sim_info, run_assets.fwd_ctx_mag, run_assets.labels,
-            w_base_true, w_targ_true, er_seg_b, float(run_assets.snr_rec), band,
-            onsets, base_len, targ_len, _child_rng(seed, subject, stream, band, "cl_null_obs", b),
-        )
-        if b == 0:
-            y_null_0 = raw_null_b.get_data()[:, :n_sim].copy()
-        null_scale_obs[b] = float(scale_b)
-        null_results.append(
-            run_closed_loop_recording(
-                raw_null_b, run_assets, band=band, onsets=onsets, base_len=base_len, targ_len=targ_len,
-                leak_er_shifts=leak_shifts,
-                leak_rngs=[_child_rng(seed, subject, stream, band, "cl_null_leak", b, r) for r in range(r_leak_int)],
-            )
-        )
-        del raw_null_b
+    null_res = run_null_blocks(
+        run_assets, subject=subject, stream=stream, band=band, seed=seed,
+        n_null_blocks=n_null_blocks, cortical_weights=cortical_weights,
+        er_segment_fn=lambda er, n, b, _nb: emptyroom_segment(er, n, shift=shifts_by_block[b][0], crossfade_samples=crossfade),
+        block_rng_fn=lambda b: child_rng(seed, subject, stream, band, "cl_null_obs", b),
+        on_block=lambda b, raw_b, _sc, ons, bl, tl: run_closed_loop_recording(
+            raw_b, run_assets, band=band, onsets=ons, base_len=bl, targ_len=tl,
+            leak_er_shifts=shifts_by_block[b][1],
+            leak_rngs=[child_rng(seed, subject, stream, band, "cl_null_leak", b, r) for r in range(r_leak_int)],
+        ),
+    )
+    n_sim, onsets, base_len, targ_len = int(null_res["n_sim"]), null_res["onsets"], null_res["base_len"], null_res["targ_len"]
+    y_null_0, w_base_true, w_targ_true = null_res["y_null_0"], null_res["w_base"], null_res["w_targ"]
+    null_scale_obs, null_results = null_res["scale_ctx_blocks"], null_res["block_results"]
 
     unit_structs = deep_unit_structures(run_assets.structures)
     ori_cache: dict[str, np.ndarray] = {}
@@ -468,56 +286,28 @@ def run_closed_loop_subject_band(
     for unit_name, moment_nam in injections:
         if unit_name not in dipole_cache:
             dipole_cache[unit_name] = select_deep_dipole(run_assets.fwd, unit_structs, unit_name, locus="centroid")
-            ori_cache[unit_name] = _random_unit_vector(_child_rng(seed, subject, stream, band, "cl_inj_ori", unit_name))
+            ori_cache[unit_name] = random_unit_vector(child_rng(seed, subject, stream, band, "cl_inj_ori", unit_name))
         vert_in_vol, pos_head_m = dipole_cache[unit_name]
         ori_unit = ori_cache[unit_name]
         raw_deep = simulate_burst_raw(
             run_assets.sim_info, run_assets.fwd_mag, vert_in_vol, float(moment_nam), band,
             n_sim, onsets, base_len, targ_len,
-            _child_rng(seed, subject, stream, band, "cl_inj_wave", unit_name, float(moment_nam)),
-            ori_unit=ori_unit,
+            child_rng(seed, subject, stream, band, "cl_inj_wave", unit_name, float(moment_nam)), ori_unit=ori_unit,
         )
         raw_inj = mne.io.RawArray(y_null_0 + raw_deep.get_data()[:, :n_sim], run_assets.sim_info.copy(), verbose=False)
         del raw_deep
         leak_shifts = closed_loop_injection_leak_shifts(
-            n_er, r_leak_int,
-            _child_rng(seed, subject, stream, band, "cl_inj_er_shift", unit_name, float(moment_nam)),
-            n_sim=n_sim,
+            n_er, r_leak_int, child_rng(seed, subject, stream, band, "cl_inj_er_shift", unit_name, float(moment_nam))
         )
         inj_results.append(
             run_closed_loop_recording(
                 raw_inj, run_assets, band=band, onsets=onsets, base_len=base_len, targ_len=targ_len,
                 leak_er_shifts=leak_shifts,
-                leak_rngs=[
-                    _child_rng(seed, subject, stream, band, "cl_inj_leak", unit_name, float(moment_nam), r)
-                    for r in range(r_leak_int)
-                ],
+                leak_rngs=[child_rng(seed, subject, stream, band, "cl_inj_leak", unit_name, float(moment_nam), r) for r in range(r_leak_int)],
             )
         )
         inj_meta.append((unit_name, DEEP_UNITS.index(unit_name), float(moment_nam), int(vert_in_vol), pos_head_m, ori_unit))
         del raw_inj
-
-    null_methods = _stack_method_records(null_results)
-    inj_methods = _stack_method_records(inj_results)
-    null_w_base_hat = np.stack([r["w_base_hat"] for r in null_results], axis=0)
-    null_w_targ_hat = np.stack([r["w_targ_hat"] for r in null_results], axis=0)
-    null_scale_leak = np.stack([r["scale_ctx_leak"] for r in null_results], axis=0)
-    inj_w_base_hat = np.stack([r["w_base_hat"] for r in inj_results], axis=0)
-    inj_w_targ_hat = np.stack([r["w_targ_hat"] for r in inj_results], axis=0)
-    inj_scale_leak = np.stack([r["scale_ctx_leak"] for r in inj_results], axis=0)
-    inj_moments = np.asarray([row[2] for row in inj_meta], dtype=np.float64)
-    inj_pos = np.stack([row[4] for row in inj_meta], axis=0)
-    inj_ori = np.stack([row[5] for row in inj_meta], axis=0)
-    imag_max = max(r["lcmv_imag_ratio_max"] for r in (*null_results, *inj_results))
-
-    all_floats: list[np.ndarray] = [
-        w_base_true, w_targ_true, null_w_base_hat, null_w_targ_hat, null_scale_obs, null_scale_leak,
-        inj_moments, inj_pos, inj_ori, inj_w_base_hat, inj_w_targ_hat, inj_scale_leak,
-    ]
-    for store in (null_methods, inj_methods):
-        for m in _OSC_METHODS:
-            all_floats.extend(store[m].values())
-    n_nan, n_inf = _count_nonfinite(all_floats)
 
     stem = f"sub-{subject}_proc-{stream}_band-{band}_tier-{tier}_closedloop"
     cl_dir = Path(out_dir) / "closed_loop"
@@ -529,60 +319,40 @@ def run_closed_loop_subject_band(
         "n_recons": (n_null_blocks + len(injections)) * (1 + r_leak_int),
         "n_trials_per_block": int(len(onsets)), "n_deep_units": len(DEEP_UNITS),
         "n_sim": n_sim, "n_er_samples": n_er, "sfreq": sfreq, "rank": run_assets.rank,
-        "n_nan": n_nan, "n_inf": n_inf, "lcmv_imag_ratio_max": float(imag_max),
+        "lcmv_imag_ratio_max": float(max(r["lcmv_imag_ratio_max"] for r in (*null_results, *inj_results))),
         "wall_s": round(float(time.monotonic() - t0), 3), "h5_file": h5_path.name,
-        **_blind_prov_fields(),
+        **provenance_metadata(hdf5=True),
     }
 
-    def _write_h5(handle: h5py.File) -> None:
-        for key, val in blind_meta.items():
-            handle.attrs[key] = val
-        handle.create_dataset("deep_units", data=np.asarray(DEEP_UNITS, dtype="S"))
-        handle.create_dataset("methods", data=np.asarray(_OSC_METHODS, dtype="S"))
-        handle.create_dataset("ctx_labels", data=np.asarray([lbl.name for lbl in run_assets.labels], dtype="S"))
-        handle.create_dataset("w_base_true", data=w_base_true)
-        handle.create_dataset("w_targ_true", data=w_targ_true)
-
-        g_null = handle.create_group("null")
-        g_null.create_dataset("w_base_hat", data=null_w_base_hat)
-        g_null.create_dataset("w_targ_hat", data=null_w_targ_hat)
-        g_null.create_dataset("scale_ctx_obs", data=null_scale_obs)
-        g_null.create_dataset("scale_ctx_leak", data=null_scale_leak)
-        for m in _OSC_METHODS:
-            gm = g_null.create_group(m)
-            for ds_name, arr in null_methods[m].items():
-                gm.create_dataset(ds_name, data=arr, compression="gzip", compression_opts=4)
-
-        g_inj = handle.create_group("injections")
-        g_inj.create_dataset("unit_names", data=np.asarray([row[0] for row in inj_meta], dtype="S"))
-        g_inj.create_dataset("unit_indices", data=np.asarray([row[1] for row in inj_meta], dtype=np.int64))
-        g_inj.create_dataset("moments_nam", data=inj_moments)
-        g_inj.create_dataset("vert_in_vol", data=np.asarray([row[3] for row in inj_meta], dtype=np.int64))
-        g_inj.create_dataset("pos_head_m", data=inj_pos)
-        g_inj.create_dataset("ori_unit", data=inj_ori)
-        g_inj.create_dataset("w_base_hat", data=inj_w_base_hat)
-        g_inj.create_dataset("w_targ_hat", data=inj_w_targ_hat)
-        g_inj.create_dataset("scale_ctx_leak", data=inj_scale_leak)
-        for m in _OSC_METHODS:
-            gm = g_inj.create_group(m)
-            for ds_name, arr in inj_methods[m].items():
-                gm.create_dataset(ds_name, data=arr, compression="gzip", compression_opts=4)
-
-    atomic_write_hdf5(h5_path, _write_h5)
+    h5_tree = {
+        "deep_units": list(DEEP_UNITS),
+        "methods": list(OSC_METHODS),
+        "ctx_labels": [lbl.name for lbl in run_assets.labels],
+        "w_base_true": w_base_true,
+        "w_targ_true": w_targ_true,
+        "null": {
+            "w_base_hat": np.stack([r["w_base_hat"] for r in null_results], axis=0),
+            "w_targ_hat": np.stack([r["w_targ_hat"] for r in null_results], axis=0),
+            "scale_ctx_obs": null_scale_obs,
+            "scale_ctx_leak": np.stack([r["scale_ctx_leak"] for r in null_results], axis=0),
+            **_stack_method_records(null_results),
+        },
+        "injections": {
+            "unit_names": [row[0] for row in inj_meta],
+            "unit_indices": np.asarray([row[1] for row in inj_meta], dtype=np.int64),
+            "moments_nam": np.asarray([row[2] for row in inj_meta], dtype=np.float64),
+            "vert_in_vol": np.asarray([row[3] for row in inj_meta], dtype=np.int64),
+            "pos_head_m": np.stack([row[4] for row in inj_meta], axis=0),
+            "ori_unit": np.stack([row[5] for row in inj_meta], axis=0),
+            "w_base_hat": np.stack([r["w_base_hat"] for r in inj_results], axis=0),
+            "w_targ_hat": np.stack([r["w_targ_hat"] for r in inj_results], axis=0),
+            "scale_ctx_leak": np.stack([r["scale_ctx_leak"] for r in inj_results], axis=0),
+            **_stack_method_records(inj_results),
+        },
+    }
+    write_hdf5_tree(h5_path, h5_tree, attrs=blind_meta, compress_min_size=1024, compression_opts=4)
     _write_blind_json(json_path, blind_meta, BLIND_CLOSED_LOOP_JSON_KEYS)
     return WorkflowResult(stage="deep_validation_closed_loop", outputs=[json_path, h5_path], settings=blind_meta)
-
-
-# ---------------------------------------------------------------------------
-# V5 buried & medial cortex controls
-# ---------------------------------------------------------------------------
-
-
-def hcp_label_name(hemi: str, code: str) -> str:
-    """Return canonical HCP-MMP1 MNE label name ``{L,R}_{code}_ROI-{lh,rh}``."""
-    if hemi not in ("lh", "rh"):
-        raise ValueError(f"hemi must be 'lh' or 'rh'; got {hemi!r}.")
-    return f"{'L' if hemi == 'lh' else 'R'}_{code}_ROI-{hemi}"
 
 
 def resolve_v5_parcels(labels: Sequence[mne.Label]) -> dict[str, Any]:
@@ -595,29 +365,21 @@ def resolve_v5_parcels(labels: Sequence[mne.Label]) -> dict[str, Any]:
             raise KeyError(f"Missing HCP-MMP1 labels for V5 controls: {missing}")
         return np.asarray([name_to_idx[name] for name in names], dtype=np.int32)
 
-    insula = [hcp_label_name(h, c) for c in V5_INSULA_CODES for h in ("lh", "rh")]
-    opercular = [hcp_label_name(h, c) for h in ("lh", "rh") for c in V5_OPERCULAR_LID_CODES]
-    med_roi = [hcp_label_name(h, c) for c in V5_MEDIAL_ROI_CODES for h in ("lh", "rh")]
-    med_nbr = [hcp_label_name(h, c) for c in V5_MEDIAL_NEIGHBOUR_CODES for h in ("lh", "rh")]
+    insula = [f"{'L' if h == 'lh' else 'R'}_{c}_ROI-{h}" for c in V5_INSULA_CODES for h in ("lh", "rh")]
+    opercular = [f"{'L' if h == 'lh' else 'R'}_{c}_ROI-{h}" for h in ("lh", "rh") for c in V5_OPERCULAR_LID_CODES]
+    med_roi = [f"{'L' if h == 'lh' else 'R'}_{c}_ROI-{h}" for c in V5_MEDIAL_ROI_CODES for h in ("lh", "rh")]
+    med_nbr = [f"{'L' if h == 'lh' else 'R'}_{c}_ROI-{h}" for c in V5_MEDIAL_NEIGHBOUR_CODES for h in ("lh", "rh")]
     med_all = med_roi + med_nbr
     return {
-        "insula_names": insula,
-        "insula_idx": _lookup(insula),
-        "opercular_lid_names": opercular,
-        "opercular_lid_idx": _lookup(opercular),
-        "medial_roi_names": med_roi,
-        "medial_roi_idx": _lookup(med_roi),
-        "medial_neighbour_names": med_nbr,
-        "medial_neighbour_idx": _lookup(med_nbr),
-        "medial_all_names": med_all,
-        "medial_all_idx": _lookup(med_all),
+        "insula_names": insula, "insula_idx": _lookup(insula),
+        "opercular_lid_names": opercular, "opercular_lid_idx": _lookup(opercular),
+        "medial_roi_names": med_roi, "medial_roi_idx": _lookup(med_roi),
+        "medial_neighbour_names": med_nbr, "medial_neighbour_idx": _lookup(med_nbr),
+        "medial_all_names": med_all, "medial_all_idx": _lookup(med_all),
     }
 
 
-def select_cortex_parcel_centroid(
-    all_rr: np.ndarray,
-    parcel_verts: np.ndarray,
-) -> tuple[int, np.ndarray]:
+def select_cortex_parcel_centroid(all_rr: np.ndarray, parcel_verts: np.ndarray) -> tuple[int, np.ndarray]:
     """Select the in-use cortical vertex closest to the parcel's geometric centroid."""
     verts = np.asarray(parcel_verts, dtype=int)
     if verts.size == 0:
@@ -628,10 +390,7 @@ def select_cortex_parcel_centroid(
 
 
 def select_nearest_opercular_vertex(
-    all_rr: np.ndarray,
-    pos_ins_m: np.ndarray,
-    opercular_parcel_indices: Sequence[int],
-    parcel_verts_map: Sequence[np.ndarray],
+    all_rr: np.ndarray, pos_ins_m: np.ndarray, opercular_parcel_indices: Sequence[int], parcel_verts_map: Sequence[np.ndarray],
 ) -> tuple[int, int, np.ndarray, float]:
     """Select the nearest Euclidean vertex inside the same-hemisphere opercular lid."""
     cand_v, cand_p = [], []
@@ -658,40 +417,29 @@ def build_v5_schedule(
     op_nearest_pos: np.ndarray,
     medial_verts: np.ndarray,
     medial_pos: np.ndarray,
-    *,
-    canary: bool,
-    moment_nam: float,
-) -> tuple[list[tuple[str, str, int, int, int, np.ndarray, float]], tuple[float, ...]]:
-    """Build V5 injection schedule: 1 canary, 40 default (10/20/40 insula + 20 op/medial), or 28 custom moment."""
-    q_req = float(moment_nam)
-    if canary:
-        return [
-            ("insula", v5["insula_names"][0], int(v5["insula_idx"][0]), int(v5["insula_idx"][0]),
-             int(insula_verts[0]), insula_pos[0], q_req)
-        ], (q_req,)
-
-    is_default = abs(q_req - BENCHMARK_MOMENT_NAM) <= 1e-6
-    insula_moments = V5_INSULA_MOMENTS_NAM if is_default else (q_req,)
+) -> list[tuple[str, str, int, int, int, np.ndarray, float]]:
+    """Build the 52-injection V5 schedule (18 insula + 18 opercular at 10/20/40 nAm, 16 medial at 20 nAm)."""
     schedule: list[tuple[str, str, int, int, int, np.ndarray, float]] = []
-    for q_ins in insula_moments:
+    for q_nam in V5_MOMENTS_NAM:
         for k in range(len(v5["insula_idx"])):
-            schedule.append(
-                ("insula", v5["insula_names"][k], int(v5["insula_idx"][k]), int(v5["insula_idx"][k]),
-                 int(insula_verts[k]), insula_pos[k], float(q_ins))
-            )
-    for k in range(len(v5["insula_idx"])):
-        schedule.append(
-            ("opercular", f"op_near_{v5['insula_names'][k]}", int(op_nearest_pidx[k]), int(v5["insula_idx"][k]),
-             int(op_nearest_verts[k]), op_nearest_pos[k], q_req)
-        )
+            schedule.append((
+                "insula", v5["insula_names"][k], int(v5["insula_idx"][k]), int(v5["insula_idx"][k]),
+                int(insula_verts[k]), insula_pos[k], float(q_nam),
+            ))
+    for q_nam in V5_MOMENTS_NAM:
+        for k in range(len(v5["insula_idx"])):
+            schedule.append((
+                "opercular", f"op_near_{v5['insula_names'][k]}", int(op_nearest_pidx[k]), int(v5["insula_idx"][k]),
+                int(op_nearest_verts[k]), op_nearest_pos[k], float(q_nam),
+            ))
     n_med_roi = len(v5["medial_roi_idx"])
     for k in range(len(v5["medial_all_idx"])):
         kind = "medial_roi" if k < n_med_roi else "medial_neighbour"
-        schedule.append(
-            (kind, v5["medial_all_names"][k], int(v5["medial_all_idx"][k]), int(v5["medial_all_idx"][k]),
-             int(medial_verts[k]), medial_pos[k], q_req)
-        )
-    return schedule, insula_moments
+        schedule.append((
+            kind, v5["medial_all_names"][k], int(v5["medial_all_idx"][k]), int(v5["medial_all_idx"][k]),
+            int(medial_verts[k]), medial_pos[k], BENCHMARK_MOMENT_NAM,
+        ))
+    return schedule
 
 
 def run_v5_buried_cortex_controls(
@@ -701,21 +449,28 @@ def run_v5_buried_cortex_controls(
     stream: str,
     band: str,
     out_dir: str | Path,
-    moment_nam: float = BENCHMARK_MOMENT_NAM,
-    canary: bool = False,
-    n_null_blocks: int | None = None,
+    n_null_blocks: int = DEFAULT_N_NULL_BLOCKS,
     seed: int = DEFAULT_CLOSED_LOOP_SEED,
     cp4_dir: str | Path | None = None,
     assets: SubjectRun1Assets | None = None,
     cortical_weights: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> WorkflowResult:
-    """Run blind V5 buried (insula: 10/20/40 nAm) and medial (pre-SMA, mid-cingulate) controls."""
+    """Run blind V5 buried (insula and operculum: 10/20/40 nAm) and medial (pre-SMA, mid-cingulate: 20 nAm) controls."""
     if band not in BANDS:
         raise ValueError(f"Unknown band {band!r}; expected one of {tuple(BANDS)}.")
 
     t0 = time.monotonic()
-    n_null = int(1 if canary else DEFAULT_N_NULL_BLOCKS) if n_null_blocks is None else int(n_null_blocks)
-    run_assets, snr_source = _load_assets_optional_cp4(project, subject, stream, band, cp4_dir, assets)
+    n_null = int(n_null_blocks)
+    if assets is not None:
+        run_assets, snr_source = assets, "provided"
+    elif cp4_dir is not None:
+        run_assets = load_run1_assets(project, subject, stream, band=band, snr_rec=_read_cp4_snr(cp4_dir, subject, stream, band))
+        snr_source = "osc_json"
+    else:
+        run_assets, snr_source = load_run1_assets(project, subject, stream, band=band), "computed"
+    if run_assets.snr_rec is None or not np.isfinite(float(run_assets.snr_rec)) or float(run_assets.snr_rec) <= 0.0:
+        raise ValueError(f"snr_rec must be finite and positive; got {run_assets.snr_rec!r}.")
+
     labels = run_assets.labels
     n_ctx = len(labels)
     all_rr = np.asarray(run_assets.fwd["source_rr"], dtype=np.float64)
@@ -729,12 +484,10 @@ def run_v5_buried_cortex_controls(
 
     lh_op = v5["opercular_lid_idx"][: len(V5_OPERCULAR_LID_CODES)]
     rh_op = v5["opercular_lid_idx"][len(V5_OPERCULAR_LID_CODES) :]
-    insula_verts = np.empty(6, dtype=np.int32)
-    insula_pos = np.empty((6, 3), dtype=np.float64)
-    op_verts = np.empty(6, dtype=np.int32)
-    op_pidx = np.empty(6, dtype=np.int32)
-    op_pos = np.empty((6, 3), dtype=np.float64)
-    d_ins_op_mm = np.empty(6, dtype=np.float64)
+    insula_verts, insula_pos = np.empty(6, dtype=np.int32), np.empty((6, 3), dtype=np.float64)
+    op_verts, op_pidx, op_pos, d_ins_op_mm = (
+        np.empty(6, dtype=np.int32), np.empty(6, dtype=np.int32), np.empty((6, 3), dtype=np.float64), np.empty(6, dtype=np.float64)
+    )
     for k, p_idx in enumerate(v5["insula_idx"]):
         insula_verts[k], insula_pos[k] = select_cortex_parcel_centroid(all_rr, parcel_verts[int(p_idx)])
         hemi_op = lh_op if labels[int(p_idx)].hemi == "lh" else rh_op
@@ -742,8 +495,7 @@ def run_v5_buried_cortex_controls(
             all_rr, insula_pos[k], hemi_op, parcel_verts
         )
 
-    medial_verts = np.empty(16, dtype=np.int32)
-    medial_pos = np.empty((16, 3), dtype=np.float64)
+    medial_verts, medial_pos = np.empty(16, dtype=np.int32), np.empty((16, 3), dtype=np.float64)
     for k, p_idx in enumerate(v5["medial_all_idx"]):
         medial_verts[k], medial_pos[k] = select_cortex_parcel_centroid(all_rr, parcel_verts[int(p_idx)])
     d_hemi_mm = np.array(
@@ -751,19 +503,16 @@ def run_v5_buried_cortex_controls(
         dtype=np.float64,
     )
 
-    # 1. Pooled null blocks (5 blocks = 250 trials by default).
     null_res = run_null_blocks(
         run_assets, subject=subject, stream=stream, band=band, seed=seed,
-        n_null_blocks=n_null, rng_tag="null", return_lcmv_filters=True, cortical_weights=cortical_weights,
+        n_null_blocks=n_null, return_lcmv_filters=True, cortical_weights=cortical_weights,
     )
     onsets, base_len, targ_len = null_res["onsets"], null_res["base_len"], null_res["targ_len"]
     n_sim = int(null_res["n_sim"])
     targ_idx = onsets[:, None] + base_len + np.arange(targ_len, dtype=int)[None, :]
-    y_null_0, y_null_0_band = null_res["y_null_0"], null_res["y_null_0_band"]
-    null_pooled = null_res["null_pooled"]
+    y_null_0, y_null_0_band, null_pooled = null_res["y_null_0"], null_res["y_null_0_band"], null_res["null_pooled"]
     imag_max = float(null_res["lcmv_imag_ratio_max"])
 
-    # Exact cortical CTFs via shared mne.minimum_norm.get_cross_talk helper (one resmat in RAM at a time).
     ins_targets = [parcel_verts[int(i)] for i in v5["insula_idx"]]
     med_targets = [parcel_verts[int(i)] for i in v5["medial_all_idx"]]
     ctf_data: dict[str, dict[str, np.ndarray]] = {}
@@ -772,53 +521,36 @@ def run_v5_buried_cortex_controls(
         ("lcmv", null_res["lcmv_filters_0"], run_assets.fwd["src"]),
     ):
         resmat = resolution_matrix(run_assets.sim_info, estimator, run_assets.fwd, run_assets.operator)
-        ins_ctx360, ins_energy = cortical_ctf_weights(
-            resmat, src_ref, labels, ins_targets, avg_mat=run_assets.avg_mat, return_row_energy=True
-        )
-        med_ctx360, med_energy = cortical_ctf_weights(
-            resmat, src_ref, labels, med_targets, avg_mat=run_assets.avg_mat, return_row_energy=True
-        )
+        ins_ctx360, ins_energy = cortical_ctf_weights(resmat, src_ref, labels, ins_targets, avg_mat=run_assets.avg_mat, return_row_energy=True)
+        med_ctx360, med_energy = cortical_ctf_weights(resmat, src_ref, labels, med_targets, avg_mat=run_assets.avg_mat, return_row_energy=True)
         ctf_data[m] = {
-            "ctf_insula_opercular": ins_ctx360[:, v5["opercular_lid_idx"]],
-            "ctf_insula_ctx360": ins_ctx360,
-            "ctf_insula_row_energy": ins_energy,
-            "ctf_medial_wall": med_ctx360[:, v5["medial_all_idx"]],
-            "ctf_medial_ctx360": med_ctx360,
-            "ctf_medial_row_energy": med_energy,
+            "ctf_insula_ctx360": ins_ctx360, "ctf_insula_row_energy": ins_energy,
+            "ctf_medial_ctx360": med_ctx360, "ctf_medial_row_energy": med_energy,
         }
         del resmat
     del null_res["lcmv_filters_0"]
 
-    # 2. Single-vertex cortical injections (40 default, 28 custom moment, or 1 canary).
-    schedule, insula_moments = build_v5_schedule(
-        v5, insula_verts, insula_pos, op_verts, op_pidx, op_pos, medial_verts, medial_pos,
-        canary=canary, moment_nam=moment_nam,
-    )
-    per_method_rows: dict[str, list[dict[str, Any]]] = {m: [] for m in _OSC_METHODS}
+    schedule = build_v5_schedule(v5, insula_verts, insula_pos, op_verts, op_pidx, op_pos, medial_verts, medial_pos)
+    per_method_rows: dict[str, list[dict[str, Any]]] = {m: [] for m in OSC_METHODS}
     for kind, tag, inj_pidx, targ_pidx, v_global, pos_m, q_nam in schedule:
         raw_vert = simulate_burst_raw(
             run_assets.sim_info, run_assets.fwd_ctx_mag, int(v_global), q_nam, band,
-            n_sim, onsets, base_len, targ_len,
-            _child_rng(seed, subject, stream, band, "v5", kind, tag, q_nam),
+            n_sim, onsets, base_len, targ_len, child_rng(seed, subject, stream, band, "v5", kind, tag, q_nam),
         )
-        rec_inj, y_vert_band = inject_and_reconstruct(
-            run_assets, y_null_0, raw_vert, band, onsets, base_len, targ_len
-        )
+        rec_inj, y_vert_band = inject_and_reconstruct(run_assets, y_null_0, raw_vert, band, onsets, base_len, targ_len)
         imag_max = max(imag_max, float(rec_inj["lcmv"]["imag_ratio"]))
         del raw_vert
 
-        for m in _OSC_METHODS:
+        for m in OSC_METHODS:
             sc = score_injection(
-                null_pooled[m], rec_inj[m], y_vert_band, y_null_0_band,
-                targ_pidx, pos_m, all_rr, run_assets.n_cortex, parcel_verts[targ_pidx],
-                targ_idx, null_pooled[m]["tau_pow"], n_ctx_labels=n_ctx,
+                null_pooled[m], rec_inj[m], y_vert_band, y_null_0_band, targ_pidx, pos_m, all_rr,
+                run_assets.n_cortex, parcel_verts[targ_pidx], targ_idx, null_pooled[m]["tau_pow"], n_ctx_labels=n_ctx,
             )
             v_peak = int(sc["v_peak_excess"])
             peak_pidx = int(vert_to_parcel[v_peak]) if sc["peak_in_cortex"] else -1
             per_method_rows[m].append({
                 "inj_ctx_base_power": rec_inj[m]["base_power"][:, :n_ctx],
                 "inj_ctx_targ_power": rec_inj[m]["targ_power"][:, :n_ctx],
-                "inj_ctx_db": rec_inj[m]["db"][:, :n_ctx],
                 "inj_sensor_power_ratio": float(sc["inj_sensor_power_ratio"]),
                 "inj_sensor_snr_db": float(sc["inj_sensor_snr_db"]),
                 "fpr_at_p95": sc["ctx_fpr"],
@@ -832,139 +564,88 @@ def run_v5_buried_cortex_controls(
             })
         del rec_inj, y_vert_band
 
-    v5_methods: dict[str, dict[str, np.ndarray]] = {
+    v5_methods = {
         m: {key: np.asarray([row[key] for row in per_method_rows[m]]) for key in per_method_rows[m][0]}
-        for m in _OSC_METHODS
+        for m in OSC_METHODS
     }
-    inj_kind = [row[0] for row in schedule]
-    inj_name = [row[1] for row in schedule]
-    inj_parcel_idx = np.asarray([row[2] for row in schedule], dtype=np.int32)
-    target_parcel_idx = np.asarray([row[3] for row in schedule], dtype=np.int32)
-    inj_vert_global = np.asarray([row[4] for row in schedule], dtype=np.int32)
-    inj_pos_head_m = np.stack([row[5] for row in schedule], axis=0)
-    inj_moment_nam = np.asarray([row[6] for row in schedule], dtype=np.float64)
-    medial_row_idx = [i for i, k in enumerate(inj_kind) if k in ("medial_roi", "medial_neighbour")]
-
-    all_floats: list[np.ndarray] = [insula_pos, op_pos, d_ins_op_mm, medial_pos, d_hemi_mm, inj_pos_head_m, inj_moment_nam]
-    for m in _OSC_METHODS:
-        all_floats.extend(
-            [
-                null_pooled[m]["base_power"][:, :n_ctx],
-                null_pooled[m]["targ_power"][:, :n_ctx],
-                null_pooled[m]["db"][:, :n_ctx],
-                null_pooled[m]["tau_pow"][:n_ctx],
-                *ctf_data[m].values(),
-                *v5_methods[m].values(),
-            ]
-        )
-    n_nan, n_inf = _count_nonfinite(all_floats)
-
-    stem = f"sub-{subject}_proc-{stream}_band-{band}_{_v5_stem_suffix(canary, moment_nam)}"
+    stem = f"sub-{subject}_proc-{stream}_band-{band}_v5controls"
     v5_dir = Path(out_dir) / "v5_controls"
     h5_path, json_path = v5_dir / f"{stem}.h5", v5_dir / f"{stem}.json"
     blind_meta: dict[str, Any] = {
-        "subject": subject, "stream": stream, "band": band,
-        "mode": "v5_buried_cortex_canary" if canary else "v5_buried_cortex", "canary": bool(canary),
-        "moment_nam": float(moment_nam), "insula_moments_nam": list(insula_moments), "seed": int(seed),
+        "subject": subject, "stream": stream, "band": band, "mode": "v5_buried_cortex",
+        "buried_moments_nam": list(V5_MOMENTS_NAM), "seed": int(seed),
         "snr_rec": float(run_assets.snr_rec), "snr_source": snr_source, "n_null_blocks": n_null,
         "rank": run_assets.rank, "sfreq": float(run_assets.sim_info["sfreq"]), "n_sim": n_sim,
         "n_trials": int(len(onsets)), "n_recons": n_null + len(schedule), "n_injections": len(schedule),
-        "n_nan": n_nan, "n_inf": n_inf, "lcmv_imag_ratio_max": float(imag_max),
-        "wall_s": round(float(time.monotonic() - t0), 3), "h5_file": h5_path.name,
-        **_blind_prov_fields(),
+        "lcmv_imag_ratio_max": float(imag_max), "wall_s": round(float(time.monotonic() - t0), 3),
+        "h5_file": h5_path.name, **provenance_metadata(hdf5=True),
     }
 
-    def _write_h5(handle: h5py.File) -> None:
-        for key, val in blind_meta.items():
-            handle.attrs[key] = val if not isinstance(val, list) else np.asarray(val, dtype=np.float64)
-        handle.attrs["scale_ctx_null"] = float(null_res["scale_ctx_0"])
-        gm = handle.create_group("meta")
-        for ds_name, data in (
-            ("label_names", np.asarray([lbl.name for lbl in labels], dtype="S")),
-            ("label_n_verts", np.asarray([pv.size for pv in parcel_verts], dtype=np.int32)),
-            ("insula_names", np.asarray(v5["insula_names"], dtype="S")),
-            ("insula_parcel_idx", v5["insula_idx"]),
-            ("opercular_lid_names", np.asarray(v5["opercular_lid_names"], dtype="S")),
-            ("opercular_lid_parcel_idx", v5["opercular_lid_idx"]),
-            ("medial_roi_names", np.asarray(v5["medial_roi_names"], dtype="S")),
-            ("medial_neighbour_names", np.asarray(v5["medial_neighbour_names"], dtype="S")),
-            ("medial_all_names", np.asarray(v5["medial_all_names"], dtype="S")),
-            ("medial_all_parcel_idx", v5["medial_all_idx"]),
-            ("inj_kind", np.asarray(inj_kind, dtype="S")),
-            ("inj_name", np.asarray(inj_name, dtype="S")),
-            ("inj_parcel_idx", inj_parcel_idx),
-            ("target_parcel_idx", target_parcel_idx),
-            ("inj_vert_global", inj_vert_global),
-            ("inj_pos_head_m", inj_pos_head_m),
-            ("inj_moment_nam", inj_moment_nam),
-            ("insula_vert_global", insula_verts),
-            ("insula_pos_head_m", insula_pos),
-            ("opercular_nearest_vert_global", op_verts),
-            ("opercular_nearest_parcel_idx", op_pidx),
-            ("opercular_nearest_pos_head_m", op_pos),
-            ("d_ins_op_mm", d_ins_op_mm),
-            ("medial_vert_global", medial_verts),
-            ("medial_pos_head_m", medial_pos),
-            ("medial_pair_codes", np.asarray(V5_MEDIAL_ALL_CODES, dtype="S")),
-            ("d_hemi_mm", d_hemi_mm),
-        ):
-            gm.create_dataset(ds_name, data=data)
-
-        for m in _OSC_METHODS:
-            g = handle.create_group(m)
-            for ds_name, arr in (
-                ("null_ctx_base_power", null_pooled[m]["base_power"][:, :n_ctx]),
-                ("null_ctx_targ_power", null_pooled[m]["targ_power"][:, :n_ctx]),
-                ("null_ctx_db", null_pooled[m]["db"][:, :n_ctx]),
-            ):
-                g.create_dataset(ds_name, data=arr, compression="gzip", compression_opts=1)
-            g.create_dataset("tau_pow_ctx", data=null_pooled[m]["tau_pow"][:n_ctx])
-            for key, arr in v5_methods[m].items():
-                if arr.ndim >= 2 and arr.size > 1024:
-                    g.create_dataset(key, data=arr, compression="gzip", compression_opts=1)
-                else:
-                    g.create_dataset(key, data=arr)
-            if medial_row_idx:
-                g.create_dataset(
-                    "medial_spillover_fpr",
-                    data=v5_methods[m]["fpr_at_p95"][medial_row_idx, :][:, v5["medial_all_idx"]],
-                )
-            for key, arr in ctf_data[m].items():
-                g.create_dataset(key, data=arr)
-
-    atomic_write_hdf5(h5_path, _write_h5)
+    h5_tree: dict[str, Any] = {
+        "meta": {
+            "label_names": [lbl.name for lbl in labels],
+            "label_n_verts": np.asarray([pv.size for pv in parcel_verts], dtype=np.int32),
+            "insula_names": v5["insula_names"], "insula_parcel_idx": v5["insula_idx"],
+            "opercular_lid_names": v5["opercular_lid_names"], "opercular_lid_parcel_idx": v5["opercular_lid_idx"],
+            "medial_roi_names": v5["medial_roi_names"], "medial_neighbour_names": v5["medial_neighbour_names"],
+            "medial_all_names": v5["medial_all_names"], "medial_all_parcel_idx": v5["medial_all_idx"],
+            "inj_kind": [row[0] for row in schedule], "inj_name": [row[1] for row in schedule],
+            "inj_parcel_idx": np.asarray([row[2] for row in schedule], dtype=np.int32),
+            "target_parcel_idx": np.asarray([row[3] for row in schedule], dtype=np.int32),
+            "inj_vert_global": np.asarray([row[4] for row in schedule], dtype=np.int32),
+            "inj_pos_head_m": np.stack([row[5] for row in schedule], axis=0),
+            "inj_moment_nam": np.asarray([row[6] for row in schedule], dtype=np.float64),
+            "insula_vert_global": insula_verts, "insula_pos_head_m": insula_pos,
+            "opercular_nearest_vert_global": op_verts, "opercular_nearest_parcel_idx": op_pidx,
+            "opercular_nearest_pos_head_m": op_pos, "d_ins_op_mm": d_ins_op_mm,
+            "medial_vert_global": medial_verts, "medial_pos_head_m": medial_pos,
+            "medial_pair_codes": list(V5_MEDIAL_ALL_CODES), "d_hemi_mm": d_hemi_mm,
+        },
+        **{
+            m: {
+                "null_ctx_base_power": null_pooled[m]["base_power"][:, :n_ctx],
+                "null_ctx_targ_power": null_pooled[m]["targ_power"][:, :n_ctx],
+                "tau_pow_ctx": null_pooled[m]["tau_pow"][:n_ctx],
+                **v5_methods[m],
+                **ctf_data[m],
+            }
+            for m in OSC_METHODS
+        },
+    }
+    write_hdf5_tree(
+        h5_path, h5_tree, attrs={**blind_meta, "scale_ctx_null": float(null_res["scale_ctx_0"])},
+        compress_min_size=1024, compression_opts=1,
+    )
     _write_blind_json(json_path, blind_meta, BLIND_V5_JSON_KEYS)
     return WorkflowResult(stage="deep_validation_v5_controls", outputs=[json_path, h5_path], settings=blind_meta)
-
-
-# ---------------------------------------------------------------------------
-# Blind completeness & integrity checker
-# ---------------------------------------------------------------------------
 
 
 def check_blind_outputs(
     out_dir: str | Path,
     *,
     band: str = "beta",
-    tier: str = "tier1d",
+    tier: str = "tier2b",
     subjects: Sequence[str] = ALL_SUBJECTS,
-    streams: Sequence[str] = ("dss", "ica"),
+    streams: Sequence[str] = STREAMS,
     suites: Sequence[str] = ("closed_loop", "v5_controls"),
-    canary: bool = False,
-    moment_nam: float = BENCHMARK_MOMENT_NAM,
 ) -> dict[str, Any]:
-    """Verify blind file completeness, zero partial/tmp files, JSON allowlists, and zero NaN/Inf."""
+    """Verify blind file completeness, zero partial/tmp files, JSON allowlists, positive SNR, and zero NaN/Inf."""
+    suite_specs = {
+        "closed_loop": ("closed_loop", f"tier-{tier}_closedloop", BLIND_CLOSED_LOOP_JSON_KEYS),
+        "v5_controls": ("v5_controls", "v5controls", BLIND_V5_JSON_KEYS),
+    }
+    if not suites or any(s not in suite_specs for s in suites):
+        raise ValueError(f"suites must be a non-empty subset of {tuple(suite_specs)}; got {suites!r}.")
+
     root = Path(out_dir)
     partial_files = sorted(
-        str(p.relative_to(root))
-        for p in root.rglob("*")
+        str(p.relative_to(root)) for p in root.rglob("*")
         if p.is_file() and (p.name.endswith(".partial") or ".tmp" in p.name)
     )
 
     def _audit_suite(subdir: str, suffix: str, allowlist: frozenset[str]) -> dict[str, Any]:
         folder = root / subdir
-        missing, bad_keys, nonfinite = [], [], []
-        snr_vals, wall_vals = [], []
+        missing, bad_keys, nonfinite, snr_vals, wall_vals = [], [], [], [], []
         n_found = total_nan = total_inf = 0
 
         for sub in subjects:
@@ -981,7 +662,8 @@ def check_blind_outputs(
                     bad_keys.append({"file": jp.name, "extra_keys": extra})
                 for key, positive in (("snr_rec", True), ("lcmv_imag_ratio_max", False)):
                     if key in meta:
-                        val = float(meta[key])
+                        raw_v = meta[key]
+                        val = float("nan") if raw_v is None else float(raw_v)
                         if not np.isfinite(val) or (positive and val <= 0.0):
                             total_nan += int(np.isnan(val))
                             total_inf += int(np.isinf(val))
@@ -1006,7 +688,7 @@ def check_blind_outputs(
 
         n_expected = len(subjects) * len(streams)
         return {
-            "ok": n_found == n_expected and not missing and not bad_keys and total_nan == 0 and total_inf == 0,
+            "ok": n_found == n_expected and not missing and not bad_keys and not nonfinite and total_nan == 0 and total_inf == 0,
             "n_expected": n_expected, "n_found": n_found, "missing": missing,
             "bad_json_keys": bad_keys, "n_nan": total_nan, "n_inf": total_inf, "nonfinite_datasets": nonfinite,
             "snr_rec_min": float(min(snr_vals)) if snr_vals else None,
@@ -1018,25 +700,17 @@ def check_blind_outputs(
         }
 
     report: dict[str, Any] = {
-        "out_dir": str(root),
-        "band": band,
-        "tier": tier,
-        "canary": bool(canary),
-        "n_partial_or_tmp": len(partial_files),
-        "partial_or_tmp_files": partial_files,
+        "out_dir": str(root), "band": band, "tier": tier, "suites": list(suites),
+        "n_partial_or_tmp": len(partial_files), "partial_or_tmp_files": partial_files,
     }
     ok = len(partial_files) == 0
-    suite_specs = {
-        "closed_loop": ("closed_loop", f"tier-{tier}_closedloop", BLIND_CLOSED_LOOP_JSON_KEYS),
-        "v5_controls": ("v5_controls", _v5_stem_suffix(canary, moment_nam), BLIND_V5_JSON_KEYS),
-    }
     for name in suites:
         subdir, suffix, allowlist = suite_specs[name]
         report[name] = _audit_suite(subdir, suffix, allowlist)
         ok = ok and bool(report[name]["ok"])
     report["ok"] = ok
 
-    check_path = root / "checks" / f"blind_check_band-{band}_tier-{tier}.json"
+    check_path = root / "checks" / f"blind_check_band-{band}_tier-{tier}_suite-{'-'.join(suites)}.json"
     atomic_write_json(check_path, report)
     report["report_path"] = str(check_path)
     return report
