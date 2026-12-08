@@ -201,7 +201,7 @@ class SubjectRun1Assets:
 def _child_rng(base_seed: int, *tags: Any) -> np.random.Generator:
     """Derive an independent deterministic Generator from ``base_seed`` and string tags."""
     payload = "|".join([str(int(base_seed)), *(str(t) for t in tags)]).encode("utf-8")
-    seed_int = int.from_bytes(hashlib.blake2b(payload, digest_size=16).digest(), "little")
+    seed_int = int.from_bytes(hashlib.sha256(payload).digest()[:16], "little")
     return np.random.default_rng(seed_int)
 
 
