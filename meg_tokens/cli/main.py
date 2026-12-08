@@ -392,22 +392,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     deep_validation = meg_commands.add_parser(
         "deep-validation",
-        help="Checkpoint 4 deep-source simulation validation (osc, gmap, ctrl, coreg, aggregate).",
+        help="Deep-source validation (osc, gmap, ctrl, coreg, aggregate, closed-loop, v5-controls, check-blind).",
     )
     deep_validation.add_argument(
         "mode",
-        choices=("osc", "gmap", "ctrl", "coreg", "aggregate"),
+        choices=(
+            "osc",
+            "gmap",
+            "ctrl",
+            "coreg",
+            "aggregate",
+            "closed-loop",
+            "v5-controls",
+            "check-blind",
+        ),
         help="Validation stage to run.",
     )
-    deep_validation.add_argument("--subject", help="Single subject ID (required for osc, gmap, ctrl, coreg).")
-    deep_validation.add_argument("--stream", choices=STREAMS, help="Cleaning stream (required for osc, gmap, ctrl, coreg).")
-    deep_validation.add_argument("--band", choices=("theta", "alpha", "beta", "gamma", "highgamma"), help="Frequency band (required for osc, ctrl, coreg).")
-    deep_validation.add_argument("--out-dir", dest="out_dir", required=True, help="Output directory for Checkpoint 4 files.")
+    deep_validation.add_argument("--subject", help="Single subject ID (required for osc, gmap, ctrl, coreg, closed-loop, v5-controls).")
+    deep_validation.add_argument("--stream", choices=STREAMS, help="Cleaning stream (required for osc, gmap, ctrl, coreg, closed-loop, v5-controls).")
+    deep_validation.add_argument("--band", choices=("theta", "alpha", "beta", "gamma", "highgamma"), help="Frequency band (required for osc, ctrl, coreg, closed-loop, v5-controls, check-blind).")
+    deep_validation.add_argument("--out-dir", dest="out_dir", required=True, help="Output directory for validation files.")
     deep_validation.add_argument("--in-dir", dest="in_dir", help="Input directory for aggregate (default: --out-dir).")
     deep_validation.add_argument("--structures", nargs="+", help="Structures to test in coreg mode (default: read from passing list).")
     deep_validation.add_argument("--seed", type=int, default=20261206, help="Base RNG seed.")
     deep_validation.add_argument("--n-null-blocks", dest="n_null_blocks", type=int, default=5, help="Part (a) null blocks per cell (default: 5).")
     deep_validation.add_argument("--project-copy-dir", dest="project_copy_dir", help="Optional /project directory to mirror report tables and figures.")
+    deep_validation.add_argument("--tier", choices=("canary", "tier1d", "tier2b", "tier2b_addon"), default="tier1d", help="Closed-loop validation tier (default: tier1d).")
+    deep_validation.add_argument("--r-leak", dest="r_leak", type=int, default=5, help="Number of closed-loop leakage realisations per recording (default: 5).")
+    deep_validation.add_argument("--cp4-dir", dest="cp4_dir", help="Optional read-only Checkpoint 4 directory to reuse osc/*.json snr_rec.")
+    deep_validation.add_argument("--canary", action="store_true", help="Run canary subset (v5-controls or check-blind).")
 
     features = domains.add_parser("features", help="Neural feature extraction.")
     feature_commands = features.add_subparsers(dest="feature_command", required=True)
@@ -1076,6 +1089,31 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
             args.out_dir,
             project_copy_dir=args.project_copy_dir,
         )
+    if mode == "check-blind":
+        from meg_tokens.core import WorkflowResult
+        from meg_tokens.workflows.deep_closed_loop import check_blind_outputs
+
+        if not args.band:
+            raise ValueError("Mode 'check-blind' requires: --band.")
+        subjects = (normalize_subject_id(args.subject),) if args.subject else None
+        streams = (args.stream,) if args.stream else ("dss", "ica")
+        kwargs: dict[str, object] = {
+            "band": args.band,
+            "tier": args.tier,
+            "streams": streams,
+            "canary": bool(args.canary),
+        }
+        if subjects is not None:
+            kwargs["subjects"] = subjects
+        report = check_blind_outputs(args.out_dir, **kwargs)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        if not report["ok"]:
+            raise RuntimeError(f"Blind completeness check failed: {report['report_path']}")
+        return WorkflowResult(
+            stage="deep_validation_check_blind",
+            outputs=[Path(report["report_path"])],
+            settings={"ok": True},
+        )
 
     sub = normalize_subject_id(args.subject) if args.subject else None
     missing = []
@@ -1083,10 +1121,46 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
         missing.append("--subject")
     if not args.stream:
         missing.append("--stream")
-    if mode in ("osc", "ctrl", "coreg") and not args.band:
+    if mode in ("osc", "ctrl", "coreg", "closed-loop", "v5-controls") and not args.band:
         missing.append("--band")
     if missing:
         raise ValueError(f"Mode '{mode}' requires: {', '.join(missing)}.")
+
+    if mode == "closed-loop":
+        from meg_tokens.workflows.deep_closed_loop import (
+            DEFAULT_CLOSED_LOOP_SEED,
+            run_closed_loop_subject_band,
+        )
+
+        cl_seed = DEFAULT_CLOSED_LOOP_SEED if args.seed == 20261206 else args.seed
+        return run_closed_loop_subject_band(
+            project,
+            subject=sub,
+            stream=args.stream,
+            band=args.band,
+            out_dir=args.out_dir,
+            tier=args.tier,
+            r_leak=args.r_leak,
+            seed=cl_seed,
+            cp4_dir=args.cp4_dir,
+        )
+    if mode == "v5-controls":
+        from meg_tokens.workflows.deep_closed_loop import (
+            DEFAULT_CLOSED_LOOP_SEED,
+            run_v5_buried_cortex_controls,
+        )
+
+        v5_seed = DEFAULT_CLOSED_LOOP_SEED if args.seed == 20261206 else args.seed
+        return run_v5_buried_cortex_controls(
+            project,
+            subject=sub,
+            stream=args.stream,
+            band=args.band,
+            out_dir=args.out_dir,
+            canary=bool(args.canary),
+            seed=v5_seed,
+            cp4_dir=args.cp4_dir,
+        )
 
     if mode == "osc":
         return run_oscillatory_subject_band(
