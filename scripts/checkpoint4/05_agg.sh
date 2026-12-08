@@ -11,4 +11,4 @@
 
 source "${REPO:-/home/hamza97/meg-tokens}/scripts/_slurm_common.sh"
 
-run_dv aggregate --in-dir "$OUT_DIR" --out-dir "$OUT_DIR"
+run_dv aggregate --out-dir "$OUT_DIR"

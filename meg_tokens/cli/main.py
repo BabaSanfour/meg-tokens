@@ -394,19 +394,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     deep_validation = meg_commands.add_parser(
         "deep-validation",
-        help="Deep-source validation (osc, gmap, ctrl, aggregate, closed-loop, v5-controls, check-blind, subjects).",
+        help="Deep-source validation (osc, gmap, ctrl, aggregate, closed-loop, v5-controls, check-blind).",
     )
     deep_validation.add_argument(
         "mode",
-        choices=("osc", "gmap", "ctrl", "aggregate", "closed-loop", "v5-controls", "check-blind", "subjects"),
+        choices=("osc", "gmap", "ctrl", "aggregate", "closed-loop", "v5-controls", "check-blind"),
         help="Validation stage to run.",
     )
     deep_validation.add_argument("--subject", help="Single subject ID.")
     deep_validation.add_argument("--stream", choices=STREAMS, help="Cleaning stream.")
     deep_validation.add_argument("--band", choices=tuple(BANDS), help="Frequency band.")
     deep_validation.add_argument("--out-dir", dest="out_dir", help="Output directory for validation files.")
-    deep_validation.add_argument("--in-dir", dest="in_dir", help="Input directory for aggregate (default: --out-dir).")
-    deep_validation.add_argument("--seed", type=int, default=None, help="Base RNG seed.")
     deep_validation.add_argument("--cp4-dir", dest="cp4_dir", help="Optional read-only directory to reuse osc/*.json snr_rec.")
 
     features = domains.add_parser("features", help="Neural feature extraction.")
@@ -1059,18 +1057,12 @@ def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> o
 
 
 def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> object:
-    import json
-
-    from meg_tokens.core import WorkflowResult
     from meg_tokens.workflows.deep_closed_loop import (
-        DEFAULT_CLOSED_LOOP_SEED,
         check_blind_outputs,
         run_closed_loop_subject_band,
         run_v5_buried_cortex_controls,
     )
     from meg_tokens.workflows.deep_validation import (
-        ALL_SUBJECTS,
-        DEFAULT_SEED,
         aggregate_and_decide,
         run_gamma_map_subject,
         run_omitted_and_nearest_controls,
@@ -1078,27 +1070,14 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
     )
 
     mode = args.mode
-    if mode == "subjects":
-        return ALL_SUBJECTS
     if not args.out_dir:
         raise ValueError(f"Mode '{mode}' requires: --out-dir.")
     if mode == "aggregate":
-        return aggregate_and_decide(args.in_dir or args.out_dir, args.out_dir)
+        return aggregate_and_decide(args.out_dir, args.out_dir)
     if mode == "check-blind":
         if not args.band:
             raise ValueError("Mode 'check-blind' requires: --band.")
-        report = check_blind_outputs(
-            args.out_dir,
-            band=args.band,
-            streams=(args.stream,) if args.stream else STREAMS,
-            **({"subjects": (normalize_subject_id(args.subject),)} if args.subject else {}),
-        )
-        print(json.dumps(report, indent=2, sort_keys=True))
-        if not report["ok"]:
-            raise RuntimeError(f"Blind completeness check failed: {report['report_path']}")
-        return WorkflowResult(
-            stage="deep_validation_check_blind", outputs=[Path(report["report_path"])], settings={"ok": True},
-        )
+        return [f"{k}: {v}" for k, v in check_blind_outputs(args.out_dir, band=args.band).items()]
 
     sub = normalize_subject_id(args.subject) if args.subject else None
     missing = [
@@ -1107,28 +1086,20 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
     if missing:
         raise ValueError(f"Mode '{mode}' requires: {', '.join(missing)}.")
 
-    default_seed = DEFAULT_CLOSED_LOOP_SEED if mode in ("closed-loop", "v5-controls") else DEFAULT_SEED
-    seed = default_seed if args.seed is None else int(args.seed)
     if mode == "closed-loop":
         return run_closed_loop_subject_band(
-            project, subject=sub, stream=args.stream, band=args.band,
-            out_dir=args.out_dir, seed=seed, cp4_dir=args.cp4_dir,
+            project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir, cp4_dir=args.cp4_dir,
         )
     if mode == "v5-controls":
         return run_v5_buried_cortex_controls(
-            project, subject=sub, stream=args.stream, band=args.band,
-            out_dir=args.out_dir, seed=seed, cp4_dir=args.cp4_dir,
+            project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir, cp4_dir=args.cp4_dir,
         )
     if mode == "osc":
-        return run_oscillatory_subject_band(
-            project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir, seed=seed,
-        )
+        return run_oscillatory_subject_band(project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir)
     if mode == "gmap":
-        return run_gamma_map_subject(project, subject=sub, stream=args.stream, out_dir=args.out_dir, seed=seed)
+        return run_gamma_map_subject(project, subject=sub, stream=args.stream, out_dir=args.out_dir)
     if mode == "ctrl":
-        return run_omitted_and_nearest_controls(
-            project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir, seed=seed,
-        )
+        return run_omitted_and_nearest_controls(project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir)
     raise ValueError(f"Unsupported deep-validation mode: {mode}")
 
 

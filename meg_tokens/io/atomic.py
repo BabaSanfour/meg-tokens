@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-import h5py
 import numpy as np
 
 from meg_tokens.io.contract import _json_default
@@ -60,27 +59,13 @@ def format_tsv_value(value: Any) -> str:
     return str(value)
 
 
-def atomic_write_tsv(
-    path: str | Path,
-    rows: Sequence[Mapping[str, Any]],
-    columns: Sequence[str] | None = None,
-) -> Path:
+def atomic_write_tsv(path: str | Path, rows: Sequence[Mapping[str, Any]]) -> Path:
     """Atomically write a tab-separated table preserving exact column order."""
-    cols = list(columns) if columns is not None else (list(rows[0]) if rows else [])
+    cols = list(rows[0]) if rows else []
     lines = ["\t".join(cols)]
     for row in rows:
         lines.append("\t".join(format_tsv_value(row.get(col)) for col in cols))
     return atomic_write_text(path, "\n".join(lines) + "\n")
-
-
-def atomic_write_hdf5(path: str | Path, writer: Callable[[h5py.File], None]) -> Path:
-    """Atomically write an HDF5 file via a caller-supplied populate callback."""
-    target = Path(path)
-    with atomic_path(target) as tmp:
-        with h5py.File(tmp, "w") as handle:
-            writer(handle)
-            handle.flush()
-    return target
 
 
 def atomic_save_figure(fig: Any, path: str | Path, **kwargs: Any) -> Path:
