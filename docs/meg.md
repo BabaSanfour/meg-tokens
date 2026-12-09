@@ -145,8 +145,8 @@ sources found in the subject's own `aseg`.
 **Band power → from the continuous runs, raw, at full rate.**
 - Bands θ 5–8, α 9–13, β 16–24, γ 30–60, high γ 60–90 Hz, each a zero-phase
   FIR with explicit low/high transitions (`TRANSITIONS`: θ 1/1, α 1/2, β 2/4,
-  γ 4/2, high γ 2/5 Hz), so neighbouring bands meet without overlapping (γ and
-  high γ meet at 59–61 Hz; MNE's default transitions make them share 52–68 Hz).
+  γ 4/2, high γ 2/5 Hz), so θ/α, α/β and β/γ meet without overlap at −6 dB; γ and
+  high γ overlap at 59–61 Hz (MNE's default transitions make them share 52–68 Hz).
 - Band-pass and Hilbert on each continuous cleaned run in sensor space
   (`Raw.filter`, `Raw.apply_hilbert`), complex signals mapped through the
   normal-projected inverse matrix (`band_power.matrix_power`), power = \|z\|²,
@@ -533,11 +533,11 @@ is not usable: its threshold is set from the segment's extremes, so it reports
 `find_ecg_events` on `EEG059`, which is stable to within 1.1% across lengths.
 
 **Cohort check.** Both streams were run and measured on all 319 recordings.
-The cardiac, ocular, and spectrum figures come from the cleaned files after
-flux-jump repair; the rest (apart from the post-repair flux-jump and
-bad-channel audits noted below) come from the run before flux-jump repair, and
-the 307 recordings without a jump came out identical in every sidecar field
-after that repair.
+The cardiac, ocular, and spectrum figures come from the cleaned recordings
+after flux-jump repair and head-movement regression; the rest (apart from the
+post-repair flux-jump and bad-channel audits noted below) come from the run
+before flux-jump repair, and the 307 recordings without a jump came out
+identical in every sidecar field after that repair.
 
 - *Rank.* With the tonic stage, DSS removes 24 dimensions at the median
   (13–35; rank 246, 235–257) and ICA 5 (2–13; rank 265, 257–268), over all 319
@@ -606,16 +606,18 @@ after that repair.
 **Evoked response on the occipital rim.** The tonic muscle stages shrink it
 in the nine people with tonic muscle (see Streams). Every Fast and Slow run of
 all 32 people was tested with and without the stage, head movement regressed
-from both, and cut at the go-locked epochs' events: 40 Hz low-pass, baseline −0.2
-to 0 s, 0–0.5 s analysed, all of a person's trials pooled. Rerunning the
-cleaning reproduces the stored files to 1e-7 in all 256 runs. Noise is measured
-by the ±average (alternate trials sign-flipped), signal as evoked minus noise
-power. Whether what the stage removes is the evoked response is measured along
-the response's own shape: the removed average projected on the kept one, each
-from an independent half of the trials, as a share of the kept one ("along").
-It is measured on the 16 rim sensors and, in the space the analyses use, on
-the occipital regions (lingual, pericalcarine, cuneus, lateral occipital)
-through the stream's inverse, one kernel for both versions.
+from both, and cut at the kept go-locked epochs' events (after head-movement
+regression and the cohort outlier rule): 40 Hz low-pass, baseline −0.2 to 0 s,
+0–0.5 s analysed, all of a person's trials pooled. Rerunning the cleaning
+reproduces the stored files to 1e-7 in all 256 runs. Noise is measured by the
+±average (alternate trials sign-flipped), signal as evoked minus noise power.
+Whether what the stage removes is the evoked response is measured along the
+response's own shape: the removed average projected on the kept one, each from
+an independent half of the trials, as a share of the kept one ("along"). It is
+measured on the 16 rim sensors and, in source space, on the occipital regions
+(lingual, pericalcarine, cuneus, lateral occipital) through each stream's
+earlier cortex-only inverse (three-layer BEM, before adding the deep volume and
+before the `4cbbecd` source rebuild), one kernel for both versions.
 
 | Medians | DSS, the nine | DSS, the 23 | ICA, the nine | ICA, the 23 |
 |---|---|---|---|---|
@@ -799,11 +801,12 @@ A peak-to-peak rule against the recording's own median catches at most half of
 the artifact windows (k = 6 times the median over all sensors, nearly all of
 them in H10), against a sensor's own median under a tenth. What remains after
 the regression is abnormal against the cohort, not within its recording,
-hence the outlier rule of the epoch rejection. On the cleaned recordings,
-windows that a region's score flags and the whole array's does not are
-0.07% (DSS) and 0.10% (ICA) of unmarked time, mostly temporal and focal muscle
-just under the whole-array threshold (score 6.0 against 7), and 0.03–0.06% of
-the kept epochs' time: per-region detection is left out.
+hence the outlier rule of the epoch rejection. On the cleaned recordings after
+flux-jump repair and head-movement regression, windows that a region's score
+flags and the whole array's does not are 0.07% (DSS) and 0.10% (ICA) of
+unmarked time, mostly temporal and focal muscle just under the whole-array
+threshold (score 6.0 against 7), and 0.03–0.06% of the kept epochs' time:
+per-region detection is left out.
 
 **Why no sensor is repaired.** Leaving ten sensors out at a time and
 rebuilding them with MNE's field interpolation from the rest, on all 638
@@ -917,14 +920,16 @@ sLORETA through the stored inverse, and band LCMV with filters from the pooled
 band covariance (with `--per-run`, also from each run's own covariance). The
 cerebellum from `aseg` is a volume, not its folded surface, which
 overestimates its net signal (Samuelsson et al., 2020); its magnitudes are
-upper bounds. The cortical inverse-choice measures further below come from the
-cortex-only operator prior to adding the deep volume, adopting the one-layer
-BEM, and applying `M` to `_orig_sol`; the volume adds sources that share the
-data's rank, and those cortical measures have not been re-measured on the
-mixed-space operators.
+upper bounds. The two-round inverse-choice checks below (cleaning in the
+inverse, orientation, and depth) were measured on the cortex-only operator
+before adding the deep volume (which adds sources sharing the data's rank),
+while method and λ² were re-measured on an earlier set of operators before the
+`4cbbecd` source rebuild (one-layer BEM and `_orig_sol` gain fix); neither set
+of cortical figures has been re-measured on the rebuilt mixed-space operators.
 
-Cohort deep-structure cross-talk across all 512 inverses (`workflows/leakage.py`,
-archived in `/nearline/rrg-kjerbi/hamza97/meg-tokens/meg-rebuild-leakage.tar`
+Cohort deep-structure cross-talk across all 512 rebuilt mixed-space operators
+(source rebuild `4cbbecd`, one-layer BEM), from `workflows/leakage.py`
+(archived in `/nearline/rrg-kjerbi/hamza97/meg-tokens/meg-rebuild-leakage.tar`
 and summarised in `meg-rebuild-checkpoint3.tar`; median over the 32 participants
 of each participant's 8-run median; 1,199–1,777 deep sources per participant,
 every structure present in all 32, `unassigned_volume = 0.0` everywhere):
@@ -988,8 +993,8 @@ leadfield at the median source.
 
 **How each choice was made.** Each inverse-modelling choice was evaluated on all
 256 Fast and Slow runs across both streams, varying one factor at a time around
-a base configuration on the cortical source space and scoring per participant
-(mean over runs, paired across all 32):
+a base configuration, in two rounds (the second around the winners of the
+first), and scoring per participant (mean over runs, paired across all 32):
 
 - *resolution*, from the resolution matrix against the leadfield the data
   actually carry (`M G`): peak localisation error and spatial spread of the
@@ -1016,27 +1021,32 @@ a base configuration on the cortical source space and scoring per participant
 | λ² | 1 | 1/9 (the paper's code) narrows the PSF and CTF spread (32 of 32) but loses beta lateralisation (0.054 against 0.072, DSS; better in 1 of 32, ICA 3) | 1/9 |
 | method | sLORETA | against dSPM: no PSF peak error (0 against 13.0 mm, DSS; ICA 19.3), a slightly narrower PSF (39.2 against 39.9 mm), the same CTF and motor lateralisation (within 0.002); eLORETA widens the CTF (16.5 against 14.6 mm, 32 of 32); MNE misplaces PSF peaks by 9 mm; LCMV loses 40% of the beta lateralisation (0.043 against 0.072, better in 0–1 of 32) and spreads widest (46.6 mm) | dSPM, eLORETA, MNE, LCMV |
 
-Method and λ² do not enter the stored operator; the measures above guide the
-stage that applies it (sLORETA at λ² = 1; in that evaluation, the visual
-measure put 10–11% of the strongest sources in occipital cortex for the
-minimum-norm methods against 8.3% by chance, and 6.5% for LCMV). The
-cleaning-in-the-inverse, orientation, depth, method, and λ² choices in the
-table above were evaluated on the cortex-only operator before adding the deep
-volume and before the one-layer BEM and `_orig_sol` source rebuild (using a
-separate cortical inverse-check script). Those cortical PSF, CTF, baseline
-whitening χ², and motor-lateralisation metrics have not been re-measured on the
-rebuilt mixed-space operators; the full cortical summary table is archived
-outside this repository (`handoff/paper_analyses/EARLIER_OPERATOR_CHECKS_ARCHIVE.md`).
+Method and λ² do not enter the stored operator; the measures above are for the
+stage that applies it. The cleaning-in-the-inverse, orientation, and depth rows
+are from the two rounds on the cortex-only operator and were not measured again;
+their resolution and visual comparisons used the measures as the rounds took
+them. The method and λ² rows were measured again across all 508 Fast and Slow
+recordings and streams with a kept epoch, each subject's runs averaged, on an
+earlier set of operators before the current source rebuild. In that run, the PSF
+and CTF are the magnitude of each estimate's three components to cortical
+sources along their normals through the cleaning map `M`, and the visual measure
+does not separate the minimum-norm methods (10–11% of the strongest sources in
+occipital cortex against 8.3% by chance, the regions' share of the cortex's
+sources; LCMV 6.5%). Those cortical PSF, CTF, baseline whitening χ², and
+motor-lateralisation metrics have not been re-measured on the rebuilt
+mixed-space operators (the earlier summary table is preserved in git history via
+`git show 3a3df95:docs/meg.md`, lines 1004–1030).
 
 **What each stream does to the sources.** All 256 Fast and Slow runs, three
 versions of each: the trunk (no cleaning; cleaned plus artifact, the same from
-either stream to 1e-7), DSS and ICA, each through its own inverse, and
-again all three through the trunk's inverse so that a difference is the data
-alone. Measured on the 68 cortical regions of the subject's own parcellation
-(sign-flipped mean of each region's sources, unnormalised estimate so that dB
-compare across inverses), per subject over its runs, the nine with tonic
-muscle against the other 23. Spectra: `docs/figures/stream_spectra.png` and
-`stream_change.png`.
+either stream to 1e-7), DSS and ICA, each through its own earlier cortex-only
+inverse (three-layer BEM, before adding the deep volume and before the `4cbbecd`
+source rebuild), and again all three through the trunk's inverse so that a
+difference is the data alone. Measured on the 68 cortical regions of the
+subject's own parcellation (sign-flipped mean of each region's sources,
+unnormalised estimate so that dB compare across inverses), per subject over its
+runs, the nine with tonic muscle against the other 23. Spectra:
+`docs/figures/stream_spectra.png` and `stream_change.png`.
 
 The neck muscle reaches the sources in the occipital and posterior medial
 cortex: at 65–100 Hz the nine stand 4–5 dB above the 23 in lingual,
@@ -1083,11 +1093,12 @@ eyes, ICA for muscle bursts and for keeping signal; tonic muscle they remove
 alike.
 
 **The saccadic spike reaches gamma; ICA keeps it, DSS halves it.** All 256
-Fast and Slow runs, each stream and the trunk through the stream's inverse
-(sLORETA, λ² = 1, normal orientation, the 68 regions of the subject's
-own parcellation): band-pass, Hilbert envelope, averaged around each
-horizontal saccade (the events the cleaning uses, windows clear of every mark)
-and around 1,000 random times, per subject over its runs. The excess peaks
+Fast and Slow runs, each stream and the trunk through the stream's earlier
+cortex-only inverse (sLORETA, λ² = 1, normal orientation, three-layer BEM,
+before adding the deep volume and before the `4cbbecd` source rebuild; the 68
+regions of the subject's own parcellation): band-pass, Hilbert envelope,
+averaged around each horizontal saccade (the events the cleaning uses, windows
+clear of every mark) and around 1,000 random times, per subject over its runs. The excess peaks
 62–68 ms before the peak of the 0.5–7 Hz EOG deflection, at saccade onset, in
 lateral and medial orbitofrontal cortex, pars orbitalis and the right insula.
 Mean over ±25 ms of the peak, the 10 strongest regions, each saccade
