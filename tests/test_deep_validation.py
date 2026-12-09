@@ -60,7 +60,7 @@ def _write_cohort(in_dir):
                     "subject": sub, "stream": st, "band": band, "snr_rec": 2.0, "n_null_blocks": 5, "n_null_trials": 250,
                     "centroids_head_m": centroids, "null": {m: null_m for m in dv.OSC_METHODS}, "injections": injs,
                 }), encoding="utf-8")
-            (in_dir / "gmap" / f"sub-{sub}_proc-{st}_gmap.json").write_text(json.dumps({"subject": sub, "stream": st, "calls": gmap_calls}), encoding="utf-8")
+            (in_dir / "gmap" / f"sub-{sub}_proc-{st}_gmap.json").write_text(json.dumps({"subject": sub, "stream": st, "n_iterations_base": 1, "evoked_floor_hits": 0, "calls": gmap_calls}), encoding="utf-8")
     for sub in dv.CTRL_SUBJECTS:
         for st in STREAMS:
             for band in dv.DEEP_VAL_BANDS:
@@ -74,7 +74,7 @@ def _write_cohort(in_dir):
 # 2. Decision rule (5 cases)
 def test_decision_rule_five_cases():
     v1 = dv.evaluate_decision_rule(*_decision_rows())[0]
-    assert (v1["verdict"], v1["failing_criteria"], v1["c5_coreg"]) == ("INTERPRETABLE", "none", "not run")
+    assert (v1["verdict"], v1["failing_criteria"], v1["c5_coreg"]) == ("PASSES_C1_C4_C5_NOT_RUN", "none", "not run")
     v2 = dv.evaluate_decision_rule(*_decision_rows(ica={"leakage_gain_med": 0.25}))[0]
     assert (v2["verdict"], v2["failing_criteria"]) == ("LEAKAGE_CONTROL_ONLY", "C2")
     v3 = dv.evaluate_decision_rule(*_decision_rows(dss={"single_win_auc_db_med": 0.69, "single_win_auc_pow_med": 0.99}))[0]
@@ -126,10 +126,15 @@ def test_validation_tables_exact_skewed():
         } for sn, fv in ((s0, [0.9, f01] + [0.0] * 15), (s1, [f10, 0.9] + [0.0] * 15))]
         osc_recs.append({"subject": sub, "stream": "dss", "band": "beta", "snr_rec": 5.0, "n_null_blocks": 5, "n_null_trials": 250,
                          "null": {"sloreta": nm, "lcmv": nm}, "injections": injs})
-    gmap_recs = [{"subject": sub, "stream": "dss", "calls": [
+    gmap_recs = [{"subject": sub, "stream": "dss", **meta, "calls": [
         {"kind": "null", "hand": "right", "alpha": 0.5, "structure": "null", "moment_nam": 0.0, "converged": True, "n_iterations": 10, "total_energy": 10.0, "structure_energies": [en] + [0.0] * 16},
-        {"kind": "injected", "hand": "right", "alpha": 0.5, "structure": s0, "moment_nam": 20.0, "converged": True, "n_iterations": 20, "total_energy": 20.0, "structure_energies": [5.0] + [0.0] * 16, "dle_all_mm": da, "dle_vol_mm": dv_, "active_in_target": True},
-    ]} for sub, en, da, dv_ in (("H01", 0.0, 4.0, float("nan")), ("H02", 1.0, 6.0, 6.0), ("H03", 0.0, 20.0, 14.0))]
+        {"kind": "injected", "hand": "right", "alpha": 0.5, "structure": s0, "moment_nam": 20.0, "converged": conv, "n_iterations": nit, "total_energy": 20.0, "structure_energies": [5.0] + [0.0] * 16, "dle_all_mm": da, "dle_vol_mm": dv_, "active_in_target": True},
+    ]} for sub, meta, conv, nit, en, da, dv_ in (
+        ("H01", {}, True, 20, 0.0, 4.0, float("nan")),
+        ("H02", {"n_iterations_base": 1}, True, 24, 1.0, 6.0, 6.0),
+        ("H03", {}, False, 5, 0.0, 20.0, 14.0),
+        ("H04", {"n_iterations_base": 1}, True, 8, 0.0, 30.0, 26.0),
+    )]
     ctrl_recs = [{"subject": sub, "stream": "dss", "band": "beta",
                   "omitted_controls": [{"injected_locus": "Right-VentralDC", "method": "sloreta", "dle_excess_mm": 14.0, "global_peak_structure": s0, "peak_deep_structure": s0, "fpr_by_structure": {n: (fv if n == s0 else 0.0) for n in VOLUME_LABELS}}],
                   "nearest_cortex_controls": [{"control_type": "nearest_cortex", "injected_locus": "near", "target_structure": "Left-Hippocampus", "method": "sloreta", "inj_db_mean": 1.0, "null_b0_db_mean": 0.0, "fpr_at_p95": 0.20, "dle_excess_mm": 9.0, "peak_in_target": False}]}
@@ -146,7 +151,8 @@ def test_validation_tables_exact_skewed():
     assert (r2["cohort_auc_db"], r2["max_incoming_fpr"], r2["max_other_deep_fpr"]) == pytest.approx((13.0 / 16.0, 0.03, 0.40), abs=1e-12)
     assert sp_med[("sloreta", "dss", "beta", 20.0)][0, 1] == pytest.approx(0.40, abs=1e-12)
     r4 = next(r for r in t4 if r["structure"] == s0)
-    assert (r4["converged_frac"], r4["null_active_frac"], r4["cohort_auc_energy"], r4["dle_all_mm_med"], r4["dle_vol_mm_med"]) == pytest.approx((1.0, 1.0 / 3.0, 1.0, 6.0, 10.0), abs=1e-12)
+    assert (r4["converged_frac"], r4["n_iter_med"], r4["null_active_frac"], r4["cohort_auc_energy"], r4["dle_all_mm_med"], r4["dle_vol_mm_med"]) == pytest.approx((0.75, 22.5, 0.25, 1.0, 13.0, 14.0), abs=1e-12)
+    assert np.isnan(r4["max_incoming_active_frac"]) and np.isnan(r4["worst_incoming_source"])
     r5 = next(r for r in t5 if r["control_type"] == "omitted_structure" and r["target_structure"] == s0)
     assert (r5["cohort_auc_or_attr_frac"], r5["fpr_at_p95"]) == pytest.approx((1.0, 0.20), abs=1e-12)
     assert all("fiducial_sd_mm" not in r and "mean_disp_mm" not in r for r in t5)
@@ -164,7 +170,7 @@ def test_aggregate_and_decide_full_cohort(tmp_path):
     assert not (rep / "table7_compute.tsv").exists() and not list(rep.glob("table*.json"))
     with (rep / "table6_decision_verdict.tsv").open(encoding="utf-8") as f:
         t6 = list(csv.DictReader(f, delimiter="\t"))
-    assert len(t6) == 170 and all(r["verdict"] == "INTERPRETABLE" for r in t6)
+    assert len(t6) == 170 and all(r["verdict"] == "PASSES_C1_C4_C5_NOT_RUN" for r in t6)
     with h5py.File(rep / "table3_spillover_matrices.h5", "r") as h:
         med = h["sloreta/dss/beta/20/fpr_median"][:]
         assert med.shape == (17, 17) and med[0, 1] == pytest.approx(0.05, abs=1e-12)
@@ -188,19 +194,20 @@ def test_gamma_map_evoked_exact(synth_deep_mixed, monkeypatch):
         tmin=float(times[0]), tstep=1.0 / s.sfreq,
     )
     ev = mne.simulation.simulate_evoked(s.fwd_clean, stc_in, s.info, cov=None, verbose=False)
-    ref = mne.inverse_sparse.gamma_map(ev, s.fwd_clean, cov_s, alpha=0.5, loose=1.0, depth=0.8, xyz_same_gamma=True, tol=1e-6, rank={"mag": s.rank}, verbose=False)
+    with mne.utils.catch_logging("INFO") as ref_log:
+        ref = mne.inverse_sparse.gamma_map(ev, s.fwd_clean, cov_s, alpha=0.5, loose=dv.LOOSE, depth=dv.DEPTH, xyz_same_gamma=True, maxit=dv.GAMMA_MAP_MAXIT, tol=dv.GAMMA_MAP_TOL, rank={"mag": s.rank}, verbose="INFO")
+    ref_it = int(dv._GMAP_ITER_RE.findall(ref_log.getvalue())[-1][0]) + 1
     res = dv.run_gamma_map_evoked(ev, s.fwd_clean, cov_s, s.rank, 0.5, s.structures, all_rr, s.n_cortex, target_struct_idx=t_idx, pos_head=pos)
-    assert res["converged"] is True and res["active_in_target"] is True and res["n_iterations"] > 0
+    assert res["converged"] is True and res["active_in_target"] is True and res["n_iterations"] == ref_it
     assert res["final_convergence_err"] <= 1e-6 and res["warnings_captured"] == 0
-    assert res["total_energy"] == pytest.approx(float(np.sum(ref.data ** 2)), rel=1e-12)
+    assert res["total_energy"] == pytest.approx(float(np.sum(ref.data ** 2)), rel=1e-12, abs=0)
     assert int(np.argmax(res["structure_energies"])) == t_idx and (res["dle_all_mm"], res["dle_vol_mm"]) == pytest.approx((0.0, 0.0), abs=1e-12)
     null = dv.run_gamma_map_evoked(ev, s.fwd_clean, cov_s, s.rank, 0.5, s.structures, all_rr, s.n_cortex)
     assert null["dle_all_mm"] is None and null["dle_vol_mm"] is None and null["active_in_target"] is None
     np.testing.assert_allclose(null["structure_energies"], res["structure_energies"], rtol=1e-12)
-    orig_gm = mne.inverse_sparse.gamma_map
-    monkeypatch.setattr(mne.inverse_sparse, "gamma_map", lambda *a, **kw: orig_gm(*a, **{**kw, "maxit": 1}))
+    monkeypatch.setattr(dv, "GAMMA_MAP_MAXIT", 1)
     nc = dv.run_gamma_map_evoked(ev, s.fwd_clean, cov_s, s.rank, 0.5, s.structures, all_rr, s.n_cortex)
-    assert nc["converged"] is False and nc["n_iterations"] == 10000 and nc["warnings_captured"] >= 1 and np.isfinite(nc["final_convergence_err"])
+    assert nc["converged"] is False and nc["n_iterations"] == 1 and nc["warnings_captured"] >= 1 and np.isfinite(nc["final_convergence_err"])
 
 
 # 7. Omitted/nearest controls exact (monkeypatch only, no test-only parameters)
@@ -359,3 +366,39 @@ def test_compute_leakage_gain_exact():
     assert np.isnan(res["leakage_gain"][2]) and np.isnan(res["leakage_gain"][3])
     assert res["used_abs_fallback"].tolist() == [False, True, False, False]
     assert res["is_nan_denom"].tolist() == [False, False, True, False]
+
+
+# 16. Evoked simulation floor hit and gmap JSON metadata
+def test_evoked_floor_hit_and_gmap_subject_json(synth_deep_mixed, tmp_path, monkeypatch):
+    s = synth_deep_mixed
+    lay = DerivativeLayout(tmp_path, task="tokens")
+    erp_path = lay.evoked(subject="H01", stream="dss", lock="enter", space="HCPMMP1")
+    erp_path.parent.mkdir(parents=True, exist_ok=True)
+    times = np.arange(-40, 61, dtype=np.float64) / s.sfreq
+    with h5py.File(erp_path, "w") as h:
+        h.create_dataset("conditions", data=np.array([b"fast-right", b"fast-left"]))
+        h.create_dataset("n_trials", data=np.array([10.0, 10.0]))
+        h.create_dataset("times", data=times)
+        h.create_dataset("erp", data=np.broadcast_to(np.sin(2.0 * np.pi * 5.0 * times), (2, len(s.labels), times.size)).copy())
+    er_avg = s.er_clean[:, : 100 * times.size].reshape(s.er_clean.shape[0], 100, times.size).mean(axis=1)
+    rms_er = float(np.sqrt(np.mean(er_avg * er_avg)))
+
+    monkeypatch.setattr(dv, "_real_button_press_sensor_rms", lambda *a: 2.0 * rms_er)
+    ev_hi, n_hi, hit_hi = dv.simulate_button_press_evoked(lay, "H01", "dss", s.fwd_ctx_mag, s.labels, s.er_clean, s.info, "right")
+    monkeypatch.setattr(dv, "_real_button_press_sensor_rms", lambda *a: 0.5 * rms_er)
+    ev_lo, n_lo, hit_lo = dv.simulate_button_press_evoked(lay, "H01", "dss", s.fwd_ctx_mag, s.labels, s.er_clean, s.info, "left")
+    assert (n_hi, hit_hi, n_lo, hit_lo) == (100, False, 100, True)
+    assert float(np.sqrt(np.mean((ev_hi.data - er_avg) ** 2))) == pytest.approx(np.sqrt(3.0) * rms_er, rel=1e-12, abs=0)
+    assert float(np.sqrt(np.mean((ev_lo.data - er_avg) ** 2))) == pytest.approx(0.05 * rms_er, rel=1e-12, abs=0)
+
+    cov_path = lay.source_models(subject="H01")["cov"]
+    cov_path.parent.mkdir(parents=True, exist_ok=True)
+    cov_path.touch()
+    monkeypatch.setattr(dv, "load_run1_assets", lambda *a, **kw: replace(s.assets, layout=lay))
+    monkeypatch.setattr(mne, "read_cov", lambda *a, **kw: s.cov_broad)
+    monkeypatch.setattr(dv, "simulate_button_press_evoked", lambda *a: (ev_hi, 100, a[-1] == "right"))
+    stub = {"converged": True, "n_iterations": 1, "final_convergence_err": 0.0, "warnings_captured": 0, "total_energy": 0.0, "structure_energies": [0.0] * 17, "dle_all_mm": None, "dle_vol_mm": None, "active_in_target": None}
+    monkeypatch.setattr(dv, "run_gamma_map_evoked", lambda *a, **kw: stub)
+    res = dv.run_gamma_map_subject(SimpleNamespace(bids_root=tmp_path, subjects_dir=tmp_path, task="tokens"), subject="H01", stream="dss", out_dir=tmp_path, seed=1)
+    payload = json.loads(res.outputs[0].read_text(encoding="utf-8"))
+    assert payload["n_iterations_base"] == 1 and payload["evoked_floor_hits"] == 1 and len(payload["calls"]) == 83

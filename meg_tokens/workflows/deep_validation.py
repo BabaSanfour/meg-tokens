@@ -843,7 +843,7 @@ def simulate_button_press_evoked(
     er_clean: np.ndarray,
     sim_info: mne.Info,
     hand: str,
-) -> tuple[mne.EvokedArray, int]:
+) -> tuple[mne.EvokedArray, int, bool]:
     """Simulate a trial-averaged cortical button-press evoked response ([-0.2, +0.3] s) + empty-room noise."""
     erp_path = require_file(
         layout.evoked(subject=subject, stream=stream, lock="enter", space="HCPMMP1"),
@@ -882,9 +882,12 @@ def simulate_button_press_evoked(
     real_rms = _real_button_press_sensor_rms(layout, subject, stream, sim_info["ch_names"], hand, float(t_win[0]), float(t_win[-1]))
     rms_ctx = float(np.sqrt(np.mean(ctx_data * ctx_data)))
     rms_er = float(np.sqrt(np.mean(er_avg * er_avg)))
-    scale = float(np.sqrt(max(real_rms * real_rms - rms_er * rms_er, 0.01 * real_rms * real_rms)) / rms_ctx)
+    excess_var = real_rms * real_rms - rms_er * rms_er
+    floor_var = 0.01 * real_rms * real_rms
+    floor_hit = bool(excess_var < floor_var)
+    scale = float(np.sqrt(max(excess_var, floor_var)) / rms_ctx)
     ev_null = mne.EvokedArray(scale * ctx_data + er_avg, sim_info.copy(), tmin=float(t_win[0]), nave=int(n_seg), comment=f"null-{hand}", verbose=False)
-    return ev_null, int(n_seg)
+    return ev_null, int(n_seg), floor_hit
 
 
 def run_gamma_map_evoked(
@@ -905,14 +908,15 @@ def run_gamma_map_evoked(
         warnings.simplefilter("always")
         stc = mne.inverse_sparse.gamma_map(
             evoked, fwd_clean, cov_scaled, alpha=float(alpha), loose=LOOSE, depth=DEPTH,
-            xyz_same_gamma=True, tol=GAMMA_MAP_TOL, pca=True, rank={"mag": int(rank)},
-            pick_ori=None, return_residual=False, return_as_dipoles=False, verbose="INFO",
+            xyz_same_gamma=True, maxit=GAMMA_MAP_MAXIT, tol=GAMMA_MAP_TOL, pca=True,
+            rank={"mag": int(rank)}, pick_ori=None, return_residual=False,
+            return_as_dipoles=False, verbose="INFO",
         )
         log_text = log.getvalue()
 
     matches = _GMAP_ITER_RE.findall(log_text)
     converged = "convergence reached" in log_text.lower()
-    n_iterations = (int(matches[-1][0]) if matches else 0) if converged else GAMMA_MAP_MAXIT
+    n_iterations = (int(matches[-1][0]) + 1 if matches else 0) if converged else GAMMA_MAP_MAXIT
     final_err = float(matches[-1][1]) if matches else float("nan")
 
     data = np.asarray(stc.data, dtype=np.float64)
@@ -968,10 +972,12 @@ def run_gamma_map_subject(
 
     ev_null_by_hand: dict[str, mne.EvokedArray] = {}
     cov_by_hand: dict[str, mne.Covariance] = {}
+    evoked_floor_hits = 0
     for hand in ("right", "left"):
-        ev_null, n_seg = simulate_button_press_evoked(
+        ev_null, n_seg, floor_hit = simulate_button_press_evoked(
             assets.layout, subject, stream, assets.fwd_ctx_mag, assets.labels, assets.er_clean, assets.sim_info, hand
         )
+        evoked_floor_hits += int(floor_hit)
         cov_scaled = cov_clean_base.copy()
         cov_scaled["data"] = cov_scaled["data"] / float(n_seg)
         ev_null_by_hand[hand], cov_by_hand[hand] = ev_null, cov_scaled
@@ -1017,7 +1023,10 @@ def run_gamma_map_subject(
         calls.append({"kind": "injected", "hand": hand, "alpha": float(alpha), "structure": struct_name, "moment_nam": float(moment_nam), **res})
 
     json_path = Path(out_dir) / "gmap" / f"sub-{subject}_proc-{stream}_gmap.json"
-    atomic_write_json(json_path, {**provenance_metadata(), "subject": subject, "stream": stream, "calls": calls})
+    atomic_write_json(json_path, {
+        **provenance_metadata(), "subject": subject, "stream": stream,
+        "n_iterations_base": 1, "evoked_floor_hits": evoked_floor_hits, "calls": calls,
+    })
     return WorkflowResult(
         stage="deep_validation_gmap", inputs=(assets.fwd_path, cov_path), outputs=(json_path,),
         settings={"subject": subject, "stream": stream, "n_calls": len(calls)},
@@ -1157,7 +1166,7 @@ def evaluate_decision_rule(
     table2_rows: list[dict[str, Any]],
     *,
     rule: Mapping[str, float | int] = FROZEN_RULE,
-    pass_label: str = "INTERPRETABLE",
+    pass_label: str = "PASSES_C1_C4_C5_NOT_RUN",
     fail_label: str = "LEAKAGE_CONTROL_ONLY",
 ) -> list[dict[str, Any]]:
     """Evaluate Criteria 1-4 across both streams at ``BENCHMARK_MOMENT_NAM`` (C5 not run)."""
@@ -1621,14 +1630,16 @@ def _build_table4(gmap_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     for stream in [s for s in STREAMS if s in by_stream]:
         null_calls: dict[tuple[str, float], list[dict[str, Any]]] = {}
-        inj_calls: dict[tuple[str, float, str, float], list[dict[str, Any]]] = {}
+        inj_calls: dict[tuple[str, float, str, float], list[tuple[dict[str, Any], int]]] = {}
         for rec in by_stream[stream]:
+            iter_offset = 0 if rec.get("n_iterations_base") == 1 else 1
             for c in rec["calls"]:
                 hand, alpha_v = c["hand"], float(c["alpha"])
                 if c["kind"] == "null":
                     null_calls.setdefault((hand, alpha_v), []).append(c)
                 else:
-                    inj_calls.setdefault((hand, alpha_v, c["structure"], float(c["moment_nam"])), []).append(c)
+                    n_iter = GAMMA_MAP_MAXIT if not c["converged"] else int(c["n_iterations"]) + iter_offset
+                    inj_calls.setdefault((hand, alpha_v, c["structure"], float(c["moment_nam"])), []).append((c, n_iter))
 
         for hand, alpha_v in sorted({(h, a) for (h, a, _, _) in inj_calls}):
             nlist = null_calls[(hand, alpha_v)]
@@ -1638,7 +1649,7 @@ def _build_table4(gmap_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             avail = [s for s in TIERED_STRUCTURES if any((hand, alpha_v, s, m) in inj_calls for m in DEEP_VAL_MOMENTS_NAM)]
             for mom in [m for m in DEEP_VAL_MOMENTS_NAM if any((hand, alpha_v, s, m) in inj_calls for s in avail)]:
                 exceed = {
-                    s_src: np.mean(np.array([c["structure_energies"] for c in clist], dtype=np.float64) > tau_vec[None, :], axis=0)
+                    s_src: np.mean(np.array([c["structure_energies"] for c, _ in clist], dtype=np.float64) > tau_vec[None, :], axis=0)
                     for s_src in avail
                     if (clist := inj_calls.get((hand, alpha_v, s_src, mom), []))
                 }
@@ -1646,24 +1657,25 @@ def _build_table4(gmap_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     if not (clist := inj_calls.get((hand, alpha_v, struct_name, mom))):
                         continue
                     s_idx = _VOLUME_INDEX[struct_name]
-                    inj_e = np.array([float(c["structure_energies"][s_idx]) for c in clist], dtype=np.float64)
+                    calls_only = [c for c, _ in clist]
+                    inj_e = np.array([float(c["structure_energies"][s_idx]) for c in calls_only], dtype=np.float64)
                     null_e = null_e_mat[:, s_idx]
-                    dle_all = [float(c["dle_all_mm"]) for c in clist if np.isfinite(c["dle_all_mm"])]
-                    dle_vol = [float(c["dle_vol_mm"]) for c in clist if np.isfinite(c["dle_vol_mm"])]
+                    dle_all = [float(c["dle_all_mm"]) for c in calls_only if np.isfinite(c["dle_all_mm"])]
+                    dle_vol = [float(c["dle_vol_mm"]) for c in calls_only if np.isfinite(c["dle_vol_mm"])]
                     incoming = [(float(ex_vec[s_idx]), s_src) for s_src, ex_vec in exceed.items() if s_src != struct_name]
-                    best_in_val, best_in_src = max(incoming, key=lambda x: x[0]) if incoming else (0.0, "none")
+                    best_in_val, best_in_src = max(incoming, key=lambda x: x[0]) if incoming else (float("nan"), float("nan"))
                     out_vec = exceed[struct_name].copy()
                     out_vec[s_idx] = -1.0
                     out_best = int(np.argmax(out_vec))
                     rows.append({
                         "structure": struct_name, "hand": hand, "stream": stream, "alpha": float(alpha_v),
-                        "moment_nam": float(mom), "converged_frac": float(np.mean([bool(c["converged"]) for c in clist])),
-                        "n_iter_med": float(np.median([int(c["n_iterations"]) for c in clist])),
+                        "moment_nam": float(mom), "converged_frac": float(np.mean([bool(c["converged"]) for c in calls_only])),
+                        "n_iter_med": float(np.median([n_iter for _, n_iter in clist])),
                         "null_active_frac": float(np.mean(null_e > 0.0)), "null_energy_share_med": float(np.median(null_e / null_tot)),
                         "cohort_auc_energy": _roc_auc(inj_e, null_e),
                         "dle_all_mm_med": float(np.median(dle_all)) if dle_all else float("nan"),
                         "dle_vol_mm_med": float(np.median(dle_vol)) if dle_vol else float("nan"),
-                        "active_in_target_frac": float(np.mean([bool(c["active_in_target"]) for c in clist])),
+                        "active_in_target_frac": float(np.mean([bool(c["active_in_target"]) for c in calls_only])),
                         "max_incoming_active_frac": best_in_val, "worst_incoming_source": best_in_src,
                         "max_other_deep_active_frac": float(max(out_vec[out_best], 0.0)), "worst_other_deep": VOLUME_LABELS[out_best],
                     })
