@@ -304,16 +304,19 @@ Paths are built by `StateSpaceLayout` (`meg_tokens/io/layout.py`). When
 `subjects` is omitted from the TOML file, Steps 1–3 discover participants with
 staged MEG via `meg_bids.staged_subjects`, which delegates to
 `mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom",`
-`ignore_datatypes=("beh", "anat"))` (requiring `mne-bids>=0.21` and returning
-all 32 staged participants `H01`–`H32` on `fir`). Every discovered participant
-must have staged MEG under `BIDS/sub-*/meg/` (behavior- or anatomy-only
-participant folders are excluded), and Steps 1–3 stop with a missing-file error
-if a discovered participant lacks band power. Each step copies the TOML file to
+`ignore_datatypes=("beh", "anat"))` (returning all 32 staged participants
+`H01`–`H32` on `fir`). This filtering works indirectly at `get_entity_vals`'s
+default `maxdepth=1`: MEG participants have `sub-XX_scans.tsv` one level down
+(written by `write_raw_bids`), which matches and stops the walk inside that
+participant directory, whereas behavior-only (`sub-XX/beh/`) and anatomy-only
+(`sub-XX/anat/`) folders have no scans file and their datatype directories are
+excluded by `ignore_datatypes`. Steps 1–3 stop with a missing-file error if a
+discovered participant lacks band power. Each step copies the TOML file to
 `config.toml` and writes `<step>_provenance.json` (`trial_tables`, `pca`,
-`geometry`) recording git and package provenance (including `mne-bids` and
-`coco-pipe`) through `meg_tokens/io/provenance.py`
-(`coco_pipe.utils.get_environment_info`), timings, resolved settings, and
-run-health counts.
+`geometry`) recording git and package provenance (including `coco-pipe`, pinned
+at `3eb7ee1`, and `mne-bids>=0.21`, required by `coco-pipe`) through
+`meg_tokens/io/provenance.py` (`coco_pipe.utils.get_environment_info`),
+timings, resolved settings, and run-health counts.
 
 Fit, 12-class, and error groups are defined as MNE-style query strings in
 `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4 speed ×
@@ -372,11 +375,12 @@ choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
   `projections/<lock>/` (`fit_scores`, `class12_scores`, `err_ev_scores`,
   `err_ch_scores`, `quintile_scores` on `go` and `enter`, stored in `float64`,
   plus group counts and per-component `projected_variance_ratio`).
-  `band-<band>_replication.h5` holds leave-one-participant-out (`loo`) and
-  reference-matched split-half (`split_half`, `split_half_n >= 1`, default 200;
-  refits keep 20 components) stability outputs evaluated on the leading `top_k`
-  (default 4) components via `coco-pipe` `match_components`, so row `i` refers
-  to the same full-fit component in both stability analyses.
+  `band-<band>_replication.h5` (root attribute `band` only; stability settings
+  are recorded in `pca_provenance.json`) holds leave-one-participant-out (`loo`)
+  and reference-matched split-half (`split_half`, `split_half_n >= 1`, default
+  200; refits keep 20 components) stability outputs evaluated on the leading
+  `top_k` (default 4) components via `coco-pipe` `match_components`, so row `i`
+  refers to the same full-fit component in both stability analyses.
   `single_trials/*_scores.h5` stores centred 20-component
   single-trial scores in `float32` (`bands × trials × times × 20`).
 - **Step 3 (`state-space geometry`).** Computes per-participant trajectory

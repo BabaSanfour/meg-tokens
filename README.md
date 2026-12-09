@@ -82,8 +82,9 @@ python -m venv .venv
 ./.venv/bin/pip install -e '.[modeling,dev]'
 ```
 
-Python 3.12 is the floor (`coco-pipe` requires >=3.12) and 3.13 is what the
-desktop and `fir` run.
+Python 3.12 is the floor (`coco-pipe` requires >=3.12; `coco-pipe`, pinned at
+`3eb7ee1`, also requires `mne-bids>=0.21`) and 3.13 is what the desktop and
+`fir` run.
 
 Two traps worth stating plainly:
 
@@ -249,12 +250,12 @@ alongside a copy of the config and a `<step>_provenance.json` record (git commit
 package versions, timings, and run-health counts). Upstream MEG derivatives
 (`/scratch/hamza97/meg-tokens/BIDS/derivatives`, with fsaverage means under
 `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`) and behavioral
-derivatives are never modified. Omitting `subjects` discovers participants with staged MEG via
-`meg_bids.staged_subjects`, which delegates to
+derivatives are never modified. Omitting `subjects` discovers participants with
+staged MEG via `meg_bids.staged_subjects`, which delegates to
 `mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom",`
-`ignore_datatypes=("beh", "anat"))` (requiring `mne-bids>=0.21` and returning
-all 32 staged participants `H01`–`H32` on `fir`), and stops with a missing-file
-error if a discovered participant lacks band power.
+`ignore_datatypes=("beh", "anat"))` (returning all 32 staged participants
+`H01`–`H32` on `fir`), and stops with a missing-file error if a discovered
+participant lacks band power.
 
 Fit, 12-class, and error groups are defined as MNE-style metadata query strings
 in `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4 speed ×

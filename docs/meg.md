@@ -236,18 +236,18 @@ filters), and slices validated epoch windows.
 (`meg_tokens/workflows/{trial_tables,state_space,geometry}.py`, configured
 through `config/state_space.toml.template` with default
 `output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`) runs
-through `coco-pipe` (pinned in `pyproject.toml`), while this repository handles
-MEG preprocessing, source inversion, band power, and storage. When `subjects` is
-omitted from the TOML file, Steps 1–3 discover participants with staged MEG via
+through `coco-pipe` (pinned at `3eb7ee1` in `pyproject.toml`, which requires
+`mne-bids>=0.21`), while this repository handles MEG preprocessing, source
+inversion, band power, and storage. When `subjects` is omitted from the TOML
+file, Steps 1–3 discover participants with staged MEG via
 `meg_bids.staged_subjects`, which delegates to
 `mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom",`
-`ignore_datatypes=("beh", "anat"))` (requiring `mne-bids>=0.21` and returning
-all 32 participants `H01`–`H32` on `fir`), and stop with a missing-file error if
-any discovered participant lacks band power. Fit, 12-class, and error groups are
-defined as MNE-style query strings in `meg_tokens/core/constants.py`
-(`FIT_GROUP_QUERIES` for the 4 speed × choice-side fit groups,
-`TWELVE_CONDITION_QUERIES`, `ERROR_EVIDENCE_SIDE_QUERIES`, and
-`ERROR_CHOSEN_SIDE_QUERIES`), each including
+`ignore_datatypes=("beh", "anat"))` (returning all 32 participants `H01`–`H32`
+on `fir`), and stop with a missing-file error if any discovered participant
+lacks band power. Fit, 12-class, and error groups are defined as MNE-style
+query strings in `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4
+speed × choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
+`ERROR_EVIDENCE_SIDE_QUERIES`, and `ERROR_CHOSEN_SIDE_QUERIES`), each including
 `primary_analysis_eligible == True` and using the trial-table condition spelling
 (`Fast`/`Slow`), and evaluated via `trials.query` or `DataContainer.select`;
 decision-time quintiles are formed by `build_quintile_groups` using `pd.qcut`.
@@ -347,12 +347,12 @@ region: the only label that is not cortex is `???`, the medial-wall cut, most
 likely what was counted. A PCA inside each of six deep structures found
 Fast/Slow components in the cerebellum, pallidum, caudate and amygdala (the
 discussion adds the thalamus) in β, γ and high γ, as "a shift in power… even
-before the start of the trial". Through a minimum-norm operator those
-structures other than the cerebellum are 85–93% cortex (§4, Source
-reconstruction); the cerebellum lies next to the neck muscles the paper's
-cleaning left in, and a sustained power shift between blocks in the muscle
-bands is what tonic neck tension would give. Any analysis that touches the
-speed-accuracy effect or a deep structure tests this: Fast minus Slow β, γ
+before the start of the trial". Through a minimum-norm operator those four
+non-cerebellar structures are 79–93% cortex (77–93% across all 14 subcortical
+nuclei; §4, Source reconstruction); the cerebellum lies next to the neck muscles
+the paper's cleaning left in, and a sustained power shift between blocks in the
+muscle bands is what tonic neck tension would give. Any analysis that touches
+the speed-accuracy effect or a deep structure tests this: Fast minus Slow β, γ
 and high-γ power, before the trial and around the locks, in the trunk, DSS
 and ICA, through both the sLORETA operator and the LCMV beamformer, in the
 cerebellum against the cortex, the nine with tonic muscle against the 23. Its
@@ -507,9 +507,10 @@ by under 0.1 dB in either group; the nine rise 0.05 dB more than the 23 around
 the decision (−0.25 to +0.5 s; p 0.003 DSS, 0.04 ICA). The residual muscle is
 therefore not time-locked to the trial and does not differ between Fast and
 Slow in the group; a single person's result can still carry it. These epochs
-are the ones the marks keep, before the outlier rule; after outlier rejection
-every figure here is unchanged, with Fast minus Slow at 65–100 Hz at
-+0.18 dB in the nine and +0.04 dB in the 23 (DSS, p 0.44), the rest as above.
+are the ones the marks keep, before the outlier rule; on the cleaned recordings
+after flux-jump repair and head-movement regression, every figure here is
+unchanged. After the outlier rule, Fast minus Slow at 65–100 Hz is +0.18 dB in
+the nine and +0.04 dB in the 23 (DSS, p 0.44), the rest as above.
 
 Resampling earlier aliases; resampling before ZapLine folds the higher
 harmonics onto real signal.
@@ -532,10 +533,11 @@ is not usable: its threshold is set from the segment's extremes, so it reports
 `find_ecg_events` on `EEG059`, which is stable to within 1.1% across lengths.
 
 **Cohort check.** Both streams were run and measured on all 319 recordings.
-The cardiac, ocular, and spectrum figures come from the cleaned files; the rest
-(apart from the post-repair flux-jump and bad-channel audits noted below) come
-from the run before flux-jump repair, and the 307 recordings without a jump
-came out identical in every sidecar field after that repair.
+The cardiac, ocular, and spectrum figures come from the cleaned files after
+flux-jump repair; the rest (apart from the post-repair flux-jump and
+bad-channel audits noted below) come from the run before flux-jump repair, and
+the 307 recordings without a jump came out identical in every sidecar field
+after that repair.
 
 - *Rank.* With the tonic stage, DSS removes 24 dimensions at the median
   (13–35; rank 246, 235–257) and ICA 5 (2–13; rank 265, 257–268), over all 319
@@ -716,7 +718,7 @@ both streams, four locks, analysis window, 270 magnetometers: an epoch counts
 as an outlier when any sensor's log peak-to-peak lies more than 5 robust SDs
 above that sensor's cohort median (rule fixed beforehand). 1.6–2.0% of kept
 epochs are outliers, and at the median subject none (measured before the
-head-movement regression; the post-rejection figures are in the table above).
+head-movement regression; the post-regression figures are in the table above).
 
 | Subject | Outlier epochs (DSS / ICA) | Where | What |
 |---|---|---|---|
@@ -915,12 +917,17 @@ sLORETA through the stored inverse, and band LCMV with filters from the pooled
 band covariance (with `--per-run`, also from each run's own covariance). The
 cerebellum from `aseg` is a volume, not its folded surface, which
 overestimates its net signal (Samuelsson et al., 2020); its magnitudes are
-upper bounds.
+upper bounds. The cortical inverse-choice measures further below come from the
+cortex-only operator prior to adding the deep volume, adopting the one-layer
+BEM, and applying `M` to `_orig_sol`; the volume adds sources that share the
+data's rank, and those cortical measures have not been re-measured on the
+mixed-space operators.
 
 Cohort deep-structure cross-talk across all 512 inverses (`workflows/leakage.py`,
-median over the 32 participants of each participant's 8-run median; 1,199–1,777
-deep sources per participant, every structure present in all 32,
-`unassigned_volume = 0.0` everywhere):
+archived in `/nearline/rrg-kjerbi/hamza97/meg-tokens/meg-rebuild-leakage.tar`
+and summarised in `meg-rebuild-checkpoint3.tar`; median over the 32 participants
+of each participant's 8-run median; 1,199–1,777 deep sources per participant,
+every structure present in all 32, `unassigned_volume = 0.0` everywhere):
 
 | Structure (both sides) | sLORETA own, DSS / ICA | sLORETA from cortex | Pooled β LCMV own, DSS / ICA | Pooled β LCMV from cortex |
 |---|---|---|---|---|
@@ -933,9 +940,9 @@ deep sources per participant, every structure present in all 32,
 Through both minimum-norm and band LCMV operators, the basal ganglia, thalamus,
 amygdala, and hippocampus are dominated by cortical and neighbouring deep
 cross-talk (at most 1.0% own cross-talk energy at the cohort median). The
-cerebellar cortex retains about half of its own cross-talk energy in sLORETA and
-in theta–beta LCMV, falling to 37–41% in gamma LCMV and 29–33% in high-gamma
-LCMV as cortical cross-talk rises to 40–54%.
+cerebellar cortex retains about half of its own cross-talk energy in sLORETA
+and in theta–beta LCMV, falling to 37–41% in pooled gamma LCMV (36–41% per-run)
+and 29–33% in pooled high-gamma LCMV as cortical cross-talk rises to 40–54%.
 
 **The empty room is taken through the trunk's temporal steps.** All 26 empty
 rooms were acquired at grade 0, unfiltered, at 1200 Hz; the cleaned
@@ -981,7 +988,7 @@ leadfield at the median source.
 
 **How each choice was made.** Each inverse-modelling choice was evaluated on all
 256 Fast and Slow runs across both streams, varying one factor at a time around
-the selected baseline on the cortical source space and scoring per participant
+a base configuration on the cortical source space and scoring per participant
 (mean over runs, paired across all 32):
 
 - *resolution*, from the resolution matrix against the leadfield the data
@@ -1009,14 +1016,17 @@ the selected baseline on the cortical source space and scoring per participant
 | λ² | 1 | 1/9 (the paper's code) narrows the PSF and CTF spread (32 of 32) but loses beta lateralisation (0.054 against 0.072, DSS; better in 1 of 32, ICA 3) | 1/9 |
 | method | sLORETA | against dSPM: no PSF peak error (0 against 13.0 mm, DSS; ICA 19.3), a slightly narrower PSF (39.2 against 39.9 mm), the same CTF and motor lateralisation (within 0.002); eLORETA widens the CTF (16.5 against 14.6 mm, 32 of 32); MNE misplaces PSF peaks by 9 mm; LCMV loses 40% of the beta lateralisation (0.043 against 0.072, better in 0–1 of 32) and spreads widest (46.6 mm) | dSPM, eLORETA, MNE, LCMV |
 
-Method and λ² do not enter the stored operator; the resolution and motor
-measures above guide the stage that applies it (sLORETA at λ² = 1; the visual
-measure puts 10–11% of the strongest sources in occipital cortex for the
-minimum-norm methods against 8.3% by chance, and 6.5% for LCMV). Across the
-stored operators, the median rank is 246 (DSS) and 265 (ICA), and with each
-stream's cleaning modelled in `M`, DSS gives lower baseline whitening χ² and
-narrower PSF and CTF spreads, while ICA retains slightly stronger motor
-lateralisation.
+Method and λ² do not enter the stored operator; the measures above guide the
+stage that applies it (sLORETA at λ² = 1; in that evaluation, the visual
+measure put 10–11% of the strongest sources in occipital cortex for the
+minimum-norm methods against 8.3% by chance, and 6.5% for LCMV). The
+cleaning-in-the-inverse, orientation, depth, method, and λ² choices in the
+table above were evaluated on the cortex-only operator before adding the deep
+volume and before the one-layer BEM and `_orig_sol` source rebuild (using a
+separate cortical inverse-check script). Those cortical PSF, CTF, baseline
+whitening χ², and motor-lateralisation metrics have not been re-measured on the
+rebuilt mixed-space operators; the full cortical summary table is archived
+outside this repository (`handoff/paper_analyses/EARLIER_OPERATOR_CHECKS_ARCHIVE.md`).
 
 **What each stream does to the sources.** All 256 Fast and Slow runs, three
 versions of each: the trunk (no cleaning; cleaned plus artifact, the same from
