@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 14: deep-structure cross-talk and point-spread leakage per subject.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/14_leak.sh on fir.
+# Cohort array 14: deep-structure cross-talk and point-spread leakage per subject.
 #
 #   mkdir -p logs
 #   sbatch --array=0-31 scripts/cohort_rebuild/14_leak.sh
@@ -33,10 +32,12 @@ export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export NUMEXPR_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 PY="${PY:-/home/hamza97/meg-tokens/.venv/bin/python}"
 CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
-NEW_LEAK="${NEW_LEAK:-/scratch/hamza97/meg-tokens/leakage}"
+LEAK_DIR="${LEAK_DIR:-/scratch/hamza97/meg-tokens/leakage}"
 MAN="${MAN:-/home/hamza97/meg-scratch/cohort_rebuild/manifests}"
 
 SUB=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/subjects.txt")
-echo "[$(date -Is)] rb-leak task=${SLURM_ARRAY_TASK_ID} ${SUB} commit=$(git -C "$REPO" rev-parse --short HEAD)"
-"$PY" -m meg_tokens.workflows.leakage --config "$CFG" --subject "$SUB" --bands theta alpha beta gamma highgamma --per-run --out "$NEW_LEAK"
+COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
+echo "[$(date -Is)] rb-leak task=${SLURM_ARRAY_TASK_ID} ${SUB} commit=${COMMIT}"
+"$PY" -m meg_tokens.cli.main --config "$CFG" meg leakage --subjects "$SUB" \
+  --bands theta alpha beta gamma highgamma --per-run --out "$LEAK_DIR"
 echo "[$(date -Is)] DONE rb-leak ${SUB}"

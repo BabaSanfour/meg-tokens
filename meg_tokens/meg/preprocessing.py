@@ -22,9 +22,12 @@ from mne.preprocessing import (
     find_ecg_events,
 )
 from scipy.signal import butter, find_peaks, lfilter, sosfiltfilt, welch
+from scipy.stats import median_abs_deviation
 from sklearn.exceptions import ConvergenceWarning
 
 from meg_tokens.core import STREAMS
+from meg_tokens.core.constants import MAD_TO_SD
+from meg_tokens.core.entities import condition_key
 from meg_tokens.io import save_sidecar, sidecar_path
 
 LINE_FREQ = 60.0
@@ -131,9 +134,7 @@ def read_staged_raw(path: str | Path) -> tuple[mne.io.BaseRaw, int]:
     if source_grade != COMPENSATION_GRADE:
         raw.apply_gradient_compensation(COMPENSATION_GRADE)
     if raw.compensation_grade != COMPENSATION_GRADE:
-        raise ValueError(
-            f"could not reach grade {COMPENSATION_GRADE}, at {raw.compensation_grade}"
-        )
+        raise ValueError(f"could not reach grade {COMPENSATION_GRADE}, at {raw.compensation_grade}")
     return raw, source_grade
 
 
@@ -146,7 +147,7 @@ def _ocular_excursions(raw: mne.io.BaseRaw, channel: str) -> tuple[np.ndarray, n
         .get_data()[0]
     )
     centred = band - np.median(band)
-    scale = 1.4826 * float(np.median(np.abs(centred)))
+    scale = MAD_TO_SD * float(median_abs_deviation(band))
     if not scale > 0:
         raise ValueError(f"{channel} has no variation to threshold against")
     peaks, _ = find_peaks(
@@ -182,14 +183,14 @@ def artifact_events(raw: mne.io.BaseRaw) -> dict[str, np.ndarray]:
 
 def _step_statistic(data: np.ndarray, window: int, gap: int) -> np.ndarray:
     """At every sample, the mean just after it minus the mean just before."""
-    total = np.concatenate(
-        [np.zeros((data.shape[0], 1)), np.cumsum(data, axis=1)], axis=1
-    )
+    total = np.concatenate([np.zeros((data.shape[0], 1)), np.cumsum(data, axis=1)], axis=1)
     at = np.arange(gap + window, data.shape[1] - gap - window)
     statistic = np.zeros_like(data)
     statistic[:, at] = (
-        total[:, at + gap + window] - total[:, at + gap]
-        - total[:, at - gap] + total[:, at - gap - window]
+        total[:, at + gap + window]
+        - total[:, at + gap]
+        - total[:, at - gap]
+        + total[:, at - gap - window]
     ) / window
     return statistic
 
@@ -223,10 +224,9 @@ def repair_flux_jumps(raw: mne.io.BaseRaw) -> tuple[mne.Annotations, list[dict]]
     jumps = []
     for run in runs:
         at = int(run[largest[run].argmax()])
-        moved = np.flatnonzero(
-            np.abs(statistic[:, at - 2 : at + 3]).max(axis=1) > JUMP_COUPLED_T
-        )
-        start, stop = max(at - edge, 1), min(at + edge, data.shape[1] - 1)
+        moved = np.flatnonzero(np.abs(statistic[:, at - 2 : at + 3]).max(axis=1) > JUMP_COUPLED_T)
+        start = max(at - edge, 1)
+        stop = min(at + edge, data.shape[1] - 1)
         steps = {}
         for channel in moved:
             trace = data[channel]
@@ -234,9 +234,7 @@ def repair_flux_jumps(raw: mne.io.BaseRaw) -> tuple[mne.Annotations, list[dict]]
                 trace[max(start - level, 0) : start]
             )
             trace[stop:] -= step
-            trace[start:stop] = np.linspace(
-                trace[start - 1], trace[stop], stop - start + 2
-            )[1:-1]
+            trace[start:stop] = np.linspace(trace[start - 1], trace[stop], stop - start + 2)[1:-1]
             steps[raw.ch_names[picks[channel]]] = float(step)
         jumps.append({"time": at / sfreq, "steps": steps})
     raw._data[picks] = data
@@ -246,7 +244,9 @@ def repair_flux_jumps(raw: mne.io.BaseRaw) -> tuple[mne.Annotations, list[dict]]
         onsets = onsets + raw.first_time
     return (
         mne.Annotations(
-            onsets, [2 * JUMP_PAD] * len(jumps), ["BAD_jump"] * len(jumps),
+            onsets,
+            [2 * JUMP_PAD] * len(jumps),
+            ["BAD_jump"] * len(jumps),
             orig_time=raw.annotations.orig_time,
         ),
         jumps,
@@ -282,8 +282,13 @@ def build_trunk(raw: mne.io.BaseRaw, source_grade: int) -> tuple[mne.io.BaseRaw,
     )
 
     amplitude, _ = annotate_amplitude(
-        raw, peak={"mag": AMPLITUDE_PEAK_T}, flat={"mag": AMPLITUDE_FLAT_T},
-        bad_percent=5, min_duration=0.005, picks="mag", verbose=False,
+        raw,
+        peak={"mag": AMPLITUDE_PEAK_T},
+        flat={"mag": AMPLITUDE_FLAT_T},
+        bad_percent=5,
+        min_duration=0.005,
+        picks="mag",
+        verbose=False,
     )
     muscle, _ = annotate_muscle_zscore(raw, **MUSCLE_ANNOTATE_KWARGS)
     annotations = jump_annotations + amplitude + muscle
@@ -335,7 +340,9 @@ def dss_subtract(raw: mne.io.BaseRaw, bias) -> tuple[mne.io.BaseRaw, int]:
     from mne_denoise.dss import DSS
 
     model = DSS(
-        bias=bias, n_components=DSS_N_COMPONENTS, n_select="auto",
+        bias=bias,
+        n_components=DSS_N_COMPONENTS,
+        n_select="auto",
         component_action="subtract",
     )
     cleaned = raw.copy()
@@ -350,7 +357,9 @@ def dss_subtract(raw: mne.io.BaseRaw, bias) -> tuple[mne.io.BaseRaw, int]:
     return cleaned, n_removed
 
 
-def clean_dss(raw: mne.io.BaseRaw, events: dict[str, np.ndarray]) -> tuple[mne.io.BaseRaw, int, dict]:
+def clean_dss(
+    raw: mne.io.BaseRaw, events: dict[str, np.ndarray]
+) -> tuple[mne.io.BaseRaw, int, dict]:
     """Cardiac, blinks, then saccades in each direction -- each a DSS bias
     locked to one artifact's events.
 
@@ -362,7 +371,9 @@ def clean_dss(raw: mne.io.BaseRaw, events: dict[str, np.ndarray]) -> tuple[mne.i
     from mne_denoise.dss.denoisers import CycleAverageBias
 
     sfreq = float(raw.info["sfreq"])
-    current, removed, detail = raw, 0, {}
+    current = raw
+    removed = 0
+    detail = {}
 
     for label, key, window, required in (
         ("qrs", "ecg", QRS_WINDOW, True),
@@ -384,8 +395,10 @@ def clean_dss(raw: mne.io.BaseRaw, events: dict[str, np.ndarray]) -> tuple[mne.i
         current, n = dss_subtract(
             current,
             CycleAverageBias(
-                event_samples=samples, window=window,
-                window_unit="seconds", sfreq=sfreq,
+                event_samples=samples,
+                window=window,
+                window_unit="seconds",
+                sfreq=sfreq,
             ),
         )
         removed += n
@@ -410,17 +423,23 @@ def remove_muscle(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.Ba
     sfreq = float(raw.info["sfreq"])
     picks = magnetometer_picks(raw.info)
     data = raw.get_data(picks="mag")
-    b, a = butter(
-        ASR_STATISTICS_FILTER_ORDER, ASR_STATISTICS_HIGH_PASS, btype="highpass", fs=sfreq
-    )
+    b, a = butter(ASR_STATISTICS_FILTER_ORDER, ASR_STATISTICS_HIGH_PASS, btype="highpass", fs=sfreq)
     state, _ = calibrate_asr(
-        lfilter(b, a, data, axis=1), sfreq,
-        cutoff=ASR_CUTOFF, window_length=ASR_WINDOW, filter_kind="none",
+        lfilter(b, a, data, axis=1),
+        sfreq,
+        cutoff=ASR_CUTOFF,
+        window_length=ASR_WINDOW,
+        filter_kind="none",
     )
-    state.filter_b, state.filter_a = b, a
+    state.filter_b = b
+    state.filter_a = a
     state.filter_zi = np.zeros((len(picks), ASR_STATISTICS_FILTER_ORDER))
     cleaned, diagnostics = process_asr(
-        data, sfreq, state, window_length=ASR_WINDOW, max_dims=ASR_MAX_DIMS,
+        data,
+        sfreq,
+        state,
+        window_length=ASR_WINDOW,
+        max_dims=ASR_MAX_DIMS,
     )
     raw._data[picks] = cleaned
     return raw, {
@@ -451,7 +470,9 @@ def _spectral_slope(sources: np.ndarray, sfreq: float) -> np.ndarray:
     return np.polyfit(np.log10(freqs[fit]), np.log10(power[:, fit]).T, 1)[0]
 
 
-def remove_tonic_muscle_dss(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, int, dict]:
+def remove_tonic_muscle_dss(
+    raw: mne.io.BaseRaw, *, copy: bool = False
+) -> tuple[mne.io.BaseRaw, int, dict]:
     """DSS biased to 30-140 Hz power, in place.
 
     Components are ordered by the share of their power in the band, on the
@@ -472,9 +493,8 @@ def remove_tonic_muscle_dss(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple
         return x @ x.T / x.shape[1]
 
     broadband = covariance(data)
-    band = covariance(
-        sosfiltfilt(butter(4, TONIC_DSS_BAND, btype="bandpass", fs=sfreq, output="sos"), data, axis=1)
-    )
+    sos = butter(4, TONIC_DSS_BAND, btype="bandpass", fs=sfreq, output="sos")
+    band = covariance(sosfiltfilt(sos, data, axis=1))
     values, vectors = np.linalg.eigh(broadband)
     leading = slice(-TONIC_DSS_N_PCS, None)
     whitener = vectors[:, leading] / np.sqrt(values[leading])
@@ -490,7 +510,9 @@ def remove_tonic_muscle_dss(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple
     return raw, n_removed, {"components": n_removed}
 
 
-def remove_tonic_muscle_ica(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, int, dict]:
+def remove_tonic_muscle_ica(
+    raw: mne.io.BaseRaw, *, copy: bool = False
+) -> tuple[mne.io.BaseRaw, int, dict]:
     """A second ICA, in place, removing every component whose spectrum does
     not fall steeply enough.
 
@@ -512,11 +534,15 @@ def remove_tonic_muscle_ica(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple
     if len(ica.exclude) == slope.size:
         raise ValueError(f"all {slope.size} tonic ICA components have a spectrum too flat to keep")
     ica.apply(raw)
-    return raw, len(ica.exclude), {
-        "components": len(ica.exclude),
-        "excluded": list(ica.exclude),
-        "converged": converged,
-    }
+    return (
+        raw,
+        len(ica.exclude),
+        {
+            "components": len(ica.exclude),
+            "excluded": list(ica.exclude),
+            "converged": converged,
+        },
+    )
 
 
 def remove_head_movement(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, dict]:
@@ -546,9 +572,9 @@ def remove_head_movement(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mn
 
 
 def finish(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
-    """Bad segments pass 2, then resample -- last, after the low-pass.
+    """Post-cleaning bad-segment annotation, then resample -- last, after the low-pass.
 
-    The second annotation pass is the paper's own stated purpose: residual
+    The post-cleaning annotation step is the paper's own stated purpose: residual
     artifact "not captured by any component". Only a post-clean pass can see it.
     The trunk's muscle annotations stay on the recording through ASR, so what
     it reconstructed can still be excluded downstream.
@@ -586,36 +612,30 @@ def run_stream(
     artifact = _artifact_of(trunk, cleaned)
     cleaned, tail = finish(cleaned)
     artifact.resample(RESAMPLE_HZ, verbose=False)
-    return cleaned, artifact, {
-        "stream": stream,
-        "n_dimensions_removed": n_removed + n_tonic,
-        **{f"muscle_{key}": value for key, value in muscle.items()},
-        **{f"tonic_muscle_{key}": value for key, value in tonic.items()},
-        **{f"head_movement_{key}": value for key, value in movement.items()},
-        **{f"tail_{key}": value for key, value in tail.items()},
-        **{f"detail_{key}": value for key, value in detail.items()},
-    }
+    return (
+        cleaned,
+        artifact,
+        {
+            "stream": stream,
+            "n_dimensions_removed": n_removed + n_tonic,
+            **{f"muscle_{key}": value for key, value in muscle.items()},
+            **{f"tonic_muscle_{key}": value for key, value in tonic.items()},
+            **{f"head_movement_{key}": value for key, value in movement.items()},
+            **{f"tail_{key}": value for key, value in tail.items()},
+            **{f"detail_{key}": value for key, value in detail.items()},
+        },
+    )
 
 
 def stream_paths(
     layout, subject: str, condition: str, run: int | str, stream: str
 ) -> dict[str, Path]:
-    """Where one stream's three outputs live, via the layout that owns the contract.
-
-    The ``proc`` entity carries the stream. ``desc`` keeps the condition and
-    grows the artifact tag onto it, per the hyphen-joined tag list in
-    ``docs/data_contract.md``.
-    """
+    """Where one stream's three outputs live, via the layout that owns the contract."""
     cleaned = layout.preprocessed_raw(
         subject=subject, run=str(run), condition=condition, processing=stream
     )
-    artifact = layout.path(
-        subject=subject,
-        run=str(run),
-        processing=stream,
-        description=f"{condition.lower()}-artifact",
-        suffix="raw",
-        extension=".fif",
+    artifact = layout.artifact_raw(
+        subject=subject, run=str(run), condition=condition, processing=stream
     )
     return {
         "cleaned": cleaned,
@@ -641,7 +661,7 @@ def save_stream(
     artifact.save(str(paths["artifact"]), overwrite=True, verbose=False)
 
     sidecar = {
-        "condition": condition.lower(),
+        "condition": condition_key(condition),
         "run": str(run),
         **trunk_record,
         **stream_record,

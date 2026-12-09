@@ -34,9 +34,7 @@ def add_run_metadata(
     out.insert(3, "source_file", source_file)
     chosen = out["nChoiceMade"] > 0
     out["rawRT"] = (out["tEnterTarget"] - out["tGO"]).where(chosen)
-    out["isCorrect"] = (
-        out["nChoiceMade"] == out["nCorrectChoice"]
-    ).where(chosen)
+    out["isCorrect"] = (out["nChoiceMade"] == out["nCorrectChoice"]).where(chosen)
     return out
 
 

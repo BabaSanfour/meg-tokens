@@ -1,6 +1,6 @@
-"""Behaviour figures of the Study 1 preprint: main Figure 1 and the supplement.
+"""Behavioural figures (Figure 1, Figures S1-S2) and cohort summary table (Table S1).
 
-    Figure 1   task, behaviour and the commitment rule (preprint_main_figures)
+    Figure 1   task, behaviour and the commitment rule (behavior_figure1)
     Figure S1  behaviour: condition order, response side, time on task,
                decision-time percentiles, accuracy over decision time
     Figure S2  models against the data: held-out urgency contrast, residuals,
@@ -10,7 +10,7 @@
 
 Usage::
 
-    python scripts/preprint_behaviour_figures.py <data_root> <predictive_dir> <out_dir>
+    python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>
 
 ``data_root`` holds ``derivatives/sub-group/beh`` (the group derivatives).
 """
@@ -30,9 +30,14 @@ from matplotlib.transforms import offset_copy
 from meg_tokens.behavior.analyses.design_effects import session_block_order
 from meg_tokens.behavior.analyses.evidence import DISPLAY_BIN_SUBJECT_FRACTION
 from meg_tokens.behavior.math.inference import confidence_interval
+from meg_tokens.core.constants import (
+    BEHAVIOR_ANALYSIS_CONDITIONS,
+    TASK_CONDITION_KEYS,
+    URGENCY_MODEL,
+)
 from meg_tokens.io import DerivativeLayout
 from meg_tokens.reports import style
-from preprint_main_figures import (
+from behavior_figure1 import (
     CLASS,
     CLASS_NAME,
     COND,
@@ -52,10 +57,10 @@ from preprint_main_figures import (
     RULES,
     VARIANT_NAME,
     BehaviorTableSet,
-    _ci,
     build_figure1,
     legend_row,
     letter,
+    mean_ci_half_width,
     model_name,
     paper_style,
     save,
@@ -110,10 +115,14 @@ def within_subject_error(
     sem = np.divide(sd, np.sqrt(n_subjects), out=np.full_like(sd, np.nan), where=n_subjects > 0)
     if kind == "sem":
         return sem
-    return np.array([confidence_interval(0.0, s, n - 1)[1] for s, n in zip(sem, n_subjects)], dtype=float)
+    return np.array(
+        [confidence_interval(0.0, s, n - 1)[1] for s, n in zip(sem, n_subjects)], dtype=float
+    )
 
 
-def _subject_strip(ax, groups: Mapping[str, np.ndarray], colors: Mapping[str, str], ylabel: str) -> None:
+def _subject_strip(
+    ax, groups: Mapping[str, np.ndarray], colors: Mapping[str, str], ylabel: str
+) -> None:
     """Jittered per-subject values per group with group mean and 95% t-CI."""
     ax.axhline(0.0, color=LIGHT, linewidth=0.6, zorder=0)
     labels = list(groups)
@@ -123,17 +132,26 @@ def _subject_strip(ax, groups: Mapping[str, np.ndarray], colors: Mapping[str, st
         if values.size:
             x = position + np.linspace(-0.08, 0.08, values.size)
             ax.scatter(x, values, color=colors.get(label, INK), s=9.0, alpha=0.7, zorder=2)
-            mean, half = _ci(values)
+            mean, half = mean_ci_half_width(values)
             ax.errorbar(
-                [position], [mean], yerr=[half] if np.isfinite(half) else None,
-                color=INK, marker="o", markersize=3.5, elinewidth=0.9, capsize=0, zorder=3,
+                [position],
+                [mean],
+                yerr=[half] if np.isfinite(half) else None,
+                color=INK,
+                marker="o",
+                markersize=3.5,
+                elinewidth=0.9,
+                capsize=0,
+                zorder=3,
             )
     ax.set_xticks(range(len(labels)))
     ax.set_xticklabels(labels)
     ax.set_ylabel(ylabel)
 
 
-def _group_line(ax, x: np.ndarray, subject_matrix: np.ndarray, color: str, linestyle: str = "-") -> None:
+def _group_line(
+    ax, x: np.ndarray, subject_matrix: np.ndarray, color: str, linestyle: str = "-"
+) -> None:
     """Group mean curve with a within-subject 95% CI band."""
     subject_matrix = np.asarray(subject_matrix, dtype=float)
     x = np.asarray(x, dtype=float)
@@ -158,7 +176,8 @@ def _pairwise_contrast(pairwise: pd.DataFrame, first: str, second: str) -> dict[
     row = rows.iloc[0]
     assert row["direction"] == "a_minus_b_positive_favors_model_a", row["direction"]
     sign = 1.0 if row["model_a"] == first else -1.0
-    low, high = sign * float(row["ci95_low"]), sign * float(row["ci95_high"])
+    low = sign * float(row["ci95_low"])
+    high = sign * float(row["ci95_high"])
     return {
         "p": float(row["p"]),
         "mean": sign * float(row["mean"]),
@@ -167,8 +186,11 @@ def _pairwise_contrast(pairwise: pd.DataFrame, first: str, second: str) -> dict[
     }
 
 
-def urgency_contrast_rows(stats_table: pd.DataFrame, model: str = "urgency") -> pd.DataFrame:
-    """Fast-minus-Slow parameter contrasts of one multiplicative-urgency model in ``ssmcomparisonstats``."""
+def urgency_contrast_rows(
+    stats_table: pd.DataFrame,
+    model: str = URGENCY_MODEL,
+) -> pd.DataFrame:
+    """Fast-minus-Slow contrasts of one urgency model in ``ssmcomparisonstats``."""
     return stats_table.loc[
         (stats_table["analysis"] == "ssm_urgency_condition_contrast")
         & (stats_table["model"] == model)
@@ -186,7 +208,10 @@ def _line(color: str, ls="-") -> dict:
 
 _DOT = {"color": INK, "marker": "o", "markersize": 3, "lw": 0}
 _CONDITION_KEY = ("Condition", [({"color": COND[n], "lw": 1.4}, COND_NAME[n]) for n in COND])
-_ADJUSTED_KEY = ("All trials", [(_line(INK), "Observed"), (_line(style.INK_MUTED, "--"), "Adjusted for trial class")])
+_ADJUSTED_KEY = (
+    "All trials",
+    [(_line(INK), "Observed"), (_line(style.INK_MUTED, "--"), "Adjusted for trial class")],
+)
 _MODEL_KEY = (
     "Model predictions",
     [(_line(RULE_COLOR[s.removesuffix(LOGODDS_SUFFIX)], d), model_name(s)) for s, d in PREDICTED],
@@ -196,18 +221,25 @@ _MODEL_KEY = (
 def _band(fig: Figure, n: int, top_mm: float, bottom_mm: float, left: float, right: float, **kw):
     """One row of ``n`` panels between two heights given in mm from the bottom."""
     height = fig.get_figheight() * 25.4
-    return fig.add_gridspec(1, n, top=top_mm / height, bottom=bottom_mm / height, left=left, right=right, **kw)
+    return fig.add_gridspec(
+        1, n, top=top_mm / height, bottom=bottom_mm / height, left=left, right=right, **kw
+    )
 
 
 def _seconds(value: float, _position: int = 0) -> str:
-    label = f"{value / 1000:.1f}"
+    label = f"{value / 1000.0:.1f}"
     return "0.0" if label == "-0.0" else label.replace("-", "−")
 
 
 # --- Figure S1: behaviour -------------------------------------------------------
 
 _SIDE_MEASURES = (
-    ("choice_proportion", "proportion_left_choices", "proportion_right_choices", "Left − right choice proportion"),
+    (
+        "choice_proportion",
+        "proportion_left_choices",
+        "proportion_right_choices",
+        "Left − right choice proportion",
+    ),
     ("decision_time", "mean_left_dt_ms", "mean_right_dt_ms", "Left − right decision time (s)"),
     ("accuracy", "accuracy_left", "accuracy_right", "Left − right accuracy"),
 )
@@ -222,8 +254,10 @@ _CAF_STRATA = (
 def _order_panel(ax, order: pd.DataFrame, order_stats: pd.DataFrame) -> None:
     """Slow - Fast decision time by starting condition, with registered tests."""
     groups = {
-        first: order.loc[order["first_condition"] == first, "slow_minus_fast_dt_ms"].to_numpy(dtype=float)
-        for first in ("fast", "slow")
+        first: order.loc[order["first_condition"] == first, "slow_minus_fast_dt_ms"].to_numpy(
+            dtype=float
+        )
+        for first in TASK_CONDITION_KEYS
     }
     _subject_strip(
         ax,
@@ -235,28 +269,42 @@ def _order_panel(ax, order: pd.DataFrame, order_stats: pd.DataFrame) -> None:
     ax.set_xlim(-0.45, 1.45)
     rows = order_stats.loc[order_stats["measure"] == "slow_minus_fast_dt_ms"]
     finite = np.concatenate([values[np.isfinite(values)] for values in groups.values()])
-    low, high = float(finite.min()), float(finite.max())
+    low = float(finite.min())
+    high = float(finite.max())
     span = high - low
     within = rows.loc[rows["test"] == "one_sample_vs_zero"].set_index("label_a")
-    for position, first in enumerate(("fast", "slow")):
+    for position, first in enumerate(TASK_CONDITION_KEYS):
         key = f"first_{first}"
         if key in within.index:
             ax.text(
-                position, high + 0.04 * span, significance_marker(within.loc[key, "p"]) or "n/a",
-                ha="center", va="bottom", fontsize=MARK_PT, color=INK,
+                position,
+                high + 0.04 * span,
+                significance_marker(within.loc[key, "p"]) or "n/a",
+                ha="center",
+                va="bottom",
+                fontsize=MARK_PT,
+                color=INK,
             )
     between = rows.loc[rows["test"] == "welch_t_test"]
     bracket_y = high + 0.20 * span
     if len(between):
         r = between.iloc[0]
         ax.plot(
-            [0, 0, 1, 1], [bracket_y - 0.02 * span, bracket_y, bracket_y, bracket_y - 0.02 * span],
-            color=INK, linewidth=0.8,
+            [0, 0, 1, 1],
+            [bracket_y - 0.02 * span, bracket_y, bracket_y, bracket_y - 0.02 * span],
+            color=INK,
+            linewidth=0.8,
         )
+        delta_s = r["mean_difference"] / 1000.0
+        delta_label = f"Δ = {delta_s:+.3f} s {significance_marker(r['p'])}".replace("-", "−")
         ax.text(
-            0.5, bracket_y + 0.01 * span,
-            f"Δ = {r['mean_difference'] / 1000:+.3f} s {significance_marker(r['p'])}".replace("-", "−"),
-            ha="center", va="bottom", fontsize=MARK_PT, color=INK,
+            0.5,
+            bracket_y + 0.01 * span,
+            delta_label,
+            ha="center",
+            va="bottom",
+            fontsize=MARK_PT,
+            color=INK,
         )
     ax.set_ylim(low - 0.06 * span, bracket_y + 0.12 * span)
     ax.yaxis.set_major_locator(MultipleLocator(200))
@@ -264,10 +312,16 @@ def _order_panel(ax, order: pd.DataFrame, order_stats: pd.DataFrame) -> None:
 
 
 def _side_panel(
-    ax, side: pd.DataFrame, side_stats: pd.DataFrame, measure: str, column_a: str, column_b: str, ylabel: str
+    ax,
+    side: pd.DataFrame,
+    side_stats: pd.DataFrame,
+    measure: str,
+    column_a: str,
+    column_b: str,
+    ylabel: str,
 ) -> None:
     """Per-subject left - right difference over all trials, Fast and Slow."""
-    conditions = ("all", "fast", "slow")
+    conditions = BEHAVIOR_ANALYSIS_CONDITIONS
     values = {
         condition: (
             side.loc[side["condition"] == condition, column_a]
@@ -276,16 +330,27 @@ def _side_panel(
         for condition in conditions
     }
     _subject_strip(
-        ax, groups=values, colors={"all": INK, "fast": COND["fast"], "slow": COND["slow"]}, ylabel=ylabel
+        ax,
+        groups=values,
+        colors={"all": INK, "fast": COND["fast"], "slow": COND["slow"]},
+        ylabel=ylabel,
     )
     ax.set_xticklabels(["All", "Fast", "Slow"])
     ax.set_xlim(-0.5, 2.5)
     for position, condition in enumerate(conditions):
-        row = side_stats.loc[(side_stats["measure"] == measure) & (side_stats["condition"] == condition)]
+        row = side_stats.loc[
+            (side_stats["measure"] == measure) & (side_stats["condition"] == condition)
+        ]
         if len(row):
             ax.text(
-                position, 1.01, significance_marker(row.iloc[0]["p"]) or "n/a",
-                transform=ax.get_xaxis_transform(), ha="center", va="bottom", fontsize=MARK_PT, color=INK,
+                position,
+                1.01,
+                significance_marker(row.iloc[0]["p"]) or "n/a",
+                transform=ax.get_xaxis_transform(),
+                ha="center",
+                va="bottom",
+                fontsize=MARK_PT,
+                color=INK,
             )
     if measure == "decision_time":
         ax.yaxis.set_major_formatter(FuncFormatter(_seconds))
@@ -298,11 +363,16 @@ def _block_panel(ax, trials: pd.DataFrame) -> None:
     trials["nth_block"] = trials.groupby(["subject", "condition"])["block_position"].transform(
         lambda values: values.rank(method="dense")
     )
-    for condition in ("fast", "slow"):
+    for condition in TASK_CONDITION_KEYS:
         means = trials.loc[trials["condition"] == condition].pivot_table(
-            index="subject", columns="nth_block", values="dt_ms", aggfunc="mean",
+            index="subject",
+            columns="nth_block",
+            values="dt_ms",
+            aggfunc="mean",
         )
-        _group_line(ax, means.columns.to_numpy(dtype=float), means.to_numpy(dtype=float), COND[condition])
+        _group_line(
+            ax, means.columns.to_numpy(dtype=float), means.to_numpy(dtype=float), COND[condition]
+        )
     ax.set_xticks([1, 2, 3, 4])
     ax.set_xlabel("Block of each condition")
     ax.set_ylabel("Mean decision time (s)")
@@ -317,7 +387,9 @@ def _decile_panel(ax, deciles: pd.DataFrame) -> None:
         ("dt_class_adjusted_ms", style.INK_MUTED, "--"),
     ):
         means = pooled.pivot_table(index="subject", columns="decile", values=column, aggfunc="mean")
-        _group_line(ax, means.columns.to_numpy(dtype=float), means.to_numpy(dtype=float), colour, linestyle)
+        _group_line(
+            ax, means.columns.to_numpy(dtype=float), means.to_numpy(dtype=float), colour, linestyle
+        )
     ax.set_xticks([1, 5, 10])
     ax.yaxis.set_major_locator(MultipleLocator(100))
     ax.yaxis.set_major_formatter(FuncFormatter(_seconds))
@@ -333,20 +405,31 @@ def quantile_panel(ax, tables: BehaviorTableSet) -> None:
     levels = np.array([0.10, 0.25, 0.50, 0.75, 0.90])
     right = np.zeros(levels.size)
     for condition in COND:
-        values = rows.loc[rows["stratum"] == condition, columns].to_numpy(dtype=float) * 1e-3
-        stats = [_ci(values[:, j]) for j in range(levels.size)]
+        values = rows.loc[rows["stratum"] == condition, columns].to_numpy(dtype=float) / 1000.0
+        stats = [mean_ci_half_width(values[:, j]) for j in range(levels.size)]
         mean = np.array([m for m, _ in stats])
         half = np.array([h for _, h in stats])
         right = np.maximum(right, mean + half)
         ax.plot(mean, levels, color=COND[condition], lw=1.1)
-        ax.errorbar(mean, levels, xerr=half, fmt="o", color=COND[condition], ms=3.5, capsize=0, elinewidth=0.9)
+        ax.errorbar(
+            mean,
+            levels,
+            xerr=half,
+            fmt="o",
+            color=COND[condition],
+            ms=3.5,
+            capsize=0,
+            elinewidth=0.9,
+        )
     tests = tables.analysis("dtdistributionstats")
-    tests = tests.loc[(tests["stratum_type"] == "condition") & (tests["contrast"] == "fast_vs_slow")]
+    tests = tests.loc[
+        (tests["stratum_type"] == "condition") & (tests["contrast"] == "fast_vs_slow")
+    ]
     for metric, level, edge in zip(columns, levels, right):
         row = tests.loc[tests["metric"] == metric]
         if len(row):
-            ax.text(edge + 0.04, level, significance_marker(float(row["p"].iloc[0])), ha="left", va="center",
-                    fontsize=7)
+            marker = significance_marker(float(row["p"].iloc[0]))
+            ax.text(edge + 0.04, level, marker, ha="left", va="center", fontsize=7)
     ax.set_yticks(levels, ["10th", "25th", "50th", "75th", "90th"])
     ax.set_ylim(0.0, 1.0)
     ax.set_xlim(0.5, 2.4)
@@ -355,19 +438,26 @@ def quantile_panel(ax, tables: BehaviorTableSet) -> None:
     ax.set_ylabel("Percentile")
 
 
-def _subject_matrix(table: pd.DataFrame, *, x: str, values: str, order: Sequence, **filters: object) -> np.ndarray:
+def _subject_matrix(
+    table: pd.DataFrame, *, x: str, values: str, order: Sequence, **filters: object
+) -> np.ndarray:
     subset = table
     for name, value in filters.items():
         subset = subset.loc[subset[name] == value]
-    return subset.pivot(index="subject", columns=x, values=values).reindex(columns=list(order)).to_numpy(dtype=float)
+    pivoted = subset.pivot(index="subject", columns=x, values=values)
+    return pivoted.reindex(columns=list(order)).to_numpy(dtype=float)
 
 
 def _caf_x(functions: pd.DataFrame) -> tuple[list[int], np.ndarray]:
-    pooled = functions.loc[(functions["condition"] == "all") & (functions["trial_class_name"] == "all")]
+    pooled = functions.loc[
+        (functions["condition"] == "all") & (functions["trial_class_name"] == "all")
+    ]
     bins = sorted(int(value) for value in pooled["dt_bin"].unique())
     x_ms = (
         pooled.pivot_table(index="subject", columns="dt_bin", values="mean_dt_ms")
-        .reindex(columns=bins).mean(axis=0).to_numpy(dtype=float)
+        .reindex(columns=bins)
+        .mean(axis=0)
+        .to_numpy(dtype=float)
     )
     return bins, x_ms
 
@@ -377,8 +467,14 @@ def caf_class_panel(ax, tables: BehaviorTableSet) -> None:
     functions = tables.analysis("conditionalaccuracy")
     bins, x_ms = _caf_x(functions)
     for stratum, colour in _CAF_STRATA:
-        matrix = _subject_matrix(functions, x="dt_bin", values="accuracy", order=bins,
-                                 condition="all", trial_class_name=stratum)
+        matrix = _subject_matrix(
+            functions,
+            x="dt_bin",
+            values="accuracy",
+            order=bins,
+            condition="all",
+            trial_class_name=stratum,
+        )
         if np.isfinite(matrix).any():
             _group_line(ax, x_ms, matrix, colour)
     ax.axhline(0.5, color=LIGHT, linewidth=0.6)
@@ -398,8 +494,14 @@ def caf_pooled_panel(ax, tables: BehaviorTableSet) -> None:
         ("accuracy", INK, "-"),
         ("accuracy_class_adjusted", style.INK_MUTED, "--"),
     ):
-        matrix = _subject_matrix(functions, x="dt_bin", values=column, order=bins,
-                                 condition="all", trial_class_name="all")
+        matrix = _subject_matrix(
+            functions,
+            x="dt_bin",
+            values=column,
+            order=bins,
+            condition="all",
+            trial_class_name="all",
+        )
         _group_line(ax, x_ms, matrix, colour, linestyle)
     ax.set_ylim(0.75, 0.92)
     ax.set_yticks([0.80, 0.85, 0.90])
@@ -421,10 +523,13 @@ def build_supp_behaviour(tables: BehaviorTableSet) -> Figure:
         row3 = _band(fig, 3, 56, 24, 0.075, 0.99, wspace=0.45)
         ax_order = fig.add_subplot(row1[0, 0])
         ax_side = [fig.add_subplot(row1[0, i]) for i in range(1, 4)]
-        ax_block, ax_decile = fig.add_subplot(row2[0, 0]), fig.add_subplot(row2[0, 1])
+        ax_block = fig.add_subplot(row2[0, 0])
+        ax_decile = fig.add_subplot(row2[0, 1])
         ax_pct, ax_caf, ax_pooled = (fig.add_subplot(row3[0, i]) for i in range(3))
 
-        _order_panel(ax_order, tables.analysis("conditionorder"), tables.analysis("conditionorderstats"))
+        _order_panel(
+            ax_order, tables.analysis("conditionorder"), tables.analysis("conditionorderstats")
+        )
         for ax, (measure, column_a, column_b, ylabel) in zip(ax_side, _SIDE_MEASURES):
             _side_panel(ax, side, side_stats, measure, column_a, column_b, ylabel)
         _block_panel(ax_block, tables.trial_features())
@@ -433,13 +538,21 @@ def build_supp_behaviour(tables: BehaviorTableSet) -> Figure:
         caf_pooled_panel(ax_pooled, tables)
         quantile_panel(ax_pct, tables)
 
-        legend_row(fig, [
-            ("Trial class", [({"color": c, "lw": 1.4}, CLASS_NAME[n]) for n, c in CLASS.items()]
-             + [({"color": style.INK_MUTED, "lw": 1.4}, "Unclassified")]),
-            _CONDITION_KEY,
-        ], y=0.04)
+        legend_row(
+            fig,
+            [
+                (
+                    "Trial class",
+                    [({"color": c, "lw": 1.4}, CLASS_NAME[n]) for n, c in CLASS.items()]
+                    + [({"color": style.INK_MUTED, "lw": 1.4}, "Unclassified")],
+                ),
+                _CONDITION_KEY,
+            ],
+            y=0.04,
+        )
         legend_row(fig, [_ADJUSTED_KEY], y=0.012)
-        for ax, text in zip([ax_order, *ax_side, ax_block, ax_decile, ax_pct, ax_caf, ax_pooled], "abcdefghi"):
+        all_axes = [ax_order, *ax_side, ax_block, ax_decile, ax_pct, ax_caf, ax_pooled]
+        for ax, text in zip(all_axes, "abcdefghi"):
             letter(ax, text)
     return fig
 
@@ -453,9 +566,25 @@ def heldout_urgency_panel(ax, tables: BehaviorTableSet) -> None:
     tops = []
     for x, (suffix, marker, face) in enumerate((("", "o", INK), (LOGODDS_SUFFIX, "s", "white"))):
         c = _pairwise_contrast(pairwise, "urgency" + suffix, "filtered_fixed" + suffix)
-        ax.errorbar([x], [c["mean"]], yerr=[[c["mean"] - c["ci_low"]], [c["ci_high"] - c["mean"]]], fmt=marker,
-                    color=INK, markerfacecolor=face, ms=3.5, capsize=0, elinewidth=0.9)
-        ax.text(x, c["ci_high"] + 0.015, significance_marker(c["p"]), ha="center", va="bottom", fontsize=7)
+        ax.errorbar(
+            [x],
+            [c["mean"]],
+            yerr=[[c["mean"] - c["ci_low"]], [c["ci_high"] - c["mean"]]],
+            fmt=marker,
+            color=INK,
+            markerfacecolor=face,
+            ms=3.5,
+            capsize=0,
+            elinewidth=0.9,
+        )
+        ax.text(
+            x,
+            c["ci_high"] + 0.015,
+            significance_marker(c["p"]),
+            ha="center",
+            va="bottom",
+            fontsize=7,
+        )
         tops.append(c["ci_high"])
     ax.axhline(0, color=LIGHT, lw=0.6, zorder=0)
     ax.set_xlim(-0.6, 1.6)
@@ -466,13 +595,17 @@ def heldout_urgency_panel(ax, tables: BehaviorTableSet) -> None:
 
 def residual_panels(ax_correct, ax_error, tables: BehaviorTableSet) -> None:
     """Observed minus predicted decision-time percentiles, correct and error trials."""
-    checks = tables.analysis("ssmdistributioncheckstats")
-    checks = checks.loc[(checks["condition"] == "all") & (checks["trial_class"] == "all")]
+    residuals = tables.analysis("ssmdistributioncheckstats")
+    residuals = residuals.loc[
+        (residuals["condition"] == "all") & (residuals["trial_class"] == "all")
+    ]
     for ax, outcome in ((ax_correct, "correct"), (ax_error, "error")):
         ax.axhline(0, color=LIGHT, lw=0.6, zorder=0)
         for offset, (model, dashes) in zip((-0.12, 0.0, 0.12), PREDICTED):
             color = RULE_COLOR[model.removesuffix(LOGODDS_SUFFIX)]
-            subset = checks.loc[(checks["model"] == model) & (checks["outcome"] == outcome)].sort_values("quantile")
+            subset = residuals.loc[
+                (residuals["model"] == model) & (residuals["outcome"] == outcome)
+            ].sort_values("quantile")
             x = np.arange(len(subset)) + offset
             ax.plot(x, subset["mean_residual_s"], color=color, lw=1.1, ls=dashes, marker="o", ms=3)
             ax.vlines(x, subset["ci95_low"], subset["ci95_high"], color=color, lw=0.8)
@@ -483,9 +616,16 @@ def residual_panels(ax_correct, ax_error, tables: BehaviorTableSet) -> None:
     ax_error.spines["left"].set_visible(False)
     ax_error.tick_params(axis="y", length=0)
     ax_correct.set_ylabel("Residual decision time (s)")
-    left, right = ax_correct.get_position().x0, ax_error.get_position().x1
-    ax_correct.figure.text((left + right) / 2, ax_correct.get_position().y0 - 0.032, "Decision-time percentile",
-                           ha="center", va="top", fontsize=7)
+    left = ax_correct.get_position().x0
+    right = ax_error.get_position().x1
+    ax_correct.figure.text(
+        (left + right) / 2,
+        ax_correct.get_position().y0 - 0.032,
+        "Decision-time percentile",
+        ha="center",
+        va="top",
+        fontsize=7,
+    )
 
 
 def predictive_profile_panel(ax, profile: pd.DataFrame, scale: str, ylabel: str) -> None:
@@ -495,12 +635,16 @@ def predictive_profile_panel(ax, profile: pd.DataFrame, scale: str, ylabel: str)
     counts = observed.groupby("time_bin_center_s")["subject"].nunique()
     keep = counts[counts >= DISPLAY_BIN_SUBJECT_FRACTION * n_subjects].index
     for source, dashes in PREDICTED:
-        rows = profile.loc[(profile["source"] == source) & (profile["scale"] == scale)
-                           & profile["time_bin_center_s"].isin(keep)]
+        rows = profile.loc[
+            (profile["source"] == source)
+            & (profile["scale"] == scale)
+            & profile["time_bin_center_s"].isin(keep)
+        ]
         line = rows.groupby("time_bin_center_s")["criterion"].mean()
-        ax.plot(line.index, line.to_numpy(), color=RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)], lw=1.2, ls=dashes)
+        colour = RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)]
+        ax.plot(line.index, line.to_numpy(), color=colour, lw=1.2, ls=dashes)
     data = observed.loc[observed["time_bin_center_s"].isin(keep)]
-    stats = [(c, *_ci(g["criterion"])) for c, g in data.groupby("time_bin_center_s")]
+    stats = [(c, *mean_ci_half_width(g["criterion"])) for c, g in data.groupby("time_bin_center_s")]
     x, mean, half = map(np.array, zip(*stats))
     ax.errorbar(x, mean, yerr=half, fmt="o", color=INK, ms=3, capsize=0, elinewidth=0.8, zorder=5)
     ax.set_xticks([1, 2, 3])
@@ -512,11 +656,14 @@ def criterion_slope_panel(ax, tables: BehaviorTableSet) -> None:
     """Each participant's criterion slope on both scales, with the paired Δ bracket."""
     fits = tables.analysis("criterionscale")
     stats_table = tables.analysis("criterionscalestats")
-    wide = fits.loc[fits["condition"] == "all"].pivot_table(index="subject", columns="scale", values="slope")
+    wide = fits.loc[fits["condition"] == "all"].pivot_table(
+        index="subject", columns="scale", values="slope"
+    )
     values_a = wide["first_order"].to_numpy(dtype=float)
     values_b = wide["exact_log_odds"].to_numpy(dtype=float)
     valid = np.isfinite(values_a) & np.isfinite(values_b)
-    values_a, values_b = values_a[valid], values_b[valid]
+    values_a = values_a[valid]
+    values_b = values_b[valid]
 
     ax.axhline(0.0, color=LIGHT, linewidth=0.6, zorder=0)
     for a, b in zip(values_a, values_b):
@@ -526,8 +673,16 @@ def criterion_slope_panel(ax, tables: BehaviorTableSet) -> None:
     if values_a.size:
         stacked = np.stack([values_a, values_b], axis=1)
         ax.errorbar(
-            [0, 1], np.nanmean(stacked, axis=0), yerr=within_subject_error(stacked, kind="ci95"),
-            color=INK, marker="o", markersize=3.5, linewidth=1.3, elinewidth=0.9, capsize=0, zorder=3,
+            [0, 1],
+            np.nanmean(stacked, axis=0),
+            yerr=within_subject_error(stacked, kind="ci95"),
+            color=INK,
+            marker="o",
+            markersize=3.5,
+            linewidth=1.3,
+            elinewidth=0.9,
+            capsize=0,
+            zorder=3,
         )
     ax.set_xlim(-0.35, 1.35)
     ax.set_xticks([0, 1], ["Token\nlead", "Log\nodds"])
@@ -538,11 +693,20 @@ def criterion_slope_panel(ax, tables: BehaviorTableSet) -> None:
     if len(difference):
         d = difference.iloc[0]
         bracket_y = float(np.nanmax(np.concatenate([values_a, values_b]))) + 0.10
-        ax.plot([0, 0, 1, 1], [bracket_y - 0.04, bracket_y, bracket_y, bracket_y - 0.04], color=INK, linewidth=0.8)
+        ax.plot(
+            [0, 0, 1, 1],
+            [bracket_y - 0.04, bracket_y, bracket_y, bracket_y - 0.04],
+            color=INK,
+            linewidth=0.8,
+        )
         ax.text(
-            0.5, bracket_y + 0.03,
+            0.5,
+            bracket_y + 0.03,
             f"Δ = {d['estimate']:+.2f} {significance_marker(d['p']) or 'n/a'}".replace("-", "−"),
-            ha="center", va="bottom", fontsize=MARK_PT, color=INK,
+            ha="center",
+            va="bottom",
+            fontsize=MARK_PT,
+            color=INK,
         )
 
 
@@ -551,8 +715,10 @@ def predictive_kernel_panel(ax, kernel: pd.DataFrame) -> None:
     rows = kernel.loc[kernel["condition"] == "all"]
     for source, dashes in PREDICTED:
         line = rows.loc[rows["source"] == source].groupby("jump")["logistic_weight"].mean()
-        ax.plot(line.index, line.to_numpy(), color=RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)], lw=1.2, ls=dashes)
-    stats = [(j, *_ci(g["logistic_weight"])) for j, g in rows.loc[rows["source"] == "observed"].groupby("jump")]
+        colour = RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)]
+        ax.plot(line.index, line.to_numpy(), color=colour, lw=1.2, ls=dashes)
+    observed = rows.loc[rows["source"] == "observed"]
+    stats = [(j, *mean_ci_half_width(g["logistic_weight"])) for j, g in observed.groupby("jump")]
     x, mean, half = map(np.array, zip(*stats))
     ax.errorbar(x, mean, yerr=half, fmt="o", color=INK, ms=3, capsize=0, elinewidth=0.8, zorder=5)
     ax.set_xticks(range(1, 9))
@@ -565,19 +731,34 @@ def predictive_kernel_panel(ax, kernel: pd.DataFrame) -> None:
 def kernel_difference_with_models(ax, tables: BehaviorTableSet, kernel: pd.DataFrame) -> None:
     """Fast - Slow kernel weight per jump with Bonferroni markers and model predictions (A1)."""
     stats = tables.analysis("reversecorrelationstats")
-    rows = stats.loc[(stats["metric"] == "logistic_weight") & (stats["condition"] == "fast_vs_slow")]
+    rows = stats.loc[
+        (stats["metric"] == "logistic_weight") & (stats["condition"] == "fast_vs_slow")
+    ]
     rows = rows.sort_values("jump")
     jumps = rows["jump"].to_numpy(dtype=float)
     mean = rows["mean_difference"].to_numpy(dtype=float)
-    low, high = rows["ci_low"].to_numpy(dtype=float), rows["ci_high"].to_numpy(dtype=float)
+    low = rows["ci_low"].to_numpy(dtype=float)
+    high = rows["ci_high"].to_numpy(dtype=float)
     for source, dashes in PREDICTED:
         model = kernel.loc[kernel["source"] == source]
-        wide = model.pivot_table(index=["subject", "jump"], columns="condition", values="logistic_weight")
+        wide = model.pivot_table(
+            index=["subject", "jump"], columns="condition", values="logistic_weight"
+        )
         line = (wide["fast"] - wide["slow"]).groupby(level="jump").mean()
-        ax.plot(line.index, line.to_numpy(), color=RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)], lw=1.2, ls=dashes)
+        colour = RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)]
+        ax.plot(line.index, line.to_numpy(), color=colour, lw=1.2, ls=dashes)
     ax.axhline(0, color=LIGHT, lw=0.6, zorder=0)
-    ax.errorbar(jumps, mean, yerr=[mean - low, high - mean], fmt="o", color=INK, ms=3, capsize=0,
-                elinewidth=0.8, zorder=5)
+    ax.errorbar(
+        jumps,
+        mean,
+        yerr=[mean - low, high - mean],
+        fmt="o",
+        color=INK,
+        ms=3,
+        capsize=0,
+        elinewidth=0.8,
+        zorder=5,
+    )
     threshold = float(rows["p_threshold"].iloc[0])
     for jump, p, top in zip(jumps, rows["p"].to_numpy(dtype=float), high):
         if np.isfinite(p) and p < threshold:
@@ -592,24 +773,47 @@ def kernel_difference_with_models(ax, tables: BehaviorTableSet, kernel: pd.DataF
 def robustness_vertical_panel(ax, tables: BehaviorTableSet) -> None:
     """Fast - Slow urgency scale of multiplicative urgency (token lead) across refits."""
     contrast = urgency_contrast_rows(tables.analysis("ssmcomparisonstats"))
-    main = contrast.loc[contrast["parameter"] == URGENCY_SCALE].iloc[0]
+    full_fit = contrast.loc[contrast["parameter"] == URGENCY_SCALE].iloc[0]
     robustness = tables.analysis("ssmrobustnessstats")
     grid = robustness.loc[
         (robustness["analysis"] == "ssm_robustness_parameter_contrast")
-        & (robustness["model"] == "urgency")
+        & (robustness["model"] == URGENCY_MODEL)
         & (robustness["parameter"] == URGENCY_SCALE)
     ].set_index("configuration")
     order = [name for name in _REFIT_LABELS if name in grid.index]
-    rows = [("Main fit", main)] + [(_REFIT_LABELS[name], grid.loc[name]) for name in order]
+    rows = [("Main fit", full_fit)] + [(_REFIT_LABELS[name], grid.loc[name]) for name in order]
     for x, (_, row) in enumerate(rows):
-        mean, low, high = float(row["mean_difference"]), float(row["ci95_low"]), float(row["ci95_high"])
-        ax.errorbar([x], [mean], yerr=[[mean - low], [high - mean]], fmt="o", color=INK, ms=3.5, capsize=0,
-                    elinewidth=0.9)
-        ax.text(x, high + 0.01, significance_marker(float(row["p"])), ha="center", va="bottom", fontsize=7)
+        mean = float(row["mean_difference"])
+        low = float(row["ci95_low"])
+        high = float(row["ci95_high"])
+        ax.errorbar(
+            [x],
+            [mean],
+            yerr=[[mean - low], [high - mean]],
+            fmt="o",
+            color=INK,
+            ms=3.5,
+            capsize=0,
+            elinewidth=0.9,
+        )
+        ax.text(
+            x,
+            high + 0.01,
+            significance_marker(float(row["p"])),
+            ha="center",
+            va="bottom",
+            fontsize=7,
+        )
     ax.axhline(0, color=LIGHT, lw=0.6, zorder=0)
     ax.axvline(0.5, color=LIGHT, lw=0.6, zorder=0)
-    ax.set_xticks(range(len(rows)), [label for label, _ in rows], fontsize=6, rotation=35, ha="right",
-                  rotation_mode="anchor")
+    ax.set_xticks(
+        range(len(rows)),
+        [label for label, _ in rows],
+        fontsize=6,
+        rotation=35,
+        ha="right",
+        rotation_mode="anchor",
+    )
     ax.set_xlim(-0.5, len(rows) - 0.5)
     ax.set_ylabel("Fast − Slow urgency scale (s)")
 
@@ -617,8 +821,12 @@ def robustness_vertical_panel(ax, tables: BehaviorTableSet) -> None:
 def recovery_confusion_panel(ax, tables: BehaviorTableSet) -> None:
     """Model recovery among all fourteen fitted models, as counts of datasets."""
     model_stats = tables.analysis("ssmmodelrecoverystats")
-    model_stats = model_stats.loc[(model_stats["truth_subset"] == "all") & (model_stats["criterion"] == "bic")]
-    counts = model_stats.pivot_table(index="true_model", columns="selected_model", values="n_selected", aggfunc="sum")
+    model_stats = model_stats.loc[
+        (model_stats["truth_subset"] == "all") & (model_stats["criterion"] == "bic")
+    ]
+    counts = model_stats.pivot_table(
+        index="true_model", columns="selected_model", values="n_selected", aggfunc="sum"
+    )
     rows = [m for m in MODEL_ORDER if m in counts.index]
     counts = counts.reindex(index=rows, columns=list(MODEL_ORDER)).fillna(0).astype(int)
     if counts.empty:
@@ -631,46 +839,80 @@ def recovery_confusion_panel(ax, tables: BehaviorTableSet) -> None:
     for row in range(values.shape[0]):
         for column in range(values.shape[1]):
             if values[row, column] > 0:
-                ax.text(column, row, f"{values[row, column]:.0f}", ha="center", va="center",
-                        fontsize=LABEL_PT, color=style.SURFACE if values[row, column] / n > 0.5 else INK)
+                colour = style.SURFACE if values[row, column] / n > 0.5 else INK
+                ax.text(
+                    column,
+                    row,
+                    f"{values[row, column]:.0f}",
+                    ha="center",
+                    va="center",
+                    fontsize=LABEL_PT,
+                    color=colour,
+                )
     for boundary in np.arange(1.5, 12, 2.0):
         ax.axhline(boundary, color=style.SURFACE, linewidth=1.5)
         ax.axvline(boundary, color=style.SURFACE, linewidth=1.5)
     n_pairs = len(RULES)
     variants = list(VARIANT_NAME.values())
-    ax.set_yticks(range(len(MODEL_ORDER)), ["token lead", "log odds"] * n_pairs + variants, fontsize=LABEL_PT)
+    ax.set_yticks(
+        range(len(MODEL_ORDER)), ["token lead", "log odds"] * n_pairs + variants, fontsize=LABEL_PT
+    )
     transform = offset_copy(ax.get_yaxis_transform(), fig=ax.figure, x=-34.0, units="points")
     for k, rule in enumerate(RULES):
-        ax.text(0, 2 * k + 0.5, RULE_NAME[rule], transform=transform, ha="right", va="center", fontsize=LABEL_PT)
+        ax.text(
+            0,
+            2 * k + 0.5,
+            RULE_NAME[rule],
+            transform=transform,
+            ha="right",
+            va="center",
+            fontsize=LABEL_PT,
+        )
     positions = [2 * k + 0.5 for k in range(n_pairs)] + [2 * n_pairs, 2 * n_pairs + 1]
-    ax.set_xticks(positions, [RULE_NAME[r] for r in RULES] + variants, fontsize=LABEL_PT, rotation=90)
+    ax.set_xticks(
+        positions, [RULE_NAME[r] for r in RULES] + variants, fontsize=LABEL_PT, rotation=90
+    )
     ax.tick_params(length=0)
 
 
 def parameter_recovery_grid_panel(ax, tables: BehaviorTableSet) -> None:
-    """True-vs-recovered correlation for every parameter of every model; italic when 95% CI includes 0."""
+    """True-vs-recovered correlation per parameter; italic when 95% CI includes 0."""
     stats_table = tables.analysis("ssmparameterrecoverystats")
     stats_table = stats_table.loc[stats_table["truth_subset"] == "all"]
     grid = stats_table.pivot(index="true_model", columns="parameter", values="correlation")
     low = stats_table.pivot(index="true_model", columns="parameter", values="correlation_ci95_low")
-    high = stats_table.pivot(index="true_model", columns="parameter", values="correlation_ci95_high")
+    high = stats_table.pivot(
+        index="true_model", columns="parameter", values="correlation_ci95_high"
+    )
     rows = [m for m in MODEL_ORDER if m in grid.index]
     columns = [name for name in _PARAMETER_NAMES if name in grid.columns]
-    grid, low, high = grid.reindex(index=rows, columns=columns), low.reindex(index=rows, columns=columns), high.reindex(index=rows, columns=columns)
+    grid = grid.reindex(index=rows, columns=columns)
+    low = low.reindex(index=rows, columns=columns)
+    high = high.reindex(index=rows, columns=columns)
     values = grid.to_numpy(dtype=float)
-    image = ax.imshow(np.clip(np.nan_to_num(values, nan=0.0), 0.0, 1.0), cmap="Greys", vmin=0.0, vmax=1.0,
-                      aspect="auto")
+    clipped = np.clip(np.nan_to_num(values, nan=0.0), 0.0, 1.0)
+    image = ax.imshow(clipped, cmap="Greys", vmin=0.0, vmax=1.0, aspect="auto")
     image.set_rasterized(True)
     for row in range(values.shape[0]):
         for column in range(values.shape[1]):
             r = values[row, column]
             if not np.isfinite(r):
                 continue
-            ax.text(column, row, f"{r:.2f}".replace("-", "−"), ha="center", va="center", fontsize=LABEL_PT,
-                    fontstyle="italic" if _ci_includes_zero(low.iat[row, column], high.iat[row, column]) else "normal",
-                    color=style.SURFACE if r > 0.5 else INK)
+            includes_zero = _ci_includes_zero(low.iat[row, column], high.iat[row, column])
+            ax.text(
+                column,
+                row,
+                f"{r:.2f}".replace("-", "−"),
+                ha="center",
+                va="center",
+                fontsize=LABEL_PT,
+                fontstyle="italic" if includes_zero else "normal",
+                color=style.SURFACE if r > 0.5 else INK,
+            )
     ax.set_yticks(range(len(rows)), [""] * len(rows))
-    ax.set_xticks(range(len(columns)), [_PARAMETER_NAMES[c] for c in columns], fontsize=LABEL_PT, rotation=90)
+    ax.set_xticks(
+        range(len(columns)), [_PARAMETER_NAMES[c] for c in columns], fontsize=LABEL_PT, rotation=90
+    )
     ax.tick_params(length=0)
     for boundary in np.arange(1.5, 12, 2.0):
         ax.axhline(boundary, color=style.SURFACE, linewidth=1.5)
@@ -685,16 +927,27 @@ def build_supp_models(tables: BehaviorTableSet, predictive: Path) -> Figure:
     with paper_style():
         fig = Figure(figsize=(NATURE_WIDTH_IN, NATURE_MAX_HEIGHT_IN))
         height = fig.get_figheight() * 25.4
-        grid = fig.add_gridspec(2, 4, width_ratios=(0.5, 1.2, 1.0, 1.0), wspace=0.5, hspace=0.62,
-                                top=161 / height, bottom=93 / height, left=0.065, right=0.99)
+        grid = fig.add_gridspec(
+            2,
+            4,
+            width_ratios=(0.5, 1.2, 1.0, 1.0),
+            wspace=0.5,
+            hspace=0.62,
+            top=161 / height,
+            bottom=93 / height,
+            left=0.065,
+            right=0.99,
+        )
         row3 = _band(fig, 2, 71, 37, 0.235, 0.99, width_ratios=(14, 11), wspace=0.04)
         ax_a = fig.add_subplot(grid[0, 0])
         b_grid = grid[0, 1].subgridspec(1, 2, wspace=0.08)
         ax_b = fig.add_subplot(b_grid[0, 0])
         ax_b_error = fig.add_subplot(b_grid[0, 1], sharey=ax_b)
-        ax_c, ax_d = fig.add_subplot(grid[0, 2]), fig.add_subplot(grid[0, 3])
+        ax_c = fig.add_subplot(grid[0, 2])
+        ax_d = fig.add_subplot(grid[0, 3])
         ax_e, ax_f, ax_g, ax_h = (fig.add_subplot(grid[1, i]) for i in range(4))
-        ax_i, ax_j = fig.add_subplot(row3[0, 0]), fig.add_subplot(row3[0, 1])
+        ax_i = fig.add_subplot(row3[0, 0])
+        ax_j = fig.add_subplot(row3[0, 1])
 
         heldout_urgency_panel(ax_a, tables)
         residual_panels(ax_b, ax_b_error, tables)
@@ -710,12 +963,24 @@ def build_supp_models(tables: BehaviorTableSet, predictive: Path) -> Figure:
         parameter_recovery_grid_panel(ax_j, tables)
 
         box = ax_i.get_position()
-        fig.text(0.012, (box.y0 + box.y1) / 2, "Simulated from", rotation=90, ha="left", va="center", fontsize=7)
+        fig.text(
+            0.012,
+            (box.y0 + box.y1) / 2,
+            "Simulated from",
+            rotation=90,
+            ha="left",
+            va="center",
+            fontsize=7,
+        )
         indent = legend_row(fig, [(_MODEL_KEY[0], _MODEL_KEY[1][:2])], y=0.04)
-        legend_row(fig, [("", _MODEL_KEY[1][2:]), ("Data", [(_DOT, "Observed")])], y=0.012, x=indent)
+        legend_row(
+            fig, [("", _MODEL_KEY[1][2:]), ("Data", [(_DOT, "Observed")])], y=0.012, x=indent
+        )
         for ax, text in zip((ax_a, ax_b, ax_c, ax_d, ax_e, ax_f, ax_g, ax_h, ax_j), "abcdefghj"):
             letter(ax, text)
-        fig.text(0.008, ax_i.get_position().y1 + 0.022, "i", fontsize=7, fontweight="bold", va="bottom")
+        fig.text(
+            0.008, ax_i.get_position().y1 + 0.022, "i", fontsize=7, fontweight="bold", va="bottom"
+        )
     return fig
 
 
@@ -727,34 +992,41 @@ def write_supp_table(tables: BehaviorTableSet, out: Path) -> pd.DataFrame:
     extreme = tables.analysis("extremedt").set_index("subject")["n_extreme_dt"]
     dt_trials = summary["n_fast_dt_trials"] + summary["n_slow_dt_trials"]
     classified = summary[["n_easy_trials", "n_ambiguous_trials", "n_misleading_trials"]].sum(axis=1)
-    table = pd.DataFrame({
-        "Fast trials": summary["n_fast_dt_trials"],
-        "Slow trials": summary["n_slow_dt_trials"],
-        "Easy": summary["n_easy_trials"],
-        "Ambiguous": summary["n_ambiguous_trials"],
-        "Misleading": summary["n_misleading_trials"],
-        "Unclassified": dt_trials - classified,
-        "Simple RT baseline (ms)": summary["motor_baseline_ms"].round(0),
-        "Accuracy (%)": summary["percent_correct"].round(1),
-        "Anticipations": summary["n_fast_dt_anticipations"] + summary["n_slow_dt_anticipations"],
-        "Lapses": lapses.reindex(summary.index),
-        "Extreme decision times": extreme.reindex(summary.index),
-    })
+    table = pd.DataFrame(
+        {
+            "Fast trials": summary["n_fast_dt_trials"],
+            "Slow trials": summary["n_slow_dt_trials"],
+            "Easy": summary["n_easy_trials"],
+            "Ambiguous": summary["n_ambiguous_trials"],
+            "Misleading": summary["n_misleading_trials"],
+            "Unclassified": dt_trials - classified,
+            "Simple RT baseline (ms)": summary["motor_baseline_ms"].round(0),
+            "Accuracy (%)": summary["percent_correct"].round(1),
+            "Anticipations": summary["n_fast_dt_anticipations"]
+            + summary["n_slow_dt_anticipations"],
+            "Lapses": lapses.reindex(summary.index),
+            "Extreme decision times": extreme.reindex(summary.index),
+        }
+    )
     table.index.name = "Participant"
     table.to_csv(out / "SuppTable1_cohort.tsv", sep="\t")
     group = pd.DataFrame({"Mean": table.mean().round(1), "Min": table.min(), "Max": table.max()}).T
-    lines = ["| " + " | ".join(["Participant", *table.columns]) + " |",
-             "|" + "---|" * (len(table.columns) + 1)]
-    for name, row in table.iterrows():
-        lines.append("| " + " | ".join([name, *(f"{v:g}" for v in row)]) + " |")
-    for name, row in group.iterrows():
-        lines.append("| **" + name + "** | " + " | ".join(f"{v:g}" for v in row) + " |")
+    lines = [
+        "| " + " | ".join(["Participant", *table.columns]) + " |",
+        "|" + "---|" * (len(table.columns) + 1),
+    ]
+    for name, *values in table.itertuples(name=None):
+        lines.append("| " + " | ".join([name, *(f"{v:g}" for v in values)]) + " |")
+    for name, *values in group.itertuples(name=None):
+        lines.append("| **" + name + "** | " + " | ".join(f"{v:g}" for v in values) + " |")
     (out / "SuppTable1_cohort.md").write_text("\n".join(lines) + "\n")
     return table
 
 
 def main() -> None:
-    data_root, predictive, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+    data_root = Path(sys.argv[1])
+    predictive = Path(sys.argv[2])
+    out = Path(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
     tables = BehaviorTableSet(layout=DerivativeLayout(data_root))
     save(build_figure1(tables, predictive), out, "Fig1_task_behaviour")

@@ -39,9 +39,7 @@ def test_the_robust_measure_straddles_the_error_within_the_session():
     assert overall["n_post_error_trials"] == 1
     assert overall["n_post_correct_trials"] == 3
     # Mean post-error DT minus mean post-correct DT over the same trials.
-    assert overall["classical_pes_ms"] == pytest.approx(
-        1300.0 - np.mean([1000.0, 950.0, 1000.0])
-    )
+    assert overall["classical_pes_ms"] == pytest.approx(1300.0 - np.mean([1000.0, 950.0, 1000.0]))
 
 
 def test_a_pair_needs_both_neighbours_of_the_error_in_the_same_run():

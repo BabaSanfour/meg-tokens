@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 02: forward models and inverse operators per subject.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/02_ops.sh on fir.
+# Cohort array 02: forward models and inverse operators per subject.
 #
 #   mkdir -p logs
 #   sbatch --array=0-31 scripts/cohort_rebuild/02_ops.sh
@@ -36,6 +35,7 @@ CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
 MAN="${MAN:-/home/hamza97/meg-scratch/cohort_rebuild/manifests}"
 
 SUB=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/subjects.txt")
-echo "[$(date -Is)] rb-ops task=${SLURM_ARRAY_TASK_ID} subject=${SUB} commit=$(git -C "$REPO" rev-parse --short HEAD)"
+COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
+echo "[$(date -Is)] rb-ops task=${SLURM_ARRAY_TASK_ID} subject=${SUB} commit=${COMMIT}"
 "$PY" -m meg_tokens.cli.main --config "$CFG" meg source --subjects "$SUB"
 echo "[$(date -Is)] DONE rb-ops ${SUB}"

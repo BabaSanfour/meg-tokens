@@ -8,7 +8,7 @@ from pathlib import Path
 from mne_bids import BIDSPath
 
 from meg_tokens.behavior.tdms import parse_tdms_file, parse_tdms_filename
-from meg_tokens.core import normalize_subject_id
+from meg_tokens.core.entities import condition_key, normalize_subject_id
 from meg_tokens.io import save_table, sidecar_path
 
 
@@ -21,7 +21,7 @@ def write_beh_bids(tdms_path: str | Path, *, bids_root: str | Path, task: str = 
     bids_path = BIDSPath(
         subject=run_info.subject,
         task=task,
-        acquisition=run_info.condition.lower(),
+        acquisition=condition_key(run_info.condition),
         run=run_info.run,
         datatype="beh",
         suffix="beh",

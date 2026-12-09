@@ -32,18 +32,26 @@ def test_random_trial_class_inference_and_fallbacks():
         (AMBIGUOUS, 2, "ambiguous_sp2_sp3_sp5"),
         (MISLEADING, 3, "misleading_sp3"),
     ):
-        assert classify_trial(
-            "x", _profile(directions, target=1), infer_random_classes=True
-        ) == (trial_class, "inferred", rule)
+        assert classify_trial("x", _profile(directions, target=1), infer_random_classes=True) == (
+            trial_class,
+            "inferred",
+            rule,
+        )
 
     assert classify_trial("x", _profile(EASY, target=1), infer_random_classes=False) == (
-        0, "unclassified", "inference_disabled",
+        0,
+        "unclassified",
+        "inference_disabled",
     )
     assert classify_trial("x", None, infer_random_classes=True) == (
-        0, "unclassified", "no_correct_target",
+        0,
+        "unclassified",
+        "no_correct_target",
     )
     assert classify_trial("x", float("nan"), infer_random_classes=True) == (
-        0, "unclassified", "no_correct_target",
+        0,
+        "unclassified",
+        "no_correct_target",
     )
 
 
@@ -60,12 +68,36 @@ def test_recorded_and_repeat_labels():
 
 
 def test_recorded_numeric_labels():
-    assert classify_trial("1", None, infer_random_classes=False) == (1, "design", "recorded_numeric_label")
-    assert classify_trial(1, None, infer_random_classes=False) == (1, "design", "recorded_numeric_label")
-    assert classify_trial("2", None, infer_random_classes=False) == (2, "design", "recorded_numeric_label")
-    assert classify_trial("3", None, infer_random_classes=False) == (3, "design", "recorded_numeric_label")
-    assert classify_trial("0", None, infer_random_classes=False) == (0, "unclassified", "recorded_numeric_label")
-    assert classify_trial(9, None, infer_random_classes=False) == (9, "unclassified", "recorded_numeric_label")
+    assert classify_trial("1", None, infer_random_classes=False) == (
+        1,
+        "design",
+        "recorded_numeric_label",
+    )
+    assert classify_trial(1, None, infer_random_classes=False) == (
+        1,
+        "design",
+        "recorded_numeric_label",
+    )
+    assert classify_trial("2", None, infer_random_classes=False) == (
+        2,
+        "design",
+        "recorded_numeric_label",
+    )
+    assert classify_trial("3", None, infer_random_classes=False) == (
+        3,
+        "design",
+        "recorded_numeric_label",
+    )
+    assert classify_trial("0", None, infer_random_classes=False) == (
+        0,
+        "unclassified",
+        "recorded_numeric_label",
+    )
+    assert classify_trial(9, None, infer_random_classes=False) == (
+        9,
+        "unclassified",
+        "recorded_numeric_label",
+    )
 
 
 def test_real_run_classifies_and_round_trips_from_raw_bids(tmp_path, behavior_logs):

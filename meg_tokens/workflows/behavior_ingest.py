@@ -11,7 +11,7 @@ from meg_tokens.behavior.tables import add_run_metadata, read_raw_behavior_table
 from meg_tokens.behavior.tdms import TdmsRunInfo
 from meg_tokens.behavior.tdms_bids import raw_behavior_files, read_raw_behavior_sidecar
 from meg_tokens.core import ProjectConfig, WorkflowResult, normalize_subject_id
-from meg_tokens.io import DerivativeLayout, git_provenance, save_table
+from meg_tokens.io import DerivativeLayout, runtime_provenance, save_table
 
 
 def ingest_subject_behavior(
@@ -32,7 +32,7 @@ def ingest_subject_behavior(
             "`meg-tokens meg stage-raw` and `meg-tokens meg apply-raw-staging` first."
         )
 
-    provenance = git_provenance()
+    provenance = runtime_provenance()
     records = []
     for table_path in table_paths:
         metadata = read_raw_behavior_sidecar(table_path)
@@ -108,10 +108,14 @@ def ingest_behavior(
             "and `meg-tokens meg apply-raw-staging` before ingesting."
         )
 
-    selected = list(subjects) if subjects else sorted(
-        path.name.removeprefix("sub-")
-        for path in bids_root.glob("sub-*")
-        if path.is_dir() and (path / "beh").is_dir() and path.name != "sub-emptyroom"
+    selected = (
+        list(subjects)
+        if subjects
+        else sorted(
+            path.name.removeprefix("sub-")
+            for path in bids_root.glob("sub-*")
+            if path.is_dir() and (path / "beh").is_dir() and path.name != "sub-emptyroom"
+        )
     )
     if not selected:
         raise FileNotFoundError(
@@ -132,7 +136,6 @@ def ingest_behavior(
         )
     return WorkflowResult(
         stage="behavior_ingestion",
-        inputs=tuple(Path(record["input"]) for record in records),
         outputs=tuple(Path(record["output"]) for record in records),
         settings={
             "subjects": [subject for subject in selected],

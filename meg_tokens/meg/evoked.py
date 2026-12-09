@@ -1,7 +1,7 @@
 """Event-related fields per condition, in sensors and in source regions, through
 MNE-Python. Specification: ``docs/meg.md`` (Decisions, Event-related fields).
 
-    Epochs[condition].average()                              (sensors, per run)
+    Epochs[query].average()                                  (sensors, per run)
     -> apply_inverse, sLORETA at nave = 1, three orientations
     -> cortex: normal component
        -> extract_label_time_course, mode="mean_flip"        (signed, per region)
@@ -20,29 +20,40 @@ from __future__ import annotations
 
 import mne
 import numpy as np
+import pandas as pd
 
+from meg_tokens.core.constants import (
+    CONDITION_KEYS,
+    ELIGIBLE_QUERY,
+    QUINTILE_COUNT,
+    TASK_CONDITIONS,
+)
 from meg_tokens.meg.sources import LAMBDA2, METHOD
 
-CLASSES = ("easy", "ambiguous", "misleading")
-# Response side 1 is the right hand and target, side 2 the left (docs/behavior.md).
-SIDES = {1: "right", 2: "left"}
-CONDITIONS = tuple(
-    f"{speed}-{trial_class}-{side}"
-    for speed in ("fast", "slow")
-    for trial_class in CLASSES
-    for side in SIDES.values()
-)
 
+def build_quintile_groups(
+    trials: pd.DataFrame, *, n_quantiles: int = QUINTILE_COUNT
+) -> tuple[dict[str, np.ndarray], dict[str, float]]:
+    """Split eligible Fast and Slow trials into per-condition decision-time quantiles.
 
-def condition_masks(metadata) -> dict[str, np.ndarray]:
-    """Which epochs belong to each of the twelve conditions; unclassified trials belong to none."""
-    speed = metadata["condition"].str.lower().to_numpy()
-    trial_class = metadata["trial_class_name"].to_numpy()
-    side = metadata["choice_side"].map(SIDES).to_numpy()
-    return {
-        name: (speed == name.split("-")[0]) & (trial_class == name.split("-")[1]) & (side == name.split("-")[2])
-        for name in CONDITIONS
+    Returns ``(group_indices, mean_dt_ms)`` keyed by ``'{speed}-q{1..n_quantiles}'``.
+    """
+    valid = trials.query(ELIGIBLE_QUERY).dropna(subset=["dt_ms"])
+    q = valid.groupby("condition")["dt_ms"].transform(
+        lambda s: pd.qcut(s.rank(method="first"), n_quantiles, labels=False) + 1
+    )
+    by_bin = valid.assign(q=q).groupby(["condition", "q"])
+    means = by_bin["dt_ms"].mean().to_dict()
+    keys = [
+        (cond, i, f"{CONDITION_KEYS[cond]}-q{i}")
+        for cond in TASK_CONDITIONS
+        for i in range(1, n_quantiles + 1)
+    ]
+    groups = {
+        name: np.asarray(by_bin.groups.get((cond, i), ()), dtype=int) for cond, i, name in keys
     }
+    mean_dt = {name: float(means.get((cond, i), np.nan)) for cond, i, name in keys}
+    return groups, mean_dt
 
 
 def source_time_courses(
@@ -69,12 +80,30 @@ def source_time_courses(
     single = evoked.copy()
     single.nave = 1
     estimate = mne.minimum_norm.apply_inverse(
-        single, inv, LAMBDA2, METHOD, pick_ori="vector", prepared=True, verbose=False,
+        single,
+        inv,
+        LAMBDA2,
+        METHOD,
+        pick_ori="vector",
+        prepared=True,
+        verbose=False,
     )
     normal = estimate.surface().project("normal", src[:2])[0]
-    regions = mne.extract_label_time_course(normal, labels, src[:2], mode="mean_flip", allow_empty=True, verbose=False)
+    regions = mne.extract_label_time_course(
+        normal,
+        labels,
+        src[:2],
+        mode="mean_flip",
+        allow_empty=True,
+        verbose=False,
+    )
     regions[[len(label.restrict(src[:2]).vertices) == 0 for label in labels]] = np.nan
     structures = mne.extract_label_time_course(
-        estimate.volume(), deep, src[2:], mode="mean", mri_resolution=False, verbose=False,
+        estimate.volume(),
+        deep,
+        src[2:],
+        mode="mean",
+        mri_resolution=False,
+        verbose=False,
     )
     return regions, structures, morph.apply(normal).data

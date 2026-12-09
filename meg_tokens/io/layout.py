@@ -6,13 +6,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence
 
-from meg_tokens.core import normalize_subject_id, parse_run_label
+from meg_tokens.core import condition_key, normalize_subject_id, parse_run_label
+from meg_tokens.core.constants import DEFAULT_APERIODIC_MODE, DEFAULT_TASK, PARCELLATION
 
 from .contract import derivative_path
 
 
 def _condition(value: Optional[str]) -> Optional[str]:
-    return value.lower() if value else None
+    return condition_key(value) if value else None
 
 
 def _description(*parts: Optional[str]) -> Optional[str]:
@@ -25,13 +26,13 @@ class DerivativeLayout:
     """Build exact MEG Tokens derivative paths from canonical entities."""
 
     root: Path
-    task: str = "tokens"
+    task: str = DEFAULT_TASK
 
     def __init__(
         self,
         root: str | Path,
         *,
-        task: str = "tokens",
+        task: str = DEFAULT_TASK,
     ) -> None:
         object.__setattr__(self, "root", Path(root))
         object.__setattr__(self, "task", task)
@@ -50,8 +51,8 @@ class DerivativeLayout:
     ) -> Path:
         # The single place a subject label is canonicalized. Labels arrive
         # canonical -- the CLI normalizes on entry, the staged tree is
-        # canonical by construction -- so this is the funnel, not a check
-        # repeated by every caller.
+        # canonical by construction -- so this is the funnel, not repeated
+        # validation by every caller.
         return derivative_path(
             self.root,
             subject=normalize_subject_id(subject) if subject.lower() != "group" else "group",
@@ -91,9 +92,7 @@ class DerivativeLayout:
             candidates = [self.behavior(subject=subject, run=run_number, condition=condition)]
         else:
             candidates = sorted(
-                directory.glob(
-                    f"sub-{subject}_task-{self.task}_run-{run_number}_desc-*_beh.tsv"
-                )
+                directory.glob(f"sub-{subject}_task-{self.task}_run-{run_number}_desc-*_beh.tsv")
             )
         existing = [path for path in candidates if path.is_file()]
         if not existing:
@@ -116,19 +115,12 @@ class DerivativeLayout:
     ) -> list[Path]:
         """Find parsed behavior derivatives using canonical entities."""
         subject_filter = (
-            {normalize_subject_id(subject) for subject in subjects}
-            if subjects
-            else None
+            {normalize_subject_id(subject) for subject in subjects} if subjects else None
         )
         condition_filter = (
-            {condition.lower() for condition in conditions}
-            if conditions
-            else None
+            {condition_key(condition) for condition in conditions} if conditions else None
         )
-        pattern = (
-            f"derivatives/sub-*/beh/"
-            f"sub-*_task-{self.task}_run-*_desc-*_beh.tsv"
-        )
+        pattern = f"derivatives/sub-*/beh/sub-*_task-{self.task}_run-*_desc-*_beh.tsv"
         selected = []
         for path in sorted(self.root.glob(pattern)):
             if not path.is_file():
@@ -137,7 +129,7 @@ class DerivativeLayout:
             description = path.stem.split("_desc-", 1)[1].rsplit("_beh", 1)[0]
             if subject_filter is not None and subject not in subject_filter:
                 continue
-            if condition_filter is not None and description.lower() not in condition_filter:
+            if condition_filter is not None and condition_key(description) not in condition_filter:
                 continue
             selected.append(path)
         if not selected:
@@ -235,6 +227,24 @@ class DerivativeLayout:
             extension=".fif",
         )
 
+    def artifact_raw(
+        self,
+        *,
+        subject: str,
+        run: str,
+        condition: Optional[str] = None,
+        processing: str = "clean",
+    ) -> Path:
+        run_number, inferred = parse_run_label(run)
+        return self.path(
+            subject=subject,
+            run=run_number,
+            processing=processing,
+            description=_description(_condition(condition or inferred), "artifact"),
+            suffix="raw",
+            extension=".fif",
+        )
+
     def epochs(
         self,
         *,
@@ -275,23 +285,6 @@ class DerivativeLayout:
             extension=".tsv",
         )
 
-    def find_epochs(
-        self,
-        *,
-        subject: str,
-        run: str,
-        condition: Optional[str],
-        alignment: str,
-        stream: str,
-    ) -> Path:
-        """The epoch derivative for one run, lock and stream, which must exist."""
-        path = self.epochs(
-            subject=subject, run=run, condition=condition, alignment=alignment, stream=stream,
-        )
-        if not path.is_file():
-            raise FileNotFoundError(f"No epochs at {path}. Run `meg-tokens meg epoch` first.")
-        return path
-
     def source(
         self,
         *,
@@ -328,97 +321,134 @@ class DerivativeLayout:
 
     def band_noise_cov(self, *, subject: str, band: str) -> Path:
         """One subject's empty-room noise covariance band-passed to ``band``."""
-        return self.path(subject=subject, description=f"noise-{band}", suffix="cov", extension=".fif")
+        return self.path(
+            subject=subject, description=f"noise-{band}", suffix="cov", extension=".fif"
+        )
 
     def trans(self, *, subject: str, run: str, condition: str) -> Path:
         """One recording's MEG-MRI transform, as coregistration writes it."""
-        return self.source(subject=subject, run=run, condition=condition, suffix="trans", extension=".fif")
+        return self.source(
+            subject=subject, run=run, condition=condition, suffix="trans", extension=".fif"
+        )
 
     def forward(self, *, subject: str, run: str, condition: str) -> Path:
         """One recording's forward model; it does not depend on the stream."""
-        return self.source(subject=subject, run=run, condition=condition, suffix="fwd", extension=".fif")
+        return self.source(
+            subject=subject, run=run, condition=condition, suffix="fwd", extension=".fif"
+        )
 
     def inverse(self, *, subject: str, run: str, condition: str, stream: str) -> Path:
         """One recording's inverse operator for one stream."""
         return self.source(
-            subject=subject, run=run, condition=condition, processing=stream, suffix="inv", extension=".fif",
+            subject=subject,
+            run=run,
+            condition=condition,
+            processing=stream,
+            suffix="inv",
+            extension=".fif",
         )
 
-    def band_power(self, *, subject: str, stream: str, lock: str, space: str, variant: Optional[str] = None) -> Path:
-        """One subject's single-trial band power around one lock, every Fast and Slow run, one stream and space.
+    def band_power(
+        self, *, subject: str, stream: str, lock: str, space: str, variant: Optional[str] = None
+    ) -> Path:
+        """Single-trial band power around one lock across Fast/Slow runs, stream, and space.
 
         ``variant`` names a second copy computed differently, ``induced`` for
         the task events' responses taken out (``band_power_run``).
         """
         return self.path(
-            subject=subject, processing=stream, space=space, description=_description(lock, variant),
-            suffix="power", extension=".h5",
+            subject=subject,
+            processing=stream,
+            space=space,
+            description=_description(lock, variant),
+            suffix="power",
+            extension=".h5",
         )
 
     def band_power_part(
-        self, *, subject: str, run: str, condition: str, stream: str, band: str, space: str,
+        self,
+        *,
+        subject: str,
+        run: str,
+        condition: str,
+        stream: str,
+        band: str,
+        space: str,
         variant: Optional[str] = None,
     ) -> Path:
         """One run's band power in one band, every lock: a part of the subject's band power."""
         run_number, inferred = parse_run_label(run)
         return self.path(
-            subject=subject, run=run_number, processing=stream, space=space,
-            description=_description(_condition(condition or inferred), band, variant), suffix="power", extension=".h5",
+            subject=subject,
+            run=run_number,
+            processing=stream,
+            space=space,
+            description=_description(_condition(condition or inferred), band, variant),
+            suffix="power",
+            extension=".h5",
         )
 
-    def band_power_means(self, *, subject: str, stream: str, lock: str, variant: Optional[str] = None) -> Path:
-        """A subject's mean band power per condition and per decision-time quintile, around one lock."""
+    def band_power_means(
+        self, *, subject: str, stream: str, lock: str, variant: Optional[str] = None
+    ) -> Path:
+        """Mean band power per condition and decision-time quintile around one lock."""
         return self.path(
-            subject=subject, processing=stream, space="HCPMMP1", description=_description(lock, variant),
-            suffix="powermeans", extension=".h5",
+            subject=subject,
+            processing=stream,
+            space=PARCELLATION,
+            description=_description(lock, variant),
+            suffix="powermeans",
+            extension=".h5",
         )
 
     def band_power_means_space(
-        self, *, subject: str, stream: str, lock: str, band: str, space: str, variant: Optional[str] = None,
+        self,
+        *,
+        subject: str,
+        stream: str,
+        lock: str,
+        band: str,
+        space: str,
+        variant: Optional[str] = None,
     ) -> Path:
-        """A subject's mean band power per condition and decision-time quintile, one lock and band, on
-        ``fsaverage`` (the cortex's 8,196 sources)."""
+        """Mean band power per condition and decision-time quintile on ``fsaverage``.
+
+        Covers one lock and band across the cortex's 8,196 sources.
+        """
         return self.path(
-            subject=subject, processing=stream, space=space, description=_description(lock, band, variant),
-            suffix="powermeans", extension=".h5",
+            subject=subject,
+            processing=stream,
+            space=space,
+            description=_description(lock, band, variant),
+            suffix="powermeans",
+            extension=".h5",
         )
 
     def band_power_trials(self, *, subject: str, stream: str, lock: str) -> Path:
         """The trials of a subject's band power, in its order: one row per trial, both spaces."""
         return self.path(
-            subject=subject, processing=stream, description=lock, suffix="trials", extension=".tsv",
+            subject=subject,
+            processing=stream,
+            description=lock,
+            suffix="trials",
+            extension=".tsv",
         )
 
     def evoked(self, *, subject: str, stream: str, lock: str, space: str) -> Path:
-        """One subject's twelve condition averages around one lock, in source space (``HCPMMP1`` or ``fsaverage``)."""
+        """Twelve condition averages around one lock in source space (HCPMMP1/fsaverage)."""
         return self.path(
-            subject=subject, processing=stream, space=space, description=lock, suffix="erp", extension=".h5",
+            subject=subject,
+            processing=stream,
+            space=space,
+            description=lock,
+            suffix="erp",
+            extension=".h5",
         )
 
-    def trajectories(
-        self, *, stream: str, lock: str, space: str, fit: str, measure: str,
-        window: Optional[tuple[float, float]] = None, deep: bool = False, variant: Optional[str] = None,
+    def evoked_sensors(
+        self, *, subject: str, run: str, condition: str, stream: str, lock: str
     ) -> Path:
-        """The cohort's PCA trajectories around one lock: one fit, one measure, every band.
-
-        A window other than the lock's whole one is named in milliseconds,
-        ``m`` for minus: ``-1.25, 1.2`` is ``m1250to1200ms``; a fit with the deep
-        structures beside the regions adds ``withdeep``.
-        """
-        def ms(seconds: float) -> str:
-            value = int(round(seconds * 1000))
-            return f"m{-value}" if value < 0 else str(value)
-
-        tag = ("" if window is None else f"-{ms(window[0])}to{ms(window[1])}ms") + ("-withdeep" if deep else "")
-        if variant is not None:
-            tag += f"-{variant}"
-        return self.path(
-            subject="group", processing=stream, space=space, description=f"{lock}-{fit}-{measure}{tag}",
-            suffix="trajectories", extension=".h5",
-        )
-
-    def evoked_sensors(self, *, subject: str, run: str, condition: str, stream: str, lock: str) -> Path:
-        """One run's condition averages around one lock, in the sensors and that run's head position (MNE evoked file)."""
+        """One run's sensor condition averages around one lock (MNE evoked file)."""
         run_number, inferred = parse_run_label(run)
         return self.path(
             subject=subject,
@@ -429,52 +459,8 @@ class DerivativeLayout:
             extension=".fif",
         )
 
-    def find_source_manifest(
-        self,
-        *,
-        subject: str,
-        run: str,
-        condition: Optional[str],
-        alignment: str,
-        source_method: str,
-    ) -> Path:
-        """Find the unique source-estimate manifest for one run."""
-        run_number, inferred = parse_run_label(run)
-        condition = condition or inferred
-        expected = self.source(
-            subject=subject,
-            run=run_number,
-            condition=condition,
-            description=f"{alignment}-{source_method}",
-            suffix="stcmanifest",
-            extension=".tsv",
-        )
-        if expected.is_file():
-            return expected
-
-        condition_part = f"{condition.lower()}-" if condition else ""
-        pattern = (
-            f"**/sub-{subject}_task-{self.task}_run-{run_number}_"
-            f"desc-{condition_part}{alignment}-{source_method}_stcmanifest.tsv"
-        )
-        matches = sorted(path for path in self.root.glob(pattern) if path.is_file())
-        if not matches:
-            raise FileNotFoundError(
-                "No source-estimate manifest found for "
-                f"subject={subject}, run={run_number}, condition={condition}, "
-                f"alignment={alignment}, method={source_method}. Expected: {expected}"
-            )
-        if len(matches) > 1:
-            raise ValueError(f"Multiple source-estimate manifests matched: {matches}")
-        return matches[0]
-
     def raw_staging_manifest(self) -> Path:
-        """Path to the group-level Stage 0 raw-BIDSification manifest.
-
-        One manifest covers every subject a ``meg-tokens meg stage-raw``
-        run was asked to plan; re-running the plan overwrites it, matching
-        the other group-level manifests in this layout.
-        """
+        """Path to the group-level Stage 0 raw-BIDSification manifest."""
         return self.path(
             subject="group",
             datatype="meg",
@@ -483,305 +469,103 @@ class DerivativeLayout:
             extension=".tsv",
         )
 
-    def erp(
-        self,
-        *,
-        subject: str,
-        run: str,
-        condition: Optional[str],
-        alignment: str,
-        source_method: str,
-        parc: str,
-        suffix: str,
-        extension: str,
+    def checks(
+        self, *, subject: str, check: str, stream: Optional[str] = None, extension: str = ".h5"
     ) -> Path:
-        run_number, inferred = parse_run_label(run)
+        """One subject's measurements for a report check (``cleaning``), or ``group``."""
         return self.path(
             subject=subject,
-            run=run_number,
-            description=_description(_condition(condition or inferred), alignment, source_method, parc),
-            suffix=suffix,
+            processing=stream,
+            description=check,
+            suffix="checks",
             extension=extension,
         )
-
-    def find_erp(
-        self,
-        *,
-        subject: str,
-        condition: str,
-        alignment: str,
-        source_method: str,
-        parc: str,
-        runs: Optional[Sequence[str]] = None,
-    ) -> list[Path]:
-        """Find ERP arrays for one subject and condition."""
-        if runs:
-            candidates = [
-                self.erp(
-                    subject=subject,
-                    run=run,
-                    condition=condition,
-                    alignment=alignment,
-                    source_method=source_method,
-                    parc=parc,
-                    suffix="erp",
-                    extension=".npy",
-                )
-                for run in runs
-            ]
-            existing = [path for path in candidates if path.is_file()]
-        else:
-            pattern = (
-                f"**/sub-{subject}_task-{self.task}_run-*_"
-                f"desc-{condition.lower()}-{alignment}-{source_method}-{parc}_erp.npy"
-            )
-            existing = sorted(path for path in self.root.glob(pattern) if path.is_file())
-        if not existing:
-            detail = f", runs={list(runs)}" if runs else ""
-            raise FileNotFoundError(
-                "No ERP derivatives found for "
-                f"subject={subject}, condition={condition}, alignment={alignment}, "
-                f"source_method={source_method}, parc={parc}{detail}"
-            )
-        return sorted(existing)
-
-    def discover_erp_subjects(
-        self,
-        *,
-        conditions: Sequence[str],
-        alignment: str,
-        source_method: str,
-        parc: str,
-    ) -> list[str]:
-        """Find subjects with ERP arrays for every requested condition."""
-        subject_sets = []
-        for condition in conditions:
-            pattern = (
-                f"**/sub-*_task-{self.task}_run-*_"
-                f"desc-{condition.lower()}-{alignment}-{source_method}-{parc}_erp.npy"
-            )
-            subject_sets.append(
-                {
-                    path.name.split("_", 1)[0].replace("sub-", "")
-                    for path in self.root.glob(pattern)
-                    if path.is_file()
-                }
-            )
-        common = set.intersection(*subject_sets) if subject_sets else set()
-        if not common:
-            raise FileNotFoundError(
-                f"No subjects have ERP derivatives for all requested conditions: {conditions}"
-            )
-        return sorted(common)
-
-    def power(
-        self,
-        *,
-        subject: str,
-        run: str,
-        condition: Optional[str],
-        alignment: str,
-        source_method: str,
-        power_method: str,
-        band: str,
-    ) -> Path:
-        run_number, inferred = parse_run_label(run)
-        return self.path(
-            subject=subject,
-            run=run_number,
-            description=_description(
-                _condition(condition or inferred),
-                alignment,
-                source_method,
-                power_method,
-                band.replace("_", "-"),
-            ),
-            suffix="power",
-            extension=".npy",
-        )
-
-    def checks(self, *, subject: str, check: str, stream: Optional[str] = None, extension: str = ".h5") -> Path:
-        """One subject's measurements for one of the report's checks (``cleaning``, ``flicker``),
-        or with subject ``group`` the cohort's; a check made per stream names it."""
-        return self.path(subject=subject, processing=stream, description=check, suffix="checks", extension=extension)
 
     def checks_figure(self, *, view: str, extension: str) -> Path:
         """One of the report's MEG figures, beside the behavioural ones under ``sub-group/fig``."""
-        return self.path(subject="group", datatype="fig", description=f"checks-{view}", suffix="meg", extension=extension)
+        return self.path(
+            subject="group",
+            datatype="fig",
+            description=f"checks-{view}",
+            suffix="meg",
+            extension=extension,
+        )
 
     def sensor_spectra(self, *, subject: str, stream: str, lock: str) -> Path:
-        """One subject's trial-averaged magnetometer spectra around one lock, every Fast and Slow run."""
-        return self.path(subject=subject, processing=stream, description=lock, suffix="psd", extension=".h5")
+        """One subject's trial-averaged magnetometer spectra around one lock."""
+        return self.path(
+            subject=subject, processing=stream, description=lock, suffix="psd", extension=".h5"
+        )
 
     def band_choice(
-        self, *, stream: str, lock: str, aperiodic: str, suffix: str, extension: str, datatype: str = "meg",
-    ) -> Path:
-        """The cohort's band choice from spectral peaks: the specparam model (``specparam``, ``.json``), its
-        readings (``bands``, ``.h5``) and their figures (``datatype="fig"``); a knee is named, the fixed
-        aperiodic component (the preprint's) is not."""
-        return self.path(
-            subject="group", datatype=datatype, processing=stream,
-            description=_description(lock, None if aperiodic == "fixed" else aperiodic), suffix=suffix,
-            extension=extension,
-        )
-
-    def group_stats(
         self,
         *,
-        conditions: Sequence[str],
-        alignment: str,
-        source_method: str,
-        parc: str,
+        stream: str,
+        lock: str,
+        aperiodic: str,
         suffix: str,
         extension: str,
+        datatype: str = "meg",
     ) -> Path:
+        """Cohort band choice from spectral peaks: specparam JSON, HDF5 readings, and figures.
+
+        A knee aperiodic component is named in the description; the fixed default is omitted.
+        """
+        ap_desc = None if aperiodic == DEFAULT_APERIODIC_MODE else aperiodic
         return self.path(
             subject="group",
-            description=_description(
-                conditions[0].lower(),
-                "vs",
-                conditions[1].lower(),
-                alignment,
-                source_method,
-                parc,
-            ),
+            datatype=datatype,
+            processing=stream,
+            description=_description(lock, ap_desc),
             suffix=suffix,
             extension=extension,
         )
 
-    def lateralized_stats(
-        self,
-        *,
-        condition: str,
-        alignment: str,
-        source_method: str,
-        parc: str,
-        suffix: str,
-        extension: str,
-    ) -> Path:
-        return self.path(
-            subject="group",
-            description=_description(
-                condition.lower(),
-                "lateralized",
-                alignment,
-                source_method,
-                parc,
-            ),
-            suffix=suffix,
-            extension=extension,
-        )
 
-    def decoding(
-        self,
-        *,
-        conditions: Sequence[str],
-        feature_source: str,
-        alignment: str,
-        source_method: str,
-        parc: Optional[str],
-        band: Optional[str],
-        suffix: str,
-        extension: str,
-        roi: Optional[str] = None,
-        lateralized: bool = False,
-    ) -> Path:
-        condition_parts = [conditions[0].lower(), "vs", *[item.lower() for item in conditions[1:]]]
-        return self.path(
-            subject="group",
-            description=_description(
-                *condition_parts,
-                feature_source,
-                alignment,
-                source_method,
-                parc,
-                band.replace("_", "-") if band else None,
-                roi,
-                "lateralized" if lateralized else None,
-            ),
-            suffix=suffix,
-            extension=extension,
-        )
+@dataclass(frozen=True)
+class StateSpaceLayout:
+    """Output paths for one state-space analysis run under ``output_root``."""
 
-    def connectivity(
-        self,
-        *,
-        subject: str,
-        run: str,
-        condition: str,
-        alignment: str,
-        source_method: str,
-        parc: str,
-        method: str,
-        suffix: str = "connectivity",
-        extension: str = ".npy",
-    ) -> Path:
-        run_number, _ = parse_run_label(run)
-        return self.path(
-            subject=subject,
-            run=run_number,
-            description=_description(condition.lower(), alignment, source_method, parc, method),
-            suffix=suffix,
-            extension=extension,
-        )
+    output_root: Path
 
-    def hilbert_feature(
-        self,
-        *,
-        subject: str,
-        run: str,
-        condition: str,
-        alignment: str,
-        source_method: str,
-        parc: str,
-        band: str,
-        feature: str,
-    ) -> Path:
-        run_number, _ = parse_run_label(run)
-        return self.path(
-            subject=subject,
-            run=run_number,
-            description=_description(
-                condition.lower(),
-                alignment,
-                source_method,
-                parc,
-                band.replace("_", "-"),
-                feature,
-            ),
-            suffix="hilbertfeature",
-            extension=".npy",
-        )
+    def __init__(self, output_root: str | Path) -> None:
+        object.__setattr__(self, "output_root", Path(output_root))
 
-    def pac(
-        self,
-        *,
-        subject: str,
-        run: str,
-        condition: str,
-        alignment: str,
-        source_method: str,
-        parc: str,
-        phase_bands: Sequence[str],
-        amplitude_bands: Sequence[str],
-        method: str,
-    ) -> Path:
-        run_number, _ = parse_run_label(run)
-        phase = "+".join(item.replace("_", "-") for item in phase_bands)
-        amplitude = "+".join(item.replace("_", "-") for item in amplitude_bands)
-        return self.path(
-            subject=subject,
-            run=run_number,
-            description=_description(
-                condition.lower(),
-                alignment,
-                source_method,
-                parc,
-                phase,
-                "to",
-                amplitude,
-                method.replace("_", "-"),
-            ),
-            suffix="pac",
-            extension=".npy",
-        )
+    def config_copy(self) -> Path:
+        return self.output_root / "config.toml"
+
+    def provenance(self, step: str) -> Path:
+        return self.output_root / f"{step}_provenance.json"
+
+    def trial_table(self, *, subject: str, lock: str) -> Path:
+        sub = normalize_subject_id(subject)
+        return self.output_root / "trial_tables" / f"sub-{sub}_lock-{lock}_trials.tsv"
+
+    def trial_latents(self, *, subject: str, lock: str) -> Path:
+        sub = normalize_subject_id(subject)
+        return self.output_root / "trial_tables" / f"sub-{sub}_lock-{lock}_latents.h5"
+
+    def trial_summary(self) -> Path:
+        return self.output_root / "trial_tables" / "summary.tsv"
+
+    def pca_band(self, *, band: str) -> Path:
+        return self.output_root / "pca" / f"band-{band}_pca.h5"
+
+    def pca_replication(self, *, band: str) -> Path:
+        return self.output_root / "pca" / f"band-{band}_replication.h5"
+
+    def pca_single_trials(self, *, subject: str, lock: str) -> Path:
+        sub = normalize_subject_id(subject)
+        return self.output_root / "pca" / "single_trials" / f"sub-{sub}_lock-{lock}_scores.h5"
+
+    def pca_summary(self) -> Path:
+        return self.output_root / "pca" / "summary.tsv"
+
+    def pca_run_baselines(self) -> Path:
+        return self.output_root / "pca" / "run_baselines.h5"
+
+    def geometry_band(self, *, band: str) -> Path:
+        return self.output_root / "geometry" / f"band-{band}_geometry.h5"
+
+    def geometry_summary(self) -> Path:
+        return self.output_root / "geometry" / "summary.tsv"

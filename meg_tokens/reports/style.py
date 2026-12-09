@@ -10,7 +10,6 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-STREAM_ORDER: Final[tuple[str, ...]] = ("dss", "ica")
 STREAM_COLORS: Final[Mapping[str, str]] = {
     "dss": "#6250d6",  # violet
     "ica": "#c98500",  # dark yellow
@@ -33,7 +32,7 @@ PANEL_HEIGHT_IN: Final[float] = 2.85
 PANEL_LETTER_PT: Final[float] = 12.0
 SAVEFIG_DPI: Final[int] = 400
 
-_PUBLICATION_RC: Final[dict[str, object]] = {
+PUBLICATION_RC: Final[dict[str, object]] = {
     "font.family": "sans-serif",
     "font.sans-serif": ["DejaVu Sans"],
     "font.size": 9,
@@ -68,7 +67,7 @@ _PUBLICATION_RC: Final[dict[str, object]] = {
 @contextmanager
 def apply_publication_style() -> Iterator[None]:
     """Scoped publication rcParams. Never leaks into the caller's session."""
-    with plt.rc_context(_PUBLICATION_RC):
+    with plt.rc_context(PUBLICATION_RC):
         yield
 
 
@@ -82,7 +81,11 @@ def figure_grid(
     height_ratios: Sequence[float] | None = None,
 ) -> tuple[Figure, np.ndarray]:
     """Create a styled figure and a 2-D ``(n_rows, n_cols)`` array of Axes."""
-    fig_width = (WIDTH_DOUBLE_IN if width == "double" else WIDTH_SINGLE_IN) if isinstance(width, str) else width
+    fig_width = (
+        (WIDTH_DOUBLE_IN if width == "double" else WIDTH_SINGLE_IN)
+        if isinstance(width, str)
+        else width
+    )
     fig, axes = plt.subplots(
         n_rows,
         n_cols,

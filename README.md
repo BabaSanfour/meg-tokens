@@ -5,30 +5,32 @@ Analysis library for decision-making dynamics on the **Tokens Task** with MEG. `
 ## Project Structure
 
 *   **`meg_tokens/`**: package.
-    *   `core/`: subject/run identifiers, project config, workflow result models.
+    *   `core/`: shared constants (bands, locks, query definitions, analysis defaults),
+        subject/run identifiers, project config, workflow result models.
     *   `behavior/`: TDMS parsing, behavioral metrics.
-    *   `meg/`: raw staging, coregistration, two-stream preprocessing (DSS and ICA), epoching, source localization.
-    *   `features/`: ERP, power, spectral, Hilbert, PAC, connectivity estimators.
-    *   `analysis/`: statistics, decoding, PCA trajectories.
-    *   `workflows/`: filesystem-aware processing/analysis stages.
-    *   `reports/`: figures, report tables.
+    *   `meg/`: raw staging, coregistration, two-stream preprocessing (DSS and ICA),
+        epoching, source localization, band-power extraction.
+    *   `analysis/`: trial-table/model-latent joining, PCA (`coco-pipe`), trajectory
+        geometry (`coco-pipe`), band-choice spectral analysis.
+    *   `workflows/`: filesystem-aware processing and state-space analysis stages.
+    *   `reports/`: MEG-check, coregistration, and band-choice figures.
     *   `cli/`: the `meg-tokens` command.
-    *   `io/`: derivative layout, `.npy`/JSON/xarray/table contracts.
-    *   `validation/`: golden-reference comparisons (`meg-tokens validate golden`).
+    *   `io/`: BIDS derivative layout (`DerivativeLayout`) and state-space run layout
+        (`StateSpaceLayout`).
 *   **`tests/`**: unit tests.
 *   **`docs/`**: [`behavior.md`](docs/behavior.md) (behavioral results, figures and their conventions), [`meg.md`](docs/meg.md) (MEG pipeline specification, deviations from the paper, open decisions, alignment QC and subject exclusion), [`data_contract.md`](docs/data_contract.md) (persisted data and metadata).
 *   **`pyproject.toml`**: package metadata/deps.
 *   **`archive/`**: raw scripts copied from the external drives -- `DDM_scripts/` (`scripts_new/` Python/Jupyter + `matlab_scripts/`), `DDM_analysis_scripts/` (Jupyter, from `DDM/scripts/`).
 
 Dependencies point down this list and never back up: `core` → `io` → domain
-packages (`behavior`, `meg`, `features`, `analysis`, `reports`) → `workflows` →
-`cli`. The CLI holds no scientific calculation or derivative naming; domain
-modules never import workflows or the CLI. There are no `utils` modules. The
-boundary test enforces this.
+packages (`behavior`, `meg`, `analysis`, `reports`) → `workflows` → `cli`.
+The CLI holds no scientific calculation or derivative naming; domain modules
+never import workflows or the CLI. There are no `utils` modules.
 
 ## Pipeline Execution Flow & Module Map
 
-Module map, in pipeline order. Stage numbers live only under [Running the Pipeline](#running-the-pipeline-cli), not here.
+Module map, in pipeline order. Stage numbers live only under
+[Running the Pipeline](#running-the-pipeline-cli).
 
 | Stage | Module | Purpose |
 | :--- | :--- | :--- |
@@ -36,13 +38,12 @@ Module map, in pipeline order. Stage numbers live only under [Running the Pipeli
 | **Behavioral Log Parsing** | [`classification.py`](meg_tokens/behavior/classification.py), [`schema.py`](meg_tokens/behavior/schema.py), [`behavior_ingest.py`](meg_tokens/workflows/behavior_ingest.py) | Reads the staged raw behavior, infers trial classes, validates the Stage 1 contract, and writes behavior derivatives. |
 | **Behavioral Metrics Extraction** | [`features.py`](meg_tokens/behavior/features.py) and [`performance.py`](meg_tokens/behavior/analyses/performance.py) | Computes choice RTs, accuracy, difficulty levels, and behavioral summaries. |
 | **Behavioral Characterization Analyses** | [`behavior_characterization.py`](meg_tokens/workflows/behavior_characterization.py) and [`behavior/analyses/`](meg_tokens/behavior/analyses) | Runs the full analysis battery described in `docs/behavior.md` over the trial-feature table: distributions, design/session effects, evidence, criterion scale, individual differences, and more. |
-| **Behavioral Reporting** | [`preprint_main_figures.py`](scripts/preprint_main_figures.py) and [`preprint_behaviour_figures.py`](scripts/preprint_behaviour_figures.py) | Builds Figure 1, Supplementary Figures S1–S2, and Supplementary Table 1 from the group derivatives. |
+| **Behavioral Reporting** | [`behavior_figure1.py`](scripts/behavior_figure1.py) and [`behavior_figures.py`](scripts/behavior_figures.py) | Builds Figure 1, Supplementary Figures S1–S2, and Supplementary Table 1 from the group derivatives. |
 | **MEG Preprocessing** | [`preprocessing.py`](meg_tokens/meg/preprocessing.py) | One shared trunk per recording (compensation, ZapLine, band-pass, bad channels and segments), then two cleaners -- DSS and ICA -- each persisted with its artifact estimate. |
 | **Epoch Extraction & Event Alignment** | [`epoching.py`](meg_tokens/meg/epoching.py) | Pairs go cues with behavioral trials and cuts padded epochs around four locks. |
 | **Neural Source Localization** | [`sources.py`](meg_tokens/meg/sources.py) | Computes noise covariance, BEM models, sets up source spaces, and applies minimum-norm inverses. |
-| **Source-Space Time-Frequency Power** | [`time_frequency.py`](meg_tokens/features/time_frequency.py) | Extracts band power from source estimates using modern MNE calls. |
-| **ERP Slicing, Parcellation, & Export** | [`erp.py`](meg_tokens/features/erp.py) | Aligns, pads, parcellates, and exports labeled `.npy` arrays with JSON sidecars. |
-| **Group Analyses** | [`analysis/`](meg_tokens/analysis) | Provides permutation statistics, decoding, and PCA trajectories (`trajectories.py`, through coco-pipe). |
+| **Source-Space Time-Frequency Power** | [`band_power.py`](meg_tokens/meg/band_power.py), [`workflows/band_power.py`](meg_tokens/workflows/band_power.py) | Extracts Hilbert band-power envelopes in HCP-MMP1 regions and fsaverage surface space. |
+| **State-Space Group Analyses** | [`analysis/`](meg_tokens/analysis), [`workflows/trial_tables.py`](meg_tokens/workflows/trial_tables.py), [`workflows/state_space.py`](meg_tokens/workflows/state_space.py), [`workflows/geometry.py`](meg_tokens/workflows/geometry.py) | Joins trial tables with behavioral model signals, fits shared-basis PCA, and computes per-participant trajectory geometry via `coco-pipe`. |
 
 ## 💾 Data Locations
 
@@ -71,10 +72,9 @@ real failures. Read this before running anything on the cluster.
 
 ### `fir` (Alliance cluster)
 
-Checkout `~/meg-tokens`, data root `/scratch/hamza97/meg-tokens`. The venv is a
-**real directory** at `~/meg-tokens/.venv` — not a symlink; it was rebuilt on
-2026-08-22 after the previous one turned out to be a dangling symlink into a
-deleted `/project/.../meg-tokens-venv`:
+Checkout `~/meg-tokens`, data root `/scratch/hamza97/meg-tokens` (fsaverage
+means live under `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`). The venv is a
+**real directory** at `~/meg-tokens/.venv` (not a symlink):
 
 ```bash
 module load StdEnv/2023 python/3.13
@@ -82,15 +82,12 @@ python -m venv .venv
 ./.venv/bin/pip install -e '.[modeling,dev]'
 ```
 
-Python 3.11 is the floor (`mne-denoise` 0.0.3 requires it) and 3.13 is what
-the desktop runs.
+Python 3.12 is the floor (`coco-pipe` requires >=3.12; `coco-pipe`, pinned at
+`3eb7ee1`, also requires `mne-bids>=0.21`) and 3.13 is what the desktop and
+`fir` run.
 
-Two traps worth stating plainly:
-
-- **`uv` is not available on `fir`**, so `uv.lock` is unusable there. Install
-  from `pyproject.toml` with pip.
-- **`pyddm` lives in the `modeling` extra.** A bare `pip install -e .` yields an
-  environment that imports fine and cannot fit a single model.
+**`pyddm` lives in the `modeling` extra.** A bare `pip install -e .` yields an
+environment that imports fine and cannot fit a single model.
 
 ### Configuration
 
@@ -107,10 +104,10 @@ carries its own untracked `logs/`, and losing those costs a re-derivation.
 ### Where each stage runs
 
 - **Figure regeneration is local**, from the copied group derivatives:
-  `python scripts/preprint_behaviour_figures.py <data_root> <predictive_dir> <out_dir>`.
+  `python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>`.
 - **Characterization and model fitting run on the cluster**, against the full
   data, **through Slurm on a compute node — never on a login node**.
-- Cluster command pattern: `uv run meg-tokens --config tokens.toml <command>`
+- Cluster command pattern: `./.venv/bin/meg-tokens --config tokens.toml <command>`
   from inside `~/meg-tokens`.
 
 ### Stage ordering for the sequential-sampling models
@@ -204,20 +201,17 @@ meg-tokens --config tokens.toml behavior characterization
 ### Stage 3: MEG Preprocessing
 Builds one shared trunk per staged CTF recording (compensation, ZapLine,
 0.5–150 Hz, bad channels and segments), then cleans it with DSS and with ICA
-and writes one `proc-<stream>` derivative per cleaner. The specification is
-`docs/meg.md`. Defaults to every staged subject and both
-streams (`--streams` narrows):
-```bash
-meg-tokens --config tokens.toml meg preprocess
-meg-tokens --config tokens.toml meg preprocess --subjects H01 H02
-```
-`--run` narrows to a single recording, for one subject:
+and writes both `proc-<stream>` derivatives for one subject and run. The
+specification is `docs/meg.md`:
 ```bash
 meg-tokens --config tokens.toml meg preprocess --subjects H01 --run Slow1
 ```
 
 ### Stage 4: Epoch Extraction & Event Alignment
-Cuts the Fast and Slow runs of both Stage 3 streams into padded epochs around the go cue, the button press, the feedback and the decision, with the trial features as metadata; `--locks` and `--streams` narrow it. Outlier epochs are dropped against thresholds from the whole cohort, so the amplitudes of every subject and the thresholds come first:
+Cuts the Fast and Slow runs of both Stage 3 streams into epochs around the go cue, the
+button press, the feedback, and the decision, with the trial features as metadata; `--locks`
+and `--streams` narrow the run. Outlier epochs are dropped against thresholds from the whole
+cohort, so the amplitudes of every subject and the cohort thresholds are computed first:
 ```bash
 meg-tokens --config tokens.toml meg epoch-amplitudes --subjects H01 H02
 meg-tokens --config tokens.toml meg epoch-thresholds
@@ -225,34 +219,117 @@ meg-tokens --config tokens.toml meg epoch --subjects H01 H02
 ```
 
 ### Stage 5: Behavioral Figures
-Generates model-predicted behavioral checks (`scripts/ssm_predictive_checks.py`) and builds Figure 1 (via `scripts/preprint_main_figures.py`), Supplementary Figures S1–S2, and Supplementary Table 1 from the group derivatives:
+Generates model-predicted behavioral checks (`scripts/ssm_predictive_checks.py`) and builds
+Figure 1 (via `scripts/behavior_figure1.py`), Supplementary Figures S1–S2, and Supplementary
+Table 1 from the group derivatives:
 ```bash
 python scripts/ssm_predictive_checks.py <trialfeatures.tsv> <ssmcomparison.tsv> <predictive_dir>
-python scripts/preprint_behaviour_figures.py <data_root> <predictive_dir> <out_dir>
+python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>
 ```
 
-### Stages 6 onward: source reconstruction, features, group analyses
+### Stages 6 onward: checks, band choice, and state-space analyses
 
-Commands exist for every later stage -- `meg source`, `features
-{erp,power,hilbert,pac,connectivity}`, `analyze
-{statistics,lateralization,decoding,spatial-decoding}`, the
-matching `report` figures, and `validate golden` -- but they were ported from
-the original notebooks and **none has run on this project's data**. Each is
-rebuilt against [`docs/meg.md`](docs/meg.md) when
-its stage is reached; until then treat them as unverified, and read their
-options from `meg-tokens <domain> <command> --help`.
-
-`meg sensor-spectra`, `analyze band-choice` and `report band-choice` are
-rebuilt: each subject's magnetometer spectra, and the preprint's band choice
-from their spectral peaks (its Fig S1) with the checks of it
-(`pca_replication.md`, claim 0, in the PhD hub `handoff/meg_tokens_notes/`).
+`report band-choice` regenerates the cohort's sensor-spectra band-choice results and figures
+(specparam group report and band-edge figures) in one command (`scripts/band_choice.sh`).
 
 `meg checks`, `analyze checks` and `report checks` measure what the cleaning
-does (line noise, clean spectra, artifact-locked averages, the token flicker)
-and draw the report's MEG figures beside the behavioural ones (`docs/meg.md`,
-Checks); on `fir` through `scripts/checks_array.sh` and `scripts/checks.sh`.
+does (line noise, clean spectra, artifact-locked averages) and draw the report's
+MEG figures beside the behavioural ones (`docs/meg.md`, Checks); on `fir`
+through `scripts/checks_array.sh` and `scripts/checks.sh`.
 
-`analyze trajectories` is rebuilt: PCA trajectories of the cohort's condition
-means through coco-pipe, fitted on their grand average or on every subject's
-means pooled (`docs/meg.md` §2, Analyses). It runs on `fir` as a Slurm array,
-`scripts/trajectories_array.sh`, one task per analysis, stream and lock.
+## State-space analysis pipeline
+
+One TOML file specifies a state-space analysis run
+([`config/state_space.toml.template`](config/state_space.toml.template)).
+Every step reads the previous step's outputs and writes only under `output_root`,
+alongside a copy of the config and a `<step>_provenance.json` record (git commits,
+package versions, timings, and run-health counts). Upstream MEG derivatives
+(`/scratch/hamza97/meg-tokens/BIDS/derivatives`, with fsaverage means under
+`/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`) and behavioral
+derivatives are never modified. Omitting `subjects` discovers participants with
+staged MEG via `meg_bids.staged_subjects`, which delegates to
+`mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom",`
+`ignore_datatypes=("beh", "anat"))` (returning all 32 staged participants
+`H01`–`H32` on `fir`), and stops with a missing-file error if a discovered
+participant lacks band power.
+
+Fit, 12-class, and error groups are defined as MNE-style metadata query strings
+in `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4 speed ×
+choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
+`ERROR_EVIDENCE_SIDE_QUERIES`, and `ERROR_CHOSEN_SIDE_QUERIES`, each including
+`primary_analysis_eligible == True` and using `Fast`/`Slow` condition labels).
+Steps 2–3 evaluate them with `trials.query` or `DataContainer.select`, and build
+decision-time quintiles with `build_quintile_groups` (`pd.qcut`). Step 2
+(`state-space pca`) computes pre-go `db_run` linear baselines once per
+participant with `DataContainer.aggregate` by `(condition, run)`, reads each
+band once into a `DataContainer`, aggregates split means directly in xarray
+(`float64`), stores projected split scores (`*_scores`) in `float64` while
+keeping `single_trials` in `float32`, and checks leave-one-participant-out and
+split-half stability on the leading `top_k` (default `4`) components. Step 3
+(`state-space geometry`) reads condition means directly from Step 2's
+`projections/<lock>/fit_scores`, smooths with
+`smooth_sigmas_ms = (25.0, 10.0, 50.0)` (first value primary), and writes
+curvature, turning angle, and tortuosity under `mean_curvature`,
+`mean_turning_angle`, and `tortuosity`.
+
+### Default specification (DSS × total sLORETA, 4 groups, `db_run`, 20 PCs, HCP-MMP1 regions)
+
+Create `state_space.toml` with the three paths (all analysis settings default to
+this specification, including `n_components = 20`, `top_k = 4`, and
+`smooth_sigmas_ms = [25.0, 10.0, 50.0]`):
+
+```toml
+[paths]
+bids_root = "/scratch/hamza97/meg-tokens/BIDS"
+behavior_root = "/scratch/hamza97/meg-tokens/BIDS"
+output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space"
+```
+
+Run steps 1–3 on the cluster via Slurm (`scripts/state_space.sh`, sized to
+`--mem=64G`, verifies that the `meg-tokens` and `coco-pipe` packages installed
+in the venv match the expected clean commits):
+
+```bash
+mkdir -p logs
+EXPECTED_COMMIT=$(git rev-parse HEAD) COCO_PIPE_EXPECTED_COMMIT=<coco-pipe-sha> \
+    sbatch scripts/state_space.sh \
+    /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space/state_space.toml
+```
+
+Or run one step at a time (each command takes the same TOML file):
+
+```bash
+meg-tokens --config state_space.toml state-space trial-tables
+meg-tokens --config state_space.toml state-space pca
+meg-tokens --config state_space.toml state-space geometry
+```
+
+### Example variant (ICA stream with `log10` power)
+
+Override only the settings that change and point `output_root` to a separate run folder:
+
+```toml
+[paths]
+bids_root = "/scratch/hamza97/meg-tokens/BIDS"
+behavior_root = "/scratch/hamza97/meg-tokens/BIDS"
+output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space_ica_log10"
+
+[data]
+stream = "ica"
+
+[pca]
+measure = "log10"
+top_k = 6
+
+[geometry]
+smooth_sigmas_ms = [10.0, 25.0, 50.0]
+```
+
+Then submit the same launcher:
+
+```bash
+mkdir -p logs
+EXPECTED_COMMIT=$(git rev-parse HEAD) COCO_PIPE_EXPECTED_COMMIT=<coco-pipe-sha> \
+    sbatch scripts/state_space.sh \
+    /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space_ica_log10/ica_log10.toml
+```

@@ -119,8 +119,9 @@ def _mag_sample_cached():
     info["bads"] = []
     with info._unlock():
         info["projs"] = []
+    fwd_path = sample / "sample_audvis_trunc-meg-eeg-oct-4-fwd.fif"
     fwd = mne.pick_channels_forward(
-        mne.read_forward_solution(sample / "sample_audvis_trunc-meg-eeg-oct-4-fwd.fif", verbose=False),
+        mne.read_forward_solution(fwd_path, verbose=False),
         info.ch_names,
         ordered=True,
         verbose=False,
@@ -173,16 +174,21 @@ def mixed_forward(tmp_path, mag_sample):
     vol_head._transform_to("head", fwd["mri_head_t"])
 
     rng = np.random.default_rng(17)
-    n_vol, n_ch = int(vol_head[0]["nuse"]), len(info.ch_names)
+    n_vol = int(vol_head[0]["nuse"])
+    n_ch = len(info.ch_names)
     fwd_mixed = fwd.copy()
-    fwd_mixed["src"] = mne.SourceSpaces([fwd["src"][0].copy(), fwd["src"][1].copy(), vol_head[0].copy()])
+    fwd_mixed["src"] = mne.SourceSpaces(
+        [fwd["src"][0].copy(), fwd["src"][1].copy(), vol_head[0].copy()]
+    )
     fwd_mixed["nsource"] = fwd["nsource"] + n_vol
     fwd_mixed["source_rr"] = np.vstack([fwd["source_rr"], vol_head[0]["rr"][vol_head[0]["vertno"]]])
     fwd_mixed["source_nn"] = np.vstack([fwd["source_nn"], np.tile(np.eye(3), (n_vol, 1))])
-    full_gain = np.hstack([
-        fwd["sol"]["data"].astype(np.float64),
-        float(np.std(fwd["sol"]["data"])) * rng.standard_normal((n_ch, 3 * n_vol)),
-    ])
+    full_gain = np.hstack(
+        [
+            fwd["sol"]["data"].astype(np.float64),
+            float(np.std(fwd["sol"]["data"])) * rng.standard_normal((n_ch, 3 * n_vol)),
+        ]
+    )
     fwd_mixed["sol"] = {**fwd["sol"], "data": full_gain, "ncol": full_gain.shape[1]}
     fwd_mixed["_orig_sol"] = full_gain.copy()
 
@@ -202,14 +208,17 @@ def make_go_trials():
     """Factory for a synthetic 20-trial go table (10 Fast, 10 Slow, easy/ambiguous)."""
 
     def _make(dt_ms=None) -> pd.DataFrame:
-        return pd.DataFrame({
-            "condition": ["Fast"] * 10 + ["Slow"] * 10,
-            "run": [1] * 20,
-            "nTrialIndex": list(range(1, 11)) * 2,
-            "trial_class_name": ["easy", "ambiguous"] * 10,
-            "choice_side": [1.0] * 20,
-            "dt_ms": list(range(10)) + list(range(100, 110)) if dt_ms is None else dt_ms,
-        })
+        return pd.DataFrame(
+            {
+                "condition": ["Fast"] * 10 + ["Slow"] * 10,
+                "run": [1] * 20,
+                "nTrialIndex": list(range(1, 11)) * 2,
+                "trial_class_name": ["easy", "ambiguous"] * 10,
+                "choice_side": [1.0] * 20,
+                "primary_analysis_eligible": [True] * 20,
+                "dt_ms": list(range(10)) + list(range(100, 110)) if dt_ms is None else dt_ms,
+            }
+        )
 
     return _make
 
@@ -219,7 +228,7 @@ def write_band_power():
     """Write a synthetic band-power HDF5 file (and optionally its trials TSV) under a layout."""
     import h5py
 
-    from meg_tokens.meg.band_power import PARCELLATION
+    from meg_tokens.core.constants import PARCELLATION
 
     def _write(
         layout,
@@ -234,7 +243,11 @@ def write_band_power():
         bands: np.ndarray | None = None,
     ) -> Path:
         path = layout.band_power(
-            subject=subject, stream=stream, lock=lock, space=PARCELLATION, variant=variant,
+            subject=subject,
+            stream=stream,
+            lock=lock,
+            space=PARCELLATION,
+            variant=variant,
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         with h5py.File(path, "w") as handle:
@@ -270,12 +283,16 @@ def _shaped_noise(rng, n_sources, n_times, sfreq, exponent):
 
 @pytest.fixture
 def tonic_recording():
-    """Sixty sensors of shaped noise, optionally with a rising-spectrum tonic muscle source on six."""
+    """Sixty sensors of shaped noise, optionally with a rising-spectrum tonic muscle source."""
     import mne
 
-    def _make(*, with_muscle: bool = True, exponent: float = -1.0, seed: int = 0) -> mne.io.RawArray:
+    def _make(
+        *, with_muscle: bool = True, exponent: float = -1.0, seed: int = 0
+    ) -> mne.io.RawArray:
         rng = np.random.default_rng(seed)
-        sfreq, n_times, n_channels = 600.0, 36000, 60
+        sfreq = 600.0
+        n_times = 36000
+        n_channels = 60
         times = np.arange(n_times) / sfreq
         waxing = 1 + 0.8 * np.sin(2 * np.pi * np.outer(rng.uniform(0.05, 0.5, n_channels), times))
         data = rng.standard_normal((n_channels, n_channels)) @ (
@@ -293,7 +310,7 @@ def tonic_recording():
 
 @pytest.fixture
 def cohort_checks(tmp_path):
-    """Two subjects' cleaning check files (H05, H06), neither with tonic muscle and only five R peaks each."""
+    """Two subjects' cleaning check files (H05, H06), no tonic muscle and five R peaks each."""
     h5py = pytest.importorskip("h5py")
     from meg_tokens.io import DerivativeLayout
     from meg_tokens.workflows.checks import LOCKED_KINDS
@@ -308,13 +325,14 @@ def cohort_checks(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         with h5py.File(path, "w") as handle:
             group = handle.create_group("Fast1")
+            spec = np.ones((3, freqs.size))
             for name, values in {
                 "line_freqs": line_freqs,
                 "freqs": freqs,
                 "locked_times": times,
                 "rim": np.array([0]),
                 **{f"line_{v}": np.ones((3, line_freqs.size)) for v in ("raw", "zapline", "notch")},
-                **{f"spectrum_{v}": np.ones((3, freqs.size)) for v in ("raw", "trunk", "dss", "ica")},
+                **{f"spectrum_{v}": spec for v in ("raw", "trunk", "dss", "ica")},
                 **{
                     f"locked/{k}/{v}": np.ones(times.size)
                     for k in LOCKED_KINDS
@@ -322,9 +340,11 @@ def cohort_checks(tmp_path):
                 },
             }.items():
                 group[name] = values
-            group.attrs.update({
-                f"kept_{k}_{v}": 5 if k == "ecg" else 20
-                for k in LOCKED_KINDS
-                for v in ("trunk", "dss", "ica")
-            })
+            group.attrs.update(
+                {
+                    f"kept_{k}_{v}": 5 if k == "ecg" else 20
+                    for k in LOCKED_KINDS
+                    for v in ("trunk", "dss", "ica")
+                }
+            )
     return project, layout

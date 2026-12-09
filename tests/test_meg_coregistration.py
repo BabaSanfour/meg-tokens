@@ -8,8 +8,12 @@ from meg_tokens.meg.coregistration import compose_trans, read_ctf_headshape, ses
 def _write_headshape(path, points):
     """A CTF .eeg export: each landmark traced twice, then the bare points."""
     lines = [
-        "NZ\t10.0\t0.0\t0.0", "OG\t0.0\t7.0\t0.0", "OD\t0.0\t-7.0\t0.0",
-        "NZ\t12.0\t0.0\t0.0", "OG\t0.0\t7.0\t0.0", "OD\t0.0\t-7.0\t0.0",
+        "NZ\t10.0\t0.0\t0.0",
+        "OG\t0.0\t7.0\t0.0",
+        "OD\t0.0\t-7.0\t0.0",
+        "NZ\t12.0\t0.0\t0.0",
+        "OG\t0.0\t7.0\t0.0",
+        "OD\t0.0\t-7.0\t0.0",
     ]
     lines += ["\t".join(f"{value}" for value in point) for point in points]
     path.write_text("\n".join(lines) + "\n")
@@ -43,9 +47,7 @@ def test_read_ctf_headshape_converts_ctf_als_cm_to_head_ras_metres(tmp_path):
     )
 
     # CTF ALS centimetres -> MNE head RAS metres: x <- -y, y <- x, z <- z, /100.
-    assert headshape.points == pytest.approx(
-        np.array([[-0.02, 0.105, 0.07], [0.01, -0.03, 0.04]])
-    )
+    assert headshape.points == pytest.approx(np.array([[-0.02, 0.105, 0.07], [0.01, -0.03, 0.04]]))
     # Nasion is the mean of its two traces, 10 and 12 cm.
     assert headshape.fiducials["nasion"] == pytest.approx([0.0, 0.11, 0.0])
     assert headshape.fiducials["lpa"] == pytest.approx([-0.07, 0.0, 0.0])
@@ -70,8 +72,14 @@ def test_compose_trans_sends_a_moved_session_to_the_same_mri_point():
     session = _shifted_info(offset)
 
     head_to_mri_t = mne.transforms.Transform(
-        "head", "mri", np.block([[_rotation(0.2), np.array([[0.01], [0.02], [0.03]])],
-                                 [np.zeros((1, 3)), np.ones((1, 1))]])
+        "head",
+        "mri",
+        np.block(
+            [
+                [_rotation(0.2), np.array([[0.01], [0.02], [0.03]])],
+                [np.zeros((1, 3)), np.ones((1, 1))],
+            ]
+        ),
     )
     alignment, _ = session_alignment(reference, session)
     composed = compose_trans(head_to_mri_t, alignment)

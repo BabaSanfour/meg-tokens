@@ -13,24 +13,26 @@ from meg_tokens.behavior.analyses.performance import (
 )
 from meg_tokens.behavior.schema import validate_trial_features
 from meg_tokens.behavior.trials import (
-    CLASS_NAMES,
-    TASK_CONDITIONS,
     finite_values,
-    require_columns,
     task_trials,
+)
+from meg_tokens.core.constants import (
+    ALL_CONDITIONS,
+    CLASS_NAMES,
+    FAST_CONDITION,
+    RT_CONDITION,
+    SLOW_CONDITION,
+    TRIAL_CLASSES,
 )
 
 
 def _summarize_spd(features: pd.DataFrame) -> dict:
     """Summarize finite chosen-target SPD overall and by trial class."""
     trials = task_trials(features)
-    require_columns(trials, ["trial_class", "spd"])
     values = finite_values(trials["spd"])
     classes = {}
     for trial_class, name in CLASS_NAMES.items():
-        class_values = finite_values(
-            trials.loc[trials["trial_class"] == trial_class, "spd"]
-        )
+        class_values = finite_values(trials.loc[trials["trial_class"] == trial_class, "spd"])
         classes[name] = {
             "n_trials": len(class_values),
             "mean_spd": float(class_values.mean()) if class_values.size else float("nan"),
@@ -59,27 +61,22 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("trial-feature table must contain at least one trial")
     if features["subject"].isna().any():
         raise ValueError("subject must not be missing")
-    condition_values = features["condition"].astype(str).str.lower()
-    declared_conditions = {
-        "rt",
-        *[condition.lower() for condition in TASK_CONDITIONS],
-    }
-    unknown_conditions = sorted(set(condition_values) - declared_conditions)
+    unknown_conditions = sorted(set(features["condition"].astype(str)) - set(ALL_CONDITIONS))
     if unknown_conditions:
         raise ValueError(f"unknown behavioral conditions: {unknown_conditions}")
 
     rows = []
     for subject, subject_features in features.groupby("subject", sort=True):
         subject_features = subject_features.copy()
-        condition = subject_features["condition"].astype(str).str.lower()
+        condition = subject_features["condition"]
         started = subject_features["is_started"].astype("boolean")
-        rt_trials = subject_features.loc[started & (condition == "rt")]
-        fast_trials = subject_features.loc[started & (condition == "fast")]
-        slow_trials = subject_features.loc[started & (condition == "slow")]
+        rt_trials = subject_features.loc[started & (condition == RT_CONDITION)]
+        fast_trials = subject_features.loc[started & (condition == FAST_CONDITION)]
+        slow_trials = subject_features.loc[started & (condition == SLOW_CONDITION)]
 
-        baseline = pd.to_numeric(
-            subject_features["motor_baseline_ms"], errors="raise"
-        ).to_numpy(dtype=float)
+        baseline = pd.to_numeric(subject_features["motor_baseline_ms"], errors="raise").to_numpy(
+            dtype=float
+        )
         # Motor baseline is per response side and must be finite on every row
         # and constant within each side.
         if not np.isfinite(baseline).all():
@@ -96,66 +93,54 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
         # Mean over eligible task trials: the effective latency removed from
         # this subject's decision times.
         eligible = subject_features["primary_analysis_eligible"].astype(bool).to_numpy()
-        reported_baseline = (
-            float(np.mean(baseline[eligible])) if eligible.any() else float("nan")
-        )
+        reported_baseline = float(np.mean(baseline[eligible])) if eligible.any() else float("nan")
 
         speed = compare_fast_slow(subject_features)
         accuracy = compare_correct_error(subject_features)
-        fast_accuracy = compare_correct_error(subject_features, condition="Fast")
-        slow_accuracy = compare_correct_error(subject_features, condition="Slow")
+        fast_accuracy = compare_correct_error(subject_features, condition=FAST_CONDITION)
+        slow_accuracy = compare_correct_error(subject_features, condition=SLOW_CONDITION)
         classes = analyze_trial_classes(subject_features)
         spd = _summarize_spd(subject_features)
         post_error = analyze_post_error_slowing(subject_features)
 
-        rows.append({
-            "subject": subject,
-            "motor_baseline_ms": reported_baseline,
-            "n_rt_trials": len(rt_trials),
-            "n_rt_baseline_trials": len(finite_values(rt_trials["rawRT"])),
-            "n_fast_trials": len(fast_trials),
-            "n_slow_trials": len(slow_trials),
-            "n_never_started_trials": int((~started).sum()),
-            "n_fast_dt_trials": speed["n_fast"],
-            "n_slow_dt_trials": speed["n_slow"],
-            "n_fast_dt_anticipations": speed["n_fast_anticipations"],
-            "n_slow_dt_anticipations": speed["n_slow_anticipations"],
-            "mean_fast_dt_ms": speed["mean_fast"],
-            "mean_slow_dt_ms": speed["mean_slow"],
-            "n_correct_trials": accuracy["n_correct"],
-            "n_error_trials": accuracy["n_error"],
-            "percent_correct": accuracy["percent_correct"],
-            "n_fast_correct_trials": fast_accuracy["n_correct"],
-            "n_fast_error_trials": fast_accuracy["n_error"],
-            "fast_percent_correct": fast_accuracy["percent_correct"],
-            "fast_percent_error": 100.0 - fast_accuracy["percent_correct"],
-            "n_slow_correct_trials": slow_accuracy["n_correct"],
-            "n_slow_error_trials": slow_accuracy["n_error"],
-            "slow_percent_correct": slow_accuracy["percent_correct"],
-            "slow_percent_error": 100.0 - slow_accuracy["percent_correct"],
-            "mean_correct_dt_ms": accuracy["mean_correct"],
-            "mean_error_dt_ms": accuracy["mean_error"],
-            **{
-                f"n_{name}_trials": classes["counts"][name]
-                for name in CLASS_NAMES.values()
-            },
-            **{
-                f"mean_{name}_dt_ms": classes["means"][name]
-                for name in CLASS_NAMES.values()
-            },
-            "n_spd": spd["n_trials"],
-            "mean_spd": spd["mean_spd"],
-            **{
-                f"n_{name}_spd": spd["classes"][name]["n_trials"]
-                for name in CLASS_NAMES.values()
-            },
-            **{
-                f"mean_{name}_spd": spd["classes"][name]["mean_spd"]
-                for name in CLASS_NAMES.values()
-            },
-            "n_post_correct_trials": post_error["n_post_correct"],
-            "n_post_error_trials": post_error["n_post_error"],
-            "mean_post_correct_dt_ms": post_error["mean_post_correct"],
-            "mean_post_error_dt_ms": post_error["mean_post_error"],
-        })
+        rows.append(
+            {
+                "subject": subject,
+                "motor_baseline_ms": reported_baseline,
+                "n_rt_trials": len(rt_trials),
+                "n_rt_baseline_trials": len(finite_values(rt_trials["rawRT"])),
+                "n_fast_trials": len(fast_trials),
+                "n_slow_trials": len(slow_trials),
+                "n_never_started_trials": int((~started).sum()),
+                "n_fast_dt_trials": speed["n_fast"],
+                "n_slow_dt_trials": speed["n_slow"],
+                "n_fast_dt_anticipations": speed["n_fast_anticipations"],
+                "n_slow_dt_anticipations": speed["n_slow_anticipations"],
+                "mean_fast_dt_ms": speed["mean_fast"],
+                "mean_slow_dt_ms": speed["mean_slow"],
+                "n_correct_trials": accuracy["n_correct"],
+                "n_error_trials": accuracy["n_error"],
+                "percent_correct": accuracy["percent_correct"],
+                "n_fast_correct_trials": fast_accuracy["n_correct"],
+                "n_fast_error_trials": fast_accuracy["n_error"],
+                "fast_percent_correct": fast_accuracy["percent_correct"],
+                "fast_percent_error": 100.0 - fast_accuracy["percent_correct"],
+                "n_slow_correct_trials": slow_accuracy["n_correct"],
+                "n_slow_error_trials": slow_accuracy["n_error"],
+                "slow_percent_correct": slow_accuracy["percent_correct"],
+                "slow_percent_error": 100.0 - slow_accuracy["percent_correct"],
+                "mean_correct_dt_ms": accuracy["mean_correct"],
+                "mean_error_dt_ms": accuracy["mean_error"],
+                **{f"n_{name}_trials": classes["counts"][name] for name in TRIAL_CLASSES},
+                **{f"mean_{name}_dt_ms": classes["means"][name] for name in TRIAL_CLASSES},
+                "n_spd": spd["n_trials"],
+                "mean_spd": spd["mean_spd"],
+                **{f"n_{name}_spd": spd["classes"][name]["n_trials"] for name in TRIAL_CLASSES},
+                **{f"mean_{name}_spd": spd["classes"][name]["mean_spd"] for name in TRIAL_CLASSES},
+                "n_post_correct_trials": post_error["n_post_correct"],
+                "n_post_error_trials": post_error["n_post_error"],
+                "mean_post_correct_dt_ms": post_error["mean_post_correct"],
+                "mean_post_error_dt_ms": post_error["mean_post_error"],
+            }
+        )
     return pd.DataFrame(rows)

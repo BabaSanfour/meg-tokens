@@ -16,10 +16,11 @@ from meg_tokens.behavior.analyses.design_effects import (
     condition_class_statistics,
     condition_order_effects,
     condition_order_statistics,
+    extreme_decision_times,
     lapse_summary,
     within_block_decile_profile,
 )
-from meg_tokens.behavior.trials import CLASS_NAMES
+from meg_tokens.core.constants import CLASS_NAMES
 
 from tests.behavior.factories import trial_features
 
@@ -48,8 +49,7 @@ def test_a_purely_multiplicative_condition_effect_interacts_on_ms_but_not_on_log
             "trial_class_name": class_name,
             "n_trials": 50,
             "mean_dt_ms": (
-                baselines[code] * subject_scale * factor
-                * float(np.exp(rng.normal(0.0, 0.04)))
+                baselines[code] * subject_scale * factor * float(np.exp(rng.normal(0.0, 0.04)))
             ),
             "accuracy": 0.8,
         }
@@ -65,9 +65,7 @@ def test_a_purely_multiplicative_condition_effect_interacts_on_ms_but_not_on_log
     assert condition_rows["gg_epsilon"].to_numpy() == pytest.approx(1.0)
     assert condition_rows["p_gg"].to_numpy() == pytest.approx(condition_rows["p"].to_numpy())
 
-    interaction = anova.loc[
-        anova["effect"] == "condition_x_trial_class"
-    ].set_index("measure")
+    interaction = anova.loc[anova["effect"] == "condition_x_trial_class"].set_index("measure")
 
     assert interaction.loc["mean_dt_ms", "p"] < 0.05
     assert interaction.loc["mean_dt_ms", "p_gg"] < 0.05
@@ -96,19 +94,22 @@ def _scaled_cells(factor=1.20, n_subjects=6, jitter=0.05):
     """
     base = {"easy": 800.0, "ambiguous": 1400.0, "misleading": 1200.0}
     accuracy = {"easy": 0.99, "ambiguous": 0.77, "misleading": 0.37}
-    return pd.DataFrame([
-        {
-            "subject": f"H{index + 1:02d}",
-            "condition": condition,
-            "trial_class_name": class_name,
-            "mean_dt_ms": (level + 20.0 * index) * (subject_factor if condition == "slow" else 1.0),
-            "accuracy": accuracy[class_name] + 0.005 * index,
-        }
-        for index in range(n_subjects)
-        for subject_factor in [factor * np.exp(jitter * (1 if index % 2 == 0 else -1))]
-        for class_name, level in base.items()
-        for condition in ("fast", "slow")
-    ])
+    return pd.DataFrame(
+        [
+            {
+                "subject": f"H{index + 1:02d}",
+                "condition": condition,
+                "trial_class_name": class_name,
+                "mean_dt_ms": (level + 20.0 * index)
+                * (subject_factor if condition == "slow" else 1.0),
+                "accuracy": accuracy[class_name] + 0.005 * index,
+            }
+            for index in range(n_subjects)
+            for subject_factor in [factor * np.exp(jitter * (1 if index % 2 == 0 else -1))]
+            for class_name, level in base.items()
+            for condition in ("fast", "slow")
+        ]
+    )
 
 
 def test_accuracy_is_tested_against_chance_not_zero():
@@ -137,7 +138,8 @@ def test_accuracy_is_contrasted_like_decision_time():
     assert (slow_fast["t"] > 0).all()
 
     pairs = rows.loc[rows["term"] == "accuracy_class_difference"].set_index("trial_class_name")
-    assert list(pairs.index) == ["easy_vs_ambiguous", "easy_vs_misleading", "ambiguous_vs_misleading"]
+    expected = ["easy_vs_ambiguous", "easy_vs_misleading", "ambiguous_vs_misleading"]
+    assert list(pairs.index) == expected
     assert pairs.loc["easy_vs_misleading", "estimate"] == pytest.approx(0.62, abs=0.015)
     assert pairs["p"].between(0, 1).all()
 
@@ -160,6 +162,7 @@ def test_choice_side_contrasts_left_minus_right_and_excludes_missing_outcomes():
         )
         dts = [900.0 + offset] * 6 + [1020.0 + offset] * 4
         for run, cond in ((1, "Fast"), (2, "Slow")):
+            extra = 100.0 if cond == "Slow" else 0.0
             sessions.append(
                 trial_features(
                     subject=[f"H{index + 1:02d}"] * 10,
@@ -168,7 +171,10 @@ def test_choice_side_contrasts_left_minus_right_and_excludes_missing_outcomes():
                     run_trial_index=list(range(1, 11)),
                     choice_side=sides,
                     correct_side=[1] * 5 + [2] * 5,
-                    dt_ms=[d + (100.0 if cond == "Slow" else 0.0) + (index % 3) * (5.0 if s == 2 else 0.0) for d, s in zip(dts, sides)],
+                    dt_ms=[
+                        d + extra + (index % 3) * (5.0 if s == 2 else 0.0)
+                        for d, s in zip(dts, sides)
+                    ],
                     isCorrect=correct,
                 )
             )
@@ -309,7 +315,8 @@ def _scheduled_class_session(subject="H01", n_subjects=1, positional_ms=0.0):
                     trial_class_name=classes,
                     dt_ms=[
                         (800.0 if name_ == "easy" else 1200.0)
-                        + positional_ms * position + 10.0 * index
+                        + positional_ms * position
+                        + 10.0 * index
                         for name_, position in zip(classes, positions)
                     ],
                 )
@@ -336,3 +343,21 @@ def test_the_class_adjustment_understates_real_drift_rather_than_inventing_it():
     assert 0 < surviving < genuine_rise
     # Exactly the within-class share: half the block spanned at 5 ms/trial.
     assert surviving == pytest.approx(5.0 * 8, abs=1e-6)
+
+
+# --- extreme decision times ---------------------------------------------------
+
+
+def test_extreme_decision_times_flags_scaled_mad_outliers_and_handles_zero_mad():
+    features = trial_features(
+        subject=["H01"] * 5 + ["H02"] * 3,
+        run_trial_index=[1, 2, 3, 4, 5, 1, 2, 3],
+        dt_ms=[-100.0, 900.0, 1000.0, 1100.0, 1900.0, 800.0, 800.0, 800.0],
+    )
+    table = extreme_decision_times(features).set_index("subject")
+    h01 = table.loc["H01"]
+    assert h01["median_dt_ms"] == pytest.approx(1000.0)
+    assert h01["mad_dt_ms"] == pytest.approx(148.26, rel=1e-12)
+    assert (h01["n_extreme_dt"], h01["n_extreme_fast"], h01["n_extreme_slow"]) == (2, 1, 1)
+    assert h01["n_negative_dt"] == 1
+    assert (table.loc["H02", "mad_dt_ms"], table.loc["H02", "n_extreme_dt"]) == (0.0, 0)

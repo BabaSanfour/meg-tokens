@@ -37,12 +37,18 @@ def test_the_cleaning_operator_is_recovered_from_the_stream_output():
     cleaned = cleaning @ trunk_with_movement
     cleaned -= np.linalg.lstsq(coils.T, cleaned.T, rcond=None)[0].T @ coils
     names = [f"M{i:02d}" for i in range(n_channels)]
-    info = mne.create_info(names + [f"{name}-2104" for name in HEAD_COILS], 600.0, ["mag"] * n_channels + ["misc"] * 9)
+    info = mne.create_info(
+        names + [f"{name}-2104" for name in HEAD_COILS], 600.0, ["mag"] * n_channels + ["misc"] * 9
+    )
 
     def as_raw(mags):
-        return mne.io.RawArray(np.vstack([mags, coils]).astype(np.float32).astype(float), info, verbose=False)
+        return mne.io.RawArray(
+            np.vstack([mags, coils]).astype(np.float32).astype(float), info, verbose=False
+        )
 
-    operator, record = cleaning_operator(as_raw(cleaned), as_raw(trunk_with_movement - cleaned), rank=n_channels - n_removed)
+    operator, record = cleaning_operator(
+        as_raw(cleaned), as_raw(trunk_with_movement - cleaned), rank=n_channels - n_removed
+    )
     assert np.abs(operator - cleaning).max() < 1e-3 * np.abs(cleaning).max()
     assert record["operator_residual"] < 1e-6 and record["operator_rank_gap"] > 1e3
 
@@ -56,7 +62,9 @@ def test_a_flat_magnetometer_gets_a_zero_column_and_leaves_the_others_in_place()
     cleaning = np.eye(n_channels) - patterns @ np.linalg.pinv(patterns)
     coils = 1e-3 * np.cumsum(rng.standard_normal((9, n_times)), axis=1)
     names = [f"M{i:02d}" for i in range(n_channels)]
-    info = mne.create_info(names + [f"{name}-2104" for name in HEAD_COILS], 600.0, ["mag"] * n_channels + ["misc"] * 9)
+    info = mne.create_info(
+        names + [f"{name}-2104" for name in HEAD_COILS], 600.0, ["mag"] * n_channels + ["misc"] * 9
+    )
 
     def as_raw(mags):
         return mne.io.RawArray(np.vstack([mags, coils]), info, verbose=False)
@@ -87,59 +95,112 @@ def test_a_deep_source_belongs_to_the_structure_the_aseg_puts_it_in(mixed_forwar
 def test_cleaned_forward_preserves_MG_through_mne_inverse_lcmv_and_resolution(mixed_forward):
     info, fwd, cov = mixed_forward.info, mixed_forward.fwd, mixed_forward.cov
     n_ch, rank = len(info.ch_names), len(info.ch_names) - 6
-    cov = mne.Covariance(cov.data.copy() + 1e-26 * np.eye(n_ch), list(info.ch_names), [], [], cov["nfree"])
+    cov = mne.Covariance(
+        cov.data.copy() + 1e-26 * np.eye(n_ch), list(info.ch_names), [], [], cov["nfree"]
+    )
     M = _oblique_cleaning_map(n_ch, 6)
 
     with pytest.raises(ValueError, match="free-orientation Cartesian"):
-        cleaned_forward(info, mne.convert_forward_solution(fwd, surf_ori=True, copy=True, verbose=False), M)
+        cleaned_forward(
+            info, mne.convert_forward_solution(fwd, surf_ori=True, copy=True, verbose=False), M
+        )
     fwd_mismatch = fwd.copy()
     fwd_mismatch["sol"]["data"] = fwd["sol"]["data"] * 2.0
     with pytest.raises(ValueError, match="_orig_sol"):
         cleaned_forward(info, fwd_mismatch, M)
 
     fwd_clean = cleaned_forward(info, fwd, M)
-    fwd_clean_surf = mne.convert_forward_solution(fwd_clean, surf_ori=True, copy=True, verbose=False)
-    G_surf = mne.convert_forward_solution(fwd, surf_ori=True, copy=True, verbose=False)["sol"]["data"]
+    fwd_clean_surf = mne.convert_forward_solution(
+        fwd_clean, surf_ori=True, copy=True, verbose=False
+    )
+    G_surf = mne.convert_forward_solution(fwd, surf_ori=True, copy=True, verbose=False)["sol"][
+        "data"
+    ]
     expected_MG_surf = M @ G_surf
-    np.testing.assert_allclose(fwd_clean_surf["sol"]["data"], expected_MG_surf, rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(
+        fwd_clean_surf["sol"]["data"], expected_MG_surf, rtol=1e-12, atol=1e-14
+    )
 
     noise = cleaned_noise(info, cov, M)
     inv_clean = inverse(info, fwd, cov, M, rank)
     inv_presurf = mne.minimum_norm.make_inverse_operator(
-        info, fwd_clean_surf, noise, loose={"surface": 0.2, "volume": 1.0}, depth=0.8, rank={"mag": rank}, verbose=False,
+        info,
+        fwd_clean_surf,
+        noise,
+        loose={"surface": 0.2, "volume": 1.0},
+        depth=0.8,
+        rank={"mag": rank},
+        verbose=False,
     )
     inv_uncleaned = mne.minimum_norm.make_inverse_operator(
-        info, fwd, noise, loose={"surface": 0.2, "volume": 1.0}, depth=0.8, rank={"mag": rank}, verbose=False,
+        info,
+        fwd,
+        noise,
+        loose={"surface": 0.2, "volume": 1.0},
+        depth=0.8,
+        rank={"mag": rank},
+        verbose=False,
     )
     ev_id = mne.EvokedArray(np.eye(n_ch), info, verbose=False)
 
     def vec(op):
-        return mne.minimum_norm.apply_inverse(ev_id, op, 1.0, "sLORETA", pick_ori="vector", verbose=False).data
+        return mne.minimum_norm.apply_inverse(
+            ev_id, op, 1.0, "sLORETA", pick_ori="vector", verbose=False
+        ).data
 
     K_clean, K_presurf, K_uncleaned = vec(inv_clean), vec(inv_presurf), vec(inv_uncleaned)
     np.testing.assert_allclose(K_clean, K_presurf, rtol=1e-11, atol=1e-12 * np.abs(K_clean).max())
     assert np.linalg.norm(K_clean - K_uncleaned) / np.linalg.norm(K_clean) > 0.05
 
     rng = np.random.default_rng(11)
-    sim = M @ (M @ (G_surf @ rng.standard_normal((G_surf.shape[1], 400))) + 0.2 * rng.standard_normal((n_ch, 400)))
+    sim = M @ (
+        M @ (G_surf @ rng.standard_normal((G_surf.shape[1], 400)))
+        + 0.2 * rng.standard_normal((n_ch, 400))
+    )
     data_cov = mne.Covariance(sim @ sim.T / sim.shape[1], list(info.ch_names), [], [], sim.shape[1])
     bf_clean = beamformer(info, fwd, cov, data_cov, M, rank)
     bf_uncleaned = mne.beamformer.make_lcmv(
-        info, fwd, data_cov, reg=0.05, noise_cov=noise, pick_ori="max-power",
-        reduce_rank=True, weight_norm="unit-noise-gain-invariant", rank={"mag": rank}, verbose=False,
+        info,
+        fwd,
+        data_cov,
+        reg=0.05,
+        noise_cov=noise,
+        pick_ori="max-power",
+        reduce_rank=True,
+        weight_norm="unit-noise-gain-invariant",
+        rank={"mag": rank},
+        verbose=False,
     )
-    assert np.linalg.norm(bf_clean["weights"] - bf_uncleaned["weights"]) / np.linalg.norm(bf_clean["weights"]) > 0.05
+    assert (
+        np.linalg.norm(bf_clean["weights"] - bf_uncleaned["weights"])
+        / np.linalg.norm(bf_clean["weights"])
+        > 0.05
+    )
 
     res_inv = resolution_matrix(info, inv_clean, fwd, M)
     n_cortex = inv_clean["src"][0]["nuse"] + inv_clean["src"][1]["nuse"]
-    assert np.all(res_inv[:, 0 : 3 * n_cortex : 3] == 0.0) and np.all(res_inv[0 : 3 * n_cortex : 3, :] == 0.0)
-    K_normal = mne.minimum_norm.apply_inverse(
-        ev_id, inv_clean, 1.0, "sLORETA", pick_ori="vector", verbose=False,
-    ).surface().project("normal", inv_clean["src"][:2])[0].data
+    assert np.all(res_inv[:, 0 : 3 * n_cortex : 3] == 0.0) and np.all(
+        res_inv[0 : 3 * n_cortex : 3, :] == 0.0
+    )
+    K_normal = (
+        mne.minimum_norm.apply_inverse(
+            ev_id,
+            inv_clean,
+            1.0,
+            "sLORETA",
+            pick_ori="vector",
+            verbose=False,
+        )
+        .surface()
+        .project("normal", inv_clean["src"][:2])[0]
+        .data
+    )
     expected_block = K_normal @ expected_MG_surf[:, 2 : 3 * n_cortex : 3]
     np.testing.assert_allclose(
-        res_inv[2 : 3 * n_cortex : 3, 2 : 3 * n_cortex : 3], expected_block,
-        rtol=1e-10, atol=1e-11 * np.abs(expected_block).max(),
+        res_inv[2 : 3 * n_cortex : 3, 2 : 3 * n_cortex : 3],
+        expected_block,
+        rtol=1e-10,
+        atol=1e-11 * np.abs(expected_block).max(),
     )
 
     res_bf = resolution_matrix(info, bf_clean, fwd, M)
@@ -148,8 +209,10 @@ def test_cleaned_forward_preserves_MG_through_mne_inverse_lcmv_and_resolution(mi
     assert imag_ratio < 1e-6
     np.testing.assert_allclose(W_mat, W_bf, rtol=1e-10, atol=1e-11 * np.abs(W_bf).max())
     np.testing.assert_allclose(
-        res_bf[:, 2 : 3 * n_cortex : 3], (W_bf @ expected_MG_surf)[:, 2 : 3 * n_cortex : 3],
-        rtol=1e-10, atol=1e-11 * np.abs(res_bf).max(),
+        res_bf[:, 2 : 3 * n_cortex : 3],
+        (W_bf @ expected_MG_surf)[:, 2 : 3 * n_cortex : 3],
+        rtol=1e-10,
+        atol=1e-11 * np.abs(res_bf).max(),
     )
 
 
@@ -159,12 +222,16 @@ def test_valid_sample_mask_and_band_covariances():
     sfreq, seconds = 600.0, 20
     t = np.arange(int(sfreq * seconds)) / sfreq
     rng = np.random.default_rng(42)
-    data = np.vstack([
-        5.0 * np.sin(2 * np.pi * 20.0 * t) + 0.1 * rng.standard_normal(t.size),
-        5.0 * np.sin(2 * np.pi * 11.0 * t) + 0.1 * rng.standard_normal(t.size),
-        0.1 * rng.standard_normal(t.size),
-    ])
-    raw = mne.io.RawArray(data, mne.create_info(["M1", "M2", "M3"], sfreq, ["mag"] * 3), verbose=False)
+    data = np.vstack(
+        [
+            5.0 * np.sin(2 * np.pi * 20.0 * t) + 0.1 * rng.standard_normal(t.size),
+            5.0 * np.sin(2 * np.pi * 11.0 * t) + 0.1 * rng.standard_normal(t.size),
+            0.1 * rng.standard_normal(t.size),
+        ]
+    )
+    raw = mne.io.RawArray(
+        data, mne.create_info(["M1", "M2", "M3"], sfreq, ["mag"] * 3), verbose=False
+    )
     raw.set_annotations(mne.Annotations([5.0, 10.0], [0.2, 0.5], ["BAD_jump", "BAD_muscle"]))
 
     mask = valid_sample_mask(raw, "beta")
@@ -188,18 +255,32 @@ def test_valid_sample_mask_and_band_covariances():
 def test_leakage_from_resolution_handles_mixed_space_signed_lcmv_unassigned_and_empty():
     def _surf(vertno):
         return {
-            "type": "surf", "id": 101, "nuse": len(vertno), "vertno": np.array(vertno),
-            "inuse": np.ones(max(vertno) + 1, int), "rr": np.zeros((max(vertno) + 1, 3)),
-            "nn": np.tile([0.0, 0.0, 1.0], (max(vertno) + 1, 1)), "subject_his_id": "S",
+            "type": "surf",
+            "id": 101,
+            "nuse": len(vertno),
+            "vertno": np.array(vertno),
+            "inuse": np.ones(max(vertno) + 1, int),
+            "rr": np.zeros((max(vertno) + 1, 3)),
+            "nn": np.tile([0.0, 0.0, 1.0], (max(vertno) + 1, 1)),
+            "subject_his_id": "S",
         }
 
     vol = {
-        "type": "vol", "id": 103, "nuse": 3, "vertno": np.array([0, 1, 2]),
-        "inuse": np.ones(3, int), "rr": np.zeros((3, 3)),
-        "nn": np.tile([0.0, 0.0, 1.0], (3, 1)), "subject_his_id": "S",
+        "type": "vol",
+        "id": 103,
+        "nuse": 3,
+        "vertno": np.array([0, 1, 2]),
+        "inuse": np.ones(3, int),
+        "rr": np.zeros((3, 3)),
+        "nn": np.tile([0.0, 0.0, 1.0], (3, 1)),
+        "subject_his_id": "S",
     }
     src = mne.SourceSpaces([_surf([0, 1]), _surf([0, 1]), vol])
-    structures = {"StructA": np.array([0]), "StructB": np.array([1]), "EmptyStruct": np.array([], dtype=int)}
+    structures = {
+        "StructA": np.array([0]),
+        "StructB": np.array([1]),
+        "EmptyStruct": np.array([], dtype=int),
+    }
 
     res_lcmv = np.zeros((7, 21))
     res_lcmv[0, 2], res_lcmv[4, 2], res_lcmv[4, 12] = 10.0, 1.0, -2.0

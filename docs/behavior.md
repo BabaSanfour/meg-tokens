@@ -153,10 +153,10 @@ with the horizon-dependent exact posterior.
 Publication figures and the cohort summary table are generated from the group
 derivatives by three scripts in `scripts/`:
 
-- `scripts/preprint_main_figures.py` — main Figure 1 (task schematic,
+- `scripts/behavior_figure1.py` — main Figure 1 (task schematic,
   behaviour, commitment rule, and held-out model comparison) and shared panel
   builders.
-- `scripts/preprint_behaviour_figures.py` — main Figure 1, Supplementary
+- `scripts/behavior_figures.py` — main Figure 1, Supplementary
   Figure S1 (condition order, response side, block and within-block decision
   time, decision-time percentiles, conditional accuracy by class and pooled),
   Supplementary Figure S2 (multiplicative urgency vs. filtered fixed
@@ -426,7 +426,7 @@ preprint's exclusions):
 | :--- | ---: | ---: | ---: | ---: |
 | Design frame, `'x'` only (implemented) | 1023.8 | 1415.2 | 1336.2 | +5.09 |
 | Recorded labels only | 971.8 | 1400.4 | 1336.2 | +3.31 |
-| Chosen frame, all trials (legacy) | 1037.1 | 1399.4 | 1563.6 | −5.18 |
+| Chosen frame, all trials (our recomputation) | 1037.1 | 1399.4 | 1563.6 | −5.18 |
 | Preprint | 1028±59 | 1405±74 | 1433±79 | −1.84 |
 
 **Interpretation.**
@@ -1640,7 +1640,7 @@ delay to the integrator and to urgency.
    where the same lead is worth more. The log odds enter exactly where the
    lead does: the integrators sum `drift_scale · evidence`, the filtered
    models filter it. Once a target holds 8 tokens the log odds are infinite;
-   they are held at `log(255)` (`LOG_ODDS_CAP`), the largest finite value
+   they are held at `log(255)` (`MAX_LOG_ODDS`), the largest finite value
    before the outcome is decided (7 tokens to none, 8 to come). Equations,
    parameters, ranges and fit settings are those of the base model.
    `filtered_fixed_logodds` commits when the low-pass filtered chance of
@@ -1661,7 +1661,7 @@ cumulative first-passage density at bin centres, matching PyDDM's
 decision-time histogram and `ssmtrialpredictions`'s criterion and decision
 variable, evaluated at `floor((rt − delay) / dt)`, retain the left-edge time
 convention — half a bin, 5 ms at `dt = 0.01 s`, from the bin-centre quantiles
-— and were kept byte-identical on purpose since downstream MEG analyses consume
+— matching the convention consumed by downstream MEG analyses in
 `ssmtrialpredictions`); 2% uniform contaminant/lapse mixture
 over that horizon; hand-specific motor-corrected nondecision time per subject
 x condition x model; the canonical `primary_analysis_eligible` trial set;
@@ -1692,8 +1692,8 @@ three seeded starts (`FIT_N_STARTS = 3`). All 1,344 production fits and all
 `meg_tokens/workflows/sequential_sampling.py`, invoked through
 `behavior ssm-fit`, `ssm-aggregate`, `ssm-evaluate`, `ssm-evaluate-aggregate`,
 `ssm-robustness`, `ssm-robustness-aggregate`, `ssm-recovery`, and
-`ssm-recovery-aggregate`. Each stage's sidecar records its `git_commit` and
-`source_tree_sha256`.
+`ssm-recovery-aggregate`. Each stage's sidecar records git and runtime
+environment provenance.
 
 **Outputs.** Group derivatives in `BIDS/derivatives/sub-group/beh/` (TSV with
 JSON sidecars): `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`,
@@ -1702,8 +1702,8 @@ JSON sidecars): `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`,
 `ssmrobustness`, `ssmrobustnessstats`, `ssmparameterrecovery`,
 `ssmparameterrecoverystats`, `ssmmodelrecovery`, and `ssmmodelrecoverystats`.
 Figure 1 and Supplementary Figure S2 are built from these derivatives and
-`scripts/ssm_predictive_checks.py` by `scripts/preprint_main_figures.py` and
-`scripts/preprint_behaviour_figures.py`.
+`scripts/ssm_predictive_checks.py` by `scripts/behavior_figure1.py` and
+`scripts/behavior_figures.py`.
 
 ## References
 

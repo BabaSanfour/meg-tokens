@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 10: single-trial band LCMV beamformer power (max-power orientation, pooled covariance).
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/10_lcmv.sh on fir.
+# Cohort array 10: single-trial band LCMV beamformer power (pooled covariance).
 #
 #   mkdir -p logs
 #   sbatch --array=0-319 scripts/cohort_rebuild/10_lcmv.sh
@@ -35,7 +34,11 @@ PY="${PY:-/home/hamza97/meg-tokens/.venv/bin/python}"
 CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
 MAN="${MAN:-/home/hamza97/meg-scratch/cohort_rebuild/manifests}"
 
-read -r SUB STREAM BAND <<< "$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/tasks_sub_stream_band.txt")"
-echo "[$(date -Is)] rb-lcmv task=${SLURM_ARRAY_TASK_ID} ${SUB} ${STREAM} ${BAND} commit=$(git -C "$REPO" rev-parse --short HEAD)"
-"$PY" -m meg_tokens.workflows.beamformer_power --config "$CFG" --subject "$SUB" --stream "$STREAM" --band "$BAND" --locks go decision enter feedback --n-jobs 1
+ROW=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/tasks_sub_stream_band.txt")
+read -r SUB STREAM BAND <<< "$ROW"
+COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
+echo "[$(date -Is)] rb-lcmv task=${SLURM_ARRAY_TASK_ID} ${SUB} ${STREAM} ${BAND} ${COMMIT}"
+"$PY" -m meg_tokens.cli.main --config "$CFG" meg beamformer-power \
+  --subjects "$SUB" --stream "$STREAM" --band "$BAND" \
+  --locks go decision enter feedback --n-jobs 1
 echo "[$(date -Is)] DONE rb-lcmv ${SUB} ${STREAM} ${BAND}"

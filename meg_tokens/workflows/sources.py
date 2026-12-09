@@ -11,7 +11,7 @@ import mne
 import numpy as np
 
 from meg_tokens.core import STREAMS, ProjectConfig, RunSpec, WorkflowResult
-from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
+from meg_tokens.io import DerivativeLayout, require_file, runtime_provenance, save_sidecar
 from meg_tokens.meg.meg_bids import nearest_emptyroom, task_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
@@ -27,7 +27,6 @@ from meg_tokens.meg.sources import (
     head_model,
     inverse,
     preprocess_emptyroom,
-    provenance_metadata,
 )
 
 
@@ -40,7 +39,6 @@ def source_models(
     """Each subject's noise covariance, BEM solution and source space."""
     layout = DerivativeLayout(output_root or project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)
-    inputs: list[Path] = []
     outputs: list[Path] = []
     for subject in subjects:
         paths = layout.source_models(subject=subject)
@@ -48,19 +46,33 @@ def source_models(
 
         emptyroom, hours = nearest_emptyroom(project.bids_root, subject)
         er_raw, er_record = preprocess_emptyroom(emptyroom)
-        meta = provenance_metadata()
-        cov = mne.compute_raw_covariance(er_raw, picks="mag", method=COVARIANCE_METHOD, verbose=False)
+        meta = runtime_provenance(packages=("mne",))
+        cov = mne.compute_raw_covariance(
+            er_raw, picks="mag", method=COVARIANCE_METHOD, verbose=False
+        )
         cov.save(paths["cov"], overwrite=True, verbose=False)
-        save_sidecar(paths["cov"], {
-            **meta, **er_record, "method": COVARIANCE_METHOD, "hours_from_recording": round(hours, 1),
-        })
+        save_sidecar(
+            paths["cov"],
+            {
+                **meta,
+                **er_record,
+                "method": COVARIANCE_METHOD,
+                "hours_from_recording": round(hours, 1),
+            },
+        )
         band_covs, band_records = band_noise_covariances(er_raw)
         for band, band_cov in band_covs.items():
             band_path = layout.band_noise_cov(subject=subject, band=band)
             band_cov.save(band_path, overwrite=True, verbose=False)
-            save_sidecar(band_path, {
-                **meta, **er_record, **band_records[band], "hours_from_recording": round(hours, 1),
-            })
+            save_sidecar(
+                band_path,
+                {
+                    **meta,
+                    **er_record,
+                    **band_records[band],
+                    "hours_from_recording": round(hours, 1),
+                },
+            )
             outputs.append(band_path)
         del er_raw
 
@@ -68,21 +80,25 @@ def source_models(
         mne.write_bem_solution(paths["bem"], bem, overwrite=True, verbose=False)
         src.save(paths["src"], overwrite=True, verbose=False)
         save_sidecar(paths["bem"], {**meta, **bem_record})
-        save_sidecar(paths["src"], {
-            **meta,
-            "spacing": SPACING,
-            "volume_spacing_mm": VOLUME_SPACING_MM,
-            "n_sources": int(sum(space["nuse"] for space in src)),
-            "n_cortical_sources": int(src[0]["nuse"] + src[1]["nuse"]),
-            "n_deep_sources": {
-                name: int(where.size) for name, where in deep_structures(src, subjects_dir).items()
+        save_sidecar(
+            paths["src"],
+            {
+                **meta,
+                "spacing": SPACING,
+                "volume_spacing_mm": VOLUME_SPACING_MM,
+                "n_sources": int(sum(space["nuse"] for space in src)),
+                "n_cortical_sources": int(src[0]["nuse"] + src[1]["nuse"]),
+                "n_deep_sources": {
+                    name: int(where.size)
+                    for name, where in deep_structures(src, subjects_dir).items()
+                },
             },
-        })
+        )
 
-        inputs.append(emptyroom)
         outputs.extend(paths.values())
     return WorkflowResult(
-        stage="source_models", inputs=tuple(inputs), outputs=tuple(outputs),
+        stage="source_models",
+        outputs=tuple(outputs),
         settings={"subjects": list(subjects)},
     )
 
@@ -94,15 +110,18 @@ def load_cleaning_map(
 ) -> tuple[mne.io.BaseRaw, np.ndarray, int, dict]:
     """Read a stream's cleaned run, artifact estimate, and rank, and fit its linear cleaning map."""
     paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
+    label = f"{run.subject} {run.condition} {run.run} {stream}"
     raw = mne.io.read_raw_fif(
-        require_file(paths["cleaned"], purpose=f"{run.subject} {run.condition} {run.run} {stream} cleaned"),
-        preload=True, verbose=False,
+        require_file(paths["cleaned"], purpose=f"{label} cleaned"),
+        preload=True,
+        verbose=False,
     )
     artifact = mne.io.read_raw_fif(
-        require_file(paths["artifact"], purpose=f"{run.subject} {run.condition} {run.run} {stream} artifact"),
-        preload=True, verbose=False,
+        require_file(paths["artifact"], purpose=f"{label} artifact"),
+        preload=True,
+        verbose=False,
     )
-    sidecar = require_file(paths["sidecar"], purpose=f"{run.subject} {run.condition} {run.run} {stream} sidecar")
+    sidecar = require_file(paths["sidecar"], purpose=f"{label} sidecar")
     rank = json.loads(sidecar.read_text(encoding="utf-8"))["rank"]
     operator, record = cleaning_operator(raw, artifact, rank)
     return raw, operator, rank, record
@@ -120,20 +139,26 @@ def source_operators(
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     models = {
         kind: require_file(
-            path, purpose=f"{run.subject} {kind}; run `meg source-models` first",
+            path,
+            purpose=f"{run.subject} {kind}; run `meg source-models` first",
         )
         for kind, path in destination.source_models(subject=run.subject).items()
     }
     trans = require_file(
         layout.trans(
-            subject=run.subject, run=run.run, condition=run.condition,
+            subject=run.subject,
+            run=run.run,
+            condition=run.condition,
         ),
         purpose=f"{run.subject} {run.condition} {run.run} transform; run `meg coreg` first",
     )
+    run_label = f"{run.subject} {run.condition} {run.run}"
     recordings = {
         stream: {
-            kind: require_file(path, purpose=f"{run.subject} {run.condition} {run.run} {stream} {kind}")
-            for kind, path in stream_paths(layout, run.subject, run.condition, run.run, stream).items()
+            kind: require_file(path, purpose=f"{run_label} {stream} {kind}")
+            for kind, path in stream_paths(
+                layout, run.subject, run.condition, run.run, stream
+            ).items()
         }
         for stream in streams
     }
@@ -142,19 +167,29 @@ def source_operators(
     # Every stream carries the run's own head position and channels; the
     # forward model is one per recording.
     fwd = mne.make_forward_solution(
-        mne.io.read_info(recordings[streams[0]]["cleaned"], verbose=False), trans=str(trans),
+        mne.io.read_info(recordings[streams[0]]["cleaned"], verbose=False),
+        trans=str(trans),
         src=mne.read_source_spaces(models["src"], verbose=False),
         bem=mne.read_bem_solution(models["bem"], verbose=False),
-        meg=True, eeg=False, mindist=MINDIST_MM, verbose=False,
+        meg=True,
+        eeg=False,
+        mindist=MINDIST_MM,
+        verbose=False,
     )
-    meta = provenance_metadata()
+    meta = runtime_provenance(packages=("mne",))
     fwd_path = destination.forward(**entities)
     fwd_path.parent.mkdir(parents=True, exist_ok=True)
     mne.write_forward_solution(fwd_path, fwd, overwrite=True, verbose=False)
-    save_sidecar(fwd_path, {
-        **meta, "subject": run.subject, "condition": run.condition, "run": run.run,
-        "n_sources": int(fwd["nsource"]),
-    })
+    save_sidecar(
+        fwd_path,
+        {
+            **meta,
+            "subject": run.subject,
+            "condition": run.condition,
+            "run": run.run,
+            "n_sources": int(fwd["nsource"]),
+        },
+    )
     outputs = [fwd_path]
 
     cov = mne.read_cov(models["cov"], verbose=False)
@@ -163,14 +198,20 @@ def source_operators(
         operator = inverse(raw.info, fwd, cov, cleaning, rank)
         inv_path = destination.inverse(**entities, stream=stream)
         mne.minimum_norm.write_inverse_operator(inv_path, operator, overwrite=True, verbose=False)
-        save_sidecar(inv_path, {
-            **meta, **record, "stream": stream, "loose": LOOSE, "depth": DEPTH,
-        })
+        save_sidecar(
+            inv_path,
+            {
+                **meta,
+                **record,
+                "stream": stream,
+                "loose": LOOSE,
+                "depth": DEPTH,
+            },
+        )
         outputs.append(inv_path)
 
     return WorkflowResult(
         stage="source_operators",
-        inputs=(*models.values(), trans, *(path for paths in recordings.values() for path in paths.values())),
         outputs=tuple(outputs),
         settings={"run": f"{run.subject} {run.condition} {run.run}", "streams": list(streams)},
     )
@@ -191,7 +232,6 @@ def source_operator_subjects(
     ]
     return WorkflowResult(
         stage="source_operators",
-        inputs=tuple(path for result in results for path in result.inputs),
         outputs=tuple(path for result in results for path in result.outputs),
         settings={"subjects": list(subjects), "streams": list(streams)},
     )

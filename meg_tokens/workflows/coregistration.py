@@ -11,7 +11,7 @@ recordings localized. So the fit runs once against the subject's most
 representative session and each recording gets an exact correction.
 
 Subjects with no FreeSurfer reconstruction borrow a template anatomy, scaled to
-their own head shape (``CoregistrationConfig.scale_template``). The scaled
+their own head shape. The scaled
 anatomy is materialized as a real FreeSurfer subject, and ``mne.scale_mri``
 records its own provenance in ``MRI scaling parameters.cfg``, so nothing
 downstream has to be told which subjects are templates -- but every QC row says
@@ -28,10 +28,10 @@ import mne
 import pandas as pd
 
 from meg_tokens.core import (
-    CoregistrationConfig,
     ProjectConfig,
     WorkflowResult,
 )
+from meg_tokens.core.constants import FSAVERAGE_SPACE
 from meg_tokens.io import (
     DerivativeLayout,
     ensure_dir,
@@ -50,8 +50,14 @@ from meg_tokens.meg.coregistration import (
 from meg_tokens.meg.meg_bids import (
     headshape_path,
     raw_meg_sessions,
-    staged_subjects,
+    resolve_subjects,
 )
+
+COARSE_ITERATIONS = 6
+FINE_ITERATIONS = 20
+OMIT_DISTANCE = 0.005
+MAX_MEDIAN_DISTANCE_MM = 4.0
+MAX_LANDMARK_RESIDUAL_MM = 8.0
 
 
 def qc_table(layout: DerivativeLayout) -> pd.DataFrame:
@@ -68,10 +74,21 @@ def qc_table(layout: DerivativeLayout) -> pd.DataFrame:
             {
                 key: metadata[key]
                 for key in (
-                    "subject", "condition", "run", "fs_subject", "template_anatomy",
-                    "mri_fiducials", "reference_session", "session_drift_max_mm",
-                    "fiducial_residual_max_mm", "dig_mri_median_mm", "dig_mri_mean_mm",
-                    "dig_mri_p95_mm", "dig_mri_max_mm", "points_used", "points_omitted",
+                    "subject",
+                    "condition",
+                    "run",
+                    "fs_subject",
+                    "template_anatomy",
+                    "mri_fiducials",
+                    "reference_session",
+                    "session_drift_max_mm",
+                    "fiducial_residual_max_mm",
+                    "dig_mri_median_mm",
+                    "dig_mri_mean_mm",
+                    "dig_mri_p95_mm",
+                    "dig_mri_max_mm",
+                    "points_used",
+                    "points_omitted",
                     "flagged",
                 )
             }
@@ -83,7 +100,6 @@ def coregister_subjects(
     project: ProjectConfig,
     *,
     subjects: Optional[Sequence[str]] = None,
-    settings: CoregistrationConfig = CoregistrationConfig(),
     output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """Fit and persist one MEG-MRI transform per staged recording.
@@ -106,11 +122,8 @@ def coregister_subjects(
     destination = Path(output_root or bids_root)
     layout = DerivativeLayout(destination, task=project.task)
 
-    selected = list(subjects) if subjects else staged_subjects(bids_root)
-    if not selected:
-        raise FileNotFoundError(f"No staged subject MEG was found under {bids_root}")
+    selected = resolve_subjects(bids_root, subjects)
 
-    inputs: list[Path] = []
     outputs: list[Path] = []
 
     for subject in selected:
@@ -127,25 +140,22 @@ def coregister_subjects(
 
         shape_path = headshape_path(bids_root, subject)
         headshape = read_ctf_headshape(shape_path)
-        inputs.append(shape_path)
 
         reference = reference_session(infos)
         own_anatomy = has_own_anatomy(subjects_dir, subject)
-        if own_anatomy:
-            fs_subject = subject
-        elif settings.scale_template:
+        if not own_anatomy:
             sized = coregister(
                 infos[reference],
-                settings.template_subject,
+                FSAVERAGE_SPACE,
                 subjects_dir,
                 headshape=headshape,
-                coarse_iterations=settings.coarse_iterations,
-                fine_iterations=settings.fine_iterations,
-                omit_distance=settings.omit_distance,
+                coarse_iterations=COARSE_ITERATIONS,
+                fine_iterations=FINE_ITERATIONS,
+                omit_distance=OMIT_DISTANCE,
                 scale_mode="3-axis",
             )
             mne.scale_mri(
-                settings.template_subject,
+                FSAVERAGE_SPACE,
                 subject,
                 sized.scale,
                 subjects_dir=subjects_dir,
@@ -157,29 +167,26 @@ def coregister_subjects(
             # scale_mri faithfully rescales every source space it finds in the
             # template's bem/, and fsaverage ships several large prebuilt ones -- 1.2 of
             # the 1.5 GB a scaled anatomy would otherwise occupy. This project uses none
-            # of them: source reconstruction builds its own source space and stores it as a derivative.
+            # of them: source reconstruction builds its own source space as a derivative.
             for source_space in (subjects_dir / subject / "bem").glob("*-src.fif"):
                 source_space.unlink()
-            fs_subject = subject
-        else:
-            fs_subject = settings.template_subject
 
         fit = coregister(
             infos[reference],
-            fs_subject,
+            subject,
             subjects_dir,
             headshape=headshape,
-            coarse_iterations=settings.coarse_iterations,
-            fine_iterations=settings.fine_iterations,
-            omit_distance=settings.omit_distance,
+            coarse_iterations=COARSE_ITERATIONS,
+            fine_iterations=FINE_ITERATIONS,
+            omit_distance=OMIT_DISTANCE,
         )
         quality = fit.quality
         flagged = (
-            quality["dig_mri_median_mm"] > settings.max_median_distance_mm
-            or quality["fiducial_residual_max_mm"] > settings.max_landmark_residual_mm
+            quality["dig_mri_median_mm"] > MAX_MEDIAN_DISTANCE_MM
+            or quality["fiducial_residual_max_mm"] > MAX_LANDMARK_RESIDUAL_MM
         )
 
-        for (run, path), info in zip(sessions, infos):
+        for (run, _), info in zip(sessions, infos):
             alignment, drift_mm = session_alignment(infos[reference], info)
             trans = compose_trans(fit.trans, alignment)
             trans_path = layout.trans(subject=subject, run=run.run, condition=run.condition)
@@ -195,7 +202,7 @@ def coregister_subjects(
                     "subject": subject,
                     "run": run.run,
                     "condition": run.condition,
-                    "fs_subject": fs_subject,
+                    "fs_subject": subject,
                     "template_anatomy": not own_anatomy,
                     "headshape": shape_path.name,
                     "mri_fiducials": fit.fiducial_source,
@@ -206,7 +213,6 @@ def coregister_subjects(
                     **{key: round(value, 4) for key, value in quality.items()},
                 },
             )
-            inputs.append(path)
             outputs.append(trans_path)
 
     table = qc_table(layout)
@@ -231,6 +237,5 @@ def coregister_subjects(
 
     return WorkflowResult(
         stage="coregistration",
-        inputs=tuple(inputs),
         outputs=tuple(outputs),
     )

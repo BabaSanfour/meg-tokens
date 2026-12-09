@@ -24,13 +24,15 @@ from meg_tokens.meg.epoching import (
 
 def _behavior(n, *, never_started=(), t_go=100):
     outcome = [OUTCOME_NEVER_STARTED if i in never_started else 0 for i in range(n)]
-    return pd.DataFrame({
-        "nTrialIndex": np.arange(1, n + 1),
-        "nOutcome": outcome,
-        "tGO": [0 if i in never_started else t_go for i in range(n)],
-        "tEnterTarget": [t_go + 400 + 10 * i for i in range(n)],
-        "tTrialEnd": [t_go + 900 + 10 * i for i in range(n)],
-    })
+    return pd.DataFrame(
+        {
+            "nTrialIndex": np.arange(1, n + 1),
+            "nOutcome": outcome,
+            "tGO": [0 if i in never_started else t_go for i in range(n)],
+            "tEnterTarget": [t_go + 400 + 10 * i for i in range(n)],
+            "tTrialEnd": [t_go + 900 + 10 * i for i in range(n)],
+        }
+    )
 
 
 def test_a_count_mismatch_raises_unless_the_run_is_a_known_trailing_one():
@@ -69,32 +71,38 @@ def test_a_missing_go_cue_is_placed_at_start_plus_tgo_plus_the_run_lag():
 def test_triggers_are_read_by_name_from_the_raw_bids_events(tmp_path):
     meg = tmp_path / "sub-H06" / "meg"
     meg.mkdir(parents=True)
-    pd.DataFrame({
-        "onset": [1.5, 0.5, 1.0, 2.0],
-        "duration": 0.0,
-        "trial_type": ["Go", "Start", "Go", "Start"],
-        "value": [262144, 524288, 262144, 524288],
-        "sample": [1800, 600, 1200, 2400],
-    }).to_csv(meg / "sub-H06_task-tokens_acq-slow_run-2_events.tsv", sep="\t", index=False)
+    pd.DataFrame(
+        {
+            "onset": [1.5, 0.5, 1.0, 2.0],
+            "duration": 0.0,
+            "trial_type": ["Go", "Start", "Go", "Start"],
+            "value": [262144, 524288, 262144, 524288],
+            "sample": [1800, 600, 1200, 2400],
+        }
+    ).to_csv(meg / "sub-H06_task-tokens_acq-slow_run-2_events.tsv", sep="\t", index=False)
     triggers = read_triggers(tmp_path, "H06", "Slow", 2)
     np.testing.assert_allclose(triggers["Go"], [1.0, 1.5])
     np.testing.assert_allclose(triggers["Start"], [0.5, 2.0])
 
 
 def _recording(seconds=40.0, sfreq=600.0):
-    info = mne.create_info(["MEG1", "MEG2", "REF1", "EEG1"], sfreq, ["mag", "mag", "ref_meg", "eeg"])
+    info = mne.create_info(
+        ["MEG1", "MEG2", "REF1", "EEG1"], sfreq, ["mag", "mag", "ref_meg", "eeg"]
+    )
     data = np.random.default_rng(0).standard_normal((4, int(seconds * sfreq))) * 1e-13
     return mne.io.RawArray(data, info, verbose=False)
 
 
 def _metadata(n):
     behavior = _behavior(n)
-    features = pd.DataFrame({
-        "nTrialIndex": behavior["nTrialIndex"],
-        "rawRT": [400.0, np.nan, 420.0, 430.0][:n],
-        "dt_ms": [150.0, np.nan, 170.0, 180.0][:n],
-        "trial_class": [1, 2, 1, 3][:n],
-    })
+    features = pd.DataFrame(
+        {
+            "nTrialIndex": behavior["nTrialIndex"],
+            "rawRT": [400.0, np.nan, 420.0, 430.0][:n],
+            "dt_ms": [150.0, np.nan, 170.0, 180.0][:n],
+            "trial_class": [1, 2, 1, 3][:n],
+        }
+    )
     return trial_metadata(behavior, features)
 
 
@@ -102,9 +110,9 @@ def test_epochs_span_the_analysis_window_and_are_dropped_only_for_a_mark_inside_
     raw = _recording()
     go = np.array([5.0, 12.0, 20.0, 28.0])
     tmin, tmax = WINDOWS["go"]
-    raw.set_annotations(mne.Annotations(
-        [5.0 + tmax + 0.5, 20.3], [0.2, 0.2], ["BAD_muscle", "BAD_peak"]
-    ))
+    raw.set_annotations(
+        mne.Annotations([5.0 + tmax + 0.5, 20.3], [0.2, 0.2], ["BAD_muscle", "BAD_peak"])
+    )
     epochs = epoch(raw, go, _metadata(4), "go")
 
     assert epochs.tmin == pytest.approx(tmin)
@@ -113,7 +121,8 @@ def test_epochs_span_the_analysis_window_and_are_dropped_only_for_a_mark_inside_
     sfreq = raw.info["sfreq"]
     first = int(round((go[0] + tmin) * sfreq))
     np.testing.assert_array_equal(
-        epochs.get_data()[0], raw.get_data(picks=epochs.ch_names, start=first, stop=first + len(epochs.times))
+        epochs.get_data()[0],
+        raw.get_data(picks=epochs.ch_names, start=first, stop=first + len(epochs.times)),
     )
     # The first epoch's mark sits after its window, the third's inside it.
     assert epochs.selection.tolist() == [0, 1, 3]
@@ -170,8 +179,8 @@ def test_amplitudes_are_the_log_peak_to_peak_of_each_magnetometer_over_the_analy
     table = amplitudes(epochs)
 
     assert list(table.columns) == ["MEG1", "MEG2"]
-    assert table.loc[0, "MEG1"] < -12.0        # the step before the window is not in it
-    assert table.loc[1, "MEG2"] > -12.0        # the window's is
+    assert table.loc[0, "MEG1"] < -12.0  # the step before the window is not in it
+    assert table.loc[1, "MEG2"] > -12.0  # the window's is
 
 
 def test_thresholds_are_the_median_plus_robust_sds_and_outliers_are_dropped_by_reason():
@@ -182,10 +191,12 @@ def test_thresholds_are_the_median_plus_robust_sds_and_outliers_are_dropped_by_r
 
     raw = _recording()
     data = raw.get_data()
-    data[1, int(20.2 * raw.info["sfreq"])] += 1e-11   # a large excursion in the third epoch's window
+    data[1, int(20.2 * raw.info["sfreq"])] += 1e-11  # a large excursion in the third epoch's window
     raw = mne.io.RawArray(data, raw.info, verbose=False)
     epochs = epoch(raw, np.array([5.0, 12.0, 20.0, 28.0]), _metadata(4), "go")
     cohort = amplitudes(epochs).drop(index=2)
-    kept = drop_outliers(epochs, outlier_thresholds(pd.concat([cohort] * 5, ignore_index=True)) + 0.1)
+    kept = drop_outliers(
+        epochs, outlier_thresholds(pd.concat([cohort] * 5, ignore_index=True)) + 0.1
+    )
     assert kept.selection.tolist() == [0, 1, 3]
     assert kept.drop_log[2] == (OUTLIER_REASON,)

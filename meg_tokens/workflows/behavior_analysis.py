@@ -17,7 +17,8 @@ from meg_tokens.behavior.features import (
 from meg_tokens.behavior.tables import read_behavior_table
 from meg_tokens.behavior.trials import started_trials
 from meg_tokens.core import ProjectConfig, WorkflowResult, normalize_subject_id
-from meg_tokens.io import DerivativeLayout, git_provenance, save_table
+from meg_tokens.core.constants import RT_CONDITION
+from meg_tokens.io import DerivativeLayout, runtime_provenance, save_table
 
 
 def analyze_behavior(
@@ -51,15 +52,13 @@ def analyze_behavior(
         rt_runs = [
             started_trials(table)
             for table in tables
-            if not table.empty and str(table["condition"].iloc[0]).lower() == "rt"
+            if not table.empty and table["condition"].iloc[0] == RT_CONDITION
         ]
         motor_baselines[subject] = calculate_motor_baseline(rt_runs)
         motor_baselines_by_side[subject] = calculate_motor_baseline_by_side(rt_runs)
-    trial_features = build_trial_features(
-        by_subject, motor_baselines, motor_baselines_by_side
-    )
+    trial_features = build_trial_features(by_subject, motor_baselines, motor_baselines_by_side)
 
-    provenance = git_provenance()
+    provenance = runtime_provenance()
     subject_summary = summarize_behavior(trial_features)
     output_path = layout.behavior_summary()
     save_table(
@@ -75,9 +74,7 @@ def analyze_behavior(
                 "decision time (tTime vs press minus simple RT)"
             ),
             "input_files": [
-                str(path)
-                for subject in sorted(source_paths)
-                for path in source_paths[subject]
+                str(path) for subject in sorted(source_paths) for path in source_paths[subject]
             ],
             **provenance,
         },
@@ -123,7 +120,6 @@ def analyze_behavior(
     )
     return WorkflowResult(
         stage="behavior_analysis",
-        inputs=tuple(paths),
         outputs=(output_path, group_path, trial_features_path),
         settings={
             "subjects": sorted(by_subject),

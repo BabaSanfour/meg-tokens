@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 11: merge band LCMV parts and compute means.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/11_lcmv_mrg.sh on fir.
+# Cohort array 11: merge band LCMV parts and compute means.
 #
 #   mkdir -p logs
 #   sbatch --array=0-63 scripts/cohort_rebuild/11_lcmv_mrg.sh
@@ -36,7 +35,8 @@ CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
 MAN="${MAN:-/home/hamza97/meg-scratch/cohort_rebuild/manifests}"
 
 read -r SUB STREAM <<< "$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/tasks_sub_stream.txt")"
-echo "[$(date -Is)] rb-lcmv-mrg task=${SLURM_ARRAY_TASK_ID} ${SUB} ${STREAM} commit=$(git -C "$REPO" rev-parse --short HEAD)"
+COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
+echo "[$(date -Is)] rb-lcmv-mrg task=${SLURM_ARRAY_TASK_ID} ${SUB} ${STREAM} ${COMMIT}"
 "$PY" -m meg_tokens.cli.main --config "$CFG" meg band-power-merge --variant lcmv --subjects "$SUB" --streams "$STREAM" --locks go decision enter feedback
 "$PY" -m meg_tokens.cli.main --config "$CFG" meg band-power-means --variant lcmv --subjects "$SUB" --streams "$STREAM" --locks go decision enter feedback
 echo "[$(date -Is)] DONE rb-lcmv-mrg ${SUB} ${STREAM}"

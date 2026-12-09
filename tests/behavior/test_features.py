@@ -1,11 +1,19 @@
 """Tests for meg_tokens.behavior.features."""
 
+import math
+
 import pandas as pd
 import pytest
 
 from meg_tokens.behavior.features import (
     build_trial_features,
+    chosen_frame_token_lead,
     decision_token_count,
+    design_evidence,
+    error_lead_counts,
+    error_lead_favoured_unchosen,
+    evidence_side_at_decision,
+    side_label,
 )
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 
@@ -95,3 +103,40 @@ def test_spd_is_15_token_success_probability_of_chosen_target():
 
     other = _built(raw_rts=[1000.0], choices=[2], token_directions="111" + "2" * 12).iloc[0]
     assert other["spd"] == pytest.approx(794 / 4096)
+
+
+def test_design_evidence_returns_exact_early_and_decision_values():
+    seq = "111" + "2" * 12  # 3-0 after 3 jumps, 12 left: 3302/4096 vs 794/4096
+    ev1 = design_evidence(seq, target=1, n_tokens_at_decision=3)
+    assert ev1["sp_design_early"] == pytest.approx(3302 / 4096)
+    assert ev1["sum_log_lr_design_early"] == pytest.approx(math.log(3302 / 794))
+    assert ev1["token_lead_at_decision"] == 3 and ev1["sum_log_lr_saturated"] is False
+    assert ev1["sum_log_lr_at_decision"] == pytest.approx(math.log(3302 / 794))
+    ev2 = design_evidence(seq, target=2, n_tokens_at_decision=3)
+    assert ev2["sp_design_early"] == pytest.approx(794 / 4096)
+    assert ev2["token_lead_at_decision"] == -3
+    assert ev2["sum_log_lr_at_decision"] == pytest.approx(-math.log(3302 / 794))
+    blank = design_evidence(seq, target=0, n_tokens_at_decision=3)
+    assert pd.isna(blank["sp_design_early"]) and pd.isna(blank["token_lead_at_decision"])
+
+
+def test_decision_side_and_error_lead_helpers():
+    sides = side_label(pd.Series([1, 2, 0, float("nan"), 1.0]))
+    assert sides.tolist() == ["right", "left", "", "", "right"]
+    lead = pd.Series([3.0, 2.0, 0.0, -2.0, float("nan")])
+    correct = pd.Series([True, False, False, False, True], dtype="boolean")
+    chosen = chosen_frame_token_lead(lead, correct)
+    assert chosen.iloc[:4].tolist() == pytest.approx([3.0, -2.0, 0.0, 2.0])
+    assert pd.isna(chosen.iloc[4])
+    ev_side = evidence_side_at_decision(lead, pd.Series([1, 1, 2, 1, 1]))
+    assert ev_side.tolist() == ["right", "right", "tie", "left", ""]
+
+    err_ok = pd.Series([True, False, False, False, False, pd.NA], dtype="boolean")
+    err_lead = pd.Series([3.0, -2.0, 0.0, 2.0, float("nan"), -1.0])
+    unchosen = error_lead_favoured_unchosen(err_ok, err_lead)
+    assert unchosen.tolist() == [False, True, False, False, False, False]
+    assert error_lead_counts(err_ok, err_lead) == {
+        "n_errors_lead_unchosen": 1,
+        "n_errors_lead_tied": 1,
+        "n_errors_lead_chosen": 1,
+    }

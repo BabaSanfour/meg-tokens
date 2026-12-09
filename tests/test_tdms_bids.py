@@ -18,7 +18,9 @@ class _FakeTdmsFile:
         return self._groups
 
 
-def test_write_beh_bids_uses_bids_entities_and_omits_classification(tmp_path, monkeypatch, events_str):
+def test_write_beh_bids_uses_bids_entities_and_omits_classification(
+    tmp_path, monkeypatch, events_str
+):
     fake = _FakeTdmsFile([_FakeGroup("TrialData0", {"Events": events_str})])
     monkeypatch.setattr("meg_tokens.behavior.tdms.TdmsFile", lambda path: fake)
 
@@ -28,9 +30,7 @@ def test_write_beh_bids_uses_bids_entities_and_omits_classification(tmp_path, mo
 
     written = write_beh_bids(tdms_path, bids_root=bids_root)
 
-    assert written == (
-        bids_root / "sub-H02" / "beh" / "sub-H02_task-tokens_acq-slow_run-1_beh.tsv"
-    )
+    assert written == (bids_root / "sub-H02" / "beh" / "sub-H02_task-tokens_acq-slow_run-1_beh.tsv")
     df = pd.read_csv(written, sep="\t")
     assert len(df) == 1
     assert list(df.columns) == RAW_TRIAL_COLUMNS

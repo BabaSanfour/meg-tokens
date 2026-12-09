@@ -74,9 +74,7 @@ check("classical positive", agreement["classical_positive"], 29, 0)
 check("agreement subjects", agreement["n_subjects"], 32, 0)
 
 # --- Choice history ----------------------------------------------------------
-ch = pd.read_csv(
-    root / "sub-group_task-tokens_desc-choicehistorystats_beh.tsv", sep="\t"
-)
+ch = pd.read_csv(root / "sub-group_task-tokens_desc-choicehistorystats_beh.tsv", sep="\t")
 pooled = ch[ch.condition == "all"].set_index("measure")
 
 stay = pooled.loc["win_stay_vs_lose_stay"]
@@ -95,9 +93,7 @@ check("autocorrelation t", auto["t"], -2.65, 0.005)
 check("autocorrelation p", auto["p"], 0.012, 0.0005)
 check("autocorrelation dz", auto["cohens_dz"], -0.47, 0.005)
 
-history = pd.read_csv(
-    root / "sub-group_task-tokens_desc-choicehistory_beh.tsv", sep="\t"
-)
+history = pd.read_csv(root / "sub-group_task-tokens_desc-choicehistory_beh.tsv", sep="\t")
 history = history[history.condition == "all"]
 check(
     "autocorrelation negative subjects",

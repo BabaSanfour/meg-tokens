@@ -60,9 +60,9 @@ from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import (
     DerivativeLayout,
-    git_provenance,
     load_table,
     require_file,
+    runtime_provenance,
     save_table,
 )
 
@@ -87,9 +87,7 @@ def analyze_behavior_characterization(
             "'meg-tokens behavior analyze' first."
         )
     features = read_trial_features(features_path)
-    summary = load_table(
-        require_file(summary_path, purpose="subject behavior summary")
-    )
+    summary = load_table(require_file(summary_path, purpose="subject behavior summary"))
 
     excluded = set(project.subject_exclusions)
     if excluded:
@@ -101,8 +99,7 @@ def analyze_behavior_characterization(
         summary = summary.loc[summary["subject"].isin(selected)]
     if features.empty:
         raise ValueError(
-            "No trial-feature rows remain after applying subject selection "
-            "and exclusions"
+            "No trial-feature rows remain after applying subject selection and exclusions"
         )
 
     neural_metrics = None
@@ -161,9 +158,7 @@ def analyze_behavior_characterization(
         "conditionalaccuracy": accuracy_functions,
         "continuousevidence": evidence,
         "continuousevidenceprofile": evidence_profile,
-        "continuousevidencestats": continuous_evidence_statistics(
-            evidence, evidence_profile
-        ),
+        "continuousevidencestats": continuous_evidence_statistics(evidence, evidence_profile),
         "posterror": post_error,
         "posterrorstats": post_error_statistics(post_error),
         "choicehistory": history,
@@ -173,7 +168,7 @@ def analyze_behavior_characterization(
     }
 
     analysis_subjects = sorted(features["subject"].unique())
-    provenance = git_provenance()
+    provenance = runtime_provenance()
     outputs = []
     for name, table in tables.items():
         output_path = layout.behavior_analysis(name)
@@ -197,7 +192,6 @@ def analyze_behavior_characterization(
 
     return WorkflowResult(
         stage="behavior_characterization_analysis",
-        inputs=(features_path, summary_path),
         outputs=tuple(outputs),
         settings={
             "subjects": analysis_subjects,

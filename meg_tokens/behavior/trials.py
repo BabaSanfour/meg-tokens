@@ -8,10 +8,14 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
+from meg_tokens.core.constants import (
+    BEHAVIOR_ANALYSIS_CONDITIONS,
+    CLASS_NAMES,
+    CONDITION_BY_KEY,
+    TASK_CONDITIONS,
+)
 
 
-CLASS_NAMES: Final[dict[int, str]] = {1: "easy", 2: "ambiguous", 3: "misleading"}
-TASK_CONDITIONS: Final[tuple[str, ...]] = ("Fast", "Slow")
 CHANCE_ACCURACY: Final[float] = 0.5
 
 # LabVIEW outcome codes, from archive/DDM_scripts/matlab_scripts (ERROR CODES).
@@ -51,23 +55,26 @@ def started_trials(table: pd.DataFrame) -> pd.DataFrame:
 
 def task_trials(features: pd.DataFrame) -> pd.DataFrame:
     """Return a copy of ``primary_analysis_eligible`` Fast/Slow choice trials."""
-    require_columns(features, ["primary_analysis_eligible"])
     return features.loc[features["primary_analysis_eligible"].astype(bool)].copy()
+
+
+def scorable_mask(frame: pd.DataFrame) -> np.ndarray:
+    """Boolean mask of rows with finite positive ``dt_ms`` and defined ``isCorrect``."""
+    dt = pd.to_numeric(frame["dt_ms"], errors="coerce").to_numpy(dtype=float)
+    has_correct = frame["isCorrect"].astype("boolean").notna().to_numpy(dtype=bool)
+    return np.isfinite(dt) & (dt > 0.0) & has_correct
 
 
 def classified_trials(features: pd.DataFrame) -> pd.DataFrame:
     """Return a copy of eligible task trials with class code 1, 2, or 3."""
     trials = task_trials(features)
-    require_columns(trials, ["trial_class"])
     return trials.loc[trials["trial_class"].isin(CLASS_NAMES)].copy()
 
 
 def lapse_trials(features: pd.DataFrame) -> pd.DataFrame:
     """Return a copy of started Fast/Slow trials without a usable choice."""
-    require_columns(features, ["condition", "is_started", "has_choice"])
-    condition = features["condition"].astype(str).str.lower()
     return features.loc[
-        condition.isin({name.lower() for name in TASK_CONDITIONS})
+        features["condition"].isin(TASK_CONDITIONS)
         & features["is_started"].astype(bool)
         & ~features["has_choice"].astype(bool)
     ].copy()
@@ -79,16 +86,13 @@ def subject_condition_groups(
     skip_empty: bool = False,
 ) -> Iterator[tuple[object, str, pd.DataFrame]]:
     """Yield ``(subject, group_name, subset)`` for ``"all"`` and each task condition."""
-    condition = trials["condition"].astype(str).str.lower()
     for subject, subject_trials in trials.groupby("subject", sort=True):
-        subject_condition = condition.loc[subject_trials.index]
-        for name in ("all", *(item.lower() for item in TASK_CONDITIONS)):
-            selection = (
-                pd.Series(True, index=subject_trials.index)
+        for name in BEHAVIOR_ANALYSIS_CONDITIONS:
+            selected = (
+                subject_trials.copy()
                 if name == "all"
-                else subject_condition == name
+                else subject_trials.loc[subject_trials["condition"] == CONDITION_BY_KEY[name]]
             )
-            selected = subject_trials.loc[selection]
             if skip_empty and selected.empty:
                 continue
             yield subject, name, selected

@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild step 15: summarise cohort deep-structure leakage JSONs.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/15_leak_sum.sh on fir.
+# Cohort step 15: summarise cohort deep-structure leakage JSONs.
 #
 #   mkdir -p logs
 #   sbatch scripts/cohort_rebuild/15_leak_sum.sh
@@ -32,8 +31,10 @@ export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export NUMEXPR_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 PY="${PY:-/home/hamza97/meg-tokens/.venv/bin/python}"
-NEW_LEAK="${NEW_LEAK:-/scratch/hamza97/meg-tokens/leakage}"
+CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
+LEAK_DIR="${LEAK_DIR:-/scratch/hamza97/meg-tokens/leakage}"
 
 echo "[$(date -Is)] rb-leak-sum commit=$(git -C "$REPO" rev-parse --short HEAD)"
-"$PY" -m meg_tokens.workflows.leakage --summary "$NEW_LEAK" --out "$NEW_LEAK/summary.json"
+"$PY" -m meg_tokens.cli.main --config "$CFG" meg leakage \
+  --summary "$LEAK_DIR" --out "$LEAK_DIR/summary.json"
 echo "[$(date -Is)] DONE rb-leak-sum"

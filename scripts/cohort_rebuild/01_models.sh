@@ -1,6 +1,5 @@
 #!/bin/bash
-# Cohort rebuild array 01: noise covariances, BEM and mixed source space per subject.
-# Originated from /home/hamza97/meg-scratch/cohort_rebuild/scripts/01_models.sh on fir.
+# Cohort array 01: noise covariances, BEM and mixed source space per subject.
 #
 #   mkdir -p logs
 #   sbatch --array=0-31 scripts/cohort_rebuild/01_models.sh
@@ -36,6 +35,7 @@ CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
 MAN="${MAN:-/home/hamza97/meg-scratch/cohort_rebuild/manifests}"
 
 SUB=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/subjects.txt")
-echo "[$(date -Is)] rb-models task=${SLURM_ARRAY_TASK_ID} subject=${SUB} commit=$(git -C "$REPO" rev-parse --short HEAD)"
+COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
+echo "[$(date -Is)] rb-models task=${SLURM_ARRAY_TASK_ID} subject=${SUB} commit=${COMMIT}"
 "$PY" -m meg_tokens.cli.main --config "$CFG" meg source-models --subjects "$SUB"
 echo "[$(date -Is)] DONE rb-models ${SUB}"

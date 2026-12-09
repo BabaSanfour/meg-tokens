@@ -57,9 +57,7 @@ def test_post_error_slowing_compares_the_trials_that_follow_each_outcome():
         isCorrect=[True, False, True],
     )
 
-    assert analyze_post_error_slowing(ordered.iloc[::-1]) == (
-        analyze_post_error_slowing(ordered)
-    )
+    assert analyze_post_error_slowing(ordered.iloc[::-1]) == (analyze_post_error_slowing(ordered))
 
 
 def test_post_error_slowing_does_not_pair_across_a_never_started_trial():

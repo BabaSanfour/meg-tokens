@@ -148,9 +148,7 @@ def rigid_transform(source: np.ndarray, target: np.ndarray) -> np.ndarray:
     source = np.asarray(source, dtype=float)
     target = np.asarray(target, dtype=float)
     if source.shape != target.shape:
-        raise ValueError(
-            f"Point sets must correspond: got {source.shape} and {target.shape}"
-        )
+        raise ValueError(f"Point sets must correspond: got {source.shape} and {target.shape}")
 
     source_center = source.mean(axis=0)
     target_center = target.mean(axis=0)
@@ -245,9 +243,7 @@ def has_own_anatomy(subjects_dir: str | Path, fs_subject: str) -> bool:
     moment it was written.
     """
     anatomy = Path(subjects_dir) / fs_subject
-    return (anatomy / "bem").is_dir() and not (
-        anatomy / "MRI scaling parameters.cfg"
-    ).is_file()
+    return (anatomy / "bem").is_dir() and not (anatomy / "MRI scaling parameters.cfg").is_file()
 
 
 def reference_session(infos: Sequence[mne.Info]) -> int:
@@ -277,9 +273,7 @@ def session_alignment(
 
     Returns the transform and its per-landmark residual in millimetres.
     """
-    return _match_landmarks(
-        head_fiducials(reference_info), head_fiducials(session_info)
-    )
+    return _match_landmarks(head_fiducials(reference_info), head_fiducials(session_info))
 
 
 def compose_trans(
@@ -291,9 +285,7 @@ def compose_trans(
     ``alignment`` maps the reference head frame onto the session's, so reaching
     the MRI from the session means undoing it first.
     """
-    return mne.transforms.Transform(
-        "head", "mri", trans["trans"] @ np.linalg.inv(alignment)
-    )
+    return mne.transforms.Transform("head", "mri", trans["trans"] @ np.linalg.inv(alignment))
 
 
 def coregister(

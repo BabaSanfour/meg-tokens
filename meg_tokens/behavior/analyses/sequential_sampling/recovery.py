@@ -18,7 +18,7 @@ from scipy import stats
 
 from meg_tokens.behavior.trials import require_columns, subject_condition_groups, task_trials
 
-from .fitting import _decision_frame, _fit_tasks, limit_parameters
+from .fitting import decision_frame, fit_tasks, limit_parameters
 from .models import (
     DEFAULT_SETTINGS,
     FIT_N_STARTS,
@@ -26,7 +26,7 @@ from .models import (
     MECHANISTIC_MODELS,
     MODEL_PARAMETERS,
     FitSettings,
-    _build_model,
+    build_model,
 )
 
 
@@ -45,7 +45,7 @@ def _synthetic_frame(
     model_name, values
         The generating model and its parameters.
     cell
-        Decision frame of the source cell (:func:`_decision_frame`).
+        Decision frame of the source cell (:func:`decision_frame`).
     seed
         Seed of the first distinct path; path ``k`` (in sorted order) uses
         ``seed + k``.
@@ -60,7 +60,7 @@ def _synthetic_frame(
         is undecided and has no row, as a real trial without a response has
         none.
     """
-    model = _build_model(model_name, values, settings=settings)
+    model = build_model(model_name, values, settings=settings)
     rows = []
     counts = cell["lead_path"].value_counts()
     for index, path in enumerate(sorted(counts.index)):
@@ -148,7 +148,7 @@ def fitted_truth_values(
     }
     provenance = {
         "source_subject": str(row["subject"]),
-        "source_condition": str(row["condition"]).lower(),
+        "source_condition": str(row["condition"]),
     }
     return values, quantiles, provenance
 
@@ -189,7 +189,7 @@ def _truth_runs(
     if any(not 0 <= int(index) < repetitions for index in indices):
         raise ValueError("repetition_indices must lie within the repetitions")
     cells = {
-        (str(subject), condition): _decision_frame(selected)
+        (str(subject), condition): decision_frame(selected)
         for subject, condition, selected in subject_condition_groups(task_trials(features))
     }
     for repetition in indices:
@@ -252,30 +252,42 @@ def parameter_recovery(
 ) -> pd.DataFrame:
     """Refit each model to data simulated from its own fitted parameters."""
     settings = DEFAULT_SETTINGS if settings is None else settings
-    runs = list(_truth_runs(
-        features, fits, models=models, repetitions=repetitions,
-        repetition_indices=repetition_indices, seed=seed, settings=settings,
-    ))
-    estimates = _fit_tasks(
+    runs = list(
+        _truth_runs(
+            features,
+            fits,
+            models=models,
+            repetitions=repetitions,
+            repetition_indices=repetition_indices,
+            seed=seed,
+            settings=settings,
+        )
+    )
+    estimates = fit_tasks(
         [(run.true_model, run.frame) for run in runs],
-        n_jobs=n_jobs, n_starts=n_starts, seed=seed, compute_uncertainty=False,
+        n_jobs=n_jobs,
+        n_starts=n_starts,
+        seed=seed,
+        compute_uncertainty=False,
         settings=settings,
     )
-    return pd.DataFrame([
-        {
-            "analysis": "ssm_parameter_recovery",
-            **_run_columns(run),
-            "parameter": parameter,
-            "true_value": run.values[parameter],
-            "estimated_value": estimate.get(parameter, np.nan),
-            "truth_quantile": run.quantiles[parameter],
-            "n_starts": n_starts,
-            "fit_seed": seed,
-            **_fit_diagnostics(estimate),
-        }
-        for run, estimate in zip(runs, estimates)
-        for parameter in MODEL_PARAMETERS[run.true_model]
-    ])
+    return pd.DataFrame(
+        [
+            {
+                "analysis": "ssm_parameter_recovery",
+                **_run_columns(run),
+                "parameter": parameter,
+                "true_value": run.values[parameter],
+                "estimated_value": estimate.get(parameter, np.nan),
+                "truth_quantile": run.quantiles[parameter],
+                "n_starts": n_starts,
+                "fit_seed": seed,
+                **_fit_diagnostics(estimate),
+            }
+            for run, estimate in zip(runs, estimates)
+            for parameter in MODEL_PARAMETERS[run.true_model]
+        ]
+    )
 
 
 def model_recovery(
@@ -296,31 +308,43 @@ def model_recovery(
     repetition, and selects the winning model per dataset by BIC and AIC.
     """
     settings = DEFAULT_SETTINGS if settings is None else settings
-    runs = list(_truth_runs(
-        features, fits, models=models, repetitions=repetitions,
-        repetition_indices=repetition_indices, seed=seed, settings=settings,
-    ))
+    runs = list(
+        _truth_runs(
+            features,
+            fits,
+            models=models,
+            repetitions=repetitions,
+            repetition_indices=repetition_indices,
+            seed=seed,
+            settings=settings,
+        )
+    )
     pairs = [(run, fitted_model) for run in runs for fitted_model in models]
-    estimates = _fit_tasks(
+    estimates = fit_tasks(
         [(fitted_model, run.frame) for run, fitted_model in pairs],
-        n_jobs=n_jobs, n_starts=n_starts, seed=seed, compute_uncertainty=False,
+        n_jobs=n_jobs,
+        n_starts=n_starts,
+        seed=seed,
+        compute_uncertainty=False,
         settings=settings,
     )
     rows = []
     for (run, fitted_model), estimate in zip(pairs, estimates):
         log_likelihood = float(estimate.get("log_likelihood", np.nan))
         n_parameters = len(MODEL_PARAMETERS[fitted_model])
-        rows.append({
-            "analysis": "ssm_model_recovery",
-            **_run_columns(run),
-            "fitted_model": fitted_model,
-            "n_starts": n_starts,
-            "fit_seed": seed,
-            "log_likelihood": log_likelihood,
-            "aic": 2 * n_parameters - 2 * log_likelihood,
-            "bic": n_parameters * np.log(len(run.frame)) - 2 * log_likelihood,
-            **_fit_diagnostics(estimate),
-        })
+        rows.append(
+            {
+                "analysis": "ssm_model_recovery",
+                **_run_columns(run),
+                "fitted_model": fitted_model,
+                "n_starts": n_starts,
+                "fit_seed": seed,
+                "log_likelihood": log_likelihood,
+                "aic": 2 * n_parameters - 2 * log_likelihood,
+                "bic": n_parameters * np.log(len(run.frame)) - 2 * log_likelihood,
+                **_fit_diagnostics(estimate),
+            }
+        )
     result = pd.DataFrame(rows)
     if result.empty:
         return result
@@ -360,36 +384,51 @@ def parameter_recovery_statistics(recovery: pd.DataFrame) -> pd.DataFrame:
     """
     require_columns(
         recovery,
-        ["true_model", "parameter", "true_value", "estimated_value", "converged",
-         "boundary_hit", "truth_at_nested_limit"],
+        [
+            "true_model",
+            "parameter",
+            "true_value",
+            "estimated_value",
+            "converged",
+            "boundary_hit",
+            "truth_at_nested_limit",
+        ],
     )
     rows = []
     for subset, frame in _subsets(recovery):
         for (true_model, parameter), group in frame.groupby(["true_model", "parameter"], sort=True):
             true = pd.to_numeric(group["true_value"], errors="coerce").to_numpy(dtype=float)
-            estimated = pd.to_numeric(group["estimated_value"], errors="coerce").to_numpy(dtype=float)
+            estimated = pd.to_numeric(group["estimated_value"], errors="coerce").to_numpy(
+                dtype=float
+            )
             finite = np.isfinite(true) & np.isfinite(estimated)
             errors = estimated[finite] - true[finite]
-            correlation, low, high = np.nan, np.nan, np.nan
+            correlation = np.nan
+            low = np.nan
+            high = np.nan
             if finite.sum() > 2 and np.ptp(true[finite]) > 0 and np.ptp(estimated[finite]) > 0:
                 result = stats.pearsonr(true[finite], estimated[finite])
                 interval = result.confidence_interval(0.95)
-                correlation, low, high = result.statistic, interval.low, interval.high
-            rows.append({
-                "analysis": "ssm_parameter_recovery_summary",
-                "truth_subset": subset,
-                "true_model": true_model,
-                "parameter": parameter,
-                "n_recovery_cases": int(len(group)),
-                "n_finite_estimates": int(finite.sum()),
-                "bias": float(errors.mean()) if errors.size else np.nan,
-                "rmse": float(np.sqrt(np.mean(errors**2))) if errors.size else np.nan,
-                "correlation": float(correlation),
-                "correlation_ci95_low": float(low),
-                "correlation_ci95_high": float(high),
-                "convergence_rate": float(group["converged"].astype(bool).mean()),
-                "boundary_rate": float(group["boundary_hit"].astype(bool).mean()),
-            })
+                correlation = result.statistic
+                low = interval.low
+                high = interval.high
+            rows.append(
+                {
+                    "analysis": "ssm_parameter_recovery_summary",
+                    "truth_subset": subset,
+                    "true_model": true_model,
+                    "parameter": parameter,
+                    "n_recovery_cases": int(len(group)),
+                    "n_finite_estimates": int(finite.sum()),
+                    "bias": float(errors.mean()) if errors.size else np.nan,
+                    "rmse": float(np.sqrt(np.mean(errors**2))) if errors.size else np.nan,
+                    "correlation": float(correlation),
+                    "correlation_ci95_low": float(low),
+                    "correlation_ci95_high": float(high),
+                    "convergence_rate": float(group["converged"].astype(bool).mean()),
+                    "boundary_rate": float(group["boundary_hit"].astype(bool).mean()),
+                }
+            )
     return pd.DataFrame(rows)
 
 
@@ -404,13 +443,20 @@ def model_recovery_confusion(recovery: pd.DataFrame) -> pd.DataFrame:
     """
     require_columns(
         recovery,
-        ["repetition", "true_model", "selected_model", "selected_model_aic",
-         "truth_at_nested_limit"],
+        [
+            "repetition",
+            "true_model",
+            "selected_model",
+            "selected_model_aic",
+            "truth_at_nested_limit",
+        ],
     )
     if recovery.empty:
         return pd.DataFrame()
     datasets = recovery.drop_duplicates(["repetition", "true_model"])
-    candidates = sorted(set(recovery["fitted_model"]) if "fitted_model" in recovery else MECHANISTIC_MODELS)
+    candidates = sorted(
+        set(recovery["fitted_model"]) if "fitted_model" in recovery else MECHANISTIC_MODELS
+    )
     rows = []
     for subset, frame in _subsets(datasets):
         for criterion, column in (("bic", "selected_model"), ("aic", "selected_model_aic")):
@@ -418,14 +464,16 @@ def model_recovery_confusion(recovery: pd.DataFrame) -> pd.DataFrame:
                 counts = group[column].astype(str).value_counts()
                 for selected in candidates:
                     count = int(counts.get(selected, 0))
-                    rows.append({
-                        "analysis": "ssm_model_recovery_confusion",
-                        "truth_subset": subset,
-                        "criterion": criterion,
-                        "true_model": true_model,
-                        "selected_model": selected,
-                        "n_repetitions": int(len(group)),
-                        "n_selected": count,
-                        "selection_rate": count / len(group),
-                    })
+                    rows.append(
+                        {
+                            "analysis": "ssm_model_recovery_confusion",
+                            "truth_subset": subset,
+                            "criterion": criterion,
+                            "true_model": true_model,
+                            "selected_model": selected,
+                            "n_repetitions": int(len(group)),
+                            "n_selected": count,
+                            "selection_rate": count / len(group),
+                        }
+                    )
     return pd.DataFrame(rows)

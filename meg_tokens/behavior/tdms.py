@@ -11,13 +11,14 @@ from dataclasses import dataclass
 import pandas as pd
 from nptdms import TdmsFile
 
+from meg_tokens.behavior.classification import parse_trial_class_label
 from meg_tokens.behavior.math.probability import success_probability_profile
 from meg_tokens.behavior.schema import (
     RAW_TRIAL_COLUMNS,
     parse_token_directions,
     validate_behavior_table,
 )
-from meg_tokens.core import normalize_subject_id
+from meg_tokens.core.entities import normalize_condition, normalize_subject_id
 
 
 FILENAME_RE = re.compile(
@@ -42,11 +43,9 @@ def parse_tdms_filename(filename: str) -> TdmsRunInfo:
     match = FILENAME_RE.match(filename)
     if match is None:
         raise ValueError(f"Non-standard TDMS filename: {filename}")
-    raw_condition = match.group("condition")
-    # "RT".capitalize() would produce "Rt".
     return TdmsRunInfo(
         subject=normalize_subject_id(match.group("subject")),
-        condition="RT" if raw_condition.upper() == "RT" else raw_condition.capitalize(),
+        condition=normalize_condition(match.group("condition")),
         run=match.group("run"),
         date=match.group("date"),
     )
@@ -59,14 +58,14 @@ def parse_single_trial(events_str: str) -> dict:
     and parallel ``nTokenDir`` / ``tTime`` lists from ``Tokens.Data`` (timestamps
     in ms; response-dependent scalar timestamps default to 0 when absent).
     """
-    lines = [line.strip() for line in events_str.replace('\r\n', '\n').split('\n') if line.strip()]
+    lines = [line.strip() for line in events_str.replace("\r\n", "\n").split("\n") if line.strip()]
 
     meta = {}
     n_token_dir_list = []
     t_time_list = []
 
-    token_dir_re = re.compile(r'nTokenDir:\s*(\d+)')
-    time_re = re.compile(r'tTime:\s*(\d+)')
+    token_dir_re = re.compile(r"nTokenDir:\s*(\d+)")
+    time_re = re.compile(r"tTime:\s*(\d+)")
 
     in_tokens = False
     for line in lines:
@@ -89,29 +88,33 @@ def parse_single_trial(events_str: str) -> dict:
                 meta[k.strip()] = v.strip().strip("'").strip('"')
 
     required_fields = (
-        'nTrialIndex', 'nInitialTime', 'nCorrectChoice', 'tGO', 'tTrialEnd',
-        'sTokenDirs', 'nOutcome',
+        "nTrialIndex",
+        "nInitialTime",
+        "nCorrectChoice",
+        "tGO",
+        "tTrialEnd",
+        "sTokenDirs",
+        "nOutcome",
     )
     missing_fields = [key for key in required_fields if key not in meta]
     if missing_fields:
-        trial_hint = meta.get('nTrialIndex', '?')
+        trial_hint = meta.get("nTrialIndex", "?")
         raise ValueError(
-            f"Trial {trial_hint}: Events block is missing required "
-            f"field(s) {missing_fields}"
+            f"Trial {trial_hint}: Events block is missing required field(s) {missing_fields}"
         )
 
-    n_trial_index = int(meta['nTrialIndex'])
-    n_initial_time = int(meta['nInitialTime'])
-    n_choice_made = int(meta.get('nChoiceMade', 0))
-    n_correct_choice = int(meta['nCorrectChoice'])
+    n_trial_index = int(meta["nTrialIndex"])
+    n_initial_time = int(meta["nInitialTime"])
+    n_choice_made = int(meta.get("nChoiceMade", 0))
+    n_correct_choice = int(meta["nCorrectChoice"])
 
-    n_outcome = int(meta['nOutcome'])
-    t_go = int(meta['tGO'])
+    n_outcome = int(meta["nOutcome"])
+    t_go = int(meta["tGO"])
     # Absent on skipped trials; default to 0.
-    t_exit_center = int(meta.get('tExitCenter', 0))
-    t_enter_target = int(meta.get('tEnterTarget', 0))
-    t_trial_end = int(meta['tTrialEnd'])
-    s_token_dirs = meta['sTokenDirs']
+    t_exit_center = int(meta.get("tExitCenter", 0))
+    t_enter_target = int(meta.get("tEnterTarget", 0))
+    t_trial_end = int(meta["tTrialEnd"])
+    s_token_dirs = meta["sTokenDirs"]
 
     if n_correct_choice in (1, 2):
         try:
@@ -127,45 +130,43 @@ def parse_single_trial(events_str: str) -> dict:
     else:
         sp_design_correct = None
 
-    trial_class_raw = meta.get('sTrialClass', 'x')
-    if str(trial_class_raw).lower() not in ('x', 'e', 'a', 'm', 'r'):
-        try:
-            int(trial_class_raw)
-        except ValueError:
-            raise ValueError(
-                f"Trial {n_trial_index}: unrecognized sTrialClass value "
-                f"{trial_class_raw!r} (expected 'x', 'e', 'a', 'm', 'r', or an "
-                "integer)"
-            )
+    trial_class_raw = meta.get("sTrialClass", "x")
+    try:
+        parse_trial_class_label(trial_class_raw)
+    except ValueError:
+        raise ValueError(
+            f"Trial {n_trial_index}: unrecognized sTrialClass value "
+            f"{trial_class_raw!r} (expected 'x', 'e', 'a', 'm', 'r', or an "
+            "integer)"
+        ) from None
 
     token_field_lengths = {
-        'nTokenDir': len(n_token_dir_list),
-        'tTime': len(t_time_list),
+        "nTokenDir": len(n_token_dir_list),
+        "tTime": len(t_time_list),
     }
     if len(set(token_field_lengths.values())) != 1:
         raise ValueError(
-            f"Trial {n_trial_index}: Tokens.Data field lengths differ: "
-            f"{token_field_lengths}"
+            f"Trial {n_trial_index}: Tokens.Data field lengths differ: {token_field_lengths}"
         )
 
     token_log_rows = len(t_time_list)
     return {
-        'nTrialIndex': n_trial_index,
-        'sTrialClassRaw': trial_class_raw,
-        'sp_design_correct': sp_design_correct,
-        'nInitialTime': n_initial_time,
-        'nChoiceMade': n_choice_made,
-        'nCorrectChoice': n_correct_choice,
-        'tGO': t_go,
-        'tExitCenter': t_exit_center,
-        'tEnterTarget': t_enter_target,
-        'tTrialEnd': t_trial_end,
-        'sTokenDirs': s_token_dirs,
-        'nTokenDir': n_token_dir_list,
-        'tTime': t_time_list,
-        'token_log_rows': token_log_rows,
-        'token_log_short': token_log_rows == 14,
-        'nOutcome': n_outcome,
+        "nTrialIndex": n_trial_index,
+        "sTrialClassRaw": trial_class_raw,
+        "sp_design_correct": sp_design_correct,
+        "nInitialTime": n_initial_time,
+        "nChoiceMade": n_choice_made,
+        "nCorrectChoice": n_correct_choice,
+        "tGO": t_go,
+        "tExitCenter": t_exit_center,
+        "tEnterTarget": t_enter_target,
+        "tTrialEnd": t_trial_end,
+        "sTokenDirs": s_token_dirs,
+        "nTokenDir": n_token_dir_list,
+        "tTime": t_time_list,
+        "token_log_rows": token_log_rows,
+        "token_log_short": token_log_rows == 14,
+        "nOutcome": n_outcome,
     }
 
 
@@ -178,7 +179,7 @@ def parse_tdms_file(file_path: str) -> pd.DataFrame:
     for group in tdms_file.groups():
         if not group.name.startswith("TrialData"):
             continue
-        events_str = group.properties.get('Events', '')
+        events_str = group.properties.get("Events", "")
         if not events_str:
             missing_events.append(group.name)
             continue
@@ -190,8 +191,7 @@ def parse_tdms_file(file_path: str) -> pd.DataFrame:
 
     if missing_events:
         raise ValueError(
-            f"{file_path}: TrialData group(s) with no 'Events' property: "
-            f"{missing_events}"
+            f"{file_path}: TrialData group(s) with no 'Events' property: {missing_events}"
         )
     if not trial_data:
         raise ValueError(f"{file_path}: no TrialData groups with trial data found")

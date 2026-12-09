@@ -35,9 +35,11 @@ summary = table("summary")
 check("motor baseline min", summary["motor_baseline_ms"].min(), 367, 0.5)
 check("motor baseline max", summary["motor_baseline_ms"].max(), 574, 0.5)
 check("motor baseline mean", summary["motor_baseline_ms"].mean(), 449, 0.5)
-for column, mean, sem in (("mean_easy_spd", 0.792, 0.011),
-                          ("mean_ambiguous_spd", 0.664, 0.013),
-                          ("mean_misleading_spd", 0.647, 0.006)):
+for column, mean, sem in (
+    ("mean_easy_spd", 0.792, 0.011),
+    ("mean_ambiguous_spd", 0.664, 0.013),
+    ("mean_misleading_spd", 0.647, 0.006),
+):
     values = summary[column]
     check(f"{column} mean", values.mean(), mean, 5e-4)
     check(f"{column} sem", values.std(ddof=1) / np.sqrt(len(values)), sem, 5e-4)
@@ -63,11 +65,15 @@ cumulative = table("spdcumulative")
 cumulative = cumulative.loc[cumulative["threshold"].round(2).isin([0.4, 0.6, 0.8])]
 pivot = cumulative.pivot(index="threshold", columns="trial_class_name", values="pooled_proportion")
 pivot.index = pivot.index.round(2)
-for threshold, values in ((0.4, (0.008, 0.058, 0.059)),
-                          (0.6, (0.022, 0.253, 0.241)),
-                          (0.8, (0.427, 0.806, 0.875))):
+for threshold, values in (
+    (0.4, (0.008, 0.058, 0.059)),
+    (0.6, (0.022, 0.253, 0.241)),
+    (0.8, (0.427, 0.806, 0.875)),
+):
     for trial_class, value in zip(("easy", "ambiguous", "misleading"), values):
-        check(f"cumulative {trial_class} {threshold}", pivot.loc[threshold, trial_class], value, 5e-4)
+        check(
+            f"cumulative {trial_class} {threshold}", pivot.loc[threshold, trial_class], value, 5e-4
+        )
 
 # --- Criterion on two scales -----------------------------------------------
 cs = table("criterionscalestats").set_index(["scale", "term"])
@@ -90,8 +96,10 @@ check("slope difference dz", difference["cohens_dz"], -2.20, 5e-3)
 correlation = cs.loc[("first_order_vs_exact_log_odds", "slope_correlation")]
 check("slope correlation", correlation["estimate"], 0.56, 5e-3)
 check("slope correlation p", correlation["p"], 9.1e-4, rel(9.1e-4))
-for scale, delta, low, high, p in (("first_order", 0.004, -0.046, 0.053, 0.90),
-                                   ("exact_log_odds", -0.087, -0.208, 0.034, None)):
+for scale, delta, low, high, p in (
+    ("first_order", 0.004, -0.046, 0.053, 0.90),
+    ("exact_log_odds", -0.087, -0.208, 0.034, None),
+):
     row = cs.loc[(scale, "fast_minus_slow")]
     check(f"{scale} fast-slow", row["estimate"], delta, 5e-4)
     check(f"{scale} fast-slow low", row["ci_low"], low, 5e-4)
@@ -99,8 +107,16 @@ for scale, delta, low, high, p in (("first_order", 0.004, -0.046, 0.053, 0.90),
     if p is not None:
         check(f"{scale} fast-slow p", row["p"], p, 5e-3)
 first = cs.loc[("first_order", "fast_minus_slow")]
-check("first-order bound ratio", first["equivalence_bound"] / abs(cs.loc[("first_order", "slope"), "estimate"]), 0.66, 5e-3)
-for scale, t2, f, p in (("first_order", 110.0, 10.19, 1.4e-5), ("exact_log_odds", 78.9, 7.31, 1.5e-4)):
+check(
+    "first-order bound ratio",
+    first["equivalence_bound"] / abs(cs.loc[("first_order", "slope"), "estimate"]),
+    0.66,
+    5e-3,
+)
+for scale, t2, f, p in (
+    ("first_order", 110.0, 10.19, 1.4e-5),
+    ("exact_log_odds", 78.9, 7.31, 1.5e-4),
+):
     row = cs.loc[(scale, "nonlinearity_omnibus")]
     check(f"{scale} T2", row["T2"], t2, 0.05)
     check(f"{scale} F", row["F"], f, 5e-3)
@@ -118,7 +134,9 @@ check("criterion subjects", pooled["subject"].nunique(), 32, 0)
 profile = table("criterionscaleprofile")
 profile = profile.loc[profile["scale"] == "first_order"]
 wide = profile.pivot_table(index="subject", columns="time_bin_center_s", values="criterion")
-counts = profile.pivot_table(index="subject", columns="time_bin_center_s", values="n_trials").fillna(0)
+counts = profile.pivot_table(
+    index="subject", columns="time_bin_center_s", values="n_trials"
+).fillna(0)
 for fraction, n_bins, low, high, subjects, share in (
     (DISPLAY_BIN_SUBJECT_FRACTION, 14, None, None, 10, None),
     (TEST_BIN_SUBJECT_FRACTION, 10, 0.5, 2.3, 28, 0.92),
@@ -130,8 +148,12 @@ for fraction, n_bins, low, high, subjects, share in (
     if low is not None:
         check(f"first bin at {fraction}", kept.min(), low, 1e-6)
         check(f"last bin at {fraction}", kept.max(), high, 1e-6)
-        check(f"trial share at {fraction}",
-              counts[kept].to_numpy().sum() / counts.to_numpy().sum(), share, 5e-3)
+        check(
+            f"trial share at {fraction}",
+            counts[kept].to_numpy().sum() / counts.to_numpy().sum(),
+            share,
+            5e-3,
+        )
 
 if failures:
     print("MISMATCHES:")

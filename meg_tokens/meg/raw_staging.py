@@ -45,9 +45,16 @@ from meg_tokens.behavior.tdms import (
     parse_tdms_file,
     parse_tdms_filename,
 )
-from meg_tokens.core import RawStagingConfig
+from meg_tokens.core.constants import RT_CONDITION
 from meg_tokens.meg.anat_bids import RAW_T1_RELATIVE_PATH, discover_anat
 from meg_tokens.meg.epoching import KNOWN_TRAILING_TRIAL_MISMATCHES
+
+SLOWFAST_NOMINAL_DURATION = 315.0
+RT_NOMINAL_DURATION = 135.0
+DURATION_TOLERANCE = 20.0
+COUNT_TOLERANCE = 3
+FINGERPRINT_MAX_ERROR_MS = 5.0
+FINGERPRINT_MIN_SEPARATION = 20.0
 
 _SESSION_RE = re.compile(
     r"^(?P<prefix>H[0-9]+)_DDM-tthiery_(?P<date>[0-9]{8})_(?P<index>[0-9]+)\.ds$",
@@ -59,7 +66,7 @@ _HIST_DATE_RE = re.compile(
 )
 _NOISE_TEMPLATE = "NOISE_noise_{date}_{index:02d}.ds"
 
-# Dates where the legacy-convention NOISE_noise_<date>_01.ds recording exists
+# Dates where the default NOISE_noise_<date>_01.ds recording exists
 # on media but is corrupt -- CTF failed to write head coil positions, so any
 # read of it unconditionally raises `RuntimeError: HPI information not
 # available`. An operator retake at a different index is used instead.
@@ -72,11 +79,7 @@ KNOWN_NOISE_OVERRIDES = {
 _HEADSHAPE_TEMPLATE = "{subject}_DDM-tthiery_{date}_HEADSHAPE.eeg"
 
 
-def _duration_class(
-    nominal_duration: Optional[float],
-    *,
-    settings: RawStagingConfig = RawStagingConfig(),
-) -> str:
+def _duration_class(nominal_duration: Optional[float]) -> str:
     """Bucket one raw session as ``"SLOWFAST"``, ``"RT"``, or ``"OTHER"``.
 
     Duration is used because nothing else on the media side distinguishes
@@ -93,14 +96,14 @@ def _duration_class(
     Real nominal durations across all 412 subject sessions on the media
     take exactly four values -- 135.0, 315.0, 360.0, 420.0 -- with a
     minimum 45s gap between clusters (verified by scanning the real
-    drive), so ``settings.duration_tolerance``'s default of 20s has wide
-    margin without risking a false match.
+    drive), so ``DURATION_TOLERANCE`` (20s) has wide margin without
+    risking a false match.
     """
     if nominal_duration is None:
         return "OTHER"
-    if abs(nominal_duration - settings.slowfast_nominal_duration) <= settings.duration_tolerance:
+    if abs(nominal_duration - SLOWFAST_NOMINAL_DURATION) <= DURATION_TOLERANCE:
         return "SLOWFAST"
-    if abs(nominal_duration - settings.rt_nominal_duration) <= settings.duration_tolerance:
+    if abs(nominal_duration - RT_NOMINAL_DURATION) <= DURATION_TOLERANCE:
         return "RT"
     return "OTHER"
 
@@ -155,7 +158,7 @@ class BehaviorRun:
     @property
     def duration_class(self) -> str:
         """The duration class whose sessions this run may be matched against."""
-        return "RT" if self.condition.upper() == "RT" else "SLOWFAST"
+        return "RT" if self.condition == RT_CONDITION else "SLOWFAST"
 
     @property
     def intervals_ms(self) -> np.ndarray:
@@ -183,7 +186,9 @@ class MatchResult:
     match_method: str  # "fingerprint" | "ambiguous" | "found" | "not_found"
     meg_start_pulse_count: Optional[int]
     behavior_trial_count: Optional[int]
-    count_agreement: str  # "exact" | "within_tolerance" | "mismatch" | "not_applicable" | "not_checked"
+    count_agreement: (
+        str  # "exact" | "within_tolerance" | "mismatch" | "not_applicable" | "not_checked"
+    )
     action: str  # "stage" | "review"
     note: str = ""
     # Fingerprint evidence for this row, when a fingerprint was scored:
@@ -221,8 +226,6 @@ def read_hist_metadata(ds_dir: Path) -> Optional[dict]:
 def discover_raw_sessions(
     raw_root: Path,
     subject: str,
-    *,
-    settings: RawStagingConfig = RawStagingConfig(),
 ) -> List[RawSession]:
     """Chronologically sorted numbered sessions for one subject on media.
 
@@ -252,7 +255,7 @@ def discover_raw_sessions(
                 index=int(match.group("index")),
                 nominal_duration=metadata["nominal_duration"],
                 start_time=metadata["start_time"],
-                duration_class=_duration_class(metadata["nominal_duration"], settings=settings),
+                duration_class=_duration_class(metadata["nominal_duration"]),
             )
         )
 
@@ -264,7 +267,7 @@ def discover_raw_sessions(
 
 
 def discover_noise_session(raw_root: Path, date: str) -> Optional[Path]:
-    """The one legacy-convention empty-room recording for a recording date, if any.
+    """The empty-room CTF recording for a recording date, if any.
 
     Defaults to index 1 (``NOISE_noise_<date>_01.ds``); ``KNOWN_NOISE_OVERRIDES``
     redirects specific dates whose default recording is corrupt on media.
@@ -324,7 +327,7 @@ def read_start_pulse_times(ds_path: Path, subject: str) -> np.ndarray:
     go channel, is the one that tracks the behavioral log row-for-row.
 
     This is the single low-level read behind both signals this module
-    uses: the pulse *count* (an audit check on an accepted match) and the
+    uses: the pulse *count* (a count audit on an accepted match) and the
     pulse *rhythm* (``fingerprint_candidates``, which identifies the match
     in the first place). Callers cache it per path, since a candidate is
     typically scored against several runs.
@@ -371,24 +374,31 @@ def _best_window_error(
     means the recording missed that many leading trials; negative means it
     has that many extra leading pulses.
     """
-    n_candidate, n_run = len(candidate_intervals), len(run_intervals)
+    n_candidate = len(candidate_intervals)
+    n_run = len(run_intervals)
     if n_candidate == 0 or n_run == 0:
         return float("inf"), 0
 
     min_overlap = max(3, min(n_candidate, n_run) // 2)
-    best_error, best_shift = float("inf"), 0
+    best_error = float("inf")
+    best_shift = 0
     for shift in range(-(n_candidate - min_overlap), n_run - min_overlap + 1):
         candidate_start = max(0, -shift)
         run_start = max(0, shift)
         overlap = min(n_candidate - candidate_start, n_run - run_start)
         if overlap < min_overlap:
             continue
-        error = float(np.mean(np.abs(
-            candidate_intervals[candidate_start:candidate_start + overlap]
-            - run_intervals[run_start:run_start + overlap]
-        )))
+        error = float(
+            np.mean(
+                np.abs(
+                    candidate_intervals[candidate_start : candidate_start + overlap]
+                    - run_intervals[run_start : run_start + overlap]
+                )
+            )
+        )
         if error < best_error:
-            best_error, best_shift = error, shift
+            best_error = error
+            best_shift = shift
     return best_error, best_shift
 
 
@@ -407,9 +417,8 @@ def fingerprint_candidates(
     protocol, with its own trial-by-trial timing -- is off by hundreds.
     That gap is what makes this identifying rather than merely suggestive,
     and it is why the decision needs no tie-break heuristic: see
-    ``RawStagingConfig.fingerprint_max_error_ms`` /
-    ``fingerprint_min_separation`` for the acceptance guards applied to
-    these scores.
+    ``FINGERPRINT_MAX_ERROR_MS`` / ``FINGERPRINT_MIN_SEPARATION`` for
+    the acceptance guards applied to these scores.
 
     ``pulse_times`` maps a candidate's path to its
     ``read_start_pulse_times`` array; the caller owns it so a session read
@@ -418,9 +427,7 @@ def fingerprint_candidates(
     run_intervals = run.intervals_ms
     scores = []
     for candidate in candidates:
-        error, offset = _best_window_error(
-            np.diff(pulse_times[candidate.path]), run_intervals
-        )
+        error, offset = _best_window_error(np.diff(pulse_times[candidate.path]), run_intervals)
         scores.append(
             FingerprintScore(session=candidate, mean_abs_error_ms=error, window_offset=offset)
         )
@@ -447,17 +454,14 @@ def resolve_by_fingerprint(
     runs: Sequence[BehaviorRun],
     candidates: Sequence[RawSession],
     pulse_times: Dict[Path, np.ndarray],
-    *,
-    settings: RawStagingConfig = RawStagingConfig(),
 ) -> Dict[Tuple[str, int], Tuple[RawSession, float, float]]:
     """Fingerprint-resolve as many runs as the evidence unambiguously supports.
 
     Returns ``{(condition, run): (session, mean_abs_error_ms, separation)}``,
     containing only runs that cleared all three tests:
 
-    * the winning error is within ``settings.fingerprint_max_error_ms``;
-    * the runner-up is at least ``settings.fingerprint_min_separation``
-      times worse;
+    * the winning error is within ``FINGERPRINT_MAX_ERROR_MS``;
+    * the runner-up is at least ``FINGERPRINT_MIN_SEPARATION`` times worse;
     * no other run's winner is the same session.
 
     That last test is what keeps a duplicate from being resolved by
@@ -472,35 +476,32 @@ def resolve_by_fingerprint(
         scores = fingerprint_candidates(run, candidates, pulse_times)
         best = scores[0]
         separation = _separation(scores)
-        if best.mean_abs_error_ms > settings.fingerprint_max_error_ms:
+        if best.mean_abs_error_ms > FINGERPRINT_MAX_ERROR_MS:
             continue
-        if separation < settings.fingerprint_min_separation:
+        if separation < FINGERPRINT_MIN_SEPARATION:
             continue
         winners[(run.condition, run.run)] = (best.session, best.mean_abs_error_ms, separation)
 
     claimed: Dict[Path, int] = {}
     for session, _, _ in winners.values():
         claimed[session.path] = claimed.get(session.path, 0) + 1
-    return {
-        key: value for key, value in winners.items() if claimed[value[0].path] == 1
-    }
+    return {key: value for key, value in winners.items() if claimed[value[0].path] == 1}
 
 
-def _count_agreement(meg_count: Optional[int], behavior_count: Optional[int], *, tolerance: int) -> str:
+def _count_agreement(meg_count: Optional[int], behavior_count: Optional[int]) -> str:
     """Compare a matched session's real Start-pulse count to its behavior run's trial count.
 
     ``"not_checked"`` when either count is unavailable -- e.g. an
     ``ambiguous`` run has no candidate session picked yet, so there is
     nothing to count pulses on. Otherwise one of ``"exact"``,
-    ``"within_tolerance"`` (see ``RawStagingConfig.count_tolerance``), or
-    ``"mismatch"``.
+    ``"within_tolerance"`` (see ``COUNT_TOLERANCE``), or ``"mismatch"``.
     """
     if meg_count is None or behavior_count is None:
         return "not_checked"
     diff = abs(meg_count - behavior_count)
     if diff == 0:
         return "exact"
-    if diff <= tolerance:
+    if diff <= COUNT_TOLERANCE:
         return "within_tolerance"
     return "mismatch"
 
@@ -515,7 +516,6 @@ class _MatchContext:
     """
 
     date: str
-    settings: RawStagingConfig
     pulse_times: Dict[Path, np.ndarray]
 
 
@@ -538,23 +538,25 @@ def _build_result(
     expected, independently verified boundary artifact rather than evidence
     that the match itself is wrong.
     """
-    meg_count = (
-        int(len(context.pulse_times[candidate.path])) if candidate is not None else None
-    )
-    agreement = _count_agreement(
-        meg_count, run.trial_count, tolerance=context.settings.count_tolerance
-    )
+    meg_count = int(len(context.pulse_times[candidate.path])) if candidate is not None else None
+    agreement = _count_agreement(meg_count, run.trial_count)
     action = "stage" if agreement in ("exact", "within_tolerance") else "review"
-    if agreement == "mismatch" and (
-        run.subject, run.condition, str(run.run)
-    ) in KNOWN_TRAILING_TRIAL_MISMATCHES:
+    if (
+        agreement == "mismatch"
+        and (run.subject, run.condition, str(run.run)) in KNOWN_TRAILING_TRIAL_MISMATCHES
+    ):
         action = "stage"
-        note = " ".join(filter(None, [
-            note,
-            "Start-pulse count differs from a documented "
-            "KNOWN_TRAILING_TRIAL_MISMATCHES case (see docs/meg.md, "
-            "Trailing-boundary mismatches) -- independently verified as boundary-only, staging anyway.",
-        ]))
+        note = " ".join(
+            filter(
+                None,
+                [
+                    note,
+                    "Start-pulse count differs from a documented "
+                    "KNOWN_TRAILING_TRIAL_MISMATCHES case (see docs/meg.md, "
+                    "Trailing-boundary mismatches) -- independently verified as boundary-only, staging anyway.",
+                ],
+            )
+        )
     return MatchResult(
         subject=run.subject,
         kind="run",
@@ -586,10 +588,13 @@ def _ambiguous_results(
     this run's best fingerprint score and why it was not good enough -- so
     resolving the row by hand means reading the evidence, not re-deriving it.
     """
-    candidates_desc = "; ".join(
-        f"{candidate.path.name} (start pulses={len(context.pulse_times[candidate.path])})"
-        for candidate in candidates
-    ) or "none"
+    candidates_desc = (
+        "; ".join(
+            f"{candidate.path.name} (start pulses={len(context.pulse_times[candidate.path])})"
+            for candidate in candidates
+        )
+        or "none"
+    )
 
     results = []
     for run in runs:
@@ -603,7 +608,10 @@ def _ambiguous_results(
             )
         results.append(
             _build_result(
-                run, None, context, match_method="ambiguous",
+                run,
+                None,
+                context,
+                match_method="ambiguous",
                 note=(
                     f"{len(candidates)} candidate session(s) for {len(runs)} remaining "
                     f"{run_class} run(s) -- not resolved automatically. This run needs "
@@ -623,9 +631,7 @@ def _match_duration_class(
 ) -> List[MatchResult]:
     """Resolve one duration class by inter-trial-interval fingerprint."""
     unclaimed = {candidate.index: candidate for candidate in candidates}
-    fingerprinted = resolve_by_fingerprint(
-        runs, candidates, context.pulse_times, settings=context.settings
-    )
+    fingerprinted = resolve_by_fingerprint(runs, candidates, context.pulse_times)
 
     results: List[MatchResult] = []
     unresolved: List[BehaviorRun] = []
@@ -644,8 +650,12 @@ def _match_duration_class(
         )
         results.append(
             _build_result(
-                run, session, context,
-                match_method="fingerprint", fingerprint=(error_ms, separation), note=note,
+                run,
+                session,
+                context,
+                match_method="fingerprint",
+                fingerprint=(error_ms, separation),
+                note=note,
             )
         )
 
@@ -662,7 +672,6 @@ def match_subject(
     behavior_runs: Sequence[BehaviorRun],
     *,
     date: str,
-    settings: RawStagingConfig = RawStagingConfig(),
 ) -> List[MatchResult]:
     """Match one subject's raw sessions to their behavior runs.
 
@@ -675,7 +684,8 @@ def match_subject(
     protocol, so RT runs and Slow/Fast runs never compete for the same
     recording. Within a class, ``resolve_by_fingerprint`` identifies each
     recording from its own trial-start pulse rhythm subject to the
-    acceptance guards in ``RawStagingConfig``.
+    acceptance guards (``FINGERPRINT_MAX_ERROR_MS``,
+    ``FINGERPRINT_MIN_SEPARATION``).
 
     Whenever the fingerprint does not unambiguously resolve a run, nothing
     is picked -- there is no best-available fallback. Every such run is
@@ -685,7 +695,7 @@ def match_subject(
     ``docs/data_contract.md``).
     """
     results: List[MatchResult] = []
-    context = _MatchContext(date=date, settings=settings, pulse_times={})
+    context = _MatchContext(date=date, pulse_times={})
 
     for run_class in ("RT", "SLOWFAST"):
         runs = [run for run in behavior_runs if run.duration_class == run_class]
@@ -745,7 +755,9 @@ def match_subject_assets(
     """
     return [
         _asset_result(
-            subject, "noise", discover_noise_session(raw_root, date),
+            subject,
+            "noise",
+            discover_noise_session(raw_root, date),
             date=date,
             missing_note=(
                 "No "
@@ -754,11 +766,16 @@ def match_subject_assets(
             ),
         ),
         _asset_result(
-            subject, "headshape", discover_headshape(raw_root, subject, date),
-            date=date, missing_note="No _HEADSHAPE.eeg found.",
+            subject,
+            "headshape",
+            discover_headshape(raw_root, subject, date),
+            date=date,
+            missing_note="No _HEADSHAPE.eeg found.",
         ),
         _asset_result(
-            subject, "anat", discover_anat(subjects_dir, subject),
+            subject,
+            "anat",
+            discover_anat(subjects_dir, subject),
             date="",
             missing_note=f"No FreeSurfer {RAW_T1_RELATIVE_PATH} under subjects_dir ({subjects_dir}).",
         ),
@@ -771,7 +788,6 @@ def match_raw_to_behavior(
     subject: str,
     *,
     subjects_dir: Path,
-    settings: RawStagingConfig = RawStagingConfig(),
 ) -> List[MatchResult]:
     """Every staging decision for one subject: runs, noise, headshape, anat.
 
@@ -785,18 +801,14 @@ def match_raw_to_behavior(
     subject, and every gap, instead of the anatomical layer being staged by
     a separate command with its own separate reporting.
     """
-    raw_sessions = discover_raw_sessions(raw_root, subject, settings=settings)
+    raw_sessions = discover_raw_sessions(raw_root, subject)
     behavior_runs = load_behavior_runs(behavior_root, subject)
     if not raw_sessions:
-        raise FileNotFoundError(
-            f"No raw sessions found for {subject} under {raw_root}"
-        )
+        raise FileNotFoundError(f"No raw sessions found for {subject} under {raw_root}")
     if not behavior_runs:
-        raise FileNotFoundError(
-            f"No TDMS runs found for {subject} under {behavior_root}"
-        )
+        raise FileNotFoundError(f"No TDMS runs found for {subject} under {behavior_root}")
 
     date = raw_sessions[0].date
-    results = match_subject(raw_sessions, behavior_runs, date=date, settings=settings)
+    results = match_subject(raw_sessions, behavior_runs, date=date)
     results.extend(match_subject_assets(raw_root, subject, date, subjects_dir=subjects_dir))
     return results

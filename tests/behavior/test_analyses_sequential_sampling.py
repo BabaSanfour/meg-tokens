@@ -43,9 +43,9 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
     robustness_statistics,
 )
 from meg_tokens.behavior.analyses.sequential_sampling.models import (
-    _build_model,
     _evidence,
-    _lead_path,
+    build_model,
+    lead_path,
 )
 from meg_tokens.workflows.sequential_sampling import (
     _ssm_fit_metadata,
@@ -70,48 +70,74 @@ PATH = (1, 2, 3, 2, 3, 4)
 def _model(name, **values):
     """Build a model at mid-range parameters, overriding those a test fixes."""
     pytest.importorskip("pyddm")
-    defaults = {parameter: sum(PARAMETER_RANGES[parameter]) / 2 for parameter in MODEL_PARAMETERS[name]}
-    return _build_model(name, {**defaults, **values})
+    defaults = {p: sum(PARAMETER_RANGES[p]) / 2 for p in MODEL_PARAMETERS[name]}
+    return build_model(name, {**defaults, **values})
 
 
-_UNEQUAL_FOLDS = pd.DataFrame([
-    {"subject": "H01", "condition": "fast", "model": "ddm", "fold": 0,
-     "n_test": 1, "heldout_log_likelihood": -1.0,
-     "heldout_log_likelihood_per_trial": -1.0},
-    {"subject": "H01", "condition": "fast", "model": "ddm", "fold": 1,
-     "n_test": 3, "heldout_log_likelihood": -6.0,
-     "heldout_log_likelihood_per_trial": -2.0},
-    {"subject": "H01", "condition": "fast", "model": "urgency", "fold": 0,
-     "n_test": 1, "heldout_log_likelihood": -0.5,
-     "heldout_log_likelihood_per_trial": -0.5},
-    {"subject": "H01", "condition": "fast", "model": "urgency", "fold": 1,
-     "n_test": 3, "heldout_log_likelihood": -3.0,
-     "heldout_log_likelihood_per_trial": -1.0},
-])
+_UNEQUAL_FOLDS = pd.DataFrame(
+    [
+        {
+            "subject": "H01",
+            "condition": "fast",
+            "model": "ddm",
+            "fold": 0,
+            "n_test": 1,
+            "heldout_log_likelihood": -1.0,
+            "heldout_log_likelihood_per_trial": -1.0,
+        },
+        {
+            "subject": "H01",
+            "condition": "fast",
+            "model": "ddm",
+            "fold": 1,
+            "n_test": 3,
+            "heldout_log_likelihood": -6.0,
+            "heldout_log_likelihood_per_trial": -2.0,
+        },
+        {
+            "subject": "H01",
+            "condition": "fast",
+            "model": "urgency",
+            "fold": 0,
+            "n_test": 1,
+            "heldout_log_likelihood": -0.5,
+            "heldout_log_likelihood_per_trial": -0.5,
+        },
+        {
+            "subject": "H01",
+            "condition": "fast",
+            "model": "urgency",
+            "fold": 1,
+            "n_test": 3,
+            "heldout_log_likelihood": -3.0,
+            "heldout_log_likelihood_per_trial": -1.0,
+        },
+    ]
+)
 
 
 # --- evidence trajectory ------------------------------------------------------
 
 
 def test_the_evidence_is_the_correct_target_lead_stepping_on_each_jump_and_holding():
-    """The evidence signal every model integrates (``_lead_path``,
+    """The evidence signal every model integrates (``lead_path``,
     ``_evidence``): the signed running lead of the correct target, updated on
-    each jump's own solver step and held at the last lead after the final jump.
+    each jump's own solver step and held at the last lead after the last jump.
 
     Jump times such as 0.6 s are not exact binary fractions (0.6 / 0.2 is just
     under 3), so each jump is checked on its own step.
     """
-    assert _lead_path("1121", correct_target=1) == (1, 2, 1, 2)
-    assert _lead_path("1121", correct_target=2) == (-1, -2, -1, -2)
+    assert lead_path("1121", correct_target=1) == (1, 2, 1, 2)
+    assert lead_path("1121", correct_target=2) == (-1, -2, -1, -2)
 
-    lead_path = tuple(range(1, 16))
-    assert _evidence(0.0, lead_path) == 0.0
+    path = tuple(range(1, 16))
+    assert _evidence(0.0, path) == 0.0
     for jump in range(1, 16):
         t = round(jump * TOKEN_INTERVAL_S, 2)
-        assert _evidence(t, lead_path) == float(jump)
-        assert _evidence(t - 0.01, lead_path) == float(jump - 1)
+        assert _evidence(t, path) == float(jump)
+        assert _evidence(t - 0.01, path) == float(jump - 1)
     for t in (16 * TOKEN_INTERVAL_S, 30 * TOKEN_INTERVAL_S):
-        assert _evidence(t, lead_path) == 15.0
+        assert _evidence(t, path) == 15.0
     # The held value is the last lead, not the largest one.
     assert _evidence(10 * TOKEN_INTERVAL_S, (1, 2, 1)) == 1.0
 
@@ -119,25 +145,25 @@ def test_the_evidence_is_the_correct_target_lead_stepping_on_each_jump_and_holdi
 def test_log_odds_evidence_is_the_design_success_probability_as_log_odds():
     """The *_logodds models' evidence: log(SP / (1 - SP)) of the correct
     target's design success probability (Cisek et al. 2009, Eq. 5) after each
-    jump, 0 before the first token, and held at +/- LOG_ODDS_CAP once the
+    jump, 0 before the first token, and held at +/- MAX_LOG_ODDS once the
     outcome is decided."""
     from math import log
 
     from meg_tokens.behavior.analyses.sequential_sampling.models import (
-        LOG_ODDS_CAP,
         _evidence_log_odds,
     )
+    from meg_tokens.behavior.math.evidence import MAX_LOG_ODDS
     from meg_tokens.behavior.math.probability import success_probability_profile
 
     sequence = "121121122112212"
-    path = _lead_path(sequence, correct_target=1)
+    path = lead_path(sequence, correct_target=1)
     profile = success_probability_profile([int(c) for c in sequence], target=1)
     assert _evidence_log_odds(0.0, path) == 0.0
     for jump, sp in enumerate(profile, start=1):
         value = _evidence_log_odds(round(jump * TOKEN_INTERVAL_S, 2), path)
-        expected = LOG_ODDS_CAP if sp >= 1.0 else -LOG_ODDS_CAP if sp <= 0.0 else log(sp / (1 - sp))
+        expected = MAX_LOG_ODDS if sp >= 1.0 else -MAX_LOG_ODDS if sp <= 0.0 else log(sp / (1 - sp))
         assert value == pytest.approx(expected)
-    assert LOG_ODDS_CAP == pytest.approx(log(255.0))
+    assert MAX_LOG_ODDS == pytest.approx(log(255.0))
 
 
 def test_log_odds_models_are_their_base_model_with_the_log_odds_input():
@@ -187,16 +213,22 @@ def test_models_in_the_same_drift_family_compute_the_same_drift(model, reference
         pytest.param("ddm", {"bound": 1.5}, lambda t: 1.5, id="ddm"),
         pytest.param("filtered_fixed", {"bound": 1.5}, lambda t: 1.5, id="filtered_fixed"),
         pytest.param(
-            "collapsing", {"bound": 1.5, "collapse_rate": 2.0},
-            lambda t: 0.75 / (t + 0.5), id="collapsing",
+            "collapsing",
+            {"bound": 1.5, "collapse_rate": 2.0},
+            lambda t: 0.75 / (t + 0.5),
+            id="collapsing",
         ),
         pytest.param(
-            "urgency", {"urgency_scale": 0.75, "urgency_onset_s": 0.5},
-            lambda t: 0.75 / (t + 0.5), id="urgency",
+            "urgency",
+            {"urgency_scale": 0.75, "urgency_onset_s": 0.5},
+            lambda t: 0.75 / (t + 0.5),
+            id="urgency",
         ),
         pytest.param(
-            "additive_urgency", {"bound": 1.5, "additive_scale": 0.5},
-            lambda t: 1.5 - 0.5 * t, id="additive_urgency",
+            "additive_urgency",
+            {"bound": 1.5, "additive_scale": 0.5},
+            lambda t: 1.5 - 0.5 * t,
+            id="additive_urgency",
         ),
     ],
 )
@@ -216,13 +248,18 @@ def test_the_free_filter_is_the_published_filter_at_200_ms_and_integrates_when_l
     (drift_scale * E(t) - x) / tau at tau = 0.2 s with gain = drift_scale / tau,
     and becomes an integrator as tau grows."""
     pytest.importorskip("pyddm")
-    urgency = {"drift_scale": 2.0, "urgency_scale": 1.0, "urgency_onset_s": 0.5, "nondecision_s": 0.0}
-    free = {"leak_gain": 10.0, "filter_tau_s": 0.2, "urgency_scale": 1.0,
-            "urgency_onset_s": 0.5, "nondecision_s": 0.0}
+    urgency = dict(drift_scale=2.0, urgency_scale=1.0, urgency_onset_s=0.5, nondecision_s=0.0)
+    free = {
+        "leak_gain": 10.0,
+        "filter_tau_s": 0.2,
+        "urgency_scale": 1.0,
+        "urgency_onset_s": 0.5,
+        "nondecision_s": 0.0,
+    }
     long = dict(free, filter_tau_s=1e6)
-    fixed = _build_model("urgency", urgency).get_dependence("drift")
-    leak = _build_model("urgency_free_tau", free).get_dependence("drift")
-    integrator = _build_model("urgency_free_tau", long).get_dependence("drift")
+    fixed = build_model("urgency", urgency).get_dependence("drift")
+    leak = build_model("urgency_free_tau", free).get_dependence("drift")
+    integrator = build_model("urgency_free_tau", long).get_dependence("drift")
     for t, x in ((0.5, 0.3), (1.1, -0.2)):
         conditions = {"lead_path": PATH}
         assert leak.get_drift(t=t, x=x, conditions=conditions) == pytest.approx(
@@ -237,16 +274,16 @@ def test_variability_models_reduce_to_their_base_without_variability():
     pytest.importorskip("pyddm")
     path = (1, 2, 1, 2, 3, 4, 5, 4, 5, 6)
     ddm = {"drift_scale": 1.5, "bound": 1.2, "nondecision_s": 0.1}
-    urgency = {"drift_scale": 1.5, "urgency_scale": 0.8, "urgency_onset_s": 0.4, "nondecision_s": 0.1}
+    urgency = dict(drift_scale=1.5, urgency_scale=0.8, urgency_onset_s=0.4, nondecision_s=0.1)
     none = {"start_fraction": 0.0, "nondecision_spread_s": 0.0}
     for base, values in (("ddm", ddm), ("urgency", urgency)):
-        reference = _build_model(base, values).solve(conditions={"lead_path": path})
-        same = _build_model(f"{base}_variability", {**values, **none}).solve(
+        reference = build_model(base, values).solve(conditions={"lead_path": path})
+        same = build_model(f"{base}_variability", {**values, **none}).solve(
             conditions={"lead_path": path}
         )
         assert np.allclose(same.pdf("correct"), reference.pdf("correct"), atol=1e-8)
         # With variability the prediction changes but stays a distribution.
-        spread = _build_model(
+        spread = build_model(
             f"{base}_variability",
             {**values, "start_fraction": 0.5, "nondecision_spread_s": 0.1},
         ).solve(conditions={"lead_path": path})
@@ -257,10 +294,8 @@ def test_variability_models_reduce_to_their_base_without_variability():
     # The delay is uniform on [nondecision_s, nondecision_s + spread]: nothing
     # moves before nondecision_s, so no decision mass is shifted off the grid.
     values = {**ddm, "nondecision_s": 0.0, "start_fraction": 0.0, "nondecision_spread_s": 0.3}
-    delayed = _build_model("ddm_variability", values).solve(conditions={"lead_path": path})
-    base = _build_model("ddm", {**ddm, "nondecision_s": 0.0}).solve(
-        conditions={"lead_path": path}
-    )
+    delayed = build_model("ddm_variability", values).solve(conditions={"lead_path": path})
+    base = build_model("ddm", {**ddm, "nondecision_s": 0.0}).solve(conditions={"lead_path": path})
     lost = (base.prob("correct") + base.prob("error")) - (
         delayed.prob("correct") + delayed.prob("error")
     )
@@ -282,10 +317,12 @@ def test_the_fit_recovers_a_planted_urgency_signal():
         "urgency_scale": 0.6,
         "urgency_onset_s": 0.15,
     }
-    model = _build_model("urgency", planted)
-    decision_times, correct, directions = [], [], []
+    model = build_model("urgency", planted)
+    decision_times = []
+    correct = []
+    directions = []
     for sequence in ("111211121112111", "121212121212121", "211211211221122"):
-        solution = model.solve(conditions={"lead_path": _lead_path(sequence, correct_target=1)})
+        solution = model.solve(conditions={"lead_path": lead_path(sequence, correct_target=1)})
         sample = solution.resample(400, seed=1)
         for times, outcome in ((sample.choice_upper, True), (sample.choice_lower, False)):
             decision_times.extend(float(value) * 1000.0 for value in times)
@@ -310,17 +347,17 @@ def test_the_fit_recovers_a_planted_urgency_signal():
 
 
 def test_every_decision_must_end_a_solver_step_before_the_fit_horizon():
-    """The horizon guard of the likelihood sample (``_sample``): a decision
+    """The horizon guard of the likelihood sample (``sample``): a decision
     time at the horizon would be scored against a truncated density."""
     pytest.importorskip("pyddm")
     from meg_tokens.behavior.analyses.sequential_sampling import DEFAULT_SETTINGS
-    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _sample
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import sample
 
     last = DEFAULT_SETTINGS.t_dur_s - DEFAULT_SETTINGS.solver_step_s
     frame = pd.DataFrame({"rt": [0.6, last - 0.001], "correct": [1, 0], "lead_path": [(1,), (1,)]})
-    assert len(_sample(frame, DEFAULT_SETTINGS)) == 2
+    assert len(sample(frame, DEFAULT_SETTINGS)) == 2
     with pytest.raises(ValueError, match="horizon"):
-        _sample(frame.assign(rt=[0.6, last]), DEFAULT_SETTINGS)
+        sample(frame.assign(rt=[0.6, last]), DEFAULT_SETTINGS)
 
 
 def test_parallel_starts_give_the_sequential_fit_and_converge_only_with_the_best_start(monkeypatch):
@@ -333,16 +370,25 @@ def test_parallel_starts_give_the_sequential_fit_and_converge_only_with_the_best
     def _start(model, frame, start, *, seed=0, settings=None):
         # Start 1 is best, start 2 failed; deterministic stand-ins for PyDDM.
         if start == 2:
-            return {"start": 2, "objective": None, "estimates": None, "message": "",
-                    "error": "start_2:Boom:x"}
+            return {
+                "start": 2,
+                "objective": None,
+                "estimates": None,
+                "message": "",
+                "error": "start_2:Boom:x",
+            }
         value = {0: 12.0, 1: 10.0}[start]
-        return {"start": start, "objective": value,
-                "estimates": {name: float(start + 1) for name in MODEL_PARAMETERS[model]},
-                "message": "Optimization terminated successfully.", "error": ""}
+        return {
+            "start": start,
+            "objective": value,
+            "estimates": {name: float(start + 1) for name in MODEL_PARAMETERS[model]},
+            "message": "Optimization terminated successfully.",
+            "error": "",
+        }
 
     monkeypatch.setattr(fitting, "_fit_start", _start)
     frame = pd.DataFrame({"rt": [0.6, 0.9], "correct": [1, 0], "lead_path": [(1,), (1,)]})
-    one = fitting._fit_one("ddm", frame, n_starts=3, compute_uncertainty=False)
+    one = fitting.fit_tasks([("ddm", frame)], n_jobs=1, n_starts=3, compute_uncertainty=False)[0]
     starts = [_start("ddm", frame, start) for start in (2, 0, 1)]
     finished = fitting._finish_fit("ddm", frame, starts, n_starts=3, compute_uncertainty=False)
     # NaN standard errors compare equal only as serialised text.
@@ -352,15 +398,20 @@ def test_parallel_starts_give_the_sequential_fit_and_converge_only_with_the_best
     assert one["optimizer_success"]
 
     # A best start that stopped at the generation limit has not converged.
-    limited = [dict(start, message="Maximum number of iterations has been exceeded.")
-               if start["start"] == 1 else start for start in starts]
+    limited = [
+        dict(start, message="Maximum number of iterations has been exceeded.")
+        if start["start"] == 1
+        else start
+        for start in starts
+    ]
     stopped = fitting._finish_fit("ddm", frame, limited, n_starts=3, compute_uncertainty=False)
     assert stopped["best_start"] == 1 and not stopped["optimizer_success"]
     assert json.loads(stopped["start_converged"]) == {"0": True, "1": False}
 
     # A start without a finite objective is never the best start.
-    undefined = [dict(start, objective=float("nan")) if start["start"] == 0 else start
-                 for start in starts]
+    undefined = [
+        dict(start, objective=float("nan")) if start["start"] == 0 else start for start in starts
+    ]
     finite = fitting._finish_fit("ddm", frame, undefined, n_starts=3, compute_uncertainty=False)
     assert finite["best_start"] == 1 and finite["log_likelihood"] == -10.0
 
@@ -373,14 +424,16 @@ def test_the_pool_returns_every_fit_in_task_order():
     from meg_tokens.behavior.analyses.sequential_sampling import fitting
 
     rng = np.random.default_rng(1)
-    frame = pd.DataFrame({
-        "rt": rng.uniform(0.3, 1.5, 80),
-        "correct": rng.integers(0, 2, 80),
-        "lead_path": [(1, 2, 3)] * 40 + [(1, 0, 1)] * 40,
-    })
+    frame = pd.DataFrame(
+        {
+            "rt": rng.uniform(0.3, 1.5, 80),
+            "correct": rng.integers(0, 2, 80),
+            "lead_path": [(1, 2, 3)] * 40 + [(1, 0, 1)] * 40,
+        }
+    )
     tasks = [("ddm", frame), ("collapsing", frame.iloc[:60].reset_index(drop=True))]
-    one = [fitting._fit_one(model, data, n_starts=2, compute_uncertainty=False) for model, data in tasks]
-    pooled = fitting._fit_tasks(tasks, n_jobs=2, n_starts=2, compute_uncertainty=False)
+    one = fitting.fit_tasks(tasks, n_jobs=1, n_starts=2, compute_uncertainty=False)
+    pooled = fitting.fit_tasks(tasks, n_jobs=2, n_starts=2, compute_uncertainty=False)
     assert json.dumps(one, sort_keys=True) == json.dumps(pooled, sort_keys=True)
 
 
@@ -400,7 +453,8 @@ def test_standard_errors_are_the_inverse_curvature_inside_the_ranges_only():
         offset = values - centre
         return 0.5 * offset @ information @ offset
 
-    lower, upper = np.zeros(3), np.ones(3)
+    lower = np.zeros(3)
+    upper = np.ones(3)
     steps = np.full(3, 0.01)
     errors = _observed_information_se(
         quadratic, centre, steps, lower, upper, np.zeros(3, dtype=bool)
@@ -423,15 +477,17 @@ def test_standard_errors_are_the_inverse_curvature_inside_the_ranges_only():
         visited.append(values.copy())
         return quadratic(values)
 
-    errors = _observed_information_se(
-        recording, near, steps, lower, upper, np.zeros(3, dtype=bool)
-    )
+    errors = _observed_information_se(recording, near, steps, lower, upper, np.zeros(3, dtype=bool))
     assert np.isnan(errors[0]) and np.isfinite(errors[1:]).all()
     assert all((point >= lower).all() and (point <= upper).all() for point in visited)
 
     # A saddle is not an information matrix.
     errors = _observed_information_se(
-        lambda values: -quadratic(values), centre, steps, lower, upper,
+        lambda values: -quadratic(values),
+        centre,
+        steps,
+        lower,
+        upper,
         np.zeros(3, dtype=bool),
     )
     assert np.isnan(errors).all()
@@ -446,7 +502,7 @@ def test_a_condition_subset_fits_only_those_cells(monkeypatch):
         submitted.append(len(tasks))
         return [{"log_likelihood": -1.0, "optimizer_success": True} for _ in tasks]
 
-    monkeypatch.setattr(fitting, "_fit_tasks", _tasks)
+    monkeypatch.setattr(fitting, "fit_tasks", _tasks)
     features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
     table = fit_sequential_sampling_models(features, conditions=["fast"])
     # One cell, every model in it.
@@ -469,17 +525,21 @@ def test_the_fit_provenance_and_acceptance_gates_reject_a_stale_or_partial_run(t
     )
     assert metadata["n_jobs"] == 8
     assert metadata["n_starts"] == FIT_N_STARTS
-    assert metadata["source_tree_sha256"]
+    assert isinstance(metadata["git_commit"], str) and len(metadata["git_commit"]) == 40
+    assert {"python", "pyddm", "numpy", "pandas", "scipy"}.issubset(metadata["versions"])
+    assert "source_tree_sha256" not in metadata
 
-    diagnostics = pd.DataFrame({
-        "n_starts": [3],
-        "optimizer_success": [True],
-        "boundary_hit": [False],
-        "boundary_parameters": [""],
-        "start_objectives": ['{"0": 1.0, "1": 2.0, "2": 3.0}'],
-        "start_converged": ['{"0": true, "1": true, "2": true}'],
-        "fit_error": [""],
-    })
+    diagnostics = pd.DataFrame(
+        {
+            "n_starts": [3],
+            "optimizer_success": [True],
+            "boundary_hit": [False],
+            "boundary_parameters": [""],
+            "start_objectives": ['{"0": 1.0, "1": 2.0, "2": 3.0}'],
+            "start_converged": ['{"0": true, "1": true, "2": true}'],
+            "fit_error": [""],
+        }
+    )
     _validate_primary_fit_diagnostics(diagnostics, subject="H01")
     stale = diagnostics.assign(n_starts=[1])
     with pytest.raises(ValueError, match="n_starts=3"):
@@ -488,12 +548,14 @@ def test_the_fit_provenance_and_acceptance_gates_reject_a_stale_or_partial_run(t
     with pytest.raises(ValueError, match="start_objectives has 1 starts"):
         _validate_primary_fit_diagnostics(incomplete, subject="H01")
 
-    coverage = pd.DataFrame([
-        {"subject": "H01", "condition": condition, "model": model, "fold": fold}
-        for condition in ("all", "fast", "slow")
-        for model in MECHANISTIC_MODELS
-        for fold in range(3)
-    ])
+    coverage = pd.DataFrame(
+        [
+            {"subject": "H01", "condition": condition, "model": model, "fold": fold}
+            for condition in ("all", "fast", "slow")
+            for model in MECHANISTIC_MODELS
+            for fold in range(3)
+        ]
+    )
     _validate_heldout_coverage(coverage, subjects=["H01"], folds=3)
     with pytest.raises(ValueError, match="held-out coverage is incomplete"):
         _validate_heldout_coverage(coverage.iloc[:-1], subjects=["H01"], folds=3)
@@ -509,21 +571,27 @@ def test_every_heldout_score_weights_folds_by_test_trial_count():
     assert heldout_model_statistics(_UNEQUAL_FOLDS).iloc[0]["mean"] == pytest.approx(0.875)
 
     pairwise = heldout_pairwise_model_statistics(_UNEQUAL_FOLDS)
-    row = pairwise.loc[
-        (pairwise["model_a"] == "ddm") & (pairwise["model_b"] == "urgency")
-    ].iloc[0]
+    row = pairwise.loc[(pairwise["model_a"] == "ddm") & (pairwise["model_b"] == "urgency")].iloc[0]
     assert row["mean"] == pytest.approx(-0.875)
     assert row["n_subjects_favoring_model_b"] == 1
     assert row["n_subjects_favoring_model_a"] == 0
 
     # Fold sizes 10 and 90, so the two weightings differ by a wide margin.
-    lopsided = pd.DataFrame([
-        {"subject": "H01", "condition": "all", "model": model, "fold": fold,
-         "n_test": n_test, "heldout_log_likelihood": per_trial * n_test,
-         "heldout_log_likelihood_per_trial": per_trial}
-        for fold, (n_test, urgency_score) in enumerate([(10, 0.0), (90, -1.0)])
-        for model, per_trial in (("urgency", urgency_score), ("ddm", -2.0))
-    ])
+    lopsided = pd.DataFrame(
+        [
+            {
+                "subject": "H01",
+                "condition": "all",
+                "model": model,
+                "fold": fold,
+                "n_test": n_test,
+                "heldout_log_likelihood": per_trial * n_test,
+                "heldout_log_likelihood_per_trial": per_trial,
+            }
+            for fold, (n_test, urgency_score) in enumerate([(10, 0.0), (90, -1.0)])
+            for model, per_trial in (("urgency", urgency_score), ("ddm", -2.0))
+        ]
+    )
     difference = heldout_pairwise_subject_differences(lopsided)
     difference = difference.loc[
         (difference["model_a"] == "urgency") & (difference["model_b"] == "ddm")
@@ -539,13 +607,14 @@ def test_heldout_folds_are_stratified_deterministic_and_scored_by_pyddm(monkeypa
     they are balanced and do not depend on row order. Each fold's held-out
     log-likelihood equals PyDDM's likelihood on that fold's test sample."""
     pyddm = pytest.importorskip("pyddm")
-    from meg_tokens.behavior.analyses.sequential_sampling import evaluation, fitting
+    from meg_tokens.behavior.analyses.sequential_sampling import evaluation
     from meg_tokens.behavior.trials import task_trials
 
     values = {"drift_scale": 0.3, "bound": 1.0, "nondecision_s": 0.1}
     monkeypatch.setattr(
-        fitting, "_fit_one",
-        lambda model, frame, **kwargs: {**values, "optimizer_success": True},
+        evaluation,
+        "fit_tasks",
+        lambda tasks, **kwargs: [{**values, "optimizer_success": True} for _ in tasks],
     )
     rng = np.random.default_rng(0)
     n_trials = 120
@@ -556,24 +625,29 @@ def test_heldout_folds_are_stratified_deterministic_and_scored_by_pyddm(monkeypa
     )
 
     def _fold_assignments(frame):
-        return pd.concat([
-            test.assign(fold=fold)
-            for _, condition, fold, _, test in evaluation._heldout_splits(task_trials(frame), 2)
-            if condition == "all"
-        ], ignore_index=True)
+        return pd.concat(
+            [
+                test.assign(fold=fold)
+                for _, condition, fold, _, test in evaluation._heldout_splits(task_trials(frame), 2)
+                if condition == "all"
+            ],
+            ignore_index=True,
+        )
 
     assigned = _fold_assignments(features)
     counts = assigned.groupby(["correct", "fold"]).size().unstack()
     assert (counts.max(axis=1) - counts.min(axis=1)).le(1).all()
     reordered = _fold_assignments(features.iloc[::-1])
-    assert reordered.set_index("trial_id")["fold"].sort_index().equals(
-        assigned.set_index("trial_id")["fold"].sort_index()
+    assert (
+        reordered.set_index("trial_id")["fold"]
+        .sort_index()
+        .equals(assigned.set_index("trial_id")["fold"].sort_index())
     )
 
     aggregate = evaluation.heldout_model_evaluation(features, models=("ddm",), folds=2)
     assert set(aggregate["n_starts"]) == {FIT_N_STARTS}
     aggregate = aggregate.loc[aggregate["condition"] == "all"]
-    model = _build_model("ddm", values)
+    model = build_model("ddm", values)
     for row in aggregate.itertuples():
         test = assigned.loc[assigned["fold"] == row.fold, ["rt", "correct", "lead_path"]]
         sample = pyddm.Sample.from_pandas_dataframe(
@@ -623,8 +697,9 @@ def test_fitted_predictions_check_each_cell_against_its_own_trials():
         token_directions=["121121122112212", "111211121112111"] * 30,
     )
     values = {"drift_scale": 0.3, "bound": 1.0, "nondecision_s": 0.1}
-    fits = pd.DataFrame([{"subject": "H01", "condition": "all", "model": "ddm",
-                          "converged": True, **values}])
+    fits = pd.DataFrame(
+        [{"subject": "H01", "condition": "all", "model": "ddm", "converged": True, **values}]
+    )
     _, trials, checks = fitted_predictions(features, fits)
     assert len(trials) == 60
     pooled = checks.loc[checks["trial_class"] == "all"]
@@ -646,19 +721,22 @@ def test_trial_predictions_are_read_where_the_accumulator_commits():
     # The first jump moves the correct-target lead to 1 at 0.2 s and the
     # second back to 0 at 0.4 s. A 0.45 s decision with a 0.1 s delay commits
     # at 0.35 s, after 0.15 s of evidence 1.
-    features = trial_features(dt_ms=[450.0] * 4, isCorrect=[True, False] * 2,
-                              token_directions=["121121122112212"] * 4)
+    features = trial_features(
+        dt_ms=[450.0] * 4, isCorrect=[True, False] * 2, token_directions=["121121122112212"] * 4
+    )
     values = {"drift_scale": 0.3, "bound": 4.0, "nondecision_s": 0.1}
-    fits = pd.DataFrame([{"subject": "H01", "condition": "all", "model": "ddm",
-                          "converged": True, **values}])
+    fits = pd.DataFrame(
+        [{"subject": "H01", "condition": "all", "model": "ddm", "converged": True, **values}]
+    )
     _, trials, checks = fitted_predictions(features, fits)
     assert trials["decision_variable_at_decision"].to_numpy() == pytest.approx(0.3 * 0.15)
     assert trials["criterion_at_decision"].eq(4.0).all()
 
-    solution = _build_model("ddm", values).solve(
-        conditions={"lead_path": _lead_path("121121122112212", 1)}
+    solution = build_model("ddm", values).solve(
+        conditions={"lead_path": lead_path("121121122112212", 1)}
     )
-    correct, error = solution.prob("correct"), solution.prob("error")
+    correct = solution.prob("correct")
+    error = solution.prob("error")
     assert correct + error < 0.99  # an undecided share the conditioning removes
     assert trials["predicted_accuracy"].to_numpy() == pytest.approx(correct / (correct + error))
     assert checks["predicted_accuracy"].to_numpy() == pytest.approx(
@@ -672,22 +750,32 @@ def test_trial_predictions_are_read_where_the_accumulator_commits():
 def _recovery_inputs():
     """Two condition cells of one subject, and accepted fits for both."""
     directions = ["112211221122112", "111211121112111", "121212121212121"]
-    features = pd.concat([
-        trial_features(
-            dt_ms=[700.0 + 10 * index for index in range(12)],
-            token_directions=[directions[index % 3] for index in range(12)],
-            nCorrectChoice=[1, 2] * 6,
-            condition=[condition] * 12,
-            trial_id=[f"{condition}-{index}" for index in range(12)],
-        )
-        for condition in ("Fast", "Slow")
-    ], ignore_index=True)
-    fits = pd.DataFrame([
-        {"subject": "H01", "condition": condition, "model": model, "converged": True,
-         **{name: sum(PARAMETER_RANGES[name]) / 2 for name in MODEL_PARAMETERS[model]}}
-        for condition in ("fast", "slow")
-        for model in ("ddm", "collapsing")
-    ])
+    features = pd.concat(
+        [
+            trial_features(
+                dt_ms=[700.0 + 10 * index for index in range(12)],
+                token_directions=[directions[index % 3] for index in range(12)],
+                nCorrectChoice=[1, 2] * 6,
+                condition=[condition] * 12,
+                trial_id=[f"{condition}-{index}" for index in range(12)],
+            )
+            for condition in ("Fast", "Slow")
+        ],
+        ignore_index=True,
+    )
+    fits = pd.DataFrame(
+        [
+            {
+                "subject": "H01",
+                "condition": condition,
+                "model": model,
+                "converged": True,
+                **{name: sum(PARAMETER_RANGES[name]) / 2 for name in MODEL_PARAMETERS[model]},
+            }
+            for condition in ("fast", "slow")
+            for model in ("ddm", "collapsing")
+        ]
+    )
     fits.loc[(fits["model"] == "collapsing") & (fits["condition"] == "slow"), "collapse_rate"] = 0.0
     return features, fits
 
@@ -699,18 +787,19 @@ def test_recovery_simulates_each_truth_on_its_source_cells_own_trials():
     recovery tables keep only the refitted parameters."""
     pytest.importorskip("pyddm")
     from meg_tokens.behavior.analyses.sequential_sampling import DEFAULT_SETTINGS
-    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _decision_frame
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import decision_frame
     from meg_tokens.behavior.analyses.sequential_sampling.recovery import _synthetic_frame
     from meg_tokens.behavior.trials import task_trials
 
     features, _ = _recovery_inputs()
     trials = task_trials(features)
-    cell = _decision_frame(trials.loc[trials["condition"].str.lower() == "fast"])
+    cell = decision_frame(trials.loc[trials["condition"] == "Fast"])
     values = {"drift_scale": 0.4, "bound": 1.0, "nondecision_s": 0.1}
     simulated = _synthetic_frame("ddm", values, cell, seed=3)
-    assert simulated["lead_path"].value_counts().to_dict() == cell["lead_path"].value_counts().to_dict()
+    sim_counts = simulated["lead_path"].value_counts().to_dict()
+    assert sim_counts == cell["lead_path"].value_counts().to_dict()
     # Mirrored token strings appear as mirrored paths, never relabelled.
-    assert _lead_path("112211221122112", 2) in set(simulated["lead_path"])
+    assert lead_path("112211221122112", 2) in set(simulated["lead_path"])
     assert simulated["rt"].max() < DEFAULT_SETTINGS.t_dur_s
     again = _synthetic_frame("ddm", values, cell, seed=3)
     assert simulated.equals(again)
@@ -720,7 +809,6 @@ def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypa
     """Repetition k is one truth and one dataset in both studies; a truth at a
     nested limit is flagged and every summary is given with and without it."""
     from meg_tokens.behavior.analyses.sequential_sampling import (
-        fitting,
         model_recovery_confusion,
         parameter_recovery_statistics,
         recovery,
@@ -735,21 +823,33 @@ def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypa
 
     monkeypatch.setattr(recovery, "_synthetic_frame", _record)
     monkeypatch.setattr(
-        fitting, "_fit_one",
-        lambda model, frame, **kwargs: {
-            **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
-            "log_likelihood": -10.0 - len(MODEL_PARAMETERS[model]),
-            "optimizer_success": True, "boundary_hit": False,
-        },
+        recovery,
+        "fit_tasks",
+        lambda tasks, **kwargs: [
+            {
+                **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
+                "log_likelihood": -10.0 - len(MODEL_PARAMETERS[model]),
+                "optimizer_success": True,
+                "boundary_hit": False,
+            }
+            for model, _ in tasks
+        ],
     )
     models = ("ddm", "collapsing")
-    runs = [parameter_recovery(features, fits, models=models, repetitions=2,
-                               repetition_indices=[index]) for index in (0, 1)]
+    runs = [
+        parameter_recovery(features, fits, models=models, repetitions=2, repetition_indices=[index])
+        for index in (0, 1)
+    ]
     parameter = pd.concat(runs, ignore_index=True)
-    from_parameter, simulated[:] = list(simulated), []
-    model = pd.concat([model_recovery(features, fits, models=models, repetitions=2,
-                                      repetition_indices=[index]) for index in (0, 1)],
-                      ignore_index=True)
+    from_parameter = list(simulated)
+    simulated[:] = []
+    model = pd.concat(
+        [
+            model_recovery(features, fits, models=models, repetitions=2, repetition_indices=[index])
+            for index in (0, 1)
+        ],
+        ignore_index=True,
+    )
     assert from_parameter == simulated
     assert {cells for _, _, cells, _ in simulated} == {12}
     for column in ("truth_source", "simulation_seed", "truth_at_nested_limit"):
@@ -783,20 +883,21 @@ def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypa
 def test_recovery_fits_are_seeded_with_the_recovery_seed(monkeypatch):
     """The ``seed`` of a recovery study seeds its refits as well as its
     truths and simulations, and is the ``fit_seed`` it records."""
-    from meg_tokens.behavior.analyses.sequential_sampling import fitting, recovery
+    from meg_tokens.behavior.analyses.sequential_sampling import recovery
 
     features, fits = _recovery_inputs()
     seeds = []
     monkeypatch.setattr(
-        recovery, "_synthetic_frame",
+        recovery,
+        "_synthetic_frame",
         lambda model, values, cell, *, seed, settings: pd.DataFrame({"rt": [0.5] * 20}),
     )
 
-    def _record(model, frame, *, seed, **kwargs):
+    def _record(tasks, *, seed, **kwargs):
         seeds.append(seed)
-        return {parameter: 1.0 for parameter in MODEL_PARAMETERS[model]}
+        return [{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]} for model, _ in tasks]
 
-    monkeypatch.setattr(fitting, "_fit_one", _record)
+    monkeypatch.setattr(recovery, "fit_tasks", _record)
     table = parameter_recovery(features, fits, models=("ddm",), repetitions=1, seed=7)
     assert seeds == [7] and set(table["fit_seed"]) == {7}
     model_recovery(features, fits, models=("ddm", "collapsing"), repetitions=1, seed=7)
@@ -825,14 +926,21 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
 
     received = []
 
-    def _record(model, frame, *, settings, **kwargs):
-        received.append(settings)
-        return {
-            **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
-            "log_likelihood": -10.0, "t_dur_s": 2.0, "optimizer_success": True,
-        }
+    def _record(tasks, *, settings, **kwargs):
+        results = []
+        for model, _ in tasks:
+            received.append(settings)
+            results.append(
+                {
+                    **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
+                    "log_likelihood": -10.0,
+                    "t_dur_s": 2.0,
+                    "optimizer_success": True,
+                }
+            )
+        return results
 
-    monkeypatch.setattr(fitting, "_fit_one", _record)
+    monkeypatch.setattr(fitting, "fit_tasks", _record)
     features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
     table = robustness_grid(features)
 
@@ -865,19 +973,30 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
 def test_distribution_check_means_use_only_participants_with_that_outcome():
     """A participant with no error trials in a class has no observed error
     quantile; their predicted quantile must not enter the predicted mean."""
-    from meg_tokens.behavior.analyses.sequential_sampling import fitted_distribution_check_statistics
+    from meg_tokens.behavior.analyses.sequential_sampling import (
+        fitted_distribution_check_statistics,
+    )
 
-    rows = []
-    for subject, observed, predicted in (("H01", 1.0, 0.8), ("H02", 2.0, 1.5), ("H03", np.nan, 0.5)):
-        rows.append({"subject": subject, "condition": "all", "model": "urgency", "trial_class": "easy",
-                     "outcome": "error", "quantile": "q50", "observed_rt_s": observed,
-                     "predicted_rt_s": predicted})
+    rows = [
+        {
+            "subject": sub,
+            "condition": "all",
+            "model": "urgency",
+            "trial_class": "easy",
+            "outcome": "error",
+            "quantile": "q50",
+            "observed_rt_s": obs,
+            "predicted_rt_s": pred,
+        }
+        for sub, obs, pred in (("H01", 1.0, 0.8), ("H02", 2.0, 1.5), ("H03", np.nan, 0.5))
+    ]
     summary = fitted_distribution_check_statistics(pd.DataFrame(rows)).iloc[0]
     assert summary["n_subjects"] == 2
     assert summary["mean_observed_rt_s"] == pytest.approx(1.5)
     assert summary["mean_predicted_rt_s"] == pytest.approx(1.15)
     assert summary["mean_observed_rt_s"] - summary["mean_predicted_rt_s"] == pytest.approx(
-        summary["mean_residual_s"])
+        summary["mean_residual_s"]
+    )
 
 
 def test_urgency_contrast_covers_both_urgency_models_and_only_converged_fits():
@@ -887,9 +1006,16 @@ def test_urgency_contrast_covers_both_urgency_models_and_only_converged_fits():
     for model in ("urgency", "urgency_logodds"):
         for index in range(6):
             for condition, scale in (("fast", 1.0 + 0.05 * index), ("slow", 1.2 + 0.07 * index)):
-                rows.append({"subject": f"H{index:02d}", "model": model, "condition": condition,
-                             "converged": not (model == "urgency" and index == 5 and condition == "slow"),
-                             **{name: scale for name in MODEL_PARAMETERS[model]}})
+                failed = model == "urgency" and index == 5 and condition == "slow"
+                rows.append(
+                    {
+                        "subject": f"H{index:02d}",
+                        "model": model,
+                        "condition": condition,
+                        "converged": not failed,
+                        **{name: scale for name in MODEL_PARAMETERS[model]},
+                    }
+                )
     contrast = urgency_condition_contrast(pd.DataFrame(rows))
     assert set(contrast["model"]) == {"urgency", "urgency_logodds"}
     scale = contrast.loc[contrast["parameter"] == "urgency_scale"].set_index("model")
@@ -906,19 +1032,21 @@ def test_robustness_statistics_restricts_parameter_contrast_to_urgency_only():
         for index in range(4):
             for condition, offset in (("all", 0.0), ("fast", -0.1), ("slow", 0.1)):
                 for model in ("ddm", "urgency", "urgency_logodds"):
-                    rows.append({
-                        "configuration": configuration,
-                        "subject": f"H{index:02d}",
-                        "condition": condition,
-                        "model": model,
-                        "delta_bic": 0.0 if model == "ddm" else -10.0 - index,
-                        "converged": True,
-                        "boundary_hit": False,
-                        "drift_scale": 1.0 + 0.05 * index + offset,
-                        "urgency_scale": 0.8 + 0.04 * index + offset,
-                        "urgency_onset_s": 0.5 + 0.03 * index + offset,
-                        "nondecision_s": 0.1 + 0.01 * index,
-                    })
+                    rows.append(
+                        {
+                            "configuration": configuration,
+                            "subject": f"H{index:02d}",
+                            "condition": condition,
+                            "model": model,
+                            "delta_bic": 0.0 if model == "ddm" else -10.0 - index,
+                            "converged": True,
+                            "boundary_hit": False,
+                            "drift_scale": 1.0 + 0.05 * index + offset,
+                            "urgency_scale": 0.8 + 0.04 * index + offset,
+                            "urgency_onset_s": 0.5 + 0.03 * index + offset,
+                            "nondecision_s": 0.1 + 0.01 * index,
+                        }
+                    )
     summary = robustness_statistics(pd.DataFrame(rows))
     assert set(summary["analysis"]) == {
         "ssm_robustness_summary",
@@ -943,31 +1071,43 @@ def test_workflow_stages_omit_per_subject_and_per_rep_stats_and_record_robustnes
     layout = DerivativeLayout(project.bids_root, task=project.task)
     features = trial_features(subject=["H01"] * 4, isCorrect=[True, False] * 2)
     save_table(layout.behavior_trial_features(), features)
-    fits = pd.DataFrame([
-        {
-            "subject": "H01", "condition": condition, "model": model,
-            "converged": True, "boundary_hit": False,
-            **{name: 0.5 for name in MODEL_PARAMETERS[model]},
-        }
-        for condition in ("all", "fast", "slow")
-        for model in MECHANISTIC_MODELS
-    ])
+    fits = pd.DataFrame(
+        [
+            {
+                "subject": "H01",
+                "condition": condition,
+                "model": model,
+                "converged": True,
+                "boundary_hit": False,
+                **{name: 0.5 for name in MODEL_PARAMETERS[model]},
+            }
+            for condition in ("all", "fast", "slow")
+            for model in MECHANISTIC_MODELS
+        ]
+    )
     save_table(layout.behavior_analysis("ssmcomparison"), fits)
 
     seen_starts = []
 
     def _fake_heldout(df, *, models, folds, n_starts, n_jobs):
         seen_starts.append(("eval", n_starts))
-        return pd.DataFrame([
-            {
-                "subject": "H01", "condition": condition, "model": model, "fold": fold,
-                "n_test": 10, "heldout_log_likelihood": -10.0,
-                "heldout_log_likelihood_per_trial": -1.0, "n_starts": n_starts,
-            }
-            for condition in ("all", "fast", "slow")
-            for model in models
-            for fold in range(folds)
-        ])
+        return pd.DataFrame(
+            [
+                {
+                    "subject": "H01",
+                    "condition": condition,
+                    "model": model,
+                    "fold": fold,
+                    "n_test": 10,
+                    "heldout_log_likelihood": -10.0,
+                    "heldout_log_likelihood_per_trial": -1.0,
+                    "n_starts": n_starts,
+                }
+                for condition in ("all", "fast", "slow")
+                for model in models
+                for fold in range(folds)
+            ]
+        )
 
     monkeypatch.setattr(wf, "heldout_model_evaluation", _fake_heldout)
     subj_eval = wf.evaluate_thura2012(project, subjects=["H01"], folds=2)
@@ -982,21 +1122,25 @@ def test_workflow_stages_omit_per_subject_and_per_rep_stats_and_record_robustnes
 
     def _fake_param_rec(df, f, *, repetitions, repetition_indices, n_starts, n_jobs):
         seen_starts.append(("param_rec", n_starts))
-        return pd.DataFrame([
-            {"repetition": idx, "true_model": m, "parameter": p, "n_starts": n_starts}
-            for idx in (repetition_indices or range(repetitions))
-            for m in MECHANISTIC_MODELS
-            for p in MODEL_PARAMETERS[m]
-        ])
+        return pd.DataFrame(
+            [
+                {"repetition": idx, "true_model": m, "parameter": p, "n_starts": n_starts}
+                for idx in (repetition_indices or range(repetitions))
+                for m in MECHANISTIC_MODELS
+                for p in MODEL_PARAMETERS[m]
+            ]
+        )
 
     def _fake_model_rec(df, f, *, repetitions, repetition_indices, n_starts, n_jobs):
         seen_starts.append(("model_rec", n_starts))
-        return pd.DataFrame([
-            {"repetition": idx, "true_model": tm, "fitted_model": fm, "n_starts": n_starts}
-            for idx in (repetition_indices or range(repetitions))
-            for tm in MECHANISTIC_MODELS
-            for fm in MECHANISTIC_MODELS
-        ])
+        return pd.DataFrame(
+            [
+                {"repetition": idx, "true_model": tm, "fitted_model": fm, "n_starts": n_starts}
+                for idx in (repetition_indices or range(repetitions))
+                for tm in MECHANISTIC_MODELS
+                for fm in MECHANISTIC_MODELS
+            ]
+        )
 
     monkeypatch.setattr(wf, "parameter_recovery", _fake_param_rec)
     monkeypatch.setattr(wf, "model_recovery", _fake_model_rec)
@@ -1008,9 +1152,9 @@ def test_workflow_stages_omit_per_subject_and_per_rep_stats_and_record_robustnes
 
     def _fake_robust(df, *, n_jobs, n_starts, configurations):
         seen_starts.append(("robust", n_starts))
-        return pd.DataFrame([
-            {"subject": "H01", "configuration": configurations[0], "n_starts": n_starts}
-        ])
+        return pd.DataFrame(
+            [{"subject": "H01", "configuration": configurations[0], "n_starts": n_starts}]
+        )
 
     monkeypatch.setattr(wf, "robustness_grid", _fake_robust)
     rob_step = wf.run_robustness_stage(project, subject="H01", configuration="solver_20ms")
@@ -1043,25 +1187,27 @@ def _valid_fit_diagnostics(n_starts: int = FIT_N_STARTS) -> dict[str, object]:
 
 
 def test_provenance_reads_repo_git_outside_cwd(tmp_path, monkeypatch):
-    """``git_provenance`` and ``_model_provenance`` resolve the repo commit even
-    when invoked from a working directory outside the checkout."""
-    from meg_tokens.io import git_provenance
-    from meg_tokens.workflows.sequential_sampling import _model_provenance
+    """``runtime_provenance`` and ``_ssm_fit_metadata`` resolve the repo commit
+    even when invoked from a working directory outside the checkout."""
+    from meg_tokens.io import runtime_provenance
 
     monkeypatch.chdir(tmp_path)
-    repo_meta = git_provenance()
-    provenance = _model_provenance()
+    repo_meta = runtime_provenance()
+    provenance = _ssm_fit_metadata(
+        models=MECHANISTIC_MODELS,
+        n_jobs=1,
+        features_path=tmp_path / "trialfeatures.tsv",
+        excluded=set(),
+    )
     commit = provenance["git_commit"]
     assert repo_meta["git_commit"] == commit
     assert isinstance(commit, str) and len(commit) == 40
     assert all(ch in "0123456789abcdef" for ch in commit)
-    assert isinstance(provenance["source_tree_sha256"], str)
-    assert len(provenance["source_tree_sha256"]) == 64
+    assert "source_tree_sha256" not in provenance
+    assert {"python", "pyddm", "numpy", "pandas", "scipy"}.issubset(provenance["versions"])
 
 
-def test_evaluate_thura2012_checks_complete_fits_before_running_heldout(
-    tmp_path, monkeypatch
-):
+def test_evaluate_thura2012_checks_complete_fits_before_running_heldout(tmp_path, monkeypatch):
     """Group ``evaluate_thura2012(project, subjects=None)`` validates the
     pooled ``ssmcomparison`` table before launching held-out fits."""
     from meg_tokens.core import ProjectConfig
@@ -1100,9 +1246,8 @@ def test_evaluate_thura2012_checks_complete_fits_before_running_heldout(
 
 def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_path):
     """``aggregate_mechanistic_evaluation`` writes all four group tables with
-    provenance, tolerates an empty canary commit on a matching source hash,
-    and rejects 1-start contamination, hash mismatches, commit conflicts, and
-    empty subject tables."""
+    provenance, tolerates an empty git_commit, and rejects single-start fits,
+    commit conflicts, and empty subject tables."""
     from meg_tokens.core import ProjectConfig
     from meg_tokens.io import DerivativeLayout, load_table, save_table, sidecar_path
     from meg_tokens.workflows import sequential_sampling as wf
@@ -1111,60 +1256,63 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
     layout = DerivativeLayout(project.bids_root, task=project.task)
     subjects = ("H01", "H02")
     features = pd.concat(
-        [trial_features(subject=[subject] * 4, isCorrect=[True, False] * 2) for subject in subjects],
+        [trial_features(subject=[s] * 4, isCorrect=[True, False] * 2) for s in subjects],
         ignore_index=True,
     )
     save_table(layout.behavior_trial_features(), features)
 
     all_params = sorted({p for params in MODEL_PARAMETERS.values() for p in params})
-    fits = pd.DataFrame([
-        {
-            "subject": subject,
-            "condition": condition,
-            "model": model,
-            "converged": True,
-            "boundary_hit": False,
-            **{name: sum(PARAMETER_RANGES[name]) / 2 for name in all_params},
-            **{f"{name}_se": 0.05 for name in all_params},
-        }
-        for subject in subjects
-        for condition in ("all", "fast", "slow")
-        for model in MECHANISTIC_MODELS
-    ])
+    fits = pd.DataFrame(
+        [
+            {
+                "subject": subject,
+                "condition": condition,
+                "model": model,
+                "converged": True,
+                "boundary_hit": False,
+                **{name: sum(PARAMETER_RANGES[name]) / 2 for name in all_params},
+                **{f"{name}_se": 0.05 for name in all_params},
+            }
+            for subject in subjects
+            for condition in ("all", "fast", "slow")
+            for model in MECHANISTIC_MODELS
+        ]
+    )
     save_table(layout.behavior_analysis("ssmcomparison"), fits)
 
-    def _subject_heldout(subject: str, subj_index: int, *, n_starts: int = FIT_N_STARTS) -> pd.DataFrame:
+    def _subject_heldout(subject: str, s_idx: int, *, n_starts: int = FIT_N_STARTS) -> pd.DataFrame:
         diag = _valid_fit_diagnostics(n_starts=n_starts)
         rows = []
         for condition in ("all", "fast", "slow"):
             for m_idx, model in enumerate(MECHANISTIC_MODELS):
                 for fold in range(2):
-                    score = -1.5 + 0.05 * m_idx + 0.02 * subj_index + 0.01 * fold
-                    rows.append({
-                        "subject": subject,
-                        "condition": condition,
-                        "model": model,
-                        "fold": fold,
-                        "n_train": 20,
-                        "n_test": 10,
-                        "heldout_log_likelihood": score * 10.0,
-                        "heldout_log_likelihood_per_trial": score,
-                        "converged": True,
-                        **diag,
-                    })
+                    score = -1.5 + 0.05 * m_idx + 0.02 * s_idx + 0.01 * fold
+                    rows.append(
+                        {
+                            "subject": subject,
+                            "condition": condition,
+                            "model": model,
+                            "fold": fold,
+                            "n_train": 20,
+                            "n_test": 10,
+                            "heldout_log_likelihood": score * 10.0,
+                            "heldout_log_likelihood_per_trial": score,
+                            "converged": True,
+                            **diag,
+                        }
+                    )
         return pd.DataFrame(rows)
 
-    shared_hash = "a" * 64
     commit = "1" * 40
     save_table(
         layout.behavior_subject_analysis("H01", "ssmheldout"),
         _subject_heldout("H01", 0),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": ""},
+        metadata={"git_commit": ""},
     )
     save_table(
         layout.behavior_subject_analysis("H02", "ssmheldout"),
         _subject_heldout("H02", 1),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+        metadata={"git_commit": commit},
     )
 
     result = wf.aggregate_mechanistic_evaluation(project, folds=2)
@@ -1193,39 +1341,30 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
     for path in result.outputs:
         meta = json.loads(sidecar_path(path).read_text())["metadata"]
         assert meta["accepted_subject_count"] == 2
-        assert meta["accepted_subject_source_tree_sha256"] == shared_hash
+        assert "accepted_subject_source_tree_sha256" not in meta
         assert meta["accepted_subject_git_commit"] == commit
         assert meta["required_n_starts"] == FIT_N_STARTS
         assert len(meta["git_commit"]) == 40
 
-    # 1-start v3 contamination is rejected.
+    # Single-start fits are rejected when multi-start diagnostics are required.
     save_table(
         layout.behavior_subject_analysis("H02", "ssmheldout"),
         _subject_heldout("H02", 1, n_starts=1),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+        metadata={"git_commit": commit},
     )
     with pytest.raises(ValueError, match="n_starts=3"):
         wf.aggregate_mechanistic_evaluation(project, folds=2)
 
-    # Mismatched source_tree_sha256 is rejected.
-    save_table(
-        layout.behavior_subject_analysis("H02", "ssmheldout"),
-        _subject_heldout("H02", 1),
-        metadata={"source_tree_sha256": "b" * 64, "git_commit": commit},
-    )
-    with pytest.raises(ValueError, match="different source trees"):
-        wf.aggregate_mechanistic_evaluation(project, folds=2)
-
-    # Conflicting non-empty git commits are rejected even with the same hash.
+    # Conflicting non-empty git commits are rejected.
     save_table(
         layout.behavior_subject_analysis("H01", "ssmheldout"),
         _subject_heldout("H01", 0),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": "2" * 40},
+        metadata={"git_commit": "2" * 40},
     )
     save_table(
         layout.behavior_subject_analysis("H02", "ssmheldout"),
         _subject_heldout("H02", 1),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+        metadata={"git_commit": commit},
     )
     with pytest.raises(ValueError, match="different git commits"):
         wf.aggregate_mechanistic_evaluation(project, folds=2)
@@ -1234,7 +1373,7 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
     save_table(
         layout.behavior_subject_analysis("H02", "ssmheldout"),
         _subject_heldout("H02", 1).iloc[:0],
-        metadata={"source_tree_sha256": shared_hash, "git_commit": "2" * 40},
+        metadata={"git_commit": "2" * 40},
     )
     with pytest.raises(ValueError, match="empty ssmheldout"):
         wf.aggregate_mechanistic_evaluation(project, folds=2)
@@ -1246,8 +1385,7 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
     """``aggregate_robustness_stage`` writes pooled robustness tables with
     per-configuration settings (no misleading default top-level solver or
     parameter ranges), records repo provenance from any cwd, tolerates an
-    empty canary commit on a matching hash, and enforces diagnostics and hash
-    consistency."""
+    empty git_commit, and enforces diagnostics and commit consistency."""
     from meg_tokens.behavior.analyses.sequential_sampling.evaluation import (
         robustness_settings,
     )
@@ -1259,7 +1397,7 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
     layout = DerivativeLayout(project.bids_root, task=project.task)
     subjects = ("H01", "H02")
     features = pd.concat(
-        [trial_features(subject=[subject] * 4, isCorrect=[True, False] * 2) for subject in subjects],
+        [trial_features(subject=[s] * 4, isCorrect=[True, False] * 2) for s in subjects],
         ignore_index=True,
     )
     save_table(layout.behavior_trial_features(), features)
@@ -1298,17 +1436,16 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
                 rows.append(row)
         return pd.DataFrame(rows)
 
-    shared_hash = "c" * 64
     commit = "3" * 40
     for s_idx, subject in enumerate(subjects):
         for configuration in ROBUSTNESS_CONFIGURATIONS:
             name = "ssmrobustness" + configuration.replace("_", "")
-            # Mirror the real v4 canary: sub-H01 solver_20ms has empty git_commit.
+            # Empty git_commit is tolerated when require_commit=False.
             row_commit = "" if (subject == "H01" and configuration == "solver_20ms") else commit
             save_table(
                 layout.behavior_subject_analysis(subject, name),
                 _subject_robustness(subject, s_idx, configuration),
-                metadata={"source_tree_sha256": shared_hash, "git_commit": row_commit},
+                metadata={"git_commit": row_commit},
             )
 
     monkeypatch.chdir(tmp_path)
@@ -1338,14 +1475,15 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
         assert cfg_meta["solver_20ms"]["solver"]["dt_s"] == 0.02
         assert cfg_meta["solver_20ms"]["solver"]["state_grid_step"] == 0.02
         assert cfg_meta["expanded_bounds"]["parameter_ranges"]["urgency_scale"] == [0.01, 4.0]
-        assert cfg_meta["nondecision_below_zero"]["parameter_ranges"]["nondecision_s"] == [-0.3, 1.0]
+        nd_bounds = cfg_meta["nondecision_below_zero"]["parameter_ranges"]["nondecision_s"]
+        assert nd_bounds == [-0.3, 1.0]
         assert isinstance(meta["git_commit"], str) and len(meta["git_commit"]) == 40
         assert meta["accepted_subject_count"] == 2
-        assert meta["accepted_subject_source_tree_sha256"] == shared_hash
+        assert "accepted_subject_source_tree_sha256" not in meta
         assert meta["accepted_subject_git_commit"] == commit
         assert meta["required_n_starts"] == FIT_N_STARTS
 
-    # Multi-configuration run_robustness_stage(configuration=None) also writes configuration_settings.
+    # Multi-configuration run_robustness_stage(configuration=None) records configuration_settings.
     monkeypatch.setattr(
         wf,
         "robustness_grid",
@@ -1364,20 +1502,27 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
     assert "filter_tau_s" not in all_cfg_meta
     assert set(all_cfg_meta["configuration_settings"]) == set(ROBUSTNESS_CONFIGURATIONS)
 
-    # 1-start contamination is rejected.
+    # Single-start fits are rejected.
     save_table(
         layout.behavior_subject_analysis("H02", "ssmrobustnesssolver20ms"),
         _subject_robustness("H02", 1, "solver_20ms", n_starts=1),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+        metadata={"git_commit": commit},
     )
     with pytest.raises(ValueError, match="n_starts=3"):
         wf.aggregate_robustness_stage(project)
 
-    # Mismatched source_tree_sha256 is rejected.
+    # Conflicting non-empty git commits are rejected.
     save_table(
         layout.behavior_subject_analysis("H02", "ssmrobustnesssolver20ms"),
         _subject_robustness("H02", 1, "solver_20ms"),
-        metadata={"source_tree_sha256": "d" * 64, "git_commit": commit},
+        metadata={"git_commit": "4" * 40},
     )
-    with pytest.raises(ValueError, match="different source trees"):
+    with pytest.raises(ValueError, match="different git commits"):
         wf.aggregate_robustness_stage(project)
+
+
+def test_fit_tasks_rejects_zero_n_jobs():
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import fit_tasks
+
+    with pytest.raises(ValueError, match="n_jobs"):
+        fit_tasks([], n_jobs=0)

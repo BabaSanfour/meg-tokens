@@ -1,19 +1,19 @@
-"""Modern derivative path and array I/O contract.
+"""Derivative path, tabular, and JSON sidecar I/O contract.
 
-The project uses MNE-native files for raw/epochs/source objects and explicit
-array-plus-sidecar files for analysis tensors that are consumed by later stages.
+The project uses MNE-native files for raw/epochs/source objects, HDF5 for
+analysis tensors, and TSV/CSV tables with JSON sidecars.
 """
 
 from __future__ import annotations
 
 import json
-import subprocess
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence, Union
+from typing import Any, Mapping, Optional, Union
 
 import numpy as np
 import pandas as pd
+
+from meg_tokens.core.constants import DEFAULT_TASK
 
 
 PathLike = Union[str, Path]
@@ -61,7 +61,7 @@ def derivative_path(
     suffix: str,
     extension: str,
     datatype: str = "meg",
-    task: str = "tokens",
+    task: str = DEFAULT_TASK,
     run: Optional[Union[str, int]] = None,
     processing: Optional[str] = None,
     space: Optional[str] = None,
@@ -74,6 +74,7 @@ def derivative_path(
     only as a compact filename discriminator when multiple outputs share the
     same BIDS entities and suffix.
     """
+    # BIDSPath rejects hyphens inside `description` (checked in mne-bids 0.21.0).
     subject_clean = _clean_entity(subject)
     if subject_clean is None:
         raise ValueError("subject is required")
@@ -92,19 +93,11 @@ def derivative_path(
 
 
 def sidecar_path(array_path: PathLike) -> Path:
-    """Return the JSON sidecar path for an array derivative."""
+    """Return the JSON sidecar path for a derivative file."""
     path = Path(array_path)
     if path.suffix:
         return path.with_suffix(".json")
     return path.with_name(f"{path.name}.json")
-
-
-@dataclass(frozen=True)
-class ArrayWithMetadata:
-    """Loaded array derivative and its sidecar metadata."""
-
-    data: np.ndarray
-    metadata: dict[str, Any]
 
 
 def _json_default(value: Any) -> Any:
@@ -117,67 +110,6 @@ def _json_default(value: Any) -> Any:
     if isinstance(value, Mapping):
         return dict(value)
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
-
-
-def save_array(
-    path: PathLike,
-    data: np.ndarray,
-    *,
-    dims: Sequence[str],
-    metadata: Optional[Mapping[str, Any]] = None,
-    coords: Optional[Mapping[str, Any]] = None,
-) -> Path:
-    """Save an analysis tensor as ``.npy`` plus a JSON sidecar.
-
-    The sidecar carries shape, dtype, dimensions, coordinates, and stage-specific
-    metadata so later stages can validate that they are consuming the expected
-    derivative.
-    """
-    array = np.asarray(data)
-    if len(dims) != array.ndim:
-        raise ValueError(f"dims has length {len(dims)} but data has {array.ndim} dimensions")
-
-    out_path = Path(path)
-    ensure_dir(out_path.parent)
-    np.save(out_path, array)
-
-    save_sidecar(
-        out_path,
-        {
-            "format": "npy+json",
-            "schema_version": 1,
-            "shape": list(array.shape),
-            "dtype": str(array.dtype),
-            "dims": list(dims),
-            "coords": coords or {},
-            "metadata": metadata or {},
-        },
-    )
-    return out_path
-
-
-def load_array(
-    path: PathLike,
-    *,
-    expected_ndim: Optional[int] = None,
-    require_sidecar: bool = False,
-    allow_pickle: bool = False,
-) -> ArrayWithMetadata:
-    """Load an analysis tensor saved by ``save_array`` or a legacy ``.npy``."""
-    array_path = require_file(path, purpose="array derivative")
-    data = np.load(array_path, allow_pickle=allow_pickle)
-    if expected_ndim is not None and data.ndim != expected_ndim:
-        raise ValueError(f"Expected {array_path} to have {expected_ndim} dimensions, got {data.ndim}")
-
-    meta_path = sidecar_path(array_path)
-    if meta_path.exists():
-        with meta_path.open("r", encoding="utf-8") as f:
-            metadata = json.load(f)
-    elif require_sidecar:
-        raise FileNotFoundError(f"Required sidecar does not exist: {meta_path}")
-    else:
-        metadata = {}
-    return ArrayWithMetadata(data=data, metadata=metadata)
 
 
 def save_table(
@@ -212,29 +144,7 @@ def load_table(
     """Load a tabular derivative without applying domain-specific semantics."""
     table_path = require_file(path, purpose="tabular derivative")
     sep = "\t" if table_path.suffix == ".tsv" else ","
-    return pd.read_csv(table_path, sep=sep, converters=converters)
-
-
-def git_provenance() -> dict[str, Any]:
-    """Return the package repository HEAD commit and dirty flag."""
-    repo_root = Path(__file__).resolve().parents[2]
-    commit = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    dirty = bool(
-        subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-    )
-    return {"git_commit": commit, "git_dirty": dirty}
+    return pd.read_csv(table_path, sep=sep, converters=converters, low_memory=False)
 
 
 def save_sidecar(path: PathLike, metadata: Mapping[str, Any]) -> Path:

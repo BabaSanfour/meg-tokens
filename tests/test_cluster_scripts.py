@@ -1,9 +1,8 @@
 """The cluster launchers must stay in step with the CLI they submit.
 
-`scripts/ssm_fit_array.sh` once passed `--model-set mechanistic` for months
-after that flag was removed from `behavior ssm-fit`. Nothing caught it: the
-script is only ever run through Slurm, where the failure is an argparse exit
-buried in a job log. These two tests are the cheap version of running them.
+Every command invoked by a Slurm launcher under ``scripts/`` must parse against
+the current CLI, and each ``ssm_*`` launcher name must match the subcommand it
+runs.
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ import pytest
 from meg_tokens.cli import build_parser
 
 SCRIPTS = Path(__file__).parents[1] / "scripts"
+CLI_MARKER = re.compile(r"(?:meg-tokens|meg_tokens\.cli\.main)\s+--config")
 
 # Values that satisfy the arguments whose shell variable would otherwise be
 # substituted with something the parser rejects.
@@ -26,14 +26,9 @@ CHOICE_VALUES = {
     "--configuration": "tau_slow",
     "--stream": "dss",
     "--streams": "dss",
-    "--locks": "go",
-    "--fit": "pooled",
-    "--measure": "log10",
-    "--space": "HCPMMP1",
     "--bands": "alpha",
     "--band": "alpha",
     "--conditions": "fast",
-    "--check": "cleaning",
 }
 
 
@@ -43,34 +38,40 @@ def invocations(script: Path) -> list[list[str]]:
     found = []
     for line in joined.splitlines():
         line = line.strip()
-        if line.startswith("echo") or "meg-tokens --config" not in line:
+        if line.startswith("echo") or not (match := CLI_MARKER.search(line)):
             continue
-        command = line[line.index("meg-tokens"):].split("|")[0].split(")")[0].strip()
-        # An array of optional arguments ("${OPTIONS[@]}" or ${EXTRA[@]+"${EXTRA[@]}"}) may be empty: drop it.
+        command = line[match.start() :].split("|")[0].split(")")[0].strip()
+        # Optional argument arrays ("${OPTIONS[@]}" or ${EXTRA[@]+"${EXTRA[@]}"})
+        # may be empty: drop them.
         command = re.sub(
             r'\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\+"?\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"?\}',
             "",
             command,
         )
         command = re.sub(r'"?\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"?', "", command)
-        command = re.sub(r'"?\$\{?[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}?"?', "3", command)
+        command = re.sub(r"\$\{?[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}?", "3", command)
         argv = shlex.split(command)[1:]
         for flag, value in CHOICE_VALUES.items():
             if flag in argv:
-                argv[argv.index(flag) + 1] = value
+                idx = argv.index(flag) + 1
+                if idx < len(argv) and argv[idx] == "3":
+                    argv[idx] = value
         found.append(argv)
     return found
 
 
 def test_every_scripted_command_is_one_the_cli_accepts():
-    for script in sorted(SCRIPTS.glob("*.sh")):
+    for script in sorted(SCRIPTS.rglob("*.sh")):
         for argv in invocations(script):
             stderr = io.StringIO()
             try:
                 with contextlib.redirect_stderr(stderr):
                     build_parser().parse_args(argv)
             except SystemExit:  # pragma: no cover - only on a real mismatch
-                pytest.fail(f"{script.name} runs a command the CLI rejects:\n  {stderr.getvalue()}")
+                pytest.fail(
+                    f"{script.relative_to(SCRIPTS)} runs a command the CLI rejects:\n"
+                    f"  {stderr.getvalue()}"
+                )
 
 
 def test_an_ssm_launcher_is_named_for_the_command_it_submits():

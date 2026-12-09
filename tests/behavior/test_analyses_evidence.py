@@ -73,23 +73,31 @@ def test_reverse_correlation_statistics_bonferroni_summary_and_fast_slow_contras
         j1_delta = 0.30 + (0.03 if index % 2 == 0 else -0.03)
         for cond, fast_boost in (("all", 0.5 * j1_delta), ("fast", j1_delta), ("slow", 0.0)):
             weights = [0.80 + fast_boost + noise[0], 0.60 + noise[1], 0.01 + noise[2]]
-            means = [0.35 + 0.5 * fast_boost + noise[0] * 0.3, 0.25 + noise[1] * 0.3, noise[2] * 0.2]
+            means = [
+                0.35 + 0.5 * fast_boost + noise[0] * 0.3,
+                0.25 + noise[1] * 0.3,
+                noise[2] * 0.2,
+            ]
             if cond == "fast":
                 weights[1] += float(rng.normal(0.0, 0.01))
                 means[1] += float(rng.normal(0.0, 0.01))
             for jump in (1, 2, 3):
-                rows.append({
-                    "subject": subject,
-                    "condition": cond,
-                    "jump": jump,
-                    "logistic_weight": weights[jump - 1],
-                    "mean_signed_direction": means[jump - 1],
-                })
+                rows.append(
+                    {
+                        "subject": subject,
+                        "condition": cond,
+                        "jump": jump,
+                        "logistic_weight": weights[jump - 1],
+                        "mean_signed_direction": means[jump - 1],
+                    }
+                )
     stats_table = reverse_correlation_statistics(pd.DataFrame(rows))
 
     lw = stats_table.loc[stats_table["metric"] == "logistic_weight"]
     summary = lw.loc[(lw["test"] == "all_jumps_vs_zero") & (lw["condition"] == "all")].iloc[0]
-    per_jump = lw.loc[(lw["test"] == "one_sample_vs_zero") & (lw["condition"] == "all")].set_index("jump")
+    per_jump = lw.loc[(lw["test"] == "one_sample_vs_zero") & (lw["condition"] == "all")].set_index(
+        "jump"
+    )
     assert summary["n_jumps_tested"] == 3
     assert summary["p_threshold"] == pytest.approx(0.05 / 3)
     assert summary["n_jumps_significant"] == 2
@@ -126,9 +134,7 @@ def test_criterion_scale_recovers_scale_divergence_sign_flip_and_nonlinearity():
     for index in range(10):
         subject = f"H{index + 1:02d}"
         subj_shift = rng.normal(0.0, 0.05)
-        for cond_idx, (run, cond, slope_delta) in enumerate(
-            ((1, "Fast", -0.25), (2, "Slow", 0.0))
-        ):
+        for cond_idx, (run, cond, slope_delta) in enumerate(((1, "Fast", -0.25), (2, "Slow", 0.0))):
             # First-order lead declines strongly with time AND bends upward
             # quadratically; exact_log_odds stays linear with slope +0.1/s.
             leads = []
@@ -136,8 +142,11 @@ def test_criterion_scale_recovers_scale_divergence_sign_flip_and_nonlinearity():
             log_odds = []
             for t_idx, t_s in enumerate(times_s):
                 target_first = (
-                    2.0 + (-1.5 + slope_delta) * t_s + 2.5 * (t_s - 0.8) ** 2
-                    + subj_shift + float(first_noise[index, cond_idx, t_idx])
+                    2.0
+                    + (-1.5 + slope_delta) * t_s
+                    + 2.5 * (t_s - 0.8) ** 2
+                    + subj_shift
+                    + float(first_noise[index, cond_idx, t_idx])
                 )
                 # Make the last trial an error with negated lead so chosen-target
                 # lead * (-1) still equals target_first (tests error sign flip).
@@ -251,17 +260,19 @@ def test_continuous_evidence_statistics_tests_slopes_level_classes_and_sparse_fi
             for level, code, cname, count, base_dt, n_corr in specs:
                 for k in range(count):
                     trial_idx += 1
-                    rows.append({
-                        "subject": subject,
-                        "condition": cond,
-                        "run": run,
-                        "run_trial_index": trial_idx,
-                        "sp_design_early": level,
-                        "trial_class": code,
-                        "trial_class_name": cname,
-                        "dt_ms": base_dt + cond_shift + subj_dt + float(rng.normal(0.0, 20.0)),
-                        "isCorrect": k < n_corr,
-                    })
+                    rows.append(
+                        {
+                            "subject": subject,
+                            "condition": cond,
+                            "run": run,
+                            "run_trial_index": trial_idx,
+                            "sp_design_early": level,
+                            "trial_class": code,
+                            "trial_class_name": cname,
+                            "dt_ms": base_dt + cond_shift + subj_dt + float(rng.normal(0.0, 20.0)),
+                            "isCorrect": k < n_corr,
+                        }
+                    )
         frame_dict = {key: [row[key] for row in rows] for key in rows[0]}
         frames.append(trial_features(**frame_dict))
     features = pd.concat(frames, ignore_index=True)
@@ -294,8 +305,7 @@ def test_continuous_evidence_statistics_tests_slopes_level_classes_and_sparse_fi
 
     # At level 0.6, the 3-class omnibus carries GG columns and detects the DT gap.
     omnibus = stats_table.loc[
-        (stats_table["term"] == "class_omnibus_at_level")
-        & (stats_table["measure"] == "mean_dt_ms")
+        (stats_table["term"] == "class_omnibus_at_level") & (stats_table["measure"] == "mean_dt_ms")
     ].iloc[0]
     assert omnibus["sp_design_early"] == pytest.approx(0.6)
     assert omnibus["p"] < 0.001 and omnibus["p_gg"] < 0.001

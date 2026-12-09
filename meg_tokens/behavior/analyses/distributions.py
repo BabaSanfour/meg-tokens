@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import combinations
 from typing import Final, Sequence
 
 import numpy as np
@@ -14,12 +15,16 @@ from meg_tokens.behavior.math.inference import (
     paired_subject_statistics,
 )
 from meg_tokens.behavior.trials import (
-    CLASS_NAMES,
-    TASK_CONDITIONS,
     classified_trials,
     finite_values,
-    require_columns,
     task_trials,
+)
+from meg_tokens.core.constants import (
+    CLASS_NAMES,
+    CONDITION_KEYS,
+    TASK_CONDITION_KEYS,
+    TASK_CONDITIONS,
+    TRIAL_CLASSES,
 )
 
 
@@ -53,9 +58,7 @@ def distribution_summary(
         )
     has_shape = array.size >= MIN_TRIALS_FOR_SHAPE
     summary["skewness"] = float(stats.skew(array, bias=False)) if has_shape else float("nan")
-    summary["kurtosis"] = (
-        float(stats.kurtosis(array, bias=False)) if has_shape else float("nan")
-    )
+    summary["kurtosis"] = float(stats.kurtosis(array, bias=False)) if has_shape else float("nan")
     return summary
 
 
@@ -72,32 +75,34 @@ def decision_time_distributions(
     trials = task_trials(features)
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
-        condition = subject_trials["condition"].astype(str).str.lower()
+        condition = subject_trials["condition"]
         strata: list[tuple[str, str, pd.Series]] = [
             ("overall", "all_task_trials", pd.Series(True, index=subject_trials.index))
         ]
         for name in TASK_CONDITIONS:
-            strata.append(("condition", name.lower(), condition == name.lower()))
+            strata.append(("condition", CONDITION_KEYS[name], condition == name))
         for code, name in CLASS_NAMES.items():
             strata.append(("class", name, subject_trials["trial_class"] == code))
         for name in TASK_CONDITIONS:
+            key = CONDITION_KEYS[name]
             for code, class_name in CLASS_NAMES.items():
                 strata.append(
                     (
                         "condition_class",
-                        f"{name.lower()}_{class_name}",
-                        (condition == name.lower())
-                        & (subject_trials["trial_class"] == code),
+                        f"{key}_{class_name}",
+                        (condition == name) & (subject_trials["trial_class"] == code),
                     )
                 )
         for stratum_type, stratum, selection in strata:
             values = finite_values(subject_trials.loc[selection, "dt_ms"])
-            rows.append({
-                "subject": subject,
-                "stratum_type": stratum_type,
-                "stratum": stratum,
-                **distribution_summary(values, quantiles=quantiles),
-            })
+            rows.append(
+                {
+                    "subject": subject,
+                    "stratum_type": stratum_type,
+                    "stratum": stratum,
+                    **distribution_summary(values, quantiles=quantiles),
+                }
+            )
     return pd.DataFrame(rows)
 
 
@@ -107,19 +112,13 @@ def decision_time_distribution_statistics(
     metrics: Sequence[str] = ("q10", "q50", "q90", "skewness"),
 ) -> pd.DataFrame:
     """Run paired subject contrasts on decision-time distribution metrics."""
-    available = [
-        metric for metric in metrics if metric in subject_distributions.columns
-    ]
+    available = [metric for metric in metrics if metric in subject_distributions.columns]
     if not available:
         return pd.DataFrame()
-    wide = subject_distributions.pivot(
-        index="subject", columns="stratum", values=available
-    )
+    wide = subject_distributions.pivot(index="subject", columns="stratum", values=available)
     contrasts = [
-        ("class", "easy", "ambiguous"),
-        ("class", "easy", "misleading"),
-        ("class", "ambiguous", "misleading"),
-        ("condition", "fast", "slow"),
+        *(("class", first, second) for first, second in combinations(TRIAL_CLASSES, 2)),
+        ("condition", *TASK_CONDITION_KEYS),
     ]
     rows = []
     for stratum_type, first, second in contrasts:
@@ -174,9 +173,7 @@ def spd_cumulative_distributions(
                     "n_trials": int(pooled.size),
                     "n_subjects": int(array.size),
                     "pooled_proportion": (
-                        float(np.mean(pooled <= threshold))
-                        if pooled.size
-                        else float("nan")
+                        float(np.mean(pooled <= threshold)) if pooled.size else float("nan")
                     ),
                     "mean_subject_proportion": (
                         float(np.mean(array)) if array.size else float("nan")
@@ -192,10 +189,8 @@ def spd_cumulative_distributions(
 
 
 GEOMETRY_CONTRASTS: Final[tuple[tuple[str, str, str], ...]] = (
-    ("condition", "fast", "slow"),
-    ("class", "easy", "ambiguous"),
-    ("class", "easy", "misleading"),
-    ("class", "ambiguous", "misleading"),
+    ("condition", *TASK_CONDITION_KEYS),
+    *(("class", first, second) for first, second in combinations(TRIAL_CLASSES, 2)),
 )
 
 
@@ -211,21 +206,20 @@ def decision_time_geometry(
     side ``b``'s quantiles on side ``a``'s through the origin.
     """
     trials = task_trials(features)
-    require_columns(trials, ["subject", "condition", "trial_class_name", "dt_ms"])
     probabilities = tuple(float(value) for value in quantiles)
     labels = [f"q{int(round(value * 100)):02d}" for value in probabilities]
 
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
-        condition = subject_trials["condition"].astype(str).str.lower()
-        class_name = subject_trials["trial_class_name"].astype(str).str.lower()
+        condition = subject_trials["condition"]
+        class_name = subject_trials["trial_class_name"]
         samples: dict[tuple[str, str], np.ndarray] = {
-            ("condition", name.lower()): finite_values(
-                subject_trials.loc[condition == name.lower(), "dt_ms"]
+            ("condition", CONDITION_KEYS[name]): finite_values(
+                subject_trials.loc[condition == name, "dt_ms"]
             )
             for name in TASK_CONDITIONS
         }
-        for label in CLASS_NAMES.values():
+        for label in TRIAL_CLASSES:
             samples[("class", label)] = finite_values(
                 subject_trials.loc[class_name == label, "dt_ms"]
             )
@@ -316,33 +310,40 @@ def decision_time_geometry_statistics(
             low, high = confidence_interval(
                 statistics["mean"], statistics["sem"], statistics["df"], coverage=coverage
             )
-            rows.append({
-                **common, "term": term, "test": "one_sample_vs_zero" if not null
-                else "one_sample_vs_null",
-                "estimate": statistics["mean"] + null,
-                "ci_low": low + null, "ci_high": high + null, "coverage": coverage,
-                **{key: statistics[key] for key in ("n_subjects", "t", "p", "df", "cohens_dz")},
-            })
+            rows.append(
+                {
+                    **common,
+                    "term": term,
+                    "test": "one_sample_vs_zero" if not null else "one_sample_vs_null",
+                    "estimate": statistics["mean"] + null,
+                    "ci_low": low + null,
+                    "ci_high": high + null,
+                    "coverage": coverage,
+                    **{key: statistics[key] for key in ("n_subjects", "t", "p", "df", "cohens_dz")},
+                }
+            )
 
         # A delay predicts a constant difference across the ladder; a stretch
         # predicts a constant ratio. Each row is evidence *against* one model.
         if {"delta_q90_ms", "delta_q10_ms"}.issubset(group.columns):
-            _add("fixed_delay_q90_minus_q10_ms",
-                 group["delta_q90_ms"] - group["delta_q10_ms"])
+            _add("fixed_delay_q90_minus_q10_ms", group["delta_q90_ms"] - group["delta_q10_ms"])
         if {"log_ratio_q90", "log_ratio_q10"}.issubset(group.columns):
-            _add("proportional_stretch_log_ratio_q90_minus_q10",
-                 group["log_ratio_q90"] - group["log_ratio_q10"])
+            _add(
+                "proportional_stretch_log_ratio_q90_minus_q10",
+                group["log_ratio_q90"] - group["log_ratio_q10"],
+            )
 
         for measure in ("sd", "cv"):
             observed = f"{measure}_b_ms" if measure == "sd" else "cv_b"
             for model in ("delay", "stretch"):
                 predicted = (
-                    f"sd_b_{model}_predicted_ms" if measure == "sd"
-                    else f"cv_b_{model}_predicted"
+                    f"sd_b_{model}_predicted_ms" if measure == "sd" else f"cv_b_{model}_predicted"
                 )
                 if {observed, predicted}.issubset(group.columns):
-                    _add(f"{measure}_observed_minus_{model}_predicted",
-                         group[observed] - group[predicted])
+                    _add(
+                        f"{measure}_observed_minus_{model}_predicted",
+                        group[observed] - group[predicted],
+                    )
 
         if "stretch_factor" in group.columns:
             _add("stretch_factor", group["stretch_factor"], null=1.0)
@@ -357,12 +358,16 @@ def decision_time_geometry_statistics(
             values = pd.to_numeric(group[column], errors="coerce").dropna()
             if not len(values):
                 continue
-            rows.append({
-                **common, "term": "ks_subjects_differing", "test": "count",
-                "normalization": label,
-                "n_subjects": int(len(values)),
-                "estimate": float((values < alpha).sum()),
-                "n_expected_by_chance": float(alpha * len(values)),
-                "alpha": alpha,
-            })
+            rows.append(
+                {
+                    **common,
+                    "term": "ks_subjects_differing",
+                    "test": "count",
+                    "normalization": label,
+                    "n_subjects": int(len(values)),
+                    "estimate": float((values < alpha).sum()),
+                    "n_expected_by_chance": float(alpha * len(values)),
+                    "alpha": alpha,
+                }
+            )
     return pd.DataFrame(rows)

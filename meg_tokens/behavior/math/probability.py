@@ -27,10 +27,7 @@ def success_probability(
     combinations rather than ``scipy.stats.binom.sf`` to avoid 1-ulp shifts.
     """
     counts = (target_tokens, other_tokens, remaining_tokens)
-    if any(
-        isinstance(value, bool) or not isinstance(value, Integral)
-        for value in counts
-    ):
+    if any(isinstance(value, bool) or not isinstance(value, Integral) for value in counts):
         raise TypeError("Token counts must be integers")
     if any(value < 0 for value in counts):
         raise ValueError("Token counts must be non-negative")
@@ -56,17 +53,12 @@ def success_probability_profile(
     if isinstance(directions, (str, bytes)):
         raise TypeError("directions must be a sequence of integer target ids")
     values = list(directions)
-    if any(
-        isinstance(value, bool) or not isinstance(value, Integral)
-        for value in values
-    ):
+    if any(isinstance(value, bool) or not isinstance(value, Integral) for value in values):
         raise TypeError("directions must contain integer target ids")
     if any(int(value) not in (1, 2) for value in values):
         raise ValueError("directions must contain only target ids 1 and 2")
     if len(values) > TOTAL_TOKENS:
-        raise ValueError(
-            f"directions cannot contain more than {TOTAL_TOKENS} tokens"
-        )
+        raise ValueError(f"directions cannot contain more than {TOTAL_TOKENS} tokens")
 
     target_count = 0
     other_count = 0
@@ -98,23 +90,15 @@ def classify_design_profile(
     """
     values = [float(value) for value in profile]
     if len(values) != TOTAL_TOKENS:
-        raise ValueError(
-            f"A design profile must contain exactly {TOTAL_TOKENS} SP values"
-        )
+        raise ValueError(f"A design profile must contain exactly {TOTAL_TOKENS} SP values")
     if any(not isfinite(value) or not 0.0 <= value <= 1.0 for value in values):
         raise ValueError("Design probabilities must be finite and in [0, 1]")
     if not isfinite(float(atol)) or atol < 0:
         raise ValueError("atol must be a finite non-negative value")
-    sp2, sp3, sp5, sp8, sp11 = (
-        values[index] for index in (1, 2, 4, 7, 10)
-    )
+    sp2, sp3, sp5, sp8, sp11 = (values[index] for index in (1, 2, 4, 7, 10))
     if sp2 > 0.60 and sp5 > 0.75 and sp8 > 0.75:
         return 1, "easy_sp2_sp5_sp8"
-    if (
-        isclose(sp2, 0.50, rel_tol=0.0, abs_tol=atol)
-        and 0.40 < sp3 < 0.65
-        and 0.35 < sp5 < 0.65
-    ):
+    if isclose(sp2, 0.50, rel_tol=0.0, abs_tol=atol) and 0.40 < sp3 < 0.65 and 0.35 < sp5 < 0.65:
         return 2, "ambiguous_sp2_sp3_sp5"
     if (
         isclose(sp2, 0.50, rel_tol=0.0, abs_tol=atol)
