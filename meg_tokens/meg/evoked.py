@@ -32,8 +32,6 @@ from meg_tokens.core.constants import (
 )
 from meg_tokens.meg.sources import LAMBDA2, METHOD
 
-CONDITIONS = TWELVE_CONDITIONS
-
 
 def _eligible_mask(trials: pd.DataFrame) -> np.ndarray:
     """Boolean mask of ``primary_analysis_eligible`` rows (all True when absent)."""

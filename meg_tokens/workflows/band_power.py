@@ -25,6 +25,7 @@ from meg_tokens.core.constants import (
     POWER_MEANS_TRIAL_BLOCK,
     QUINTILE_COUNT,
     TASK_CONDITION_LABELS,
+    TWELVE_CONDITIONS,
     WINDOWS,
 )
 from meg_tokens.io import (
@@ -382,8 +383,6 @@ def band_power_means(
     log10 power over every trial and time of the lock, to centre by) and the
     quantiles' mean decision times.
     """
-    from meg_tokens.meg.evoked import CONDITIONS
-
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     variant = variant or ("induced" if induced else None)
     go_path = require_file(
@@ -426,7 +425,7 @@ def band_power_means(
                 db = 10 * (logged - np.log10(baseline[rows])[..., None])
                 return [np.nanmean(x, axis=0).astype(np.float32) for x in (linear, logged, db)], int(has_baseline[rows].sum())
 
-            condition = [means(groups[name]) for name in CONDITIONS]
+            condition = [means(groups[name]) for name in TWELVE_CONDITIONS]
             quantile = [means(indices) for indices in quantiles.values()]
             total, count = np.zeros(shape[:-1]), np.zeros(shape[:-1])
             for start in range(0, power.shape[0], BLOCK):
@@ -438,7 +437,7 @@ def band_power_means(
         path = destination.band_power_means(subject=subject, stream=stream, lock=lock, variant=variant)
         with h5py.File(path, "w") as handle:
             for prefix, results, sizes, names in (
-                ("condition", condition, [groups[name].size for name in CONDITIONS], CONDITIONS),
+                ("condition", condition, [groups[name].size for name in TWELVE_CONDITIONS], TWELVE_CONDITIONS),
                 ("quantile", quantile, [indices.size for indices in quantiles.values()], list(quantiles)),
             ):
                 for index, measure in enumerate(MEASURES):
@@ -490,7 +489,6 @@ def band_power_means_fsaverage(
     ``times`` and ``vertices_lh`` / ``vertices_rh``.
     """
     from meg_tokens.meg.band_power import fsaverage_vertices
-    from meg_tokens.meg.evoked import CONDITIONS
 
     layout = DerivativeLayout(project.bids_root, task=project.task)
     source = DerivativeLayout(fsaverage_root, task=project.task)
@@ -588,7 +586,7 @@ def band_power_means_fsaverage(
                 "vertices_lh": vertices[0], "vertices_rh": vertices[1],
             }.items():
                 handle.create_dataset(key, data=value)
-            handle.create_dataset("conditions", data=np.array(list(CONDITIONS), dtype="S"))
+            handle.create_dataset("conditions", data=np.array(list(TWELVE_CONDITIONS), dtype="S"))
             handle.create_dataset("quantiles", data=np.array(list(quantiles), dtype="S"))
             handle.create_dataset("quantile_dt_ms", data=np.array([
                 trials.loc[rows, "dt_ms"].mean() if rows.size else np.nan for rows in quantiles.values()

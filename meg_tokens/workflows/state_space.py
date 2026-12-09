@@ -28,7 +28,7 @@ from meg_tokens.core.constants import (
     RUN_BASELINE_MIN_TRIALS, STATE_SPACE_TRIAL_BLOCK,
 )
 from meg_tokens.io import DerivativeLayout, StateSpaceLayout, require_file
-from meg_tokens.io.provenance import runtime_provenance, write_step_provenance
+from meg_tokens.io.provenance import STATE_SPACE_PACKAGES, runtime_provenance, write_step_provenance
 from meg_tokens.meg.evoked import build_condition_groups, build_error_groups, build_quintile_groups
 from meg_tokens.meg.meg_bids import resolve_subjects
 from meg_tokens.meg.sources import VOLUME_LABELS
@@ -571,7 +571,9 @@ def fit_state_space_pca(
     config: StateSpaceConfig, *, config_path: str | Path | None = None, n_jobs: int = 1
 ) -> WorkflowResult:
     """Step 2: fit shared press-locked PCA, project all locks/splits, run replication checks."""
-    t0, started_utc, env_at_start = time.perf_counter(), datetime.now(timezone.utc).isoformat(), runtime_provenance()
+    t0 = time.perf_counter()
+    started_utc = datetime.now(timezone.utc).isoformat()
+    env_at_start = runtime_provenance(packages=STATE_SPACE_PACKAGES)
     workers = resolve_n_jobs(n_jobs)
     meg_layout, run_layout = DerivativeLayout(config.bids_root, task=config.task), StateSpaceLayout(config.output_root)
     subjects = resolve_subjects(config.bids_root, config.subjects)
