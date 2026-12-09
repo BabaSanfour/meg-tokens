@@ -14,7 +14,7 @@ import mne
 import numpy as np
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
-from meg_tokens.core.constants import CLEANING_BANDS, STREAMS
+from meg_tokens.core.constants import STREAM_CHANGE_BANDS, STREAMS
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.checks import (
     artifact_locked, clean_spectra, line_noise, line_noise_qa, random_times, rim_index, tonic_muscle_mask,
@@ -208,7 +208,7 @@ def checks_group(
     for place in ("median", "rim"):
         for stream in STREAMS:
             change = 10 * (by_subject[f"{stream}_{place}"] - by_subject[f"trunk_{place}"])
-            for name, (lo, hi) in CLEANING_BANDS:
+            for name, (lo, hi) in STREAM_CHANGE_BANDS:
                 band_mean = change[:, (freqs >= lo) & (freqs <= hi)].mean(axis=1)
                 numbers["stream_change_db"][f"{place}_{stream}_{name}"] = {
                     label: round(float(np.median(band_mean[members])), 2) if members.any() else None

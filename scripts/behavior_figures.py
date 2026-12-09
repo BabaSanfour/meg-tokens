@@ -58,9 +58,9 @@ from behavior_figure1 import (
     VARIANT_NAME,
     BehaviorTableSet,
     build_figure1,
-    ci,
     legend_row,
     letter,
+    mean_ci_half_width,
     model_name,
     paper_style,
     save,
@@ -128,7 +128,7 @@ def _subject_strip(ax, groups: Mapping[str, np.ndarray], colors: Mapping[str, st
         if values.size:
             x = position + np.linspace(-0.08, 0.08, values.size)
             ax.scatter(x, values, color=colors.get(label, INK), s=9.0, alpha=0.7, zorder=2)
-            mean, half = ci(values)
+            mean, half = mean_ci_half_width(values)
             ax.errorbar(
                 [position], [mean], yerr=[half] if np.isfinite(half) else None,
                 color=INK, marker="o", markersize=3.5, elinewidth=0.9, capsize=0, zorder=3,
@@ -343,8 +343,8 @@ def quantile_panel(ax, tables: BehaviorTableSet) -> None:
     levels = np.array([0.10, 0.25, 0.50, 0.75, 0.90])
     right = np.zeros(levels.size)
     for condition in COND:
-        values = rows.loc[rows["stratum"] == condition, columns].to_numpy(dtype=float) * 1e-3
-        stats = [ci(values[:, j]) for j in range(levels.size)]
+        values = rows.loc[rows["stratum"] == condition, columns].to_numpy(dtype=float) / 1000.0
+        stats = [mean_ci_half_width(values[:, j]) for j in range(levels.size)]
         mean = np.array([m for m, _ in stats])
         half = np.array([h for _, h in stats])
         right = np.maximum(right, mean + half)
@@ -519,7 +519,10 @@ def predictive_profile_panel(ax, profile: pd.DataFrame, scale: str, ylabel: str)
         colour = RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)]
         ax.plot(line.index, line.to_numpy(), color=colour, lw=1.2, ls=dashes)
     data = observed.loc[observed["time_bin_center_s"].isin(keep)]
-    stats = [(c, *ci(g["criterion"])) for c, g in data.groupby("time_bin_center_s")]
+    stats = [
+        (c, *mean_ci_half_width(g["criterion"]))
+        for c, g in data.groupby("time_bin_center_s")
+    ]
     x, mean, half = map(np.array, zip(*stats))
     ax.errorbar(x, mean, yerr=half, fmt="o", color=INK, ms=3, capsize=0, elinewidth=0.8, zorder=5)
     ax.set_xticks([1, 2, 3])
@@ -574,7 +577,7 @@ def predictive_kernel_panel(ax, kernel: pd.DataFrame) -> None:
         colour = RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)]
         ax.plot(line.index, line.to_numpy(), color=colour, lw=1.2, ls=dashes)
     observed = rows.loc[rows["source"] == "observed"]
-    stats = [(j, *ci(g["logistic_weight"])) for j, g in observed.groupby("jump")]
+    stats = [(j, *mean_ci_half_width(g["logistic_weight"])) for j, g in observed.groupby("jump")]
     x, mean, half = map(np.array, zip(*stats))
     ax.errorbar(x, mean, yerr=half, fmt="o", color=INK, ms=3, capsize=0, elinewidth=0.8, zorder=5)
     ax.set_xticks(range(1, 9))

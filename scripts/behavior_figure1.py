@@ -225,7 +225,7 @@ def significance_marker(p: float | None) -> str:
     return "n.s."
 
 
-def ci(values) -> tuple[float, float]:
+def mean_ci_half_width(values) -> tuple[float, float]:
     """Mean and 95% Student-t CI half-width over finite ``values``."""
     stats = one_sample_statistics(values)
     if stats["n_subjects"] < 2:
@@ -393,7 +393,7 @@ def class_condition_bars(ax, tables: BehaviorTableSet, measure: str, ylabel: str
     tops = np.zeros(3)
     for offset, condition in ((-0.2, "fast"), (0.2, "slow")):
         stats = [
-            ci(scale * cells.loc[
+            mean_ci_half_width(scale * cells.loc[
                 (cells["condition"] == condition) & (cells["trial_class_name"] == name),
                 measure,
             ])
@@ -438,7 +438,7 @@ def early_state_panel(ax, tables: BehaviorTableSet, measure: str, ylabel: str) -
         if not levels:
             continue
         stats = [
-            ci(scale * rows.loc[rows["sp_design_early"] == level, measure])
+            mean_ci_half_width(scale * rows.loc[rows["sp_design_early"] == level, measure])
             for level in levels
         ]
         x = np.array(levels, dtype=float) + offsets[name]
@@ -608,7 +608,9 @@ def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float]) ->
     tops: dict[float, float] = {}
     for condition in COND:
         subset = rows.loc[rows["condition"] == condition]
-        stats = subset.groupby("time_s")["urgency"].apply(lambda v: ci(v.to_numpy()))
+        stats = subset.groupby("time_s")["urgency"].apply(
+            lambda v: mean_ci_half_width(v.to_numpy())
+        )
         mean = pd.Series([m for m, _ in stats], index=stats.index)
         half = np.array([h for _, h in stats])
         ax.fill_between(mean.index, mean - half, mean + half, color=COND[condition], alpha=0.2, lw=0)

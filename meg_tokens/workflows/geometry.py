@@ -54,11 +54,10 @@ def compute_state_space_geometry(
             mask = in_fit_window(proj["times"][:])
             scores = np.asarray(proj["fit_scores"][..., : config.top_k], dtype=np.float64)
             cond_means_by_band.append(scores[:, :, mask, :])
-            fit_counts_by_band.append(np.asarray(proj["fit_counts"][:], dtype=np.int32))
+            fit_counts_by_band.append(proj["fit_counts"][:])
 
     n_subjects = len(subjects)
     n_groups = len(group_names)
-    group_to_idx = {g: i for i, g in enumerate(group_names)}
     band_parts: list[list[DataContainer]] = [[] for _ in bands]
     dropped_counts_by_band = [np.zeros((n_subjects, n_groups), dtype=np.int32) for _ in bands]
 
@@ -97,13 +96,9 @@ def compute_state_space_geometry(
                 )
                 in_groups = sub_c.select(time=in_fit_window, group=group_names)
                 finite = np.all(np.isfinite(in_groups.X), axis=(1, 2))
-                dropped_idx = np.array(
-                    [group_to_idx[g] for g in in_groups.coords["group"][~finite]],
-                    dtype=np.intp,
-                )
-                dropped_counts_by_band[b_pos][s_idx] = np.bincount(
-                    dropped_idx, minlength=n_groups,
-                )
+                dropped_counts_by_band[b_pos][s_idx] = pd.Categorical(
+                    in_groups.coords["group"][~finite], categories=group_names,
+                ).value_counts().to_numpy()
                 band_parts[b_pos].append(in_groups.isel(obs=np.flatnonzero(finite)))
 
     tasks = [
@@ -121,7 +116,6 @@ def compute_state_space_geometry(
 
     outputs: list[Path] = []
     health_rows: list[dict[str, Any]] = []
-    sigma_tag = f"sigma{int(round(config.smooth_sigmas_ms[0]))}ms"
 
     for band, geom, fit_counts, dropped_counts in zip(
         bands, band_geoms, fit_counts_by_band, dropped_counts_by_band, strict=True,
@@ -165,8 +159,8 @@ def compute_state_space_geometry(
                 "band": band, "space": space_name,
                 "n_subjects": n_subjects, "n_groups": n_groups,
                 "n_pairs": len(pm), "n_times": n_times,
-                "nan_speed": int(np.isnan(cm[f"speed_timecourse_{sigma_tag}"]).sum()),
-                "nan_turn": int(np.isnan(cm[f"turn_time_hinge_{sigma_tag}"]).sum()),
+                "nan_speed": int(np.isnan(cm[f"speed_timecourse_{geom['sigma_tag']}"]).sum()),
+                "nan_turn": int(np.isnan(cm[f"turn_time_hinge_{geom['sigma_tag']}"]).sum()),
                 "nan_centroid_sep": int(
                     sum(np.isnan(p["centroid_separation"]).sum() for p in pm.values())
                 ),

@@ -23,17 +23,16 @@ def compute_band_geometry(
     """Compute per-participant trajectory geometry for one frequency band."""
     times = container.coords["time"]
     k_dims = container.shape[-1]
-    sigmas_ms = [float(s) for s in config.smooth_sigmas_ms]
-    sigma_s = sigmas_ms[0] / 1000.0
-    step_s = float(config.turn_step_ms) / 1000.0
+    sigma_s = config.smooth_sigmas_ms[0] / 1000.0
+    step_s = config.turn_step_ms / 1000.0
     spaces = [
         (f"top{k_dims}", slice(0, k_dims)),
         *((f"pc{i + 1}", slice(i, i + 1)) for i in range(k_dims)),
     ]
-    sigma_tags = [(f"sigma{int(round(s))}ms", s) for s in sigmas_ms]
+    sigma_tags = [(f"sigma{int(round(s))}ms", s) for s in config.smooth_sigmas_ms]
     turn_fits = [
         *((tag, config.turn_window_s, s) for tag, s in sigma_tags),
-        ("wide", config.turn_wide_window_s, sigmas_ms[0]),
+        ("wide", config.turn_wide_window_s, config.smooth_sigmas_ms[0]),
     ]
 
     by_subject = [container.select(subject=s) for s in subjects]
@@ -116,7 +115,7 @@ def compute_band_geometry(
     return {
         "subjects": list(subjects), "groups": list(group_names),
         "times": times, "speed_times": times[:-1],
-        "spaces": [name for name, _ in spaces], "sigmas_ms": sigmas_ms,
+        "spaces": [name for name, _ in spaces], "sigma_tag": sigma_tags[0][0],
         "condition_metrics": condition_metrics, "pair_metrics": pair_metrics,
     }
 

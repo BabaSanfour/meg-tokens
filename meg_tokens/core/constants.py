@@ -24,7 +24,7 @@ BAND_NAMES: Final[tuple[str, ...]] = tuple(BANDS)
 # Cleaning high-frequency tonic-muscle band (65-100 Hz avoids 60 Hz line)
 CLEANING_HIGH_FREQ_BAND_NAME: Final[str] = "65-100"
 CLEANING_HIGH_FREQ_BAND_HZ: Final[tuple[float, float]] = (65.0, 100.0)
-CLEANING_BANDS: Final[tuple[tuple[str, tuple[float, float]], ...]] = (
+STREAM_CHANGE_BANDS: Final[tuple[tuple[str, tuple[float, float]], ...]] = (
     ("alpha", BANDS["alpha"]),
     ("beta", BANDS["beta"]),
     (CLEANING_HIGH_FREQ_BAND_NAME, CLEANING_HIGH_FREQ_BAND_HZ),

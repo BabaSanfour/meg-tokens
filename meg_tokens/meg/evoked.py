@@ -37,7 +37,7 @@ def build_quintile_groups(
 
     Returns ``(group_indices, mean_dt_ms)`` keyed by ``'{speed}-q{1..n_quantiles}'``.
     """
-    valid = trials.reset_index(drop=True).query(ELIGIBLE_QUERY).dropna(subset=["dt_ms"])
+    valid = trials.query(ELIGIBLE_QUERY).dropna(subset=["dt_ms"])
     q = valid.groupby("condition")["dt_ms"].transform(
         lambda s: pd.qcut(s.rank(method="first"), n_quantiles, labels=False) + 1
     )

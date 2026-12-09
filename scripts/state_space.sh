@@ -30,13 +30,13 @@ import re
 import sys
 from meg_tokens.io.provenance import runtime_provenance
 meg = runtime_provenance(packages=("coco-pipe",))
-meg_sha = meg.get("git_commit")
-if not meg_sha or meg_sha != sys.argv[1]:
+meg_sha = meg["git_commit"]
+if meg_sha != sys.argv[1]:
     raise SystemExit(f"ERROR: meg-tokens commit ({meg_sha}) != EXPECTED_COMMIT ({sys.argv[1]})")
 if meg.get("git_dirty"):
     raise SystemExit("ERROR: meg-tokens checkout has a dirty git working tree")
-ver = (meg.get("versions") or {}).get("coco-pipe") or ""
-match = re.search(r"\(git ([0-9a-f]{40})\)", ver)
+ver = meg["versions"]["coco-pipe"]
+match = re.search(r"\(git ([0-9a-f]{40})\)", str(ver))
 if not match:
     raise SystemExit(f"ERROR: coco-pipe version lacks a git commit hash: {ver!r}")
 coco_sha = match.group(1)
