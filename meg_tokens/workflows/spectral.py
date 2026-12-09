@@ -89,6 +89,10 @@ def sensor_spectra(
         inputs.append(path)
     if not count:
         raise FileNotFoundError(f"{subject} {stream}: no kept {lock} epochs")
+    if freqs is None:
+        raise RuntimeError(
+            f"{subject} {stream} {lock}: no frequency axis computed from kept epochs"
+        )
 
     path = destination.sensor_spectra(subject=subject, stream=stream, lock=lock)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -97,7 +101,6 @@ def sensor_spectra(
         handle.create_dataset("freqs", data=freqs)
         handle.create_dataset("channels", data=np.array(channels, dtype="S"))
         handle.create_dataset("n_epochs", data=count)
-    assert freqs is not None
     save_sidecar(path, {
         "stage": "sensor_spectra", "subject": subject, "stream": stream, "lock": lock,
         "method": "welch", "fmin_hz": SPECTRAL_FMIN_HZ, "fmax_hz": SPECTRAL_FMAX_HZ, "n_fft": n_fft,
@@ -126,7 +129,6 @@ def band_choice(
     settings: BandChoiceConfig = BandChoiceConfig(),
     subjects: Optional[Sequence[str]] = None,
     output_root: Optional[str | Path] = None,
-    ensure_spectra: bool = False,
     n_resamples: int = BAND_CHOICE_N_RESAMPLES,
     min_r2: float = BAND_CHOICE_MIN_R2,
 ) -> WorkflowResult:
@@ -159,7 +161,7 @@ def band_choice(
             candidate = layout.sensor_spectra(
                 subject=subject, stream=stream, lock=settings.lock
             )
-        if not candidate.is_file() and ensure_spectra:
+        if not candidate.is_file():
             sensor_spectra(
                 project,
                 subject,
@@ -218,13 +220,9 @@ def band_choice(
         [band_at(found, band) or (np.nan, np.nan) for band in reference_bands.values()]
     )
     bands_resampled = np.stack([resampled[name] for name in reference_bands])
-    bands_interval = np.full((len(reference_bands), 2, 2), np.nan)
-    for i, draws in enumerate(bands_resampled):
-        finite = draws[np.all(np.isfinite(draws), axis=1)]
-        if finite.size:
-            bands_interval[i] = np.percentile(
-                finite, BAND_CHOICE_CI_PERCENTILES, axis=0
-            ).T
+    bands_interval = np.nanpercentile(
+        bands_resampled, BAND_CHOICE_CI_PERCENTILES, axis=1
+    ).transpose(1, 2, 0)
 
     sweep_lines = np.linspace(*BAND_CHOICE_SWEEP_RANGE, BAND_CHOICE_SWEEP_STEPS)
     model_path = destination.band_choice(stream=stream, lock=settings.lock, aperiodic=settings.aperiodic,

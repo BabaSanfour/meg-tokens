@@ -22,9 +22,12 @@ from mne.preprocessing import (
     find_ecg_events,
 )
 from scipy.signal import butter, find_peaks, lfilter, sosfiltfilt, welch
+from scipy.stats import median_abs_deviation
 from sklearn.exceptions import ConvergenceWarning
 
 from meg_tokens.core import STREAMS
+from meg_tokens.core.constants import MAD_TO_SD
+from meg_tokens.core.entities import condition_key
 from meg_tokens.io import save_sidecar, sidecar_path
 
 LINE_FREQ = 60.0
@@ -146,7 +149,7 @@ def _ocular_excursions(raw: mne.io.BaseRaw, channel: str) -> tuple[np.ndarray, n
         .get_data()[0]
     )
     centred = band - np.median(band)
-    scale = 1.4826 * float(np.median(np.abs(centred)))
+    scale = MAD_TO_SD * float(median_abs_deviation(band))
     if not scale > 0:
         raise ValueError(f"{channel} has no variation to threshold against")
     peaks, _ = find_peaks(
@@ -634,7 +637,7 @@ def save_stream(
     artifact.save(str(paths["artifact"]), overwrite=True, verbose=False)
 
     sidecar = {
-        "condition": condition.lower(),
+        "condition": condition_key(condition),
         "run": str(run),
         **trunk_record,
         **stream_record,

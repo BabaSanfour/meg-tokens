@@ -16,6 +16,7 @@ from meg_tokens.core import (
     RunSpec,
     WorkflowResult,
 )
+from meg_tokens.core.entities import condition_key
 from meg_tokens.io import DerivativeLayout, load_table, save_table
 from meg_tokens.meg.epoching import (
     OUTLIER_SD,
@@ -124,7 +125,7 @@ def _cut_epochs(project: ProjectConfig, subject: str, settings: EpochingConfig):
         go, trials, alignment = paired_trials(project, run, return_alignment=True)
         this_run = features[
             (features["subject"] == run.subject)
-            & (features["condition"].str.lower() == run.condition.lower())
+            & (features["condition"] == run.condition)
             & (features["run"].astype(str) == str(run.run))
         ]
         metadata = trial_metadata(trials, this_run)
@@ -135,7 +136,7 @@ def _cut_epochs(project: ProjectConfig, subject: str, settings: EpochingConfig):
             raw = mne.io.read_raw_fif(raw_path, preload=True, verbose=False)
             for lock in settings.locks:
                 record = {
-                    "subject": run.subject, "condition": run.condition.lower(),
+                    "subject": run.subject, "condition": condition_key(run.condition),
                     "run": str(run.run), "stream": stream, "n_trials": len(trials), **alignment,
                 }
                 yield run, stream, lock, epoch(raw, go, metadata, lock), record
@@ -162,7 +163,7 @@ def epoch_amplitude_subjects(
             table.insert(0, "trial", epochs.metadata["nTrialIndex"].to_numpy())
             table.insert(0, "lock", lock)
             table.insert(0, "run", str(run.run))
-            table.insert(0, "condition", run.condition.lower())
+            table.insert(0, "condition", condition_key(run.condition))
             tables[stream].append(table)
         for stream, parts in tables.items():
             outputs.append(save_table(

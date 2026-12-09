@@ -13,6 +13,7 @@ from meg_tokens.behavior.schema import validate_boolean_values
 from meg_tokens.behavior.trials import require_columns
 from meg_tokens.core.constants import (
     BEHAVIOR_ANALYSIS_CONDITIONS,
+    CONDITION_BY_KEY,
     TASK_CONDITIONS,
 )
 
@@ -29,12 +30,10 @@ def _ordered_task_runs(features: pd.DataFrame) -> pd.DataFrame:
         optional=True,
     )
     validate_boolean_values(features["is_started"], field="is_started")
-    condition = features["condition"].astype(str).str.lower()
     trials = features.loc[
-        condition.isin(TASK_CONDITIONS)
+        features["condition"].isin(TASK_CONDITIONS)
         & features["is_started"].astype("boolean")
     ].copy()
-    trials["condition"] = condition.loc[trials.index]
     trials["is_correct"] = trials["isCorrect"].astype("boolean")
     dt = pd.to_numeric(trials["dt_ms"], errors="coerce")
     trials["dt"] = dt.where(np.isfinite(dt))
@@ -87,7 +86,7 @@ def robust_post_error_slowing(features: pd.DataFrame) -> pd.DataFrame:
             selection = (
                 pd.Series(True, index=subject_trials.index)
                 if name == "all"
-                else subject_trials["condition"] == name
+                else subject_trials["condition"] == CONDITION_BY_KEY[name]
             )
             errors = subject_trials.loc[selection & subject_errors]
             paired = errors.loc[errors["previous_dt"].notna() & errors["next_dt"].notna()]
@@ -218,7 +217,9 @@ def choice_history(features: pd.DataFrame) -> pd.DataFrame:
             selected = (
                 subject_trials
                 if name == "all"
-                else subject_trials.loc[subject_trials["condition"] == name]
+                else subject_trials.loc[
+                    subject_trials["condition"] == CONDITION_BY_KEY[name]
+                ]
             )
             linked = selected.loc[
                 selected["previous_side"].notna() & selected["side"].notna()

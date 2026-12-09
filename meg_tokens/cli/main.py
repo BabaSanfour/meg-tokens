@@ -19,6 +19,7 @@ from meg_tokens.core import (
     ProjectConfig,
     RunSpec,
     StateSpaceConfig,
+    condition_key,
     normalize_subject_id,
 )
 from meg_tokens.core.constants import (
@@ -694,7 +695,7 @@ def _meg_band_power_tasks(project: ProjectConfig, args: argparse.Namespace) -> o
         for run, _ in task_meg_sessions(project.bids_root, subject, task=project.task):
             for stream in args.streams:
                 for band in BANDS:
-                    print(subject, run.run, run.condition.lower(), stream, band)
+                    print(subject, run.run, condition_key(run.condition), stream, band)
     return None
 
 
@@ -756,7 +757,6 @@ def _report_band_choice(project: ProjectConfig, args: argparse.Namespace) -> obj
             settings=settings,
             subjects=args.subjects,
             output_root=args.output_root,
-            ensure_spectra=True,
         )
     return render_band_choice(
         project, streams=args.streams, settings=settings, output_root=args.output_root

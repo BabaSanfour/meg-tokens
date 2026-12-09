@@ -371,7 +371,7 @@ def _validate_heldout_coverage(
         except (TypeError, ValueError):
             malformed += 1
             continue
-        observed.add((str(row.subject), str(row.condition).lower(), str(row.model), fold))
+        observed.add((str(row.subject), str(row.condition), str(row.model), fold))
     if malformed or observed != expected or len(heldout) != len(expected):
         missing = sorted(expected - observed)
         extra = sorted(observed - expected)
@@ -557,19 +557,19 @@ def _validate_primary_fit_diagnostics(
             f"incomplete mechanistic fit for {subject}: expected n_starts={required_n_starts}, "
             f"observed {observed}"
         )
-    for row_index, row in fit_table.iterrows():
+    for row in fit_table[["start_objectives", "start_converged"]].itertuples():
         for field in ("start_objectives", "start_converged"):
-            raw = row[field]
+            raw = getattr(row, field)
             try:
                 values = json.loads(raw) if isinstance(raw, str) else raw
             except (TypeError, ValueError, json.JSONDecodeError) as error:
                 raise ValueError(
-                    f"incomplete mechanistic fit for {subject} row {row_index}: invalid {field}"
+                    f"incomplete mechanistic fit for {subject} row {row.Index}: invalid {field}"
                 ) from error
             if not isinstance(values, dict) or len(values) != required_n_starts:
                 count = len(values) if isinstance(values, dict) else 0
                 raise ValueError(
-                    f"incomplete mechanistic fit for {subject} row {row_index}: "
+                    f"incomplete mechanistic fit for {subject} row {row.Index}: "
                     f"{field} has {count} starts, expected {required_n_starts}"
                 )
 

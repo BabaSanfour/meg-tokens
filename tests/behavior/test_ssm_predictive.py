@@ -78,7 +78,7 @@ def test_a_cell_whose_fit_did_not_converge_is_left_out():
     fits = _fits("ddm", values)
     fits.loc[fits["condition"] == "slow", "converged"] = False
     simulated = simulated_trial_features(_features(), fits, "ddm", replicates=1)
-    assert set(simulated["condition"].str.lower()) == {"fast"}
+    assert set(simulated["condition"]) == {"Fast"}
 
 
 def test_urgency_is_onset_plus_time_over_scale():

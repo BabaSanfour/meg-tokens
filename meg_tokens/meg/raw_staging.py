@@ -45,6 +45,7 @@ from meg_tokens.behavior.tdms import (
     parse_tdms_file,
     parse_tdms_filename,
 )
+from meg_tokens.core.constants import RT_CONDITION
 from meg_tokens.meg.anat_bids import RAW_T1_RELATIVE_PATH, discover_anat
 from meg_tokens.meg.epoching import KNOWN_TRAILING_TRIAL_MISMATCHES
 
@@ -157,7 +158,7 @@ class BehaviorRun:
     @property
     def duration_class(self) -> str:
         """The duration class whose sessions this run may be matched against."""
-        return "RT" if self.condition.upper() == "RT" else "SLOWFAST"
+        return "RT" if self.condition == RT_CONDITION else "SLOWFAST"
 
     @property
     def intervals_ms(self) -> np.ndarray:

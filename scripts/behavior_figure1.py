@@ -35,6 +35,7 @@ from meg_tokens.behavior.math.inference import confidence_interval, one_sample_s
 from meg_tokens.behavior.math.probability import TOTAL_TOKENS, success_probability
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core.constants import URGENCY_MODEL, WINDOW_TOL_S
+from meg_tokens.core.entities import condition_key
 from meg_tokens.io import DerivativeLayout
 from meg_tokens.reports import style
 
@@ -202,8 +203,8 @@ class BehaviorTableSet:
         def read(path: Path) -> pd.DataFrame:
             table = read_trial_features(path)
             table = table.loc[table["primary_analysis_eligible"].astype(bool)].copy()
-            table = table.loc[pd.to_numeric(table["dt_ms"], errors="coerce").notna()]
-            table["condition"] = table["condition"].astype(str).str.lower()
+            table = table.loc[pd.to_numeric(table["dt_ms"], errors="coerce").notna()].copy()
+            table["condition"] = table["condition"].map(condition_key)
             return table
 
         return self._load("__trialfeatures__", self.layout.behavior_trial_features(), read)

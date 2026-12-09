@@ -6,14 +6,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence
 
-from meg_tokens.core import normalize_subject_id, parse_run_label
+from meg_tokens.core import condition_key, normalize_subject_id, parse_run_label
 from meg_tokens.core.constants import DEFAULT_APERIODIC_MODE, DEFAULT_TASK, PARCELLATION
 
 from .contract import derivative_path
 
 
 def _condition(value: Optional[str]) -> Optional[str]:
-    return value.lower() if value else None
+    return condition_key(value) if value else None
 
 
 def _description(*parts: Optional[str]) -> Optional[str]:
@@ -122,7 +122,7 @@ class DerivativeLayout:
             else None
         )
         condition_filter = (
-            {condition.lower() for condition in conditions}
+            {condition_key(condition) for condition in conditions}
             if conditions
             else None
         )
@@ -138,7 +138,7 @@ class DerivativeLayout:
             description = path.stem.split("_desc-", 1)[1].rsplit("_beh", 1)[0]
             if subject_filter is not None and subject not in subject_filter:
                 continue
-            if condition_filter is not None and description.lower() not in condition_filter:
+            if condition_filter is not None and condition_key(description) not in condition_filter:
                 continue
             selected.append(path)
         if not selected:

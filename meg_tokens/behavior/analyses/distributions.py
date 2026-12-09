@@ -21,6 +21,8 @@ from meg_tokens.behavior.trials import (
 )
 from meg_tokens.core.constants import (
     CLASS_NAMES,
+    CONDITION_KEYS,
+    TASK_CONDITION_KEYS,
     TASK_CONDITIONS,
     TRIAL_CLASSES,
 )
@@ -75,20 +77,21 @@ def decision_time_distributions(
     trials = task_trials(features)
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
-        condition = subject_trials["condition"].astype(str).str.lower()
+        condition = subject_trials["condition"]
         strata: list[tuple[str, str, pd.Series]] = [
             ("overall", "all_task_trials", pd.Series(True, index=subject_trials.index))
         ]
         for name in TASK_CONDITIONS:
-            strata.append(("condition", name, condition == name))
+            strata.append(("condition", CONDITION_KEYS[name], condition == name))
         for code, name in CLASS_NAMES.items():
             strata.append(("class", name, subject_trials["trial_class"] == code))
         for name in TASK_CONDITIONS:
+            key = CONDITION_KEYS[name]
             for code, class_name in CLASS_NAMES.items():
                 strata.append(
                     (
                         "condition_class",
-                        f"{name}_{class_name}",
+                        f"{key}_{class_name}",
                         (condition == name)
                         & (subject_trials["trial_class"] == code),
                     )
@@ -120,7 +123,7 @@ def decision_time_distribution_statistics(
     )
     contrasts = [
         *(("class", first, second) for first, second in combinations(TRIAL_CLASSES, 2)),
-        ("condition", *TASK_CONDITIONS),
+        ("condition", *TASK_CONDITION_KEYS),
     ]
     rows = []
     for stratum_type, first, second in contrasts:
@@ -193,7 +196,7 @@ def spd_cumulative_distributions(
 
 
 GEOMETRY_CONTRASTS: Final[tuple[tuple[str, str, str], ...]] = (
-    ("condition", *TASK_CONDITIONS),
+    ("condition", *TASK_CONDITION_KEYS),
     *(("class", first, second) for first, second in combinations(TRIAL_CLASSES, 2)),
 )
 
@@ -215,10 +218,10 @@ def decision_time_geometry(
 
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
-        condition = subject_trials["condition"].astype(str).str.lower()
-        class_name = subject_trials["trial_class_name"].astype(str).str.lower()
+        condition = subject_trials["condition"]
+        class_name = subject_trials["trial_class_name"]
         samples: dict[tuple[str, str], np.ndarray] = {
-            ("condition", name): finite_values(
+            ("condition", CONDITION_KEYS[name]): finite_values(
                 subject_trials.loc[condition == name, "dt_ms"]
             )
             for name in TASK_CONDITIONS

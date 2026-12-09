@@ -13,14 +13,20 @@ from typing import Mapping
 import numpy as np
 
 
-def peak_shares(centre_frequencies: np.ndarray, owners: np.ndarray, n_subjects: int, edges: np.ndarray) -> np.ndarray:
+def peak_shares(
+    centre_frequencies: np.ndarray,
+    owners: np.ndarray,
+    n_subjects: int,
+    edges: np.ndarray,
+) -> np.ndarray:
     """Each subject's peaks per bin as a percentage of its own peaks: subjects x bins."""
-    shares = np.zeros((n_subjects, edges.size - 1))
-    for subject in range(n_subjects):
-        mine = centre_frequencies[owners == subject]
-        if mine.size:
-            shares[subject] = np.histogram(mine, edges)[0] / mine.size * 100
-    return shares
+    if n_subjects == 0:
+        return np.zeros((0, edges.size - 1))
+    counts, _, _ = np.histogram2d(
+        owners, centre_frequencies, bins=[np.arange(n_subjects + 1), edges]
+    )
+    totals = np.bincount(owners.astype(int), minlength=n_subjects)[:, None]
+    return np.divide(counts, totals, out=np.zeros_like(counts), where=totals > 0) * 100
 
 
 def bands_above(values: np.ndarray, edges: np.ndarray, line: float) -> list[tuple[float, float]]:

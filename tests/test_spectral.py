@@ -29,6 +29,21 @@ def test_each_subject_weighs_the_same_and_the_sweep_marks_bins_above_each_line()
     assert_array_equal(sw, [[True, True], [False, True], [False, False]])
 
 
+def test_peak_shares_handles_zero_peak_subjects_and_out_of_range_peaks():
+    edges = np.array([0.0, 1.0, 2.0])
+    centres = np.array([0.5, 0.5, 1.5, 2.5, 2.0])
+    owners = np.array([0, 0, 0, 0, 1])
+    # Subject 0: 4 peaks (one > 2.0) -> 2/4 and 1/4; subject 1: right edge 2.0; subject 2: none.
+    assert_allclose(
+        peak_shares(centres, owners, 3, edges),
+        [[50.0, 25.0], [0.0, 100.0], [0.0, 0.0]],
+    )
+    assert_allclose(
+        peak_shares(np.array([]), np.array([], dtype=int), 2, edges),
+        [[0.0, 0.0], [0.0, 0.0]],
+    )
+
+
 def test_resampling_subjects_gives_each_band_its_edges_or_none():
     edges = np.arange(0.0, 5.0)
     shares = np.array([[10.0, 0.0, 10.0, 0.0], [10.0, 0.0, 0.0, 10.0]])

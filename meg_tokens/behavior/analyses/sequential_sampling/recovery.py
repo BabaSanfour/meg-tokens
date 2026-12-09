@@ -148,7 +148,7 @@ def fitted_truth_values(
     }
     provenance = {
         "source_subject": str(row["subject"]),
-        "source_condition": str(row["condition"]).lower(),
+        "source_condition": str(row["condition"]),
     }
     return values, quantiles, provenance
 

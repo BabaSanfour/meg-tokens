@@ -712,7 +712,7 @@ def test_recovery_simulates_each_truth_on_its_source_cells_own_trials():
 
     features, _ = _recovery_inputs()
     trials = task_trials(features)
-    cell = decision_frame(trials.loc[trials["condition"].str.lower() == "fast"])
+    cell = decision_frame(trials.loc[trials["condition"] == "Fast"])
     values = {"drift_scale": 0.4, "bound": 1.0, "nondecision_s": 0.1}
     simulated = _synthetic_frame("ddm", values, cell, seed=3)
     sim_counts = simulated["lead_path"].value_counts().to_dict()

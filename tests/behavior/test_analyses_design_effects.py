@@ -16,6 +16,7 @@ from meg_tokens.behavior.analyses.design_effects import (
     condition_class_statistics,
     condition_order_effects,
     condition_order_statistics,
+    extreme_decision_times,
     lapse_summary,
     within_block_decile_profile,
 )
@@ -341,3 +342,21 @@ def test_the_class_adjustment_understates_real_drift_rather_than_inventing_it():
     assert 0 < surviving < genuine_rise
     # Exactly the within-class share: half the block spanned at 5 ms/trial.
     assert surviving == pytest.approx(5.0 * 8, abs=1e-6)
+
+
+# --- extreme decision times ---------------------------------------------------
+
+
+def test_extreme_decision_times_flags_scaled_mad_outliers_and_handles_zero_mad():
+    features = trial_features(
+        subject=["H01"] * 5 + ["H02"] * 3,
+        run_trial_index=[1, 2, 3, 4, 5, 1, 2, 3],
+        dt_ms=[-100.0, 900.0, 1000.0, 1100.0, 1900.0, 800.0, 800.0, 800.0],
+    )
+    table = extreme_decision_times(features).set_index("subject")
+    h01 = table.loc["H01"]
+    assert h01["median_dt_ms"] == pytest.approx(1000.0)
+    assert h01["mad_dt_ms"] == pytest.approx(148.26, rel=1e-12)
+    assert (h01["n_extreme_dt"], h01["n_extreme_fast"], h01["n_extreme_slow"]) == (2, 1, 1)
+    assert h01["n_negative_dt"] == 1
+    assert (table.loc["H02", "mad_dt_ms"], table.loc["H02", "n_extreme_dt"]) == (0.0, 0)

@@ -17,7 +17,7 @@ import pandas as pd
 from meg_tokens.analysis.trials import join_trial_table, trial_latent_time_courses
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import StateSpaceConfig, WorkflowResult
-from meg_tokens.core.constants import TASK_CONDITIONS, URGENCY_MODEL
+from meg_tokens.core.constants import TASK_CONDITION_KEYS, URGENCY_MODEL
 from meg_tokens.io import DerivativeLayout, StateSpaceLayout, require_file
 from meg_tokens.io.provenance import (
     STATE_SPACE_PACKAGES,
@@ -44,7 +44,7 @@ def _trial_tables_subject_worker(
                 ),
                 sep="\t",
             )
-            for speed in TASK_CONDITIONS
+            for speed in TASK_CONDITION_KEYS
         ],
         ignore_index=True,
     )
@@ -57,7 +57,7 @@ def _trial_tables_subject_worker(
                 ),
                 sep="\t",
             )
-            for speed in TASK_CONDITIONS
+            for speed in TASK_CONDITION_KEYS
         ],
         ignore_index=True,
     )

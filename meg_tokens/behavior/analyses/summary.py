@@ -17,8 +17,11 @@ from meg_tokens.behavior.trials import (
     task_trials,
 )
 from meg_tokens.core.constants import (
+    ALL_CONDITIONS,
     CLASS_NAMES,
-    TASK_CONDITIONS,
+    FAST_CONDITION,
+    RT_CONDITION,
+    SLOW_CONDITION,
     TRIAL_CLASSES,
 )
 
@@ -60,20 +63,20 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("trial-feature table must contain at least one trial")
     if features["subject"].isna().any():
         raise ValueError("subject must not be missing")
-    condition_values = features["condition"].astype(str).str.lower()
-    declared_conditions = {"rt", *TASK_CONDITIONS}
-    unknown_conditions = sorted(set(condition_values) - declared_conditions)
+    unknown_conditions = sorted(
+        set(features["condition"].astype(str)) - set(ALL_CONDITIONS)
+    )
     if unknown_conditions:
         raise ValueError(f"unknown behavioral conditions: {unknown_conditions}")
 
     rows = []
     for subject, subject_features in features.groupby("subject", sort=True):
         subject_features = subject_features.copy()
-        condition = subject_features["condition"].astype(str).str.lower()
+        condition = subject_features["condition"]
         started = subject_features["is_started"].astype("boolean")
-        rt_trials = subject_features.loc[started & (condition == "rt")]
-        fast_trials = subject_features.loc[started & (condition == "fast")]
-        slow_trials = subject_features.loc[started & (condition == "slow")]
+        rt_trials = subject_features.loc[started & (condition == RT_CONDITION)]
+        fast_trials = subject_features.loc[started & (condition == FAST_CONDITION)]
+        slow_trials = subject_features.loc[started & (condition == SLOW_CONDITION)]
 
         baseline = pd.to_numeric(
             subject_features["motor_baseline_ms"], errors="raise"
@@ -100,8 +103,8 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
 
         speed = compare_fast_slow(subject_features)
         accuracy = compare_correct_error(subject_features)
-        fast_accuracy = compare_correct_error(subject_features, condition=TASK_CONDITIONS[0])
-        slow_accuracy = compare_correct_error(subject_features, condition=TASK_CONDITIONS[1])
+        fast_accuracy = compare_correct_error(subject_features, condition=FAST_CONDITION)
+        slow_accuracy = compare_correct_error(subject_features, condition=SLOW_CONDITION)
         classes = analyze_trial_classes(subject_features)
         spd = _summarize_spd(subject_features)
         post_error = analyze_post_error_slowing(subject_features)

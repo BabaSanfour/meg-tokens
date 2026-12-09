@@ -36,7 +36,7 @@ from meg_tokens.behavior.trials import (
     subject_condition_groups,
     task_trials,
 )
-from meg_tokens.core.constants import TASK_CONDITIONS, TRIAL_CLASSES
+from meg_tokens.core.constants import TASK_CONDITION_KEYS, TRIAL_CLASSES
 
 
 DEFAULT_KERNEL_JUMPS: Final[int] = 8
@@ -120,15 +120,20 @@ def reverse_correlation(
         predictors = np.zeros((len(selected), n_jumps), dtype=float)
         toward_choice = np.full((len(selected), n_jumps), np.nan)
         choices = np.zeros(len(selected), dtype=float)
-        for row_index, (_, trial) in enumerate(selected.iterrows()):
-            directions = parse_token_directions(trial["token_directions"])
-            seen_value = pd.to_numeric(
-                trial["decision_token_index"], errors="raise"
-            )
+        trial_rows = selected[
+            ["token_directions", "decision_token_index", "choice_side"]
+        ].itertuples(index=False, name=None)
+        for row_index, (
+            token_directions,
+            decision_token_index,
+            choice_side,
+        ) in enumerate(trial_rows):
+            directions = parse_token_directions(token_directions)
+            seen_value = pd.to_numeric(decision_token_index, errors="raise")
             if pd.isna(seen_value):
                 raise ValueError("decision_token_index must not be missing")
             seen = int(seen_value)
-            choice = int(trial["choice_side"])
+            choice = int(choice_side)
             if choice not in (1, 2):
                 raise ValueError("choice_side must be 1 or 2")
             choices[row_index] = 1.0 if choice == 1 else 0.0
@@ -685,7 +690,7 @@ def criterion_scale_comparison_statistics(
         })
 
         wide = scale_fits.pivot_table(index="subject", columns="condition", values="slope")
-        if set(TASK_CONDITIONS).issubset(wide.columns):
+        if set(TASK_CONDITION_KEYS).issubset(wide.columns):
             differences = (wide["fast"] - wide["slow"]).dropna()
             rows.append({
                 "analysis": "criterion_scale", "scale": scale, "term": "fast_minus_slow",

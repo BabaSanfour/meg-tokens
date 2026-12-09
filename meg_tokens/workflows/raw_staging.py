@@ -259,34 +259,34 @@ def apply_raw_staging(
     outputs: list[Path] = []
     empty_room_by_subject: dict = {}
 
-    for _, row in staged[staged["kind"] == "noise"].iterrows():
+    for row in staged[staged["kind"] == "noise"].itertuples(index=False):
         bids_path = write_emptyroom_bids(
-            Path(row["source_path"]), date=str(row["date"]), bids_root=project.bids_root
+            Path(row.source_path), date=str(row.date), bids_root=project.bids_root
         )
-        empty_room_by_subject[row["subject"]] = bids_path
+        empty_room_by_subject[row.subject] = bids_path
         outputs.append(bids_path.fpath)
 
-    for _, row in staged[staged["kind"] == "run"].iterrows():
-        subject = row["subject"]
+    for row in staged[staged["kind"] == "run"].itertuples(index=False):
+        subject = row.subject
         bids_path = write_meg_bids(
-            row["source_path"],
+            row.source_path,
             subject=subject,
-            condition=row["condition"],
-            run=int(row["run"]),
+            condition=row.condition,
+            run=int(row.run),
             bids_root=project.bids_root,
             task=project.task,
             empty_room_bids_path=empty_room_by_subject.get(subject),
         )
         outputs.append(bids_path.fpath)
 
-    for _, row in staged[staged["kind"] == "headshape"].iterrows():
-        pos_path = _write_headshape(project, row["subject"], Path(row["source_path"]))
+    for row in staged[staged["kind"] == "headshape"].itertuples(index=False):
+        pos_path = _write_headshape(project, row.subject, Path(row.source_path))
         outputs.append(pos_path)
 
-    for _, row in staged[staged["kind"] == "anat"].iterrows():
+    for row in staged[staged["kind"] == "anat"].itertuples(index=False):
         anat_path = write_anat_bids(
-            row["subject"],
-            row["source_path"],
+            row.subject,
+            row.source_path,
             bids_root=project.bids_root,
         )
         outputs.append(anat_path.fpath)

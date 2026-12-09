@@ -8,6 +8,7 @@ from typing import Callable, Final
 import numpy as np
 import pandas as pd
 from scipy import stats
+from scipy.stats import median_abs_deviation
 
 from meg_tokens.behavior.math.inference import (
     confidence_interval,
@@ -30,10 +31,17 @@ from meg_tokens.behavior.trials import (
 from meg_tokens.core.constants import (
     BEHAVIOR_ANALYSIS_CONDITIONS,
     CLASS_NAMES,
+    CONDITION_BY_KEY,
+    CONDITION_KEYS,
+    FAST_CONDITION,
+    MAD_TO_SD,
     SIDE_NAMES,
+    SLOW_CONDITION,
+    TASK_CONDITION_KEYS,
     TASK_CONDITIONS,
     TRIAL_CLASSES,
 )
+from meg_tokens.core.entities import condition_key
 
 
 # Scaled MAD cutoff for flagging extreme decision times (reported, not dropped).
@@ -48,15 +56,14 @@ def condition_class_cells(features: pd.DataFrame) -> pd.DataFrame:
         field="isCorrect",
         optional=True,
     )
-    condition = trials["condition"].astype(str).str.lower()
     correct = trials["isCorrect"].astype("boolean")
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
-        subject_condition = condition.loc[subject_trials.index]
         subject_correct = correct.loc[subject_trials.index]
-        for name in TASK_CONDITIONS:
+        for condition in TASK_CONDITIONS:
+            condition_label = CONDITION_KEYS[condition]
             for code, class_name in CLASS_NAMES.items():
-                selection = (subject_condition == name) & (
+                selection = (subject_trials["condition"] == condition) & (
                     subject_trials["trial_class"] == code
                 )
                 cell = subject_trials.loc[selection]
@@ -65,7 +72,7 @@ def condition_class_cells(features: pd.DataFrame) -> pd.DataFrame:
                 rows.append(
                     {
                         "subject": subject,
-                        "condition": name,
+                        "condition": condition_label,
                         "trial_class": code,
                         "trial_class_name": class_name,
                         "n_trials": int(len(cell)),
@@ -106,14 +113,15 @@ def condition_class_statistics(cells: pd.DataFrame) -> pd.DataFrame:
             wide = np.log(wide.where(wide > 0))
         ordered = [
             (name, code)
-            for name in TASK_CONDITIONS
+            for name in TASK_CONDITION_KEYS
             for code in CLASS_NAMES
         ]
         missing = [column for column in ordered if column not in wide.columns]
         if missing:
             continue
         matrix = wide[ordered].to_numpy(dtype=float)
-        for effect in repeated_measures_anova(matrix, (len(TASK_CONDITIONS), len(CLASS_NAMES))):
+        shape = (len(TASK_CONDITION_KEYS), len(CLASS_NAMES))
+        for effect in repeated_measures_anova(matrix, shape):
             rows.append(
                 {
                     "analysis": "condition_by_class",
@@ -274,16 +282,17 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
     require_columns(
         cells, ["subject", "condition", "trial_class_name", "mean_dt_ms", "accuracy"]
     )
+    fast_key, slow_key = TASK_CONDITION_KEYS
     rows: list[dict] = []
     dt_wide = cells.pivot_table(
         index="subject", columns=["condition", "trial_class_name"], values="mean_dt_ms"
     )
     additive: dict[str, pd.Series] = {}
     for class_name in TRIAL_CLASSES:
-        if ("slow", class_name) not in dt_wide or ("fast", class_name) not in dt_wide:
+        if (slow_key, class_name) not in dt_wide or (fast_key, class_name) not in dt_wide:
             continue
-        slow = dt_wide[("slow", class_name)]
-        fast = dt_wide[("fast", class_name)]
+        slow = dt_wide[(slow_key, class_name)]
+        fast = dt_wide[(fast_key, class_name)]
 
         ratio = (slow / fast).replace([np.inf, -np.inf], np.nan)
         log_ratio = np.log(ratio.loc[ratio > 0].dropna())
@@ -330,11 +339,11 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
         index="subject", columns=["condition", "trial_class_name"], values="accuracy"
     )
     for class_name in TRIAL_CLASSES:
-        slow_key = ("slow", class_name)
-        fast_key = ("fast", class_name)
-        if slow_key not in condition_accuracy or fast_key not in condition_accuracy:
+        slow_col = (slow_key, class_name)
+        fast_col = (fast_key, class_name)
+        if slow_col not in condition_accuracy or fast_col not in condition_accuracy:
             continue
-        acc_diff = (condition_accuracy[slow_key] - condition_accuracy[fast_key]).dropna()
+        acc_diff = (condition_accuracy[slow_col] - condition_accuracy[fast_col]).dropna()
         rows.append(
             _contrast_row(
                 acc_diff,
@@ -434,28 +443,37 @@ def condition_order_effects(features: pd.DataFrame) -> pd.DataFrame:
     """Summarize each subject's first chronological condition and Slow - Fast DT."""
     trials = task_trials(features)
     trials = trials.assign(block_position=session_block_order(trials))
-    condition = trials["condition"].astype(str).str.lower()
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
-        subject_condition = condition.loc[subject_trials.index]
+        subject_condition = subject_trials["condition"]
         first_block = subject_trials.loc[
             subject_trials["block_position"] == subject_trials["block_position"].min()
         ]
-        first_condition = str(first_block["condition"].iloc[0]).lower()
+        first_condition = condition_key(str(first_block["condition"].iloc[0]))
         means = {
-            name: float(np.mean(finite_values(subject_trials.loc[subject_condition == name, "dt_ms"])))
-            if (subject_condition == name).any()
-            else float("nan")
+            name: (
+                float(
+                    np.mean(
+                        finite_values(
+                            subject_trials.loc[subject_condition == name, "dt_ms"]
+                        )
+                    )
+                )
+                if (subject_condition == name).any()
+                else float("nan")
+            )
             for name in TASK_CONDITIONS
         }
         rows.append(
             {
                 "subject": subject,
                 "first_condition": first_condition,
-                "mean_fast_dt_ms": means.get("fast", float("nan")),
-                "mean_slow_dt_ms": means.get("slow", float("nan")),
-                "slow_minus_fast_dt_ms": means.get("slow", float("nan"))
-                - means.get("fast", float("nan")),
+                "mean_fast_dt_ms": means.get(FAST_CONDITION, float("nan")),
+                "mean_slow_dt_ms": means.get(SLOW_CONDITION, float("nan")),
+                "slow_minus_fast_dt_ms": (
+                    means.get(SLOW_CONDITION, float("nan"))
+                    - means.get(FAST_CONDITION, float("nan"))
+                ),
             }
         )
     return pd.DataFrame(rows)
@@ -558,18 +576,17 @@ def lapse_summary(features: pd.DataFrame) -> pd.DataFrame:
     """Summarize no-choice lapses among started task trials per subject and condition."""
     lapses = lapse_trials(features)
     started = features.loc[
-        features["condition"].astype(str).str.lower().isin(TASK_CONDITIONS)
+        features["condition"].isin(TASK_CONDITIONS)
         & features["is_started"].astype(bool)
     ]
     rows = []
     for subject, subject_started in started.groupby("subject", sort=True):
         subject_lapses = lapses.loc[lapses["subject"] == subject]
-        condition = subject_started["condition"].astype(str).str.lower()
         for name in BEHAVIOR_ANALYSIS_CONDITIONS:
             selection = (
                 pd.Series(True, index=subject_started.index)
                 if name == "all"
-                else condition == name
+                else subject_started["condition"] == CONDITION_BY_KEY[name]
             )
             n_started = int(selection.sum())
             if not n_started:
@@ -578,7 +595,7 @@ def lapse_summary(features: pd.DataFrame) -> pd.DataFrame:
                 subject_lapses
                 if name == "all"
                 else subject_lapses.loc[
-                    subject_lapses["condition"].astype(str).str.lower() == name
+                    subject_lapses["condition"] == CONDITION_BY_KEY[name]
                 ]
             )
             outcomes = pd.to_numeric(in_condition["nOutcome"], errors="coerce")
@@ -616,7 +633,7 @@ def extreme_decision_times(
         if not values.size:
             continue
         median = float(np.median(values))
-        mad = float(np.median(np.abs(values - median))) * 1.4826
+        mad = float(median_abs_deviation(values)) * MAD_TO_SD
         robust_z = (
             (values - median) / mad if mad > 0 else np.zeros_like(values)
         )

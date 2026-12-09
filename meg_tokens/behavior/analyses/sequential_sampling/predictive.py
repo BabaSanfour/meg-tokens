@@ -28,8 +28,11 @@ from meg_tokens.behavior.math.probability import success_probability_profile
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.behavior.trials import scorable_mask, task_trials
 from meg_tokens.core.constants import (
+    CONDITION_BY_KEY,
+    CONDITION_KEYS,
     LATENT_MODELS,
     TASK_CONDITIONS,
+    TASK_CONDITION_KEYS,
     URGENCY_MODEL,
     WINDOW_TOL_S,
 )
@@ -99,22 +102,25 @@ def simulated_trial_features(
     parameters = MODEL_PARAMETERS[model]
     selected_fits = fits.loc[
         (fits["model"].astype(str) == model)
-        & fits["condition"].astype(str).str.lower().isin(TASK_CONDITIONS)
+        & fits["condition"].astype(str).isin(TASK_CONDITION_KEYS)
         & fits["converged"].astype(bool)
     ]
     trials = task_trials(features)
+    if selected_fits.empty:
+        return trials.iloc[0:0].assign(replicate=pd.Series(dtype=int), simulated_model="")
     frames = []
-    for _, fit in selected_fits.iterrows():
-        subject = fit["subject"]
-        condition = str(fit["condition"]).lower()
+    fit_columns = ["subject", "condition", *parameters]
+    for fit in selected_fits[fit_columns].itertuples(index=False):
+        subject = fit.subject
+        condition = str(fit.condition)
         cell = trials.loc[
             (trials["subject"].astype(str) == str(subject))
-            & (trials["condition"].astype(str).str.lower() == condition)
+            & (trials["condition"].astype(str) == CONDITION_BY_KEY[condition])
         ]
         cell = cell.loc[scorable_mask(cell)]
         if cell.empty:
             continue
-        values = {name: float(fit[name]) for name in parameters}
+        values = {name: float(getattr(fit, name)) for name in parameters}
         solver = build_model(model, values, settings=settings)
         paths = pd.Series(
             [
@@ -206,23 +212,26 @@ def urgency_time_course(
     times = np.round(np.arange(0.0, 3.0001, 0.05), 3) if times_s is None else np.asarray(times_s)
     selected = fits.loc[
         (fits["model"].astype(str) == model)
-        & fits["condition"].astype(str).str.lower().isin(TASK_CONDITIONS)
+        & fits["condition"].astype(str).isin(TASK_CONDITION_KEYS)
         & fits["converged"].astype(bool)
     ]
     rows = []
-    for _, fit in selected.iterrows():
-        scale = float(fit["urgency_scale"])
-        onset = float(fit["urgency_onset_s"])
-        for time in times:
-            rows.append({
-                "subject": fit["subject"],
-                "condition": str(fit["condition"]).lower(),
-                "model": model,
-                "time_s": float(time),
-                # The solver floors t + t0 at one token step
-                # (models.urgency_bound), so the urgency it used is this.
-                "urgency": max(float(time) + onset, TOKEN_INTERVAL_S) / scale,
-            })
+    if not selected.empty:
+        fit_columns = ["subject", "condition", "urgency_scale", "urgency_onset_s"]
+        for fit in selected[fit_columns].itertuples(index=False):
+            scale = float(fit.urgency_scale)
+            onset = float(fit.urgency_onset_s)
+            condition = str(fit.condition)
+            for time in times:
+                rows.append({
+                    "subject": fit.subject,
+                    "condition": condition,
+                    "model": model,
+                    "time_s": float(time),
+                    # The solver floors t + t0 at one token step
+                    # (models.urgency_bound), so the urgency it used is this.
+                    "urgency": max(float(time) + onset, TOKEN_INTERVAL_S) / scale,
+                })
     return pd.DataFrame(rows)
 
 
@@ -249,7 +258,10 @@ def urgency_time_course_statistics(
     for model, model_rows in course.groupby("model", sort=True):
         wide = model_rows.pivot_table(index=["subject", "time_s"], columns="condition", values="urgency")
         for time in times_s:
-            at = wide.xs(round(float(time), 3), level="time_s")[list(TASK_CONDITIONS)].dropna()
+            at = (
+                wide.xs(round(float(time), 3), level="time_s")[list(TASK_CONDITION_KEYS)]
+                .dropna()
+            )
             rows.append({
                 "analysis": "urgency_condition_time_contrast",
                 "model": model,
@@ -299,24 +311,25 @@ def trial_urgency_trajectories(
     decision_variable = np.full((n_trials, n_times), np.nan, dtype=np.float64)
     commit_index = np.full(n_trials, -1, dtype=np.int32)
 
-    cond_lower = trials["condition"].astype(str).str.strip().str.lower().to_numpy()
+    conditions = trials["condition"].astype(str).to_numpy()
     scorable = scorable_mask(trials)
     dt_s = pd.to_numeric(trials["dt_ms"], errors="coerce").to_numpy(dtype=float) / 1000.0
     directions_col = trials["token_directions"].astype(str).to_numpy()
     correct_target_col = pd.to_numeric(trials["nCorrectChoice"], errors="coerce").to_numpy()
 
-    for speed in TASK_CONDITIONS:
-        row_indices = np.flatnonzero(cond_lower == speed)
+    for condition in TASK_CONDITIONS:
+        row_indices = np.flatnonzero(conditions == condition)
         if row_indices.size == 0:
             continue
+        fit_key = CONDITION_KEYS[condition]
         fit_rows = fits.loc[
             (fits["model"].astype(str) == model)
-            & (fits["condition"].astype(str).str.lower() == speed)
+            & (fits["condition"].astype(str) == fit_key)
             & fits["converged"].astype(bool)
         ]
         if len(fit_rows) != 1:
             raise ValueError(
-                f"Expected exactly 1 converged {speed!r} fit for model={model!r}, "
+                f"Expected exactly 1 converged {fit_key!r} fit for model={model!r}, "
                 f"found {len(fit_rows)}"
             )
         fit = fit_rows.iloc[0]

@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
-from meg_tokens.core.constants import TASK_CONDITIONS
+from meg_tokens.core.constants import CONDITION_BY_KEY, TASK_CONDITIONS
 from meg_tokens.meg.epoching import (
     KNOWN_GO_RECONSTRUCTION_RUNS,
     KNOWN_TRAILING_TRIAL_MISMATCHES,
@@ -48,7 +48,6 @@ from meg_tokens.meg.epoching import (
 _ENTITY_RE = re.compile(
     r"^sub-(?P<subject>[^_]+)_task-[^_]+_acq-(?P<acq>[^_]+)_run-(?P<run>[0-9]+)_events\.tsv$"
 )
-_ACQ_TO_CONDITION = {"slow": "Slow", "fast": "Fast", "rt": "RT"}
 
 # The real start->go hardware lag is a few ms; an
 # off-by-one trial pairing shifts the residual by a whole inter-trial interval
@@ -94,11 +93,12 @@ def audit_run(starts, gos, beh):
     its own interval rather than on whole-run counts.
     """
     rows = []
-    for i, trial in beh.iterrows():
-        never_started = int(trial["nOutcome"]) == OUTCOME_NEVER_STARTED
+    columns = ["nOutcome", "nTrialIndex", "tGO"]
+    for i, outcome, trial_index, t_go in beh[columns].itertuples(name=None):
+        never_started = int(outcome) == OUTCOME_NEVER_STARTED
         if i >= len(starts):
             rows.append({
-                "trial": int(trial["nTrialIndex"]), "never_started": never_started,
+                "trial": int(trial_index), "never_started": never_started,
                 "has_start": False, "n_go": 0, "go_residual_ms": np.nan,
             })
             continue
@@ -106,9 +106,9 @@ def audit_run(starts, gos, beh):
         in_window = gos[(gos > starts[i]) & (gos < window_end)]
         residual = np.nan
         if len(in_window) == 1 and not never_started:
-            residual = (in_window[0] - starts[i]) * 1000.0 - float(trial["tGO"])
+            residual = (in_window[0] - starts[i]) * 1000.0 - float(t_go)
         rows.append({
-            "trial": int(trial["nTrialIndex"]), "never_started": never_started,
+            "trial": int(trial_index), "never_started": never_started,
             "has_start": True, "n_go": len(in_window), "go_residual_ms": residual,
         })
     return pd.DataFrame(rows)
@@ -139,8 +139,8 @@ def main():
             entities = _ENTITY_RE.match(events_path.name)
             if entities is None:
                 continue
-            condition = _ACQ_TO_CONDITION[entities.group("acq")]
-            if condition not in {c.capitalize() for c in TASK_CONDITIONS}:
+            condition = CONDITION_BY_KEY[entities.group("acq")]
+            if condition not in TASK_CONDITIONS:
                 continue
             run = entities.group("run")
             beh_path = subject_dir / "beh" / events_path.name.replace("_events.tsv", "_beh.tsv")

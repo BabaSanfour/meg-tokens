@@ -11,13 +11,14 @@ from dataclasses import dataclass
 import pandas as pd
 from nptdms import TdmsFile
 
+from meg_tokens.behavior.classification import parse_trial_class_label
 from meg_tokens.behavior.math.probability import success_probability_profile
 from meg_tokens.behavior.schema import (
     RAW_TRIAL_COLUMNS,
     parse_token_directions,
     validate_behavior_table,
 )
-from meg_tokens.core import normalize_subject_id
+from meg_tokens.core.entities import normalize_condition, normalize_subject_id
 
 
 FILENAME_RE = re.compile(
@@ -42,11 +43,9 @@ def parse_tdms_filename(filename: str) -> TdmsRunInfo:
     match = FILENAME_RE.match(filename)
     if match is None:
         raise ValueError(f"Non-standard TDMS filename: {filename}")
-    raw_condition = match.group("condition")
-    # "RT".capitalize() would produce "Rt".
     return TdmsRunInfo(
         subject=normalize_subject_id(match.group("subject")),
-        condition="RT" if raw_condition.upper() == "RT" else raw_condition.capitalize(),
+        condition=normalize_condition(match.group("condition")),
         run=match.group("run"),
         date=match.group("date"),
     )
@@ -128,15 +127,14 @@ def parse_single_trial(events_str: str) -> dict:
         sp_design_correct = None
 
     trial_class_raw = meta.get('sTrialClass', 'x')
-    if str(trial_class_raw).lower() not in ('x', 'e', 'a', 'm', 'r'):
-        try:
-            int(trial_class_raw)
-        except ValueError:
-            raise ValueError(
-                f"Trial {n_trial_index}: unrecognized sTrialClass value "
-                f"{trial_class_raw!r} (expected 'x', 'e', 'a', 'm', 'r', or an "
-                "integer)"
-            )
+    try:
+        parse_trial_class_label(trial_class_raw)
+    except ValueError:
+        raise ValueError(
+            f"Trial {n_trial_index}: unrecognized sTrialClass value "
+            f"{trial_class_raw!r} (expected 'x', 'e', 'a', 'm', 'r', or an "
+            "integer)"
+        ) from None
 
     token_field_lengths = {
         'nTokenDir': len(n_token_dir_list),

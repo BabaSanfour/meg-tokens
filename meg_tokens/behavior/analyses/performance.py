@@ -20,6 +20,8 @@ from meg_tokens.behavior.trials import (
 )
 from meg_tokens.core.constants import (
     CLASS_NAMES,
+    FAST_CONDITION,
+    SLOW_CONDITION,
     TASK_CONDITIONS,
     TRIAL_CLASSES,
 )
@@ -32,9 +34,8 @@ def compare_fast_slow(features: pd.DataFrame) -> dict:
     anticipations. Empty means are ``NaN``.
     """
     trials = task_trials(features)
-    condition = trials["condition"].astype(str).str.lower()
-    fast = finite_values(trials.loc[condition == "fast", "dt_ms"])
-    slow = finite_values(trials.loc[condition == "slow", "dt_ms"])
+    fast = finite_values(trials.loc[trials["condition"] == FAST_CONDITION, "dt_ms"])
+    slow = finite_values(trials.loc[trials["condition"] == SLOW_CONDITION, "dt_ms"])
     return {
         "n_fast": len(fast),
         "n_slow": len(slow),
@@ -75,13 +76,11 @@ def compare_correct_error(
     """
     trials = task_trials(features)
     if condition is not None:
-        if condition.lower() not in TASK_CONDITIONS:
+        if condition not in TASK_CONDITIONS:
             raise ValueError(
                 f"condition must be one of {sorted(TASK_CONDITIONS)}"
             )
-        trials = trials.loc[
-            trials["condition"].astype(str).str.lower() == condition.lower()
-        ]
+        trials = trials.loc[trials["condition"] == condition]
     validate_boolean_values(trials["isCorrect"], field="isCorrect", optional=True)
     dt = pd.to_numeric(trials["dt_ms"], errors="coerce")
     correctness = trials["isCorrect"].astype("boolean")
@@ -112,9 +111,7 @@ def analyze_post_error_slowing(features: pd.DataFrame) -> dict:
     validate_boolean_values(features["is_started"], field="is_started")
     validate_boolean_values(features["isCorrect"], field="isCorrect", optional=True)
     trials = features.loc[features["is_started"].astype("boolean")].copy()
-    trials = trials.loc[
-        trials["condition"].astype(str).str.lower().isin(TASK_CONDITIONS)
-    ]
+    trials = trials.loc[trials["condition"].isin(TASK_CONDITIONS)]
     post_correct = []
     post_error = []
     group_columns = ["subject", "condition", "run"]
@@ -157,8 +154,8 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
             "contrast": "fast_vs_slow",
             "view": "primary",
             "unit": "ms",
-            "label_a": TASK_CONDITIONS[0].capitalize(),
-            "label_b": TASK_CONDITIONS[1].capitalize(),
+            "label_a": FAST_CONDITION,
+            "label_b": SLOW_CONDITION,
             "column_a": "mean_fast_dt_ms",
             "column_b": "mean_slow_dt_ms",
         },
@@ -167,8 +164,8 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
             "contrast": "fast_vs_slow",
             "view": "primary",
             "unit": "trials",
-            "label_a": TASK_CONDITIONS[0].capitalize(),
-            "label_b": TASK_CONDITIONS[1].capitalize(),
+            "label_a": FAST_CONDITION,
+            "label_b": SLOW_CONDITION,
             "column_a": "n_fast_error_trials",
             "column_b": "n_slow_error_trials",
         },

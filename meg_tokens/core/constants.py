@@ -78,8 +78,23 @@ STATE_SPACE_TRIAL_BLOCK: Final[int] = 16
 FSAVERAGE_PART_BLOCK: Final[int] = 8
 
 # Conditions, trial classes, chosen sides, and MNE/pandas selection queries
-TASK_CONDITIONS: Final[tuple[str, ...]] = ("fast", "slow")
-BEHAVIOR_ANALYSIS_CONDITIONS: Final[tuple[str, ...]] = ("all", *TASK_CONDITIONS)
+FAST_CONDITION: Final[str] = "Fast"
+SLOW_CONDITION: Final[str] = "Slow"
+RT_CONDITION: Final[str] = "RT"
+TASK_CONDITIONS: Final[tuple[str, ...]] = (FAST_CONDITION, SLOW_CONDITION)
+ALL_CONDITIONS: Final[tuple[str, ...]] = (*TASK_CONDITIONS, RT_CONDITION)
+CONDITION_KEYS: Final[dict[str, str]] = {
+    FAST_CONDITION: "fast",
+    SLOW_CONDITION: "slow",
+    RT_CONDITION: "rt",
+}
+CONDITION_BY_KEY: Final[dict[str, str]] = {
+    key: label for label, key in CONDITION_KEYS.items()
+}
+TASK_CONDITION_KEYS: Final[tuple[str, ...]] = tuple(
+    CONDITION_KEYS[cond] for cond in TASK_CONDITIONS
+)
+BEHAVIOR_ANALYSIS_CONDITIONS: Final[tuple[str, ...]] = ("all", *TASK_CONDITION_KEYS)
 
 CLASS_NAMES: Final[dict[int, str]] = {1: "easy", 2: "ambiguous", 3: "misleading"}
 TRIAL_CLASSES: Final[tuple[str, ...]] = tuple(CLASS_NAMES.values())
@@ -93,15 +108,15 @@ SIDE_CODE_BY_LABEL: Final[dict[str, int]] = {
 ELIGIBLE_QUERY: Final[str] = "primary_analysis_eligible == True"
 
 TWELVE_CONDITIONS: Final[tuple[str, ...]] = tuple(
-    f"{speed}-{trial_class}-{side}"
+    f"{CONDITION_KEYS[speed]}-{trial_class}-{side}"
     for speed in TASK_CONDITIONS
     for trial_class in TRIAL_CLASSES
     for side in SIDE_LABELS
 )
 
 TWELVE_CONDITION_QUERIES: Final[dict[str, str]] = {
-    f"{sp}-{cls}-{sd}": (
-        f"{ELIGIBLE_QUERY} and condition == '{sp.capitalize()}' "
+    f"{CONDITION_KEYS[sp]}-{cls}-{sd}": (
+        f"{ELIGIBLE_QUERY} and condition == '{sp}' "
         f"and trial_class_name == '{cls}' and choice_side == {SIDE_CODE_BY_LABEL[sd]}"
     )
     for sp in TASK_CONDITIONS
@@ -110,8 +125,8 @@ TWELVE_CONDITION_QUERIES: Final[dict[str, str]] = {
 }
 
 FIT_GROUP_QUERIES: Final[dict[str, str]] = {
-    f"{sp}-{sd}": (
-        f"{ELIGIBLE_QUERY} and condition == '{sp.capitalize()}' "
+    f"{CONDITION_KEYS[sp]}-{sd}": (
+        f"{ELIGIBLE_QUERY} and condition == '{sp}' "
         f"and choice_side == {SIDE_CODE_BY_LABEL[sd]}"
     )
     for sp in TASK_CONDITIONS
@@ -119,8 +134,8 @@ FIT_GROUP_QUERIES: Final[dict[str, str]] = {
 }
 
 ERROR_EVIDENCE_SIDE_QUERIES: Final[dict[str, str]] = {
-    f"{sp}-err-ev_{sd}": (
-        f"{ELIGIBLE_QUERY} and condition == '{sp.capitalize()}' "
+    f"{CONDITION_KEYS[sp]}-err-ev_{sd}": (
+        f"{ELIGIBLE_QUERY} and condition == '{sp}' "
         f"and isCorrect == False and evidence_side_at_decision == '{sd}'"
     )
     for sp in TASK_CONDITIONS
@@ -128,8 +143,8 @@ ERROR_EVIDENCE_SIDE_QUERIES: Final[dict[str, str]] = {
 }
 
 ERROR_CHOSEN_SIDE_QUERIES: Final[dict[str, str]] = {
-    f"{sp}-err-ch_{sd}": (
-        f"{ELIGIBLE_QUERY} and condition == '{sp.capitalize()}' "
+    f"{CONDITION_KEYS[sp]}-err-ch_{sd}": (
+        f"{ELIGIBLE_QUERY} and condition == '{sp}' "
         f"and isCorrect == False and choice_side == {SIDE_CODE_BY_LABEL[sd]}"
     )
     for sp in TASK_CONDITIONS
@@ -192,3 +207,6 @@ GEOMETRY_PAIR_SPECS: Final[
 LATENT_MODELS: Final[tuple[str, ...]] = ("urgency", "urgency_logodds")
 URGENCY_MODEL: Final[str] = "urgency"
 FIGURE_FORMATS: Final[tuple[str, ...]] = (".pdf", ".png")
+
+# Robust dispersion scaling (Gaussian-consistent MAD factor)
+MAD_TO_SD: Final[float] = 1.4826

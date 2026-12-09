@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from meg_tokens.core import condition_key
 from meg_tokens.io import DerivativeLayout, save_table
 
 
@@ -155,7 +156,7 @@ def trial_features(**columns) -> pd.DataFrame:
             table["sum_log_lr_design_early"] = np.log(early / (1.0 - early))
     table["trial_id"] = [
         f"sub-{row.subject}_task-tokens_run-{row.run}"
-        f"_desc-{str(row.condition).lower()}_trial-{row.run_trial_index:03d}"
+        f"_desc-{condition_key(str(row.condition))}_trial-{row.run_trial_index:03d}"
         for row in table.itertuples()
     ]
     return table

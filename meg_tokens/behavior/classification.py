@@ -10,6 +10,21 @@ from meg_tokens.behavior.math.probability import classify_design_profile
 from meg_tokens.behavior.schema import CLASSIFICATION_COLUMNS
 
 RECORDED_CLASSES: Final[dict[str, int]] = {"e": 1, "a": 2, "m": 3}
+TRIAL_CLASS_LETTERS: Final[frozenset[str]] = frozenset({*RECORDED_CLASSES, "x", "r"})
+
+
+def parse_trial_class_label(trial_class_raw: object) -> str | int:
+    """Parse a raw TDMS trial-class label into a canonical letter or integer."""
+    normalized = str(trial_class_raw).lower()
+    if normalized in TRIAL_CLASS_LETTERS:
+        return normalized
+    try:
+        return int(trial_class_raw)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"Unrecognized sTrialClassRaw value {trial_class_raw!r}: expected "
+            "'x', 'e', 'a', 'm', 'r', or an integer."
+        ) from None
 
 
 def classify_trial(
@@ -19,12 +34,12 @@ def classify_trial(
     infer_random_classes: bool,
 ) -> tuple:
     """Return ``(sTrialClass, trial_class_source, trial_class_rule)`` for one trial."""
-    normalized = str(trial_class_raw).lower()
+    label = parse_trial_class_label(trial_class_raw)
 
-    if normalized in RECORDED_CLASSES:
-        return RECORDED_CLASSES[normalized], "design", "recorded_label"
+    if label in RECORDED_CLASSES:
+        return RECORDED_CLASSES[label], "design", "recorded_label"
 
-    if normalized == "x":
+    if label == "x":
         if not infer_random_classes:
             return 0, "unclassified", "inference_disabled"
         if sp_design_correct is None or (
@@ -34,18 +49,11 @@ def classify_trial(
         trial_class, rule = classify_design_profile(sp_design_correct)
         return trial_class, ("inferred" if trial_class else "unclassified"), rule
 
-    if normalized == "r":
+    if label == "r":
         return 0, "not_applicable", "not_applicable"
 
-    try:
-        trial_class = int(trial_class_raw)
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"Unrecognized sTrialClassRaw value {trial_class_raw!r}: expected "
-            "'x', 'e', 'a', 'm', 'r', or an integer."
-        ) from None
-    source = "design" if trial_class in (1, 2, 3) else "unclassified"
-    return trial_class, source, "recorded_numeric_label"
+    source = "design" if label in (1, 2, 3) else "unclassified"
+    return label, source, "recorded_numeric_label"
 
 
 def classify_trials(table: pd.DataFrame, *, infer_random_classes: bool = True) -> pd.DataFrame:
@@ -59,18 +67,22 @@ def classify_trials(table: pd.DataFrame, *, infer_random_classes: bool = True) -
         )
 
     out = table.copy()
+    has_trial_index = "nTrialIndex" in out.columns
+    columns = ["sTrialClassRaw", "sp_design_correct"]
+    if has_trial_index:
+        columns.append("nTrialIndex")
     assigned = []
-    for position, (_, row) in enumerate(out.iterrows()):
+    for position, row in enumerate(out[columns].itertuples(index=False)):
         try:
             assigned.append(
                 classify_trial(
-                    row["sTrialClassRaw"],
-                    row["sp_design_correct"],
+                    row.sTrialClassRaw,
+                    row.sp_design_correct,
                     infer_random_classes=infer_random_classes,
                 )
             )
         except ValueError as error:
-            trial = row["nTrialIndex"] if "nTrialIndex" in out.columns else position
+            trial = row.nTrialIndex if has_trial_index else position
             raise ValueError(f"Trial {trial}: {error}") from None
     for position, column in enumerate(CLASSIFICATION_COLUMNS):
         out[column] = [values[position] for values in assigned]

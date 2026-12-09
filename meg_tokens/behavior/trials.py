@@ -11,6 +11,7 @@ from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 from meg_tokens.core.constants import (
     BEHAVIOR_ANALYSIS_CONDITIONS,
     CLASS_NAMES,
+    CONDITION_BY_KEY,
     TASK_CONDITIONS,
 )
 
@@ -72,9 +73,8 @@ def classified_trials(features: pd.DataFrame) -> pd.DataFrame:
 
 def lapse_trials(features: pd.DataFrame) -> pd.DataFrame:
     """Return a copy of started Fast/Slow trials without a usable choice."""
-    condition = features["condition"].astype(str).str.lower()
     return features.loc[
-        condition.isin(TASK_CONDITIONS)
+        features["condition"].isin(TASK_CONDITIONS)
         & features["is_started"].astype(bool)
         & ~features["has_choice"].astype(bool)
     ].copy()
@@ -86,16 +86,15 @@ def subject_condition_groups(
     skip_empty: bool = False,
 ) -> Iterator[tuple[object, str, pd.DataFrame]]:
     """Yield ``(subject, group_name, subset)`` for ``"all"`` and each task condition."""
-    condition = trials["condition"].astype(str).str.lower()
     for subject, subject_trials in trials.groupby("subject", sort=True):
-        subject_condition = condition.loc[subject_trials.index]
         for name in BEHAVIOR_ANALYSIS_CONDITIONS:
-            selection = (
-                pd.Series(True, index=subject_trials.index)
+            selected = (
+                subject_trials.copy()
                 if name == "all"
-                else subject_condition == name
+                else subject_trials.loc[
+                    subject_trials["condition"] == CONDITION_BY_KEY[name]
+                ]
             )
-            selected = subject_trials.loc[selection]
             if skip_empty and selected.empty:
                 continue
             yield subject, name, selected

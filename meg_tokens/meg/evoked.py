@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.core.constants import (
+    CONDITION_KEYS,
     ELIGIBLE_QUERY,
     QUINTILE_COUNT,
     TASK_CONDITIONS,
@@ -44,8 +45,8 @@ def build_quintile_groups(
     by_bin = valid.assign(q=q).groupby(["condition", "q"])
     means = by_bin["dt_ms"].mean().to_dict()
     keys = [
-        (sp.capitalize(), i, f"{sp}-q{i}")
-        for sp in TASK_CONDITIONS
+        (cond, i, f"{CONDITION_KEYS[cond]}-q{i}")
+        for cond in TASK_CONDITIONS
         for i in range(1, n_quantiles + 1)
     ]
     groups = {

@@ -32,7 +32,7 @@ from meg_tokens.behavior.analyses.evidence import DISPLAY_BIN_SUBJECT_FRACTION
 from meg_tokens.behavior.math.inference import confidence_interval
 from meg_tokens.core.constants import (
     BEHAVIOR_ANALYSIS_CONDITIONS,
-    TASK_CONDITIONS,
+    TASK_CONDITION_KEYS,
     URGENCY_MODEL,
 )
 from meg_tokens.io import DerivativeLayout
@@ -231,7 +231,7 @@ def _order_panel(ax, order: pd.DataFrame, order_stats: pd.DataFrame) -> None:
     """Slow - Fast decision time by starting condition, with registered tests."""
     groups = {
         first: order.loc[order["first_condition"] == first, "slow_minus_fast_dt_ms"].to_numpy(dtype=float)
-        for first in TASK_CONDITIONS
+        for first in TASK_CONDITION_KEYS
     }
     _subject_strip(
         ax,
@@ -247,7 +247,7 @@ def _order_panel(ax, order: pd.DataFrame, order_stats: pd.DataFrame) -> None:
     high = float(finite.max())
     span = high - low
     within = rows.loc[rows["test"] == "one_sample_vs_zero"].set_index("label_a")
-    for position, first in enumerate(TASK_CONDITIONS):
+    for position, first in enumerate(TASK_CONDITION_KEYS):
         key = f"first_{first}"
         if key in within.index:
             ax.text(
@@ -308,7 +308,7 @@ def _block_panel(ax, trials: pd.DataFrame) -> None:
     trials["nth_block"] = trials.groupby(["subject", "condition"])["block_position"].transform(
         lambda values: values.rank(method="dense")
     )
-    for condition in TASK_CONDITIONS:
+    for condition in TASK_CONDITION_KEYS:
         means = trials.loc[trials["condition"] == condition].pivot_table(
             index="subject", columns="nth_block", values="dt_ms", aggfunc="mean",
         )
@@ -789,10 +789,10 @@ def write_supp_table(tables: BehaviorTableSet, out: Path) -> pd.DataFrame:
     group = pd.DataFrame({"Mean": table.mean().round(1), "Min": table.min(), "Max": table.max()}).T
     lines = ["| " + " | ".join(["Participant", *table.columns]) + " |",
              "|" + "---|" * (len(table.columns) + 1)]
-    for name, row in table.iterrows():
-        lines.append("| " + " | ".join([name, *(f"{v:g}" for v in row)]) + " |")
-    for name, row in group.iterrows():
-        lines.append("| **" + name + "** | " + " | ".join(f"{v:g}" for v in row) + " |")
+    for name, *values in table.itertuples(name=None):
+        lines.append("| " + " | ".join([name, *(f"{v:g}" for v in values)]) + " |")
+    for name, *values in group.itertuples(name=None):
+        lines.append("| **" + name + "** | " + " | ".join(f"{v:g}" for v in values) + " |")
     (out / "SuppTable1_cohort.md").write_text("\n".join(lines) + "\n")
     return table
 

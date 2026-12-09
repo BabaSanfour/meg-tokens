@@ -19,7 +19,7 @@ from meg_tokens.behavior.trials import (
     task_trials,
 )
 from meg_tokens.core.constants import (
-    TASK_CONDITIONS,
+    TASK_CONDITION_KEYS,
     URGENCY_MODEL,
     WINDOW_TOL_S,
 )
@@ -431,7 +431,7 @@ def robustness_statistics(robustness: pd.DataFrame) -> pd.DataFrame:
         robustness.groupby("configuration", sort=True) if has_parameters else []
     ):
         urgency_cells = group.loc[
-            (group["model"] == URGENCY_MODEL) & group["condition"].isin(TASK_CONDITIONS)
+            (group["model"] == URGENCY_MODEL) & group["condition"].isin(TASK_CONDITION_KEYS)
         ]
         for row in urgency_condition_contrast(urgency_cells).to_dict("records"):
             parameter = str(row["parameter"])

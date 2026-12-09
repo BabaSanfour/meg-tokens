@@ -17,6 +17,7 @@ from meg_tokens.behavior.features import (
 from meg_tokens.behavior.tables import read_behavior_table
 from meg_tokens.behavior.trials import started_trials
 from meg_tokens.core import ProjectConfig, WorkflowResult, normalize_subject_id
+from meg_tokens.core.constants import RT_CONDITION
 from meg_tokens.io import DerivativeLayout, runtime_provenance, save_table
 
 
@@ -51,7 +52,7 @@ def analyze_behavior(
         rt_runs = [
             started_trials(table)
             for table in tables
-            if not table.empty and str(table["condition"].iloc[0]).lower() == "rt"
+            if not table.empty and table["condition"].iloc[0] == RT_CONDITION
         ]
         motor_baselines[subject] = calculate_motor_baseline(rt_runs)
         motor_baselines_by_side[subject] = calculate_motor_baseline_by_side(rt_runs)

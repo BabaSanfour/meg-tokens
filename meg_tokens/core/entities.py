@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
+from .constants import CONDITION_BY_KEY, CONDITION_KEYS
+
 
 _SUBJECT_RE = re.compile(r"H0*([0-9]+)", re.IGNORECASE)
 _RUN_RE = re.compile(r"([A-Za-z]+)?0*([0-9]+)")
@@ -17,6 +19,18 @@ def normalize_subject_id(subject_id: str) -> str:
     if not match:
         raise ValueError(f"Invalid subject ID: {subject_id}")
     return f"H{int(match.group(1)):02d}"
+
+
+def normalize_condition(raw: str) -> str:
+    """Normalize a raw condition label to canonical spelling (``Fast``, ``Slow``, ``RT``)."""
+    text = str(raw).strip()
+    return CONDITION_BY_KEY.get(text.lower(), text.capitalize())
+
+
+def condition_key(condition: str) -> str:
+    """Return the lowercase output key for a condition (``fast``, ``slow``, ``rt``)."""
+    canonical = normalize_condition(condition)
+    return CONDITION_KEYS.get(canonical, canonical.lower())
 
 
 def parse_run_label(run_id: str) -> Tuple[str, Optional[str]]:
@@ -31,7 +45,7 @@ def parse_run_label(run_id: str) -> Tuple[str, Optional[str]]:
         return cleaned, None
     condition = match.group(1)
     run = str(int(match.group(2)))
-    return run, condition.capitalize() if condition else None
+    return run, normalize_condition(condition) if condition else None
 
 
 @dataclass(frozen=True)
@@ -47,7 +61,7 @@ class RunSpec:
         run, inferred_condition = parse_run_label(self.run)
         condition = self.condition or inferred_condition
         if condition:
-            condition = "RT" if condition.upper() == "RT" else condition.capitalize()
+            condition = normalize_condition(condition)
 
         object.__setattr__(self, "subject", subject)
         object.__setattr__(self, "run", run)

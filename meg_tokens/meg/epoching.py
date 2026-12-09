@@ -21,11 +21,12 @@ import mne
 import numpy as np
 import pandas as pd
 from mne_bids.read import events_file_to_annotation_kwargs
+from scipy.stats import median_abs_deviation
 
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 from meg_tokens.behavior.trials import started_trials
 from meg_tokens.core import WINDOWS, ProjectConfig, RunSpec
-from meg_tokens.core.constants import DEFAULT_TASK
+from meg_tokens.core.constants import DEFAULT_TASK, FAST_CONDITION, MAD_TO_SD
 from meg_tokens.io import save_sidecar
 from meg_tokens.meg.meg_bids import raw_meg_path
 from meg_tokens.meg.preprocessing import magnetometer_names
@@ -268,7 +269,10 @@ def outlier_thresholds(table: pd.DataFrame) -> pd.Series:
     cohort, as :func:`amplitudes` returns them.
     """
     median = table.median(axis=0)
-    spread = 1.4826 * (table - median).abs().median(axis=0)
+    spread = pd.Series(
+        MAD_TO_SD * median_abs_deviation(table.to_numpy(dtype=float), axis=0, nan_policy="omit"),
+        index=table.columns,
+    )
     return median + OUTLIER_SD * spread
 
 
@@ -335,7 +339,7 @@ def task_events(
     present in the run, the covariates and each event's trial (0 for the
     run's first), the last two aligned with the events.
     """
-    after = "token after press fast" if condition.lower() == "fast" else "token after press slow"
+    after = "token after press fast" if condition == FAST_CONDITION else "token after press slow"
     rows = []  # (seconds, event type, place of a token before the press or 0, trial)
     for number, (onset, trial) in enumerate(zip(go, trials.itertuples())):
         start = onset - trial.tGO / 1000.0

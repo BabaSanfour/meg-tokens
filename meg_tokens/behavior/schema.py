@@ -200,19 +200,23 @@ def validate_behavior_table(table: pd.DataFrame, *, require_classification: bool
                 f"Invalid sTokenDirs at row {row_index}: {error}"
             ) from error
 
-    runtime_fields = ("nTokenDir", "tTime")
-    for row_index, row in table.iterrows():
-        lengths = {field: len(row[field]) for field in runtime_fields}
-        lengths["token_log_rows"] = int(row["token_log_rows"])
+    runtime_columns = ["nTokenDir", "tTime", "token_log_rows", "token_log_short"]
+    for row in table[runtime_columns].itertuples(index=True):
+        n_rows = int(row.token_log_rows)
+        lengths = {
+            "nTokenDir": len(row.nTokenDir),
+            "tTime": len(row.tTime),
+            "token_log_rows": n_rows,
+        }
         if len(set(lengths.values())) != 1:
             raise ValueError(
                 "Runtime token fields must have equal lengths at row "
-                f"{row_index}: {lengths}"
+                f"{row.Index}: {lengths}"
             )
-        if bool(row["token_log_short"]) != (int(row["token_log_rows"]) == 14):
+        if bool(row.token_log_short) != (n_rows == 14):
             raise ValueError(
                 "token_log_short must be true exactly for 14-row logs "
-                f"at row {row_index}"
+                f"at row {row.Index}"
             )
 
     if not table.empty:
