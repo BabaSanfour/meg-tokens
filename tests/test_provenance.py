@@ -20,17 +20,25 @@ from meg_tokens.meg.meg_bids import resolve_subjects
 def test_runtime_provenance_flattens_environment_for_hdf5(monkeypatch):
     sha = "b" * 40
     env = {
-        "git_hash": sha, "git_dirty": True, "python_version": "3.12.0",
-        "versions": {"mne-bids": "0.21.0", "no-pkg": "Unknown"},
+        "git_hash": sha,
+        "git_dirty": True,
+        "python_version": "3.12.0",
+        "versions": {
+            "mne-bids": "0.21.0",
+            "no-pkg": "Unknown",
+        },
     }
     monkeypatch.setattr(provenance_io, "get_environment_info", lambda **_: env)
     assert runtime_provenance(packages=("mne-bids", "no-pkg"), hdf5=True) == {
-        "git_commit": sha, "git_dirty": True,
-        "mne_bids_version": "0.21.0", "no_pkg_version": "",
+        "git_commit": sha,
+        "git_dirty": True,
+        "mne_bids_version": "0.21.0",
+        "no_pkg_version": "",
     }
     env.update(git_hash="Unknown", git_dirty=None)
     assert runtime_provenance(packages=("mne-bids",), hdf5=True) == {
-        "git_commit": "", "mne_bids_version": "0.21.0",
+        "git_commit": "",
+        "mne_bids_version": "0.21.0",
     }
 
 
@@ -38,8 +46,10 @@ def test_write_step_provenance_records_git_and_versions(tmp_path, monkeypatch):
     sha = "a" * 40
     fake_versions = {pkg: "1.0" for pkg in STATE_SPACE_PACKAGES}
     env_info = {
-        "git_hash": sha, "git_dirty": False,
-        "python_version": "3.12.0", "versions": fake_versions,
+        "git_hash": sha,
+        "git_dirty": False,
+        "python_version": "3.12.0",
+        "versions": fake_versions,
     }
     monkeypatch.setattr(provenance_io, "get_environment_info", lambda **_: env_info)
     assert "mne-bids" in STATE_SPACE_PACKAGES

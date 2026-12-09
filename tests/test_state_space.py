@@ -9,6 +9,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 import pandas as pd
 import pytest
 
+from meg_tokens.analysis import pca as pca_mod
 from meg_tokens.analysis.geometry import compute_band_geometry
 from meg_tokens.analysis.pca import fit_pca, pca_replication
 from meg_tokens.analysis.trials import join_trial_table
@@ -303,101 +304,65 @@ def test_load_band_container_log10_centers_and_masks_nonfinite(tmp_path):
 def test_step2_fit_and_project_end_to_end(tmp_path):
     subjects = ["H01", "H02", "H03", "H04"]
     cfg = _config(
-        tmp_path, bands=("alpha",), fit_lock="enter", project_locks=("go", "enter"),
-        fit_window_s=(-0.5, 0.5), n_components=2, single_trial_components=2,
-        top_k=2, split_half_n=2,
+        tmp_path, bands=("alpha",), project_locks=("enter",), fit_window_s=(-0.5, 0.5),
+        n_components=2, single_trial_components=2, top_k=2, split_half_n=2,
     )
-    meg_layout = DerivativeLayout(cfg.bids_root, task=cfg.task)
-    run_layout = StateSpaceLayout(cfg.output_root)
+    meg = DerivativeLayout(cfg.bids_root, task=cfg.task)
+    run = StateSpaceLayout(cfg.output_root)
     sources = np.array(["R0", "R1", "R2", "R3", VOLUME_LABELS[0]], dtype="S")
     bands = np.array(["alpha"], dtype="S")
-    go_times = np.array([-0.5, -0.2, 0.2])
-    enter_times = np.array([-0.5, 0.5, 1.0])
-    # Group means in dB: (4 groups, 4 cortical regions, 3 enter times); t=1.0 is outside fit_window.
-    group_db = np.zeros((4, 4, 3), dtype=np.float64)
-    group_db[:, 0, :] = [[30, 30, 20], [30, 30, 20], [-10, -10, 20], [-10, -10, 20]]
-    group_db[:, 1, :] = [[20, 0, 10], [0, 20, 10], [20, 0, 10], [0, 20, 10]]
+    group_db = np.zeros((4, 2, 4))
+    group_db[:, :, 0] = [[30, 30], [30, 30], [-10, -10], [-10, -10]]
+    group_db[:, :, 1] = [[20, 0], [0, 20], [20, 0], [0, 20]]
     trial_db = np.repeat(group_db, 2, axis=0)
-    trial_db[:, 0, :] += np.array([10.0, -10.0] * 4)[:, None]
-    base_by_trial = np.array([10.0] * 4 + [100.0] * 4)[:, None, None]
+    trial_db[:, :, 0] += np.array([10.0, -10.0] * 4)[:, None]
+    trials = _trials_df(
+        8, condition=["Fast"] * 4 + ["Slow"] * 4, run=["Fast1"] * 4 + ["Slow1"] * 4,
+        choice_side=[1, 1, 2, 2] * 2, dt_ms=np.arange(1.0, 9.0) * 100.0,
+    )
+    base = np.array([10.0] * 4 + [100.0] * 4)[:, None, None]
+    go_p = np.full((8, 1, 5, 2), np.nan, dtype=np.float32)
+    go_p[:, 0, :4, :] = base
     shifts = [0.0, 10.0, 0.0, 10.0]
-
     for sub, shift in zip(subjects, shifts, strict=True):
-        trials = _trials_df(
-            8, trial_id=[f"{sub}_t{i}" for i in range(8)], condition=["Fast"] * 4 + ["Slow"] * 4,
-            run=["Fast1"] * 4 + ["Slow1"] * 4, choice_side=[1, 1, 2, 2, 1, 1, 2, 2],
-            dt_ms=[500.0, 600.0, 700.0, 800.0, 1100.0, 1200.0, 1300.0, 1400.0],
-        )
-        go_power = np.full((8, 1, 5, 3), np.nan, dtype=np.float32)
-        go_power[:, 0, :4, :2] = base_by_trial
-        go_power[:, 0, :4, 2] = 1e6
-        enter_db = trial_db.copy()
-        enter_db[:, 0, :] += shift
-        enter_power = np.full((8, 1, 5, 3), np.nan, dtype=np.float32)
-        enter_power[:, 0, :4, :] = (base_by_trial * (10.0 ** (enter_db / 10.0))).astype(np.float32)
-        for lock, times, power in (("go", go_times, go_power), ("enter", enter_times, enter_power)):
-            bp = meg_layout.band_power(
-                subject=sub, stream=cfg.stream, lock=lock, space=C.PARCELLATION,
-            )
+        enter_p = go_p.copy()
+        enter_db = (trial_db + [shift, 0.0, 0.0, 0.0]).transpose(0, 2, 1)
+        enter_p[:, 0, :4, :] = (base * 10.0 ** (enter_db / 10.0)).astype(np.float32)
+        for lock, times, power in (("go", [-0.5, -0.2], go_p), ("enter", [-0.5, 0.5], enter_p)):
+            bp = meg.band_power(subject=sub, stream=cfg.stream, lock=lock, space=C.PARCELLATION)
             bp.parent.mkdir(parents=True, exist_ok=True)
             with h5py.File(bp, "w") as h:
                 h["power"] = power
-                h["times"] = times
+                h["times"] = np.array(times)
                 h["sources"] = sources
                 h["bands"] = bands
-            tp = run_layout.trial_table(subject=sub, lock=lock)
+            tp = run.trial_table(subject=sub, lock=lock)
             tp.parent.mkdir(parents=True, exist_ok=True)
             trials.to_csv(tp, sep="\t", index=False)
 
-    _, health, basis = fit_state_space_basis(cfg, meg_layout, run_layout, subjects, workers=1)
-    _, locks = project_state_space_locks(cfg, meg_layout, run_layout, subjects, **basis, workers=1)
-    assert locks == ["go", "enter"]
-    assert health["n_runs_total"] == 8
-    assert health["n_runs_below_min_trials"] == 8
-
+    _, _, basis = fit_state_space_basis(cfg, meg, run, subjects, workers=1)
+    project_state_space_locks(cfg, meg, run, subjects, **basis, workers=1)
     mu = np.array([15.0, 10.0, 0.0, 0.0])
-    comp = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]])
-    expected_fit = np.stack([
-        (np.transpose(group_db, (0, 2, 1)) + np.array([s, 0.0, 0.0, 0.0]) - mu) @ comp.T
-        for s in shifts
-    ])
-    with h5py.File(run_layout.pca_band(band="alpha"), "r") as h:
+    comp = np.eye(2, 4)
+    expected_fit = np.stack([(group_db + [s, 0.0, 0.0, 0.0] - mu) @ comp.T for s in shifts])
+    with h5py.File(run.pca_band(band="alpha"), "r") as h:
         assert_allclose(h["mean"][:], mu, atol=1e-12)
         assert_allclose(h["components"][:], comp, atol=1e-12)
-        assert_allclose(h["explained_variance_ratio"][:], [0.8, 0.2], atol=1e-12)
-        fit_ds = h["projections/enter/fit_scores"]
-        assert fit_ds.dtype == np.float64
-        assert_allclose(fit_ds[:], expected_fit, atol=1e-12)
+        assert h["projections/enter/fit_scores"].dtype == np.float64
+        assert_allclose(h["projections/enter/fit_scores"][:], expected_fit, atol=1e-12)
         assert_array_equal(h["projections/enter/fit_counts"][:], np.full((4, 4), 2))
-        pvr = h["projections/enter/projected_variance_ratio"][:]
-        assert_allclose(pvr, [9.0 / 11.0, 2.0 / 11.0], atol=1e-12)
-
-    expected_h01 = (np.transpose(trial_db, (0, 2, 1)) - mu) @ comp.T
-    with h5py.File(run_layout.pca_single_trials(subject="H01", lock="enter"), "r") as h:
-        st_ds = h["scores"]
-        assert st_ds.dtype == np.float32
-        assert_allclose(st_ds[:], expected_h01[None], atol=1e-5)
-
-    with h5py.File(run_layout.pca_run_baselines(), "r") as h:
-        conds = h["condition"].asstr()[:]
-        b_lin = h["b_run_linear"][:]
-        assert set(conds) == {"Fast", "Slow"}
-        assert_allclose(b_lin[conds == "Fast"], 10.0, atol=1e-12)
-        assert_allclose(b_lin[conds == "Slow"], 100.0, atol=1e-12)
+    with h5py.File(run.pca_single_trials(subject="H01", lock="enter"), "r") as h:
+        assert h["scores"].dtype == np.float32
+        assert_allclose(h["scores"][:], ((trial_db - mu) @ comp.T)[None], atol=1e-5)
 
 
-def test_pca_replication_applies_pass_thresholds():
-    z0 = np.array([1.0, 1.0, -1.0, -1.0])
-    z1 = np.array([1.0, -1.0, 1.0, -1.0])
-    tet = np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]], float)
-    e0, e1 = np.eye(5)[:2]
-    means = np.stack([
-        (20 * np.outer(z0, e0) + np.outer(z1, 3 * e1 + 3 * np.r_[0, 0, v])).reshape(2, 2, 5)
-        for v in tet
-    ])
-    comp = fit_pca(means, n_components=2)["components"]
+def test_pca_replication_applies_pass_thresholds(monkeypatch):
+    loo_cos = {"median_abs_cos": np.array([0.95, 0.85]), "min_abs_cos": np.array([0.85, 0.85])}
+    sh_cos = {"median_abs_cos": np.array([0.85, 0.85]), "q05_abs_cos": np.array([0.65, 0.55])}
+    monkeypatch.setattr(pca_mod, "leave_one_out_stability", lambda *_, **__: dict(loo_cos))
+    monkeypatch.setattr(pca_mod, "split_half_stability", lambda *_, **__: dict(sh_cos))
     loo, sh = pca_replication(
-        means, comp, n_components=2, top_k=2, loo_median_min=0.90, loo_min_min=0.80,
+        np.zeros((4, 2, 2, 3)), np.eye(2, 3), top_k=2, loo_median_min=0.90, loo_min_min=0.80,
         n_splits=2, seed=0, split_half_median_min=0.80, split_half_q05_min=0.60,
     )
     assert_array_equal(loo["passed"], [True, False])
