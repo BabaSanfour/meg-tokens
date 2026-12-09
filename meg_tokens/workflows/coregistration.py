@@ -49,7 +49,7 @@ from meg_tokens.meg.coregistration import (
 from meg_tokens.meg.meg_bids import (
     headshape_path,
     raw_meg_sessions,
-    staged_subjects,
+    resolve_subjects,
 )
 
 COARSE_ITERATIONS = 6
@@ -111,9 +111,7 @@ def coregister_subjects(
     destination = Path(output_root or bids_root)
     layout = DerivativeLayout(destination, task=project.task)
 
-    selected = list(subjects) if subjects else staged_subjects(bids_root)
-    if not selected:
-        raise FileNotFoundError(f"No staged subject MEG was found under {bids_root}")
+    selected = resolve_subjects(bids_root, subjects)
 
     outputs: list[Path] = []
 

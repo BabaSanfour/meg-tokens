@@ -17,7 +17,7 @@ from meg_tokens.behavior.features import (
 from meg_tokens.behavior.tables import read_behavior_table
 from meg_tokens.behavior.trials import started_trials
 from meg_tokens.core import ProjectConfig, WorkflowResult, normalize_subject_id
-from meg_tokens.io import DerivativeLayout, git_provenance, save_table
+from meg_tokens.io import DerivativeLayout, runtime_provenance, save_table
 
 
 def analyze_behavior(
@@ -59,7 +59,7 @@ def analyze_behavior(
         by_subject, motor_baselines, motor_baselines_by_side
     )
 
-    provenance = git_provenance()
+    provenance = runtime_provenance()
     subject_summary = summarize_behavior(trial_features)
     output_path = layout.behavior_summary()
     save_table(

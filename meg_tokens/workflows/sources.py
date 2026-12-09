@@ -11,7 +11,7 @@ import mne
 import numpy as np
 
 from meg_tokens.core import STREAMS, ProjectConfig, RunSpec, WorkflowResult
-from meg_tokens.io import DerivativeLayout, provenance_metadata, require_file, save_sidecar
+from meg_tokens.io import DerivativeLayout, require_file, runtime_provenance, save_sidecar
 from meg_tokens.meg.meg_bids import nearest_emptyroom, task_meg_sessions
 from meg_tokens.meg.preprocessing import stream_paths
 from meg_tokens.meg.sources import (
@@ -46,7 +46,7 @@ def source_models(
 
         emptyroom, hours = nearest_emptyroom(project.bids_root, subject)
         er_raw, er_record = preprocess_emptyroom(emptyroom)
-        meta = provenance_metadata()
+        meta = runtime_provenance(packages=("mne",))
         cov = mne.compute_raw_covariance(er_raw, picks="mag", method=COVARIANCE_METHOD, verbose=False)
         cov.save(paths["cov"], overwrite=True, verbose=False)
         save_sidecar(paths["cov"], {
@@ -144,7 +144,7 @@ def source_operators(
         bem=mne.read_bem_solution(models["bem"], verbose=False),
         meg=True, eeg=False, mindist=MINDIST_MM, verbose=False,
     )
-    meta = provenance_metadata()
+    meta = runtime_provenance(packages=("mne",))
     fwd_path = destination.forward(**entities)
     fwd_path.parent.mkdir(parents=True, exist_ok=True)
     mne.write_forward_solution(fwd_path, fwd, overwrite=True, verbose=False)

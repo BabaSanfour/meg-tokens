@@ -11,26 +11,20 @@ from .contract import (
 )
 from .layout import DerivativeLayout, StateSpaceLayout
 from .provenance import (
-    collect_step_git,
-    git_provenance,
-    package_provenance,
-    provenance_metadata,
-    runtime_versions,
+    STATE_SPACE_PACKAGES,
+    runtime_provenance,
     write_step_provenance,
 )
 
 __all__ = [
     "DerivativeLayout",
+    "STATE_SPACE_PACKAGES",
     "StateSpaceLayout",
-    "collect_step_git",
     "derivative_path",
     "ensure_dir",
-    "git_provenance",
     "load_table",
-    "package_provenance",
-    "provenance_metadata",
     "require_file",
-    "runtime_versions",
+    "runtime_provenance",
     "save_sidecar",
     "save_table",
     "sidecar_path",

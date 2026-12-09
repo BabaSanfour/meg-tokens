@@ -11,7 +11,7 @@ from meg_tokens.behavior.tables import add_run_metadata, read_raw_behavior_table
 from meg_tokens.behavior.tdms import TdmsRunInfo
 from meg_tokens.behavior.tdms_bids import raw_behavior_files, read_raw_behavior_sidecar
 from meg_tokens.core import ProjectConfig, WorkflowResult, normalize_subject_id
-from meg_tokens.io import DerivativeLayout, git_provenance, save_table
+from meg_tokens.io import DerivativeLayout, runtime_provenance, save_table
 
 
 def ingest_subject_behavior(
@@ -32,7 +32,7 @@ def ingest_subject_behavior(
             "`meg-tokens meg stage-raw` and `meg-tokens meg apply-raw-staging` first."
         )
 
-    provenance = git_provenance()
+    provenance = runtime_provenance()
     records = []
     for table_path in table_paths:
         metadata = read_raw_behavior_sidecar(table_path)

@@ -4,125 +4,63 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-import importlib.metadata
 import json
 from pathlib import Path
 import platform
 import shutil
-import subprocess
 from typing import Any
-from urllib.parse import urlparse
-from urllib.request import url2pathname
 
-from coco_pipe.utils import get_environment_info, get_package_version
+from coco_pipe.utils import get_environment_info
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STATE_SPACE_PACKAGES: tuple[str, ...] = (
-    "numpy", "scipy", "pandas", "scikit-learn", "mne", "h5py", "pyddm", "coco-pipe", "meg-tokens",
+    "numpy",
+    "scipy",
+    "pandas",
+    "scikit-learn",
+    "mne",
+    "h5py",
+    "pyddm",
+    "coco-pipe",
+    "meg-tokens",
 )
 
 
-def _run_git(cwd: Path, *args: str) -> tuple[str | None, str | None]:
-    """Run ``git`` in ``cwd``; return ``(stdout, None)`` or ``(None, error_detail)``."""
-    try:
-        out = subprocess.check_output(["git", "-C", str(cwd), *args], stderr=subprocess.PIPE, text=True).strip()
-    except (OSError, subprocess.CalledProcessError) as exc:
-        detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
-        return None, detail or f"git {' '.join(args)} failed"
-    return out, None
-
-
-def git_provenance(*, repo_dir: Path | None = None) -> dict[str, Any]:
-    """Return the package repository 40-char HEAD commit and dirty flag."""
+def runtime_provenance(
+    *,
+    packages: Sequence[str] | None = None,
+    repo_dir: Path | None = None,
+    hdf5: bool = False,
+) -> dict[str, Any]:
+    """Return git state and optional package versions via ``coco_pipe.utils.get_environment_info``."""
     target = REPO_ROOT if repo_dir is None else Path(repo_dir)
-    commit, _ = _run_git(target, "rev-parse", "HEAD")
-    status, _ = _run_git(target, "status", "--porcelain")
-    return {"git_commit": commit or "", "git_dirty": bool(status)}
+    pkg_map = {name: name for name in packages} if packages else None
+    env = get_environment_info(cwd=target, packages=pkg_map, short_hash=False)
+    git_hash = env.get("git_hash")
+    commit = None if git_hash in (None, "", "Unknown") else str(git_hash)
+    dirty = env.get("git_dirty")
 
-
-def provenance_metadata(*, hdf5: bool = False, repo_dir: Path | None = None) -> dict[str, str | bool | None]:
-    """Commit, dirty flag, and MNE version stored on source-space outputs."""
-    target = REPO_ROOT if repo_dir is None else Path(repo_dir)
-    commit, _ = _run_git(target, "rev-parse", "HEAD")
-    commit = commit or None
-    dirty = None if commit is None else _run_git(target, "status", "--porcelain", "--untracked-files=no")[0]
-    record: dict[str, str | bool | None] = {
+    record: dict[str, Any] = {
         "git_commit": "" if hdf5 and commit is None else commit,
-        "mne_version": get_package_version("mne"),
     }
     if dirty is not None:
         record["git_dirty"] = bool(dirty)
-    return record
-
-
-def _git_checkout_info(target: Path) -> dict[str, Any]:
-    fail = lambda reason: {"commit": None, "branch": None, "dirty": None, "source": None, "reason": reason, "path": str(target)}  # noqa: E731
-    top, err = _run_git(target, "rev-parse", "--show-toplevel")
-    if top is None:
-        return fail(err or "git rev-parse failed")
-    toplevel = Path(top).resolve()
-    if toplevel != target:
-        return fail(f"{target} is not a git checkout root (enclosing repo: {toplevel})")
-    commit, err = _run_git(target, "rev-parse", "HEAD")
-    branch, b_err = _run_git(target, "rev-parse", "--abbrev-ref", "HEAD")
-    status, s_err = _run_git(target, "status", "--porcelain")
-    if commit is None or branch is None or status is None:
-        return fail(err or b_err or s_err or "git inspection failed")
-    return {"commit": commit, "branch": branch, "dirty": bool(status), "source": "git", "reason": None, "path": str(target)}
-
-
-def package_provenance(dist_name: str, repo_dir: Path) -> dict[str, Any]:
-    """Commit, branch, and dirty state for an editable checkout or installed package."""
-    resolved = repo_dir.resolve()
-    git_info = _git_checkout_info(resolved)
-    if git_info["commit"] is not None:
-        return git_info
-
-    try:
-        raw = importlib.metadata.distribution(dist_name).read_text("direct_url.json")
-    except importlib.metadata.PackageNotFoundError:
-        raw, direct_reason = None, f"distribution {dist_name!r} is not installed"
-    else:
-        direct_reason = f"distribution {dist_name!r} has no direct_url.json" if not raw else ""
-
-    if raw:
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            direct_reason = f"invalid direct_url.json for {dist_name!r}: {exc}"
+    if packages:
+        missing = "" if hdf5 else None
+        versions = {
+            name: (
+                missing
+                if (ver := env["versions"].get(name, "Unknown")) in (None, "Unknown")
+                else ver
+            )
+            for name in packages
+        }
+        if hdf5:
+            for name, ver in versions.items():
+                record[f"{name.replace('-', '_')}_version"] = ver
         else:
-            vcs_info = data.get("vcs_info")
-            commit = vcs_info.get("commit_id") if isinstance(vcs_info, Mapping) else None
-            if commit:
-                return {"commit": str(commit), "branch": None, "dirty": False, "source": "direct_url.json", "reason": None, "path": str(resolved)}
-            url = data.get("url")
-            if isinstance(url, str) and url.startswith("file://"):
-                file_info = _git_checkout_info(Path(url2pathname(urlparse(url).path)).resolve())
-                if file_info["commit"] is not None:
-                    return file_info
-                direct_reason = str(file_info["reason"])
-            else:
-                direct_reason = f"direct_url.json for {dist_name!r} has no vcs_info.commit_id"
-
-    git_info["reason"] = f"{git_info['reason']}; {direct_reason}"
-    return git_info
-
-
-def runtime_versions(packages: Sequence[str], *, missing: str | None = None) -> dict[str, str | None]:
-    """Return installed package versions via ``coco_pipe.utils.get_environment_info``."""
-    env = get_environment_info(cwd=REPO_ROOT, packages={p: p for p in packages})
-    return {name: missing if ver == "Unknown" else ver for name, ver in env["versions"].items()}
-
-
-def collect_step_git() -> dict[str, dict[str, Any]]:
-    """Collect git/install provenance for ``meg-tokens`` and ``coco-pipe``."""
-    import coco_pipe
-    import meg_tokens
-
-    return {
-        "meg_tokens": package_provenance("meg-tokens", Path(meg_tokens.__file__).resolve().parents[1]),
-        "coco_pipe": package_provenance("coco-pipe", Path(coco_pipe.__file__).resolve().parents[1]),
-    }
+            record["versions"] = {"python": env["python_version"], **versions}
+    return record
 
 
 def write_step_provenance(
@@ -133,8 +71,8 @@ def write_step_provenance(
     config_path: str | Path | None,
     elapsed_s: float,
     health: Mapping[str, Any],
-    git_at_start: Mapping[str, Any],
     started_utc: str,
+    env_at_start: Mapping[str, Any],
 ) -> Path:
     """Copy the run TOML and write ``<step>_provenance.json``."""
     run_layout.output_root.mkdir(parents=True, exist_ok=True)
@@ -143,20 +81,19 @@ def write_step_provenance(
         if src.is_file() and src.resolve() != dst.resolve():
             shutil.copy2(src, dst)
 
-    env = get_environment_info(cwd=REPO_ROOT, packages={p: p for p in STATE_SPACE_PACKAGES})
-    versions: dict[str, str | None] = {"python": env["python_version"]}
-    for name in STATE_SPACE_PACKAGES:
-        ver = env["versions"].get(name, "Unknown")
-        versions[name] = None if ver == "Unknown" else ver
-
+    git = {
+        key: env_at_start[key]
+        for key in ("git_commit", "git_dirty")
+        if key in env_at_start
+    }
     payload = {
         "step": step,
         "started_utc": started_utc,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "elapsed_s": round(float(elapsed_s), 3),
         "host": platform.node(),
-        "versions": versions,
-        "git": dict(git_at_start),
+        "versions": dict(env_at_start.get("versions", {})),
+        "git": git,
         "config": config.to_dict(),
         "health": dict(health),
     }

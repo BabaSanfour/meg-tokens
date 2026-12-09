@@ -26,7 +26,7 @@ import mne
 import numpy as np
 
 from meg_tokens.core import STREAMS, ProjectConfig, RunSpec
-from meg_tokens.io import DerivativeLayout, provenance_metadata, require_file, save_sidecar
+from meg_tokens.io import DerivativeLayout, require_file, runtime_provenance, save_sidecar
 from meg_tokens.meg.meg_bids import task_meg_sessions
 from meg_tokens.meg.sources import (
     beamformer,
@@ -64,7 +64,7 @@ def recording(
         return leakage_from_resolution(resolution_matrix(raw.info, estimator, fwd, operator), src, structures)
 
     record = {
-        **provenance_metadata(),
+        **runtime_provenance(packages=("mne",)),
         "subject": run.subject, "condition": run.condition, "run": run.run, "stream": stream, "rank": rank,
         "n_cortex": int(fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"]),
         "unassigned_volume_sources": int((~assigned).sum()),
@@ -129,7 +129,7 @@ def summary(directory: Path) -> dict:
                     if value is not None and np.isfinite(value):
                         bucket[part].append(float(value))
     return {
-        **provenance_metadata(),
+        **runtime_provenance(packages=("mne",)),
         "n_records": {stream: sum(r["stream"] == stream for r in records) for stream in sorted({r["stream"] for r in records})},
         "medians": {
             key: {name: {part: (round(float(np.median(v)), 4) if v else None) for part, v in parts.items()}

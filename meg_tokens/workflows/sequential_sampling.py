@@ -7,9 +7,7 @@ from __future__ import annotations
 
 from functools import partial
 from pathlib import Path
-import hashlib
 import json
-import sys
 from typing import Any, Mapping, Optional, Sequence
 
 import pandas as pd
@@ -52,34 +50,40 @@ from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import (
     DerivativeLayout,
-    git_provenance,
     load_table,
     require_file,
-    runtime_versions,
+    runtime_provenance,
     save_table,
     sidecar_path,
 )
 
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SSM_PACKAGES: tuple[str, ...] = ("pyddm", "numpy", "pandas", "scipy")
 
-
-def _source_tree_sha256() -> str:
-    """Hash the Python and shell sources that define this analysis."""
-    paths = sorted(
-        path
-        for base in (_REPO_ROOT / "meg_tokens", _REPO_ROOT / "scripts")
-        if base.exists()
-        for path in base.rglob("*")
-        if path.is_file() and path.suffix in {".py", ".sh"}
-    )
-    digest = hashlib.sha256()
-    for path in paths:
-        digest.update(str(path.relative_to(_REPO_ROOT)).encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
+_MODEL_SPEC: dict[str, object] = {
+    "model_parameters": {model: list(names) for model, names in MODEL_PARAMETERS.items()},
+    "condition_parameterization": (
+        "parameters are fit separately within each subject × condition × "
+        "model cell; pooled statistics are subject-level"
+    ),
+    "timing": {
+        "token_interval_s": TOKEN_INTERVAL_S,
+        "decision_time_origin": "go cue; dt_ms is tEnterTarget - tGO minus the hand's motor baseline",
+        "evidence_step_k_at_s": "0.2 * k (first token about 0.214 s after the go cue)",
+        "evidence_after_last_token": "hold",
+    },
+    "likelihood": {
+        "loss": "PyDDM LossLikelihood",
+        "mixture_coef": MIXTURE_COEF,
+        "mixture_distribution": "uniform contaminant over [0, t_dur_s], the same horizon for every fit",
+    },
+    "fit_seed": FIT_SEED,
+    "optimizer": {
+        "method": "scipy differential_evolution via pyddm.fit_adjust_model",
+        "maxiter": FIT_MAXITER,
+        "converged": "finite best objective and no iteration-limit stop",
+    },
+}
 
 
 def _solver_metadata(
@@ -121,57 +125,6 @@ def _robustness_configuration_settings(
 ) -> dict[str, FitSettings]:
     """Map each robustness configuration name to its FitSettings."""
     return {name: robustness_settings(name) for name in configurations}
-
-
-def _model_provenance(
-    *,
-    settings: FitSettings | None = None,
-    configuration_settings: Mapping[str, FitSettings] | None = None,
-    timecourse_dt_s: float | None = None,
-) -> dict[str, object]:
-    """Shared model, solver, likelihood, and software provenance."""
-    if settings is not None and configuration_settings is not None:
-        raise ValueError("pass either settings or configuration_settings, not both")
-    software = runtime_versions(
-        ("pyddm", "numpy", "pandas", "scipy"), missing="unavailable"
-    )
-    provenance: dict[str, object] = {
-        "model_parameters": {model: list(names) for model, names in MODEL_PARAMETERS.items()},
-        "condition_parameterization": (
-            "parameters are fit separately within each subject × condition × "
-            "model cell; pooled statistics are subject-level"
-        ),
-        "timing": {
-            "token_interval_s": TOKEN_INTERVAL_S,
-            "decision_time_origin": "go cue; dt_ms is tEnterTarget - tGO minus the hand's motor baseline",
-            "evidence_step_k_at_s": "0.2 * k (first token about 0.214 s after the go cue)",
-            "evidence_after_last_token": "hold",
-        },
-        "likelihood": {
-            "loss": "PyDDM LossLikelihood",
-            "mixture_coef": MIXTURE_COEF,
-            "mixture_distribution": "uniform contaminant over [0, t_dur_s], the same horizon for every fit",
-        },
-        "fit_seed": FIT_SEED,
-        "optimizer": {
-            "method": "scipy differential_evolution via pyddm.fit_adjust_model",
-            "maxiter": FIT_MAXITER,
-            "converged": "finite best objective and no iteration-limit stop",
-        },
-        **git_provenance(),
-        "source_tree_sha256": _source_tree_sha256(),
-        "python": sys.version,
-        "software": software,
-    }
-    if configuration_settings is not None:
-        provenance["configuration_settings"] = {
-            name: _settings_metadata(cfg_settings, timecourse_dt_s=timecourse_dt_s)
-            for name, cfg_settings in configuration_settings.items()
-        }
-    else:
-        resolved_settings = DEFAULT_SETTINGS if settings is None else settings
-        provenance.update(_settings_metadata(resolved_settings, timecourse_dt_s=timecourse_dt_s))
-    return provenance
 
 
 def _selected_features(
@@ -227,7 +180,9 @@ def _ssm_fit_metadata(
             "parameters_at_range_limit": "held at estimate; standard error NaN",
             "outside_final_full_data": "disabled for held-out/recovery/robustness",
         },
-        **_model_provenance(timecourse_dt_s=TIME_COURSE_STEP_S),
+        **_MODEL_SPEC,
+        **runtime_provenance(packages=_SSM_PACKAGES),
+        **_settings_metadata(DEFAULT_SETTINGS, timecourse_dt_s=TIME_COURSE_STEP_S),
     }
 
 
@@ -342,6 +297,18 @@ def _write(
     else:
         stage = "thura2012_mechanistic_evaluation"
         eligibility_scope = "canonical primary_analysis_eligible; non-positive dt excluded only by first-passage scoring"
+    if settings is not None and configuration_settings is not None:
+        raise ValueError("pass either settings or configuration_settings, not both")
+    settings_meta = (
+        {
+            "configuration_settings": {
+                cfg_name: _settings_metadata(cfg_settings)
+                for cfg_name, cfg_settings in configuration_settings.items()
+            }
+        }
+        if configuration_settings is not None
+        else _settings_metadata(DEFAULT_SETTINGS if settings is None else settings)
+    )
     metadata = {
         "stage": stage,
         "analysis": name,
@@ -349,10 +316,9 @@ def _write(
         "excluded_subjects": excluded or [],
         "input_files": [str(value) for value in inputs],
         "models": list(MECHANISTIC_MODELS),
-        **_model_provenance(
-            settings=settings,
-            configuration_settings=configuration_settings,
-        ),
+        **_MODEL_SPEC,
+        **runtime_provenance(packages=_SSM_PACKAGES),
+        **settings_meta,
         "n_starts": values("n_starts"),
         "simulation_seeds": values("simulation_seed"),
         "recovery_repetition_indices": values("repetition"),
@@ -605,8 +571,8 @@ def _subject_fit_provenance(
     *,
     subject: str,
     require_commit: bool = True,
-) -> tuple[str, str]:
-    """Read and validate the source identity stored beside one fit table."""
+) -> str:
+    """Read and validate the git commit stored beside one fit table."""
     metadata_path = sidecar_path(path)
     if not metadata_path.is_file():
         raise ValueError(f"missing fit provenance sidecar for {subject}: {metadata_path}")
@@ -617,10 +583,7 @@ def _subject_fit_provenance(
         raise ValueError(f"invalid fit provenance sidecar for {subject}: {metadata_path}") from error
     if not isinstance(metadata, Mapping):
         raise ValueError(f"invalid fit provenance sidecar for {subject}: {metadata_path}")
-    source_hash = metadata.get("source_tree_sha256")
     commit = metadata.get("git_commit")
-    if not isinstance(source_hash, str) or not source_hash:
-        raise ValueError(f"fit provenance sidecar for {subject} has no source_tree_sha256")
     if require_commit:
         if not isinstance(commit, str) or not commit:
             raise ValueError(f"fit provenance sidecar for {subject} has no git_commit")
@@ -629,7 +592,7 @@ def _subject_fit_provenance(
             commit = ""
         elif not isinstance(commit, str):
             raise ValueError(f"fit provenance sidecar for {subject} has invalid git_commit")
-    return source_hash, commit
+    return commit
 
 
 def _validate_subject_provenance(
@@ -637,43 +600,32 @@ def _validate_subject_provenance(
     *,
     require_commit: bool = True,
 ) -> dict[str, object]:
-    """Validate that every per-subject derivative comes from one source tree."""
-    hashes: dict[str, set[str]] = {}
+    """Validate that every per-subject derivative comes from one git commit."""
     commits: set[str] = set()
     for subject, paths in paths_by_subject.items():
         if not paths:
             raise ValueError(f"no provenance files recorded for {subject}")
-        subject_hashes: set[str] = set()
+        subject_commits: set[str] = set()
         for path in paths:
-            source_hash, commit = _subject_fit_provenance(
+            commit = _subject_fit_provenance(
                 path, subject=subject, require_commit=require_commit
             )
-            subject_hashes.add(source_hash)
             if commit:
+                subject_commits.add(commit)
                 commits.add(commit)
-        if len(subject_hashes) != 1:
+        if len(subject_commits) > 1:
             raise ValueError(
-                f"per-subject derivatives for {subject} come from different source trees: "
-                f"{sorted(subject_hashes)}"
+                f"per-subject derivatives for {subject} come from different git commits: "
+                f"{sorted(subject_commits)}"
             )
-        hashes[subject] = subject_hashes
-    all_hashes = {value for values in hashes.values() for value in values}
-    if len(all_hashes) != 1:
-        raise ValueError(
-            "subject derivatives were generated by different source trees: "
-            f"{ {subject: next(iter(values)) for subject, values in hashes.items()} }"
-        )
     if len(commits) > 1:
         raise ValueError(
             "subject derivatives were generated from different git commits: "
             f"{sorted(commits)}"
         )
-    accepted_hash = next(iter(all_hashes))
-    accepted_commit = next(iter(commits)) if commits else ""
     return {
         "accepted_subject_count": len(paths_by_subject),
-        "accepted_subject_source_tree_sha256": accepted_hash,
-        "accepted_subject_git_commit": accepted_commit,
+        "accepted_subject_git_commit": next(iter(commits)) if commits else "",
         "required_n_starts": FIT_N_STARTS,
     }
 
@@ -686,7 +638,7 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
     pooled: dict[str, list[pd.DataFrame]] = {name: [] for name in names}
     inputs = [features_path]
     missing = []
-    subject_provenance: dict[str, tuple[str, str]] = {}
+    fit_paths_by_subject: dict[str, list[Path]] = {}
     def subject_tables(subject: str, name: str) -> tuple[list[Path], Optional[pd.DataFrame]]:
         """One subject's table: the whole-subject file, or its three condition files."""
         whole = layout.behavior_subject_analysis(subject, name)
@@ -717,10 +669,7 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
                 f"incomplete mechanistic fit for {subject}: expected {len(expected_keys)} rows"
             )
         _validate_primary_fit_diagnostics(fit_table, subject=subject, required_n_starts=FIT_N_STARTS)
-        identities = {_subject_fit_provenance(path, subject=subject) for path in fit_paths}
-        if len(identities) != 1:
-            raise ValueError(f"condition fits for {subject} come from different source trees: {identities}")
-        subject_provenance[subject] = next(iter(identities))
+        fit_paths_by_subject[subject] = fit_paths
         for name in names:
             paths, table = subject_tables(subject, name)
             if table is None:
@@ -731,17 +680,10 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
         raise ValueError(f"subject fit array incomplete; missing subjects: {missing}")
     tables = {name: pd.concat(values, ignore_index=True) for name, values in pooled.items()}
     fits = tables["ssmcomparison"]
-    provenance_values = set(subject_provenance.values())
-    if len(provenance_values) != 1:
-        raise ValueError(
-            "subject mechanistic fits were generated by different source trees: "
-            f"{subject_provenance}"
-        )
-    accepted_hash, accepted_commit = next(iter(provenance_values))
+    validated = _validate_subject_provenance(fit_paths_by_subject, require_commit=True)
     accepted_provenance = {
-        "accepted_subject_count": len(subject_provenance),
-        "accepted_subject_source_tree_sha256": accepted_hash,
-        "accepted_subject_git_commit": accepted_commit,
+        "accepted_subject_count": validated["accepted_subject_count"],
+        "accepted_subject_git_commit": validated["accepted_subject_git_commit"],
         "primary_fit_required_n_starts": FIT_N_STARTS,
     }
     write = partial(

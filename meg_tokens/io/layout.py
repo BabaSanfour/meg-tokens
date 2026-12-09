@@ -444,17 +444,6 @@ class DerivativeLayout:
             extension=extension,
         )
 
-    def band_power_subjects(self, *, stream: str, lock: str) -> list[str]:
-        """Sorted subject IDs with assembled band-power trial tables for ``stream`` and ``lock``."""
-        pattern = f"sub-*/meg/sub-*_task-{self.task}_proc-{stream}_desc-{lock}_trials.tsv"
-        return sorted(
-            {
-                normalize_subject_id(path.name.split("_", 1)[0].removeprefix("sub-"))
-                for path in (self.root / "derivatives").glob(pattern)
-                if path.is_file() and path.parent.parent.name != "sub-group"
-            }
-        )
-
 
 @dataclass(frozen=True)
 class StateSpaceLayout:

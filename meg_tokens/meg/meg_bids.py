@@ -23,7 +23,7 @@ import csv
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Sequence
 
 import mne
 from mne_bids import BIDSPath, write_raw_bids
@@ -115,6 +115,22 @@ def staged_subjects(bids_root: str | Path) -> list[str]:
         for path in root.glob("sub-*")
         if path.is_dir() and (path / "meg").is_dir()
     )
+
+
+def resolve_subjects(
+    bids_root: str | Path,
+    subjects: Sequence[str] | None = None,
+) -> list[str]:
+    """Return explicit ``subjects`` or every staged subject under ``bids_root``."""
+    if subjects is not None:
+        selected = list(subjects)
+        if not selected:
+            raise ValueError("subjects must be non-empty when specified")
+        return selected
+    selected = staged_subjects(bids_root)
+    if not selected:
+        raise FileNotFoundError(f"No staged subject MEG was found under {bids_root}")
+    return selected
 
 
 def epoched_meg_runs(

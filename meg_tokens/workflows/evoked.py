@@ -19,7 +19,7 @@ from meg_tokens.core.constants import (
     TWELVE_CONDITIONS,
     WINDOWS,
 )
-from meg_tokens.io import DerivativeLayout, provenance_metadata, require_file, save_sidecar
+from meg_tokens.io import DerivativeLayout, require_file, runtime_provenance, save_sidecar
 from meg_tokens.meg.band_power import fsaverage_morph, hcp_labels, morph_map
 from meg_tokens.meg.evoked import condition_masks, source_time_courses
 from meg_tokens.meg.meg_bids import epoched_meg_runs
@@ -100,7 +100,7 @@ def evoked_subject(
         attrs = {
             "subject": subject, "stream": stream, "lock": lock, "method": METHOD, "lambda2": LAMBDA2,
             "nave": 1, "filter": f"{HIGH_PASS:g}-{LOW_PASS:g} Hz as cleaned", "baseline": "none",
-            **provenance_metadata(hdf5=True),
+            **runtime_provenance(packages=("mne",), hdf5=True),
         }
         path = destination.evoked(subject=subject, stream=stream, lock=lock, space=PARCELLATION)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -125,7 +125,7 @@ def evoked_subject(
             handle.create_dataset("times", data=times)
             handle.attrs.update({**attrs, "orientation": "cortex normal", "space": "fsaverage oct6"})
         save_sidecar(path, {
-            **provenance_metadata(),
+            **runtime_provenance(packages=("mne",)),
             "subject": subject, "stream": stream, "lock": lock, "analysis_window_s": list(WINDOWS[lock]),
             "regions": "cortex normal component, mean_flip per HCP-MMP1 region",
             "deep": "mean of each of x, y, z (head coordinates) per aseg structure",

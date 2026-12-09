@@ -60,9 +60,9 @@ from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.io import (
     DerivativeLayout,
-    git_provenance,
     load_table,
     require_file,
+    runtime_provenance,
     save_table,
 )
 
@@ -173,7 +173,7 @@ def analyze_behavior_characterization(
     }
 
     analysis_subjects = sorted(features["subject"].unique())
-    provenance = git_provenance()
+    provenance = runtime_provenance()
     outputs = []
     for name, table in tables.items():
         output_path = layout.behavior_analysis(name)

@@ -19,7 +19,7 @@ from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.checks import (
     artifact_locked, clean_spectra, line_noise, line_noise_qa, random_times, rim_index, tonic_muscle_mask,
 )
-from meg_tokens.meg.meg_bids import raw_meg_path, raw_meg_sessions, staged_subjects
+from meg_tokens.meg.meg_bids import raw_meg_path, raw_meg_sessions, resolve_subjects
 from meg_tokens.meg.preprocessing import (
     artifact_events, magnetometer_names, magnetometer_picks, read_staged_raw, repair_flux_jumps, stream_paths,
 )
@@ -112,7 +112,7 @@ def checks_group(
     """The cohort's cleaning checks: the group file that the figures read, with the numbers the report quotes
     in its sidecar. Recordings are averaged within subject first; medians are over subjects."""
     layout, destination = _layouts(project, output_root)
-    selected = list(subjects or staged_subjects(project.bids_root))
+    selected = resolve_subjects(project.bids_root, subjects)
     inputs = []
 
     # Cleaning: per recording, log10 power on the median magnetometer and over the rim; the line spectra; the

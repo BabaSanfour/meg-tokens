@@ -29,7 +29,7 @@ from meg_tokens.meg.epoching import (
 )
 from meg_tokens.meg.meg_bids import (
     raw_meg_path,
-    staged_subjects,
+    resolve_subjects,
     task_meg_sessions,
 )
 from meg_tokens.meg.preprocessing import (
@@ -185,7 +185,7 @@ def epoch_thresholds(
     thresholds from part of the cohort would quietly differ from the rule.
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    selected = list(subjects or staged_subjects(project.bids_root))
+    selected = resolve_subjects(project.bids_root, subjects)
     outputs: list[Path] = []
     for stream in settings.streams:
         paths = [layout.epoch_amplitudes(subject=subject, stream=stream) for subject in selected]

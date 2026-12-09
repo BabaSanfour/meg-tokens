@@ -29,8 +29,8 @@ from meg_tokens.core.constants import (
 )
 from meg_tokens.io import (
     DerivativeLayout,
-    provenance_metadata,
     require_file,
+    runtime_provenance,
     save_sidecar,
     sidecar_path,
 )
@@ -164,7 +164,7 @@ def band_power_run(
         record = {
             "subject": run.subject, "run": run.run, "condition": run.condition, "stream": stream, "band": band,
             "parcellation": PARCELLATION, "sfreq": sfreq, **extra_attrs,
-            **provenance_metadata(hdf5=True),
+            **runtime_provenance(packages=("mne",), hdf5=True),
         }
         handles = {"regions": h5py.File(region_out, "w")}
         if fsavg_out is not None:
@@ -286,10 +286,10 @@ def band_power_merge(
                 "subject": subject, "stream": stream, "lock": lock, "method": method,
                 "lambda2": LAMBDA2 if method == METHOD else np.nan,
                 "parcellation": PARCELLATION, "sfreq": sfreq, "power": "linear |z|^2",
-                **provenance_metadata(hdf5=True),
+                **runtime_provenance(packages=("mne",), hdf5=True),
             })
         save_sidecar(path, {
-            **provenance_metadata(),
+            **runtime_provenance(packages=("mne",)),
             "subject": subject, "stream": stream, "lock": lock, "space": PARCELLATION,
             "analysis_window_s": list(WINDOWS[lock]), "method": method,
             "lambda2": LAMBDA2 if method == METHOD else None,
@@ -454,7 +454,7 @@ def band_power_means(
                 handle.create_dataset(key, data=value)
             handle.attrs.update({
                 "subject": subject, "stream": stream, "lock": lock,
-                **_MEANS_ATTRS, **provenance_metadata(hdf5=True),
+                **_MEANS_ATTRS, **runtime_provenance(packages=("mne",), hdf5=True),
             })
         outputs.append(path)
     return WorkflowResult(
@@ -596,7 +596,7 @@ def band_power_means_fsaverage(
             handle.create_dataset("times", data=times)
             handle.attrs.update({
                 "subject": subject, "stream": stream, "lock": lock, "band": band,
-                **_MEANS_ATTRS, **provenance_metadata(hdf5=True),
+                **_MEANS_ATTRS, **runtime_provenance(packages=("mne",), hdf5=True),
             })
         outputs.append(path)
     return WorkflowResult(
