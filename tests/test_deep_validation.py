@@ -248,17 +248,18 @@ def test_omitted_forward_applies_ctf_compensation(synth_deep_mixed, tmp_path, mo
         raw_info["dev_head_t"], raw_info["bads"] = s.info["dev_head_t"], ["MAG_BAD"]
         for i, ch in enumerate(raw_info["chs"]):
             ch["coord_frame"] = FIFF.FIFFV_COORD_DEVICE
-            ch["coil_type"] = FIFF.FIFFV_COIL_POINT_MAGNETOMETER if i < len(all_mags) else FIFF.FIFFV_COIL_CTF_REF_MAG
             ch["loc"] = mag_locs[i] if i < len(all_mags) else ref_locs[i - len(all_mags)]
+            ch["coil_type"] = int(FIFF.FIFFV_COIL_POINT_MAGNETOMETER) | ((3 << 16) if i < len(all_mags) else 0)
         raw_info["comps"] = [{"ctfkind": 3, "kind": 3, "save_calibrated": False, "rowcals": np.ones(len(all_mags)), "colcals": np.ones(4), "data": {"data": comp_mat.copy(), "nrow": len(all_mags), "ncol": 4, "row_names": list(all_mags), "col_names": list(ref_names)}}]
-    raw_info.set_current_comp(3)
+    sim_info = mne.pick_info(raw_info, list(range(len(mag_names))), copy=True, verbose=False)
+    sim_info["bads"] = []
     lay = DerivativeLayout(tmp_path, task="tokens")
     for p in (lay.source_models(subject="H01")["bem"], lay.trans(subject="H01", run="1", condition="Fast")):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.touch()
     vol_src = mne.setup_volume_source_space(subject=None, pos=20.0, sphere=(0.0, 0.0, 0.0, 0.03), add_interpolator=False, verbose=False)
     captured_fwds = []
-    monkeypatch.setattr(dv, "load_run1_assets", lambda *a, **kw: replace(s.assets, layout=lay, raw_info=raw_info, sim_info=dv._pick_mag_info(raw_info, mag_names)))
+    monkeypatch.setattr(dv, "load_run1_assets", lambda *a, **kw: replace(s.assets, layout=lay, raw_info=raw_info, sim_info=sim_info))
     monkeypatch.setattr(mne, "read_bem_solution", lambda *a, **kw: s.sphere)
     monkeypatch.setattr(mne, "read_trans", lambda *a, **kw: s.trans)
     monkeypatch.setattr(mne, "setup_volume_source_space", lambda *a, **kw: vol_src)
@@ -269,7 +270,7 @@ def test_omitted_forward_applies_ctf_compensation(synth_deep_mixed, tmp_path, mo
     monkeypatch.setattr(dv, "inject_and_reconstruct", lambda *a, **kw: ({m: dict(targ_power=np.zeros((1, len(s.labels) + 17)), full_targ_power=np.zeros(s.n_cortex + s.n_vol)) for m in dv.OSC_METHODS}, np.zeros((len(mag_names), 10))))
     dv.run_omitted_and_nearest_controls(SimpleNamespace(bids_root=tmp_path, subjects_dir=tmp_path, task="tokens"), subject="H01", stream="dss", band="beta", out_dir=tmp_path)
     fwd_used = captured_fwds[0]
-    assert fwd_used.ch_names == mag_names and np.array_equal(fwd_used["sol"]["data"], fwd_used["_orig_sol"])
+    assert fwd_used["sol"]["row_names"] == mag_names and np.array_equal(fwd_used["sol"]["data"], fwd_used["_orig_sol"])
     g_uncomp = mne.make_forward_solution(s.info, trans=s.trans, src=vol_src, bem=s.sphere, meg=True, eeg=False, mindist=5.0, verbose=False)["sol"]["data"]
     ref_info = mne.pick_info(raw_info, list(range(len(all_mags), len(all_mags) + 4)), copy=True, verbose=False)
     for ch in ref_info["chs"]:
