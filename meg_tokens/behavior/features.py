@@ -20,7 +20,7 @@ from meg_tokens.behavior.schema import (
     validate_trial_features,
 )
 from meg_tokens.behavior.trials import OUTCOME_LABELS
-from meg_tokens.core.constants import SIDE_NAMES
+from meg_tokens.core.constants import CLASS_NAMES, SIDE_NAMES, TASK_CONDITIONS
 
 
 def calculate_motor_baseline(rt_dfs: list[pd.DataFrame]) -> float:
@@ -78,7 +78,7 @@ def design_spd_at_decision(
     return evidence_after_tokens(profile, n_tokens_at_decision, prior=0.5)
 
 
-def _design_evidence(
+def design_evidence(
     token_directions: object,
     *,
     target: int,
@@ -128,12 +128,6 @@ def build_trial_features(
     baseline for any missing hand) and retains every row with eligibility flags.
     """
     rows = []
-    class_names = {
-        0: "unclassified",
-        1: "easy",
-        2: "ambiguous",
-        3: "misleading",
-    }
     for subject, tables in sorted(by_subject.items()):
         pooled_baseline = motor_baselines[subject]
         side_baselines = (motor_baselines_by_side or {}).get(subject, {})
@@ -153,7 +147,7 @@ def build_trial_features(
                     errors="coerce",
                 ).iloc[0]
                 has_choice = bool(pd.notna(raw_rt))
-                is_task = condition.lower() in {"fast", "slow"}
+                is_task = condition.lower() in TASK_CONDITIONS
                 trial_side = int(trial["nChoiceMade"])
                 motor_baseline = side_baselines.get(trial_side, pooled_baseline)
                 dt = (
@@ -204,7 +198,7 @@ def build_trial_features(
                     "initial_time_ms": int(trial["nInitialTime"]),
                     "source_file": trial["source_file"],
                     "trial_class": trial_class,
-                    "trial_class_name": class_names.get(
+                    "trial_class_name": CLASS_NAMES.get(
                         trial_class,
                         "unclassified",
                     ),
@@ -234,7 +228,7 @@ def build_trial_features(
                     ),
                     "decision_token_index": decision_token_index,
                     "token_directions": trial["sTokenDirs"],
-                    **_design_evidence(
+                    **design_evidence(
                         trial["sTokenDirs"],
                         target=correct_side,
                         n_tokens_at_decision=tokens_seen if has_choice else 0,
@@ -258,11 +252,16 @@ def build_trial_features(
     return features
 
 
+def side_label(codes: pd.Series) -> pd.Series:
+    """Map numeric side codes (1 = right, 2 = left) to side labels, or ``''``."""
+    return pd.to_numeric(codes, errors="coerce").map(SIDE_NAMES).fillna("")
+
+
 def chosen_frame_token_lead(
     token_lead: pd.Series,
     is_correct: pd.Series,
 ) -> pd.Series:
-    """Token lead at commitment referenced to the chosen target (positive favours chosen)."""
+    """Token lead at decision referenced to the chosen target (positive favours chosen)."""
     lead = pd.to_numeric(token_lead, errors="coerce").to_numpy(dtype=float)
     correct = is_correct.astype("boolean")
     sign = np.where(correct.fillna(False).to_numpy(dtype=bool), 1.0, -1.0)
@@ -274,24 +273,44 @@ def chosen_frame_token_lead(
     return pd.Series(values, index=token_lead.index, dtype=float)
 
 
-def evidence_side_at_commitment(
+def evidence_side_at_decision(
     token_lead: pd.Series,
     correct_side: pd.Series,
 ) -> pd.Series:
-    """Target side favoured by token lead at commitment: ``'right'``, ``'left'``, ``'tie'``, or ``''``."""
+    """Target side favoured by token lead at decision: ``'right'``, ``'left'``, ``'tie'``, or ``''``."""
     lead = pd.to_numeric(token_lead, errors="coerce")
     side = pd.to_numeric(correct_side, errors="coerce")
     valid = side.isin(SIDE_NAMES) & lead.notna()
     return pd.Series(
         np.select(
             [valid & (lead > 0), valid & (lead < 0), valid],
-            [
-                side.map(SIDE_NAMES).fillna(""),
-                (3 - side).map(SIDE_NAMES).fillna(""),
-                "tie",
-            ],
+            [side_label(side), side_label(3 - side), "tie"],
             default="",
         ),
         index=token_lead.index,
         dtype="object",
     )
+
+
+def error_lead_favoured_unchosen(
+    is_correct: pd.Series,
+    lead_chosen: pd.Series,
+) -> pd.Series:
+    """Flag error trials where the chosen-frame token lead favoured the unchosen target."""
+    is_error = (~is_correct.astype("boolean")).fillna(False).to_numpy(dtype=bool)
+    lead = pd.to_numeric(lead_chosen, errors="coerce").to_numpy(dtype=float)
+    return pd.Series(is_error & (lead < 0), index=lead_chosen.index, dtype=bool)
+
+
+def error_lead_counts(
+    is_correct: pd.Series,
+    lead_chosen: pd.Series,
+) -> dict[str, int]:
+    """Count error trials by whether the chosen-frame token lead favoured unchosen, tied, or chosen."""
+    is_error = (~is_correct.astype("boolean")).fillna(False).to_numpy(dtype=bool)
+    lead = pd.to_numeric(lead_chosen, errors="coerce").to_numpy(dtype=float)
+    return {
+        "n_errors_lead_unchosen": int((is_error & (lead < 0)).sum()),
+        "n_errors_lead_tied": int((is_error & (lead == 0)).sum()),
+        "n_errors_lead_chosen": int((is_error & (lead > 0)).sum()),
+    }
