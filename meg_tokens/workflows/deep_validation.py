@@ -1224,6 +1224,14 @@ def _line_handle(line2d: Any, marker: str, label: str, **kwargs: Any) -> Any:
     return line2d([0], [0], marker=marker, linestyle="None", label=label, **kwargs)
 
 
+def _auc_ylim(values: Sequence[float]) -> tuple[float, float]:
+    finite = [float(v) for v in values if np.isfinite(v)]
+    if not finite:
+        return (0.0, 1.02)
+    low = max(0.0, min(0.45, float(np.floor((min(finite) - 0.02) / 0.05) * 0.05)))
+    return (low, 1.02)
+
+
 def _plot_fig3_metric_panel(
     ax: Any, t2_20: Mapping[tuple[str, str, str, str], Mapping[str, Any]], band: str, key: str, *,
     frozen_val: float, frozen_label: str, expl_val: float, expl_label: str,
@@ -1291,7 +1299,7 @@ def build_validation_figures(
                 if n_dss < min_valid or n_ica < min_valid:
                     ann, ann_color = f"not evaluable (n < {min_valid}: dss={n_dss}, ica={n_ica})", "#555555"
                 else:
-                    ann, ann_color = f"{row_dss['null_db_med']:+.2f} dB (fb={row_dss['n_fallback_abs_denom']})", "#333333"
+                    ann, ann_color = f"DSS {row_dss['null_db_med']:+.2f} dB (fb={row_dss['n_fallback_abs_denom']})", "#333333"
                 ax.text(1.02, y_idx, ann, transform=ax.get_yaxis_transform(), va="center", fontsize=6.3, color=ann_color)
             if r_idx == 0 and c_idx == 0:
                 handles, _ = ax.get_legend_handles_labels()
@@ -1305,7 +1313,10 @@ def build_validation_figures(
                     handles=[_line_handle(line2d, "o", f"{lbl}: not evaluable (n < {min_valid})", markerfacecolor="none", markeredgecolor=col, markeredgewidth=1.3, markersize=5.5) for lbl, col in (("DSS", "#1f77b4"), ("ICA", "#ff7f0e"))],
                     loc="lower right", fontsize=7.2, framealpha=0.9,
                 )
-    fig1.suptitle("Part (a): Cortex-Only Null Leakage Gain (DSS vs ICA)", fontsize=13)
+    fig1.suptitle(
+        "Cortex-Only Null Leakage Gain (DSS & ICA; right margin shows DSS median null shift and abs-denom fallbacks)",
+        fontsize=12.5,
+    )
     fig1.subplots_adjust(left=0.16, right=0.79, top=0.92, bottom=0.05, wspace=0.56, hspace=0.26)
     figs["fig1_cortex_only_null"] = fig1
 
@@ -1318,6 +1329,7 @@ def build_validation_figures(
         ("single_win_auc_db_med", "--s", 0.75, "SW dB med"),
         ("single_win_auc_db_q25", ":^", 0.6, "SW dB Q25"),
     )
+    fig2_vals: list[float] = []
     for t_idx, (tier_title, tier_structs) in enumerate(tiers):
         for b_idx, band in enumerate(BANDS):
             ax = axes2[t_idx, b_idx]
@@ -1328,6 +1340,7 @@ def build_validation_figures(
             for method, color in (("sloreta", "#1f77b4"), ("lcmv", "#2ca02c")):
                 for key, fmt, alpha_v, lbl in fig2_series:
                     vals = [_median_where(centroid_rows, key, predicate=lambda r, m=mom, mt=method: r["structure"] in tier_structs and r["method"] == mt and r["band"] == band and abs(float(r["moment_nam"]) - m) < 1e-6) for mom in moments]
+                    fig2_vals.extend(vals)
                     kw = {"alpha": alpha_v} if alpha_v is not None else {}
                     ax.plot(moments, vals, fmt, color=color, label=f"{method.upper()} {lbl}", **kw)
             if t_idx == 0:
@@ -1340,7 +1353,6 @@ def build_validation_figures(
                 ax_top.set_xticks(moments)
                 ax_top.set_xticklabels(ratio_labels, fontsize=7.5)
                 ax_top.set_xlabel("Median sensor power ratio $\\rho_{\\mathrm{sensor}}$", fontsize=8)
-            ax.set_ylim(0.45, 1.02)
             ax.set_xticks(moments)
             ax.set_title(f"{tier_title} — {band.capitalize()}", fontsize=9.5)
             ax.grid(alpha=0.3)
@@ -1349,9 +1361,15 @@ def build_validation_figures(
             if t_idx == len(tiers) - 1:
                 ax.set_xlabel("Injected dipole moment (nAm)")
             if t_idx == 0 and b_idx == n_bands - 1:
-                ax.legend(loc="lower right", fontsize=7)
-    fig2.suptitle(f"Part (b): Detection Sensitivity Curves Across {int(moments[0])}–{int(moments[-1])} nAm (Frozen C1 Thresholds)", fontsize=13)
-    fig2.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
+                ax.legend(loc="lower right", fontsize=6.8, title="Tier med (DSS & ICA)", title_fontsize=7.0)
+    axes2[0, 0].set_ylim(*_auc_ylim(fig2_vals))
+    fig2.suptitle(
+        f"Detection Sensitivity Across {int(moments[0])}–{int(moments[-1])} nAm\n"
+        "Curves show tier medians pooled over DSS & ICA; reference lines show per-structure, per-stream frozen C1 thresholds "
+        f"({FROZEN_RULE['c1_cohort_auc']:.2f}, {FROZEN_RULE['c1_sw_auc_med']:.2f}, {FROZEN_RULE['c1_sw_auc_q25']:.2f})",
+        fontsize=12,
+    )
+    fig2.tight_layout(rect=(0.0, 0.0, 1.0, 0.94))
     figs["fig2_detection_curves"] = fig2
 
     t2_20 = {(r["structure"], r["method"], r["stream"], r["band"]): r for r in centroid_rows if abs(float(r["moment_nam"]) - BENCHMARK_MOMENT_NAM) < 1e-6}
@@ -1395,7 +1413,7 @@ def build_validation_figures(
                     fontsize=9.5,
                 )
                 fig3.colorbar(im, ax=ax_hm, fraction=0.046, pad=0.04)
-        fig3.suptitle(f"Part (b): Localisation Error & Deep-to-Deep Spillover at {BENCHMARK_MOMENT_NAM:g} nAm — {band_title} (DSS & ICA)", fontsize=13)
+        fig3.suptitle(f"Localisation Error & Deep-to-Deep Spillover at {BENCHMARK_MOMENT_NAM:g} nAm — {band_title} (DSS & ICA)", fontsize=13)
         fig3.tight_layout(rect=(0.0, 0.0, 1.0, 0.95), h_pad=2.0)
         figs[f"fig3_{band}_localisation_and_spillover"] = fig3
 
@@ -1406,13 +1424,14 @@ def build_validation_figures(
     }
     ax4a = axes4[0]
     ax4a.barh(y_pos - 0.18, [rows_20_p5[s]["null_active_frac"] for s in TIERED_STRUCTURES], height=0.34, color="#d62728", alpha=0.8, label="Null active frac")
-    ax4a.barh(y_pos + 0.18, [rows_20_p5[s]["converged_frac"] for s in TIERED_STRUCTURES], height=0.34, color="#1f77b4", alpha=0.8, label="Converged frac")
-    _style_structure_barh_ax(ax4a, xlabel="Fraction of participants", title="(A) Null Active & Convergence (alpha=0.5)", y_fontsize=7.5, title_pad=22)
+    ax4a.barh(y_pos + 0.18, [rows_20_p5[s]["converged_frac"] for s in TIERED_STRUCTURES], height=0.34, color="#1f77b4", alpha=0.8, label=f"Converged frac ({BENCHMARK_MOMENT_NAM:g} nAm)")
+    _style_structure_barh_ax(ax4a, xlabel="Fraction of participants", title="(A) Null Active & Convergence (DSS, alpha=0.5)", y_fontsize=7.5, title_fontsize=10.0, title_pad=24)
     ax4a.set_xlim(0.0, 1.05)
-    _top_legend(ax4a, ncol=2, fontsize=7.5)
+    _top_legend(ax4a, ncol=2, fontsize=7.0)
 
     ax4b = axes4[1]
     tier_styles = (("#1f77b4", "-o", 1.8, 5.5, 3), ("#ff7f0e", "-o", 2.4, 7.0, 3), ("#2ca02c", ":^", 1.8, 5.5, 4))
+    fig4b_vals: list[float] = []
     for (tier_name, tier_structs), (color, ls_p5, lw_p5, ms_p5, z_p5) in zip(STRUCTURE_TIERS.items(), tier_styles):
         for alpha_val, ls, lw, ms, zord in ((0.5, ls_p5, lw_p5, ms_p5, z_p5), (1.0, "--s", 1.6, 5.0, 3)):
             aucs = [
@@ -1420,21 +1439,22 @@ def build_validation_figures(
                 for mom in moments
             ]
             if any(np.isfinite(aucs)):
+                fig4b_vals.extend(aucs)
                 ax4b.plot(moments, aucs, ls, color=color, linewidth=lw, markersize=ms, zorder=zord, label=f"{tier_name.split(':')[0]} a={alpha_val:g}")
     ax4b.set_xticks(moments)
-    ax4b.set_ylim(0.45, 1.02)
+    ax4b.set_ylim(*_auc_ylim(fig4b_vals))
     ax4b.set_xlabel("Injected moment (nAm)")
     ax4b.set_ylabel("Cohort ROC-AUC (energy)")
-    ax4b.set_title("(B) Evoked Detection Curves", pad=12)
+    ax4b.set_title("(B) Evoked Detection (DSS & ICA tier med)", fontsize=10.0, pad=12)
     ax4b.legend(loc="upper left", fontsize=7.5)
     ax4b.grid(alpha=0.3)
 
     ax4c = axes4[2]
     ax4c.barh(y_pos, [rows_20_p5[s]["dle_all_mm_med"] for s in TIERED_STRUCTURES], height=0.6, color="#9467bd", alpha=0.75)
-    _style_structure_barh_ax(ax4c, xlabel="Median DLE overall (mm)", title=f"(C) {BENCHMARK_MOMENT_NAM:g} nAm DLE & Active-in-Target (alpha=0.5)", y_fontsize=7.5, title_pad=12)
+    _style_structure_barh_ax(ax4c, xlabel="Median DLE overall (mm)", title=f"(C) {BENCHMARK_MOMENT_NAM:g} nAm DLE & Active-in-Target\n(DSS, alpha=0.5)", y_fontsize=7.5, title_fontsize=10.0, title_pad=10)
     for y_idx, s in enumerate(TIERED_STRUCTURES):
         ax4c.text(1.02, y_idx, f"act={rows_20_p5[s]['active_in_target_frac']:.2f}", transform=ax4c.get_yaxis_transform(), va="center", fontsize=6.5)
-    fig4.suptitle("Part (c): Gamma-MAP Averaged Button-Press Evoked Summary (Descriptive Only)", fontsize=12.5)
+    fig4.suptitle("Gamma-MAP Averaged Button-Press Evoked Summary (Right Hand, Descriptive Only)", fontsize=12.5)
     fig4.subplots_adjust(left=0.14, right=0.92, top=0.84, bottom=0.12, wspace=0.45)
     figs["fig4_gamma_map_evoked"] = fig4
 
