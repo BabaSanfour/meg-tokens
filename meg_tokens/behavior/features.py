@@ -20,7 +20,7 @@ from meg_tokens.behavior.schema import (
     validate_trial_features,
 )
 from meg_tokens.behavior.trials import OUTCOME_LABELS
-from meg_tokens.core.constants import CLASS_NAMES, SIDE_NAMES, TASK_CONDITIONS
+from meg_tokens.core.constants import CLASS_NAMES, DEFAULT_TASK, SIDE_NAMES, TASK_CONDITIONS
 
 
 def calculate_motor_baseline(rt_dfs: list[pd.DataFrame]) -> float:
@@ -183,7 +183,7 @@ def build_trial_features(
                 )
                 rows.append({
                     "trial_id": (
-                        f"sub-{subject}_task-tokens_run-{run}_desc-"
+                        f"sub-{subject}_task-{DEFAULT_TASK}_run-{run}_desc-"
                         f"{condition.lower()}_trial-{run_trial_index:03d}"
                     ),
                     "subject": subject,
@@ -277,7 +277,7 @@ def evidence_side_at_decision(
     token_lead: pd.Series,
     correct_side: pd.Series,
 ) -> pd.Series:
-    """Target side favoured by token lead at decision: ``'right'``, ``'left'``, ``'tie'``, or ``''``."""
+    """Target side favoured by token lead at decision: 'right', 'left', 'tie', or ''."""
     lead = pd.to_numeric(token_lead, errors="coerce")
     side = pd.to_numeric(correct_side, errors="coerce")
     valid = side.isin(SIDE_NAMES) & lead.notna()
@@ -306,7 +306,7 @@ def error_lead_counts(
     is_correct: pd.Series,
     lead_chosen: pd.Series,
 ) -> dict[str, int]:
-    """Count error trials by whether the chosen-frame token lead favoured unchosen, tied, or chosen."""
+    """Count error trials by chosen-frame token lead sign (unchosen, tied, or chosen)."""
     is_error = (~is_correct.astype("boolean")).fillna(False).to_numpy(dtype=bool)
     lead = pd.to_numeric(lead_chosen, errors="coerce").to_numpy(dtype=float)
     return {

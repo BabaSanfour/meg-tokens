@@ -330,11 +330,14 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
         index="subject", columns=["condition", "trial_class_name"], values="accuracy"
     )
     for class_name in TRIAL_CLASSES:
-        if ("slow", class_name) not in condition_accuracy or ("fast", class_name) not in condition_accuracy:
+        slow_key = ("slow", class_name)
+        fast_key = ("fast", class_name)
+        if slow_key not in condition_accuracy or fast_key not in condition_accuracy:
             continue
+        acc_diff = (condition_accuracy[slow_key] - condition_accuracy[fast_key]).dropna()
         rows.append(
             _contrast_row(
-                (condition_accuracy[("slow", class_name)] - condition_accuracy[("fast", class_name)]).dropna(),
+                acc_diff,
                 term="accuracy_slow_minus_fast",
                 measure="accuracy",
                 trial_class_name=class_name,
@@ -440,7 +443,9 @@ def condition_order_effects(features: pd.DataFrame) -> pd.DataFrame:
         ]
         first_condition = str(first_block["condition"].iloc[0]).lower()
         means = {
-            name: float(np.mean(finite_values(subject_trials.loc[subject_condition == name, "dt_ms"])))
+            name: float(
+                np.mean(finite_values(subject_trials.loc[subject_condition == name, "dt_ms"]))
+            )
             if (subject_condition == name).any()
             else float("nan")
             for name in TASK_CONDITIONS

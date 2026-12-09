@@ -42,30 +42,41 @@ SHARES = ("own", "cortex", "other_deep", "unassigned_volume", "found", "found_in
 
 
 def recording(
-    project: ProjectConfig, run: RunSpec, stream: str, *, bands: Sequence[str], pooled: dict[str, mne.Covariance],
-    per_run: bool = False, source_root: Optional[str | Path] = None,
+    project: ProjectConfig,
+    run: RunSpec,
+    stream: str,
+    *,
+    bands: Sequence[str],
+    pooled: dict[str, mne.Covariance],
+    per_run: bool = False,
+    source_root: Optional[str | Path] = None,
 ) -> dict:
-    """One run and stream: sLORETA leakage, and band LCMV leakage per band (pooled, and per-run if asked)."""
+    """One run and stream: sLORETA leakage and band LCMV leakage per band."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
     sources_layout = DerivativeLayout(source_root or project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)
     entities = dict(subject=run.subject, run=run.run, condition=run.condition)
     raw, operator, rank, _ = load_cleaning_map(layout, run, stream)
-    fwd = mne.read_forward_solution(require_file(sources_layout.forward(**entities), purpose="forward"), verbose=False)
-    inv = mne.minimum_norm.read_inverse_operator(
-        require_file(sources_layout.inverse(**entities, stream=stream), purpose="inverse"), verbose=False,
-    )
+    fwd_path = require_file(sources_layout.forward(**entities), purpose="forward")
+    fwd = mne.read_forward_solution(fwd_path, verbose=False)
+    inv_path = require_file(sources_layout.inverse(**entities, stream=stream), purpose="inverse")
+    inv = mne.minimum_norm.read_inverse_operator(inv_path, verbose=False)
     structures = deep_structures(fwd["src"], subjects_dir)
     assigned = np.zeros(fwd["src"][-1]["nuse"], dtype=bool)
     for where in structures.values():
         assigned[where] = True
 
     def _audit(estimator, src):
-        return leakage_from_resolution(resolution_matrix(raw.info, estimator, fwd, operator), src, structures)
+        resmat = resolution_matrix(raw.info, estimator, fwd, operator)
+        return leakage_from_resolution(resmat, src, structures)
 
     record = {
         **runtime_provenance(packages=("mne",)),
-        "subject": run.subject, "condition": run.condition, "run": run.run, "stream": stream, "rank": rank,
+        "subject": run.subject,
+        "condition": run.condition,
+        "run": run.run,
+        "stream": stream,
+        "rank": rank,
         "n_cortex": int(fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"]),
         "unassigned_volume_sources": int((~assigned).sum()),
         "empty_structures": [name for name, where in structures.items() if where.size == 0],
@@ -97,7 +108,10 @@ def subject(
     runs = [run for run, _ in task_meg_sessions(project.bids_root, subject_id, task=project.task)]
     written = []
     for stream in streams:
-        targets = {run: out / f"leakage_{run.subject}_{run.condition}{run.run}_{stream}.json" for run in runs}
+        targets = {
+            run: out / f"leakage_{run.subject}_{run.condition}{run.run}_{stream}.json"
+            for run in runs
+        }
         todo = [run for run, target in targets.items() if not target.exists()]
         pooled = pooled_covariances(project, runs, stream, bands) if todo else {}
         for run in todo:
@@ -110,9 +124,15 @@ def subject(
 
 
 def summary(directory: Path) -> dict:
-    """Medians over the run files of ``directory``, per stream, method (sLORETA, LCMV per band and covariance)
-    and structure; ``n_records`` counts the files of each stream."""
-    records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path(directory).glob("leakage_*.json"))]
+    """Medians over run files of ``directory``, per stream, method, and structure.
+
+    Methods cover sLORETA and LCMV per band and covariance; ``n_records`` counts
+    the files of each stream.
+    """
+    records = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted(Path(directory).glob("leakage_*.json"))
+    ]
     if not records:
         raise FileNotFoundError(f"no leakage_*.json in {directory}")
     collected: dict[str, dict[str, dict[str, list[float]]]] = {}
@@ -123,17 +143,26 @@ def summary(directory: Path) -> dict:
         for method, by_structure in methods.items():
             key = f"{record['stream']}|{method}"
             for name, shares in by_structure.items():
-                bucket = collected.setdefault(key, {}).setdefault(name, {part: [] for part in SHARES})
+                by_key = collected.setdefault(key, {})
+                bucket = by_key.setdefault(name, {part: [] for part in SHARES})
                 for part in SHARES:
                     value = shares.get(part)
                     if value is not None and np.isfinite(value):
                         bucket[part].append(float(value))
+    streams_seen = sorted({r["stream"] for r in records})
     return {
         **runtime_provenance(packages=("mne",)),
-        "n_records": {stream: sum(r["stream"] == stream for r in records) for stream in sorted({r["stream"] for r in records})},
+        "n_records": {
+            stream: sum(r["stream"] == stream for r in records) for stream in streams_seen
+        },
         "medians": {
-            key: {name: {part: (round(float(np.median(v)), 4) if v else None) for part, v in parts.items()}
-                  for name, parts in by_structure.items()}
+            key: {
+                name: {
+                    part: (round(float(np.median(v)), 4) if v else None)
+                    for part, v in parts.items()
+                }
+                for name, parts in by_structure.items()
+            }
             for key, by_structure in collected.items()
         },
     }

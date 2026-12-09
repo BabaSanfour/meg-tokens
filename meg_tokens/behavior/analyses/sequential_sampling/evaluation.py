@@ -1,4 +1,4 @@
-"""Checks of the fitted models beyond the in-sample comparison.
+"""Evaluation of the fitted models beyond the in-sample comparison.
 
 Held-out evaluation and its statistics, absolute fit of the decision-time
 distributions, robustness refits, and fitted time courses and trial predictions.
@@ -18,7 +18,12 @@ from meg_tokens.behavior.trials import (
     subject_condition_groups,
     task_trials,
 )
-from meg_tokens.core.constants import MAIN_LATENT_MODEL, TASK_CONDITIONS
+from meg_tokens.core.constants import (
+    MS_PER_S,
+    TASK_CONDITIONS,
+    URGENCY_MODEL,
+    WINDOW_TOL_S,
+)
 
 from .fitting import (
     DIAGNOSTIC_COLUMNS,
@@ -109,7 +114,8 @@ def heldout_model_evaluation(
     settings = DEFAULT_SETTINGS if settings is None else settings
     trials = task_trials(features)
     splits = list(_heldout_splits(trials, folds))
-    keys, tasks = [], []
+    keys = []
+    tasks = []
     for subject, condition, fold, train, test in splits:
         if len(train) >= MINIMUM_FIT_TRIALS and not test.empty:
             for model_name in models:
@@ -145,7 +151,7 @@ def heldout_model_evaluation(
             if not fit["optimizer_success"]:
                 rows.append({**row, "fit_error": fit["fit_error"] or "optimizer_not_converged"})
                 continue
-            sample(test, settings)  # the horizon check
+            sample(test, settings)  # validate trial horizon
             model = build_model(
                 model_name,
                 {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]},
@@ -194,7 +200,8 @@ def _heldout_subject_scores(heldout: pd.DataFrame) -> pd.DataFrame:
     )
     frame = frame.loc[np.isfinite(frame["ll"]) & (frame["n"] > 0)]
     totals = frame.groupby(["subject", "condition", "model"], as_index=False)[["ll", "n"]].sum()
-    return totals.assign(score=totals["ll"] / totals["n"])[["subject", "condition", "model", "score"]]
+    scored = totals.assign(score=totals["ll"] / totals["n"])
+    return scored[["subject", "condition", "model", "score"]]
 
 
 def heldout_pairwise_subject_differences(
@@ -242,7 +249,11 @@ def heldout_pairwise_model_statistics(
     rows = []
     for model_a, model_b in pairs:
         for condition, group in wide.groupby(level="condition", sort=True):
-            differences = (group[model_a] - group[model_b]).replace([np.inf, -np.inf], np.nan).dropna()
+            differences = (
+                (group[model_a] - group[model_b])
+                .replace([np.inf, -np.inf], np.nan)
+                .dropna()
+            )
             if differences.empty:
                 continue
             contrast = paired_contrast_from_differences(differences)
@@ -336,7 +347,11 @@ def robustness_settings(configuration: str) -> FitSettings:
             ranges[parameter] = (lower, 2.0 * upper)
     if configuration == "nondecision_below_zero":
         ranges["nondecision_s"] = (NONDECISION_FLOOR_S, ranges["nondecision_s"][1])
-    step = 2 * DEFAULT_SETTINGS.solver_step_s if configuration == "solver_20ms" else DEFAULT_SETTINGS.solver_step_s
+    step = (
+        2 * DEFAULT_SETTINGS.solver_step_s
+        if configuration == "solver_20ms"
+        else DEFAULT_SETTINGS.solver_step_s
+    )
     return replace(DEFAULT_SETTINGS, solver_step_s=step, parameter_ranges=ranges)
 
 
@@ -386,13 +401,22 @@ def robustness_statistics(robustness: pd.DataFrame) -> pd.DataFrame:
     """
     require_columns(
         robustness,
-        ["configuration", "subject", "condition", "model", "delta_bic", "converged", "boundary_hit"],
+        [
+            "configuration",
+            "subject",
+            "condition",
+            "model",
+            "delta_bic",
+            "converged",
+            "boundary_hit",
+        ],
     )
     rows = []
     for (configuration, condition, model), group in robustness.groupby(
         ["configuration", "condition", "model"], sort=True
     ):
-        contrast = paired_contrast_from_differences(pd.to_numeric(group["delta_bic"], errors="coerce"))
+        delta_bic = pd.to_numeric(group["delta_bic"], errors="coerce")
+        contrast = paired_contrast_from_differences(delta_bic)
         censored = {
             parameter: near_limit(group, parameter, "upper")
             for parameter in _EXPANDED_UPPER_PARAMETERS
@@ -419,23 +443,24 @@ def robustness_statistics(robustness: pd.DataFrame) -> pd.DataFrame:
         })
     # A table without the urgency parameters (criterion columns only) has no
     # parameter contrast.
-    has_parameters = set(MODEL_PARAMETERS[MAIN_LATENT_MODEL]).issubset(robustness.columns)
+    has_parameters = set(MODEL_PARAMETERS[URGENCY_MODEL]).issubset(robustness.columns)
     for configuration, group in (
         robustness.groupby("configuration", sort=True) if has_parameters else []
     ):
         urgency_cells = group.loc[
-            (group["model"] == MAIN_LATENT_MODEL) & group["condition"].isin(TASK_CONDITIONS)
+            (group["model"] == URGENCY_MODEL) & group["condition"].isin(TASK_CONDITIONS)
         ]
         for row in urgency_condition_contrast(urgency_cells).to_dict("records"):
             parameter = str(row["parameter"])
+            near_upper = int(near_limit(urgency_cells, parameter, "upper").sum())
             rows.append({
                 "analysis": "ssm_robustness_parameter_contrast",
                 "configuration": configuration,
                 "condition": "fast_minus_slow",
-                "model": MAIN_LATENT_MODEL,
+                "model": URGENCY_MODEL,
                 "criterion": parameter,
                 "parameter": parameter,
-                "n_cells_near_upper_bound": int(near_limit(urgency_cells, parameter, "upper").sum()),
+                "n_cells_near_upper_bound": near_upper,
                 **{key: value for key, value in row.items()
                    if key not in {"analysis", "parameter", "test"}},
             })
@@ -448,7 +473,7 @@ def fitted_predictions(
     *,
     settings: FitSettings | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Evaluate converged fits: time courses, trial predictions, and quantile checks."""
+    """Evaluate converged fits: time courses, trial predictions, and quantile comparisons."""
     settings = DEFAULT_SETTINGS if settings is None else settings
     trials = task_trials(features)
     frames = {
@@ -491,10 +516,14 @@ def _cell_predictions(
     stride = max(1, int(round(TIME_COURSE_STEP_S / step)))
     edges = np.append(times, times[-1] + step)
     keys = {"subject": fit["subject"], "condition": fit["condition"], "model": model_name}
-    course_rows, check_rows = [], []
+    course_rows = []
+    quantile_rows = []
     class_groups = [
         ("all", frame),
-        *((name, frame.loc[frame["trial_class"] == name]) for name in sorted(frame["trial_class"].unique())),
+        *(
+            (name, frame.loc[frame["trial_class"] == name])
+            for name in sorted(frame["trial_class"].unique())
+        ),
     ]
     for trial_class, group in class_groups:
         weights = group["lead_path"].value_counts() / len(group)
@@ -533,9 +562,9 @@ def _cell_predictions(
         masses = {choice: float(np.sum(predicted[choice]) * step) for choice in predicted}
         for outcome, code in (("correct", 1), ("error", 0)):
             rts = group.loc[group["correct"] == code, "rt"].to_numpy(dtype=float)
-            fitted = _density_quantiles(times, predicted[outcome], step, _CHECK_QUANTILES)
-            for quantile, value in zip(_CHECK_QUANTILES, fitted):
-                check_rows.append({
+            fitted = _density_quantiles(times, predicted[outcome], step, _DISTRIBUTION_QUANTILES)
+            for quantile, value in zip(_DISTRIBUTION_QUANTILES, fitted):
+                quantile_rows.append({
                     "analysis": "ssm_fitted_distribution_check",
                     **keys,
                     "trial_class": trial_class,
@@ -560,14 +589,14 @@ def _cell_predictions(
     trial_rows = []
     for trial in frame.to_dict("records"):
         index = int(np.clip(
-            np.floor((trial["rt"] - delay) / step + 1e-9), 0, times.size - 1
+            np.floor((trial["rt"] - delay) / step + WINDOW_TOL_S), 0, times.size - 1
         ))
         trial_rows.append(
             {
                 "trial_id": trial["trial_id"],
                 **keys,
                 "trial_class": trial["trial_class"],
-                "dt_ms": float(trial["rt"] * 1000.0),
+                "dt_ms": float(trial["rt"] * MS_PER_S),
                 "criterion_at_decision": float(criterion[index]),
                 "decision_variable_at_decision": float(
                     trajectories[trial["lead_path"]][index]
@@ -575,13 +604,14 @@ def _cell_predictions(
                 "predicted_accuracy": _decided_accuracy(solutions[trial["lead_path"]]),
             }
         )
-    return course_rows, trial_rows, check_rows
+    return course_rows, trial_rows, quantile_rows
 
 
-_CHECK_QUANTILES = (0.1, 0.5, 0.9)
+_DISTRIBUTION_QUANTILES = (0.1, 0.5, 0.9)
 
 
 def _decided_accuracy(solution) -> float:
     """Probability of a correct choice given a decision within the horizon."""
-    correct, error = float(solution.prob("correct")), float(solution.prob("error"))
+    correct = float(solution.prob("correct"))
+    error = float(solution.prob("error"))
     return correct / (correct + error) if correct + error > 0 else float("nan")

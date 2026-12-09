@@ -45,6 +45,7 @@ from meg_tokens.behavior.tdms import (
     parse_tdms_file,
     parse_tdms_filename,
 )
+from meg_tokens.core.constants import MS_PER_S
 from meg_tokens.meg.anat_bids import RAW_T1_RELATIVE_PATH, discover_anat
 from meg_tokens.meg.epoching import KNOWN_TRAILING_TRIAL_MISMATCHES
 
@@ -185,7 +186,8 @@ class MatchResult:
     match_method: str  # "fingerprint" | "ambiguous" | "found" | "not_found"
     meg_start_pulse_count: Optional[int]
     behavior_trial_count: Optional[int]
-    count_agreement: str  # "exact" | "within_tolerance" | "mismatch" | "not_applicable" | "not_checked"
+    # "exact" | "within_tolerance" | "mismatch" | "not_applicable" | "not_checked"
+    count_agreement: str
     action: str  # "stage" | "review"
     note: str = ""
     # Fingerprint evidence for this row, when a fingerprint was scored:
@@ -324,7 +326,7 @@ def read_start_pulse_times(ds_path: Path, subject: str) -> np.ndarray:
     go channel, is the one that tracks the behavioral log row-for-row.
 
     This is the single low-level read behind both signals this module
-    uses: the pulse *count* (an audit check on an accepted match) and the
+    uses: the pulse *count* (a count audit on an accepted match) and the
     pulse *rhythm* (``fingerprint_candidates``, which identifies the match
     in the first place). Callers cache it per path, since a candidate is
     typically scored against several runs.
@@ -339,7 +341,7 @@ def read_start_pulse_times(ds_path: Path, subject: str) -> np.ndarray:
     samples = np.sort(events[events[:, 2] == start_code][:, 0])
     if len(samples) == 0:
         return np.empty(0, dtype=float)
-    return (samples - samples[0]) / raw.info["sfreq"] * 1000.0
+    return (samples - samples[0]) / raw.info["sfreq"] * MS_PER_S
 
 
 @dataclass(frozen=True)
@@ -371,12 +373,14 @@ def _best_window_error(
     means the recording missed that many leading trials; negative means it
     has that many extra leading pulses.
     """
-    n_candidate, n_run = len(candidate_intervals), len(run_intervals)
+    n_candidate = len(candidate_intervals)
+    n_run = len(run_intervals)
     if n_candidate == 0 or n_run == 0:
         return float("inf"), 0
 
     min_overlap = max(3, min(n_candidate, n_run) // 2)
-    best_error, best_shift = float("inf"), 0
+    best_error = float("inf")
+    best_shift = 0
     for shift in range(-(n_candidate - min_overlap), n_run - min_overlap + 1):
         candidate_start = max(0, -shift)
         run_start = max(0, shift)
@@ -388,7 +392,8 @@ def _best_window_error(
             - run_intervals[run_start:run_start + overlap]
         )))
         if error < best_error:
-            best_error, best_shift = error, shift
+            best_error = error
+            best_shift = shift
     return best_error, best_shift
 
 
@@ -545,7 +550,8 @@ def _build_result(
             note,
             "Start-pulse count differs from a documented "
             "KNOWN_TRAILING_TRIAL_MISMATCHES case (see docs/meg.md, "
-            "Trailing-boundary mismatches) -- independently verified as boundary-only, staging anyway.",
+            "Trailing-boundary mismatches) -- independently verified as "
+            "boundary-only, staging anyway.",
         ]))
     return MatchResult(
         subject=run.subject,
@@ -750,7 +756,9 @@ def match_subject_assets(
         _asset_result(
             subject, "anat", discover_anat(subjects_dir, subject),
             date="",
-            missing_note=f"No FreeSurfer {RAW_T1_RELATIVE_PATH} under subjects_dir ({subjects_dir}).",
+            missing_note=(
+                f"No FreeSurfer {RAW_T1_RELATIVE_PATH} under subjects_dir ({subjects_dir})."
+            ),
         ),
     ]
 

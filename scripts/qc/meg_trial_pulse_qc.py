@@ -1,7 +1,7 @@
 """Per-trial pulse audit: does every trial's MEG trigger structure match its log?
 
 Validates, against the staged BIDS raw layer, the three structural claims the
-epoching stage relies on but never re-checks at runtime:
+epoching stage relies on but never re-verifies at runtime:
 
 1. **OUTCOME_NEVER_STARTED (7003) trials still emit a trial-start pulse.**
    ``meg_tokens.meg.raw_staging.BehaviorRun.trial_count`` compares a session's
@@ -19,7 +19,7 @@ epoching stage relies on but never re-checks at runtime:
 Only Fast and Slow runs are audited: RT runs are not epoched.
 
 Trials are paired positionally (behavior row i <-> Start pulse i) and a trial's
-Go window is bounded by the next Start pulse, so the check never assumes the
+Go window is bounded by the next Start pulse, so the audit never assumes the
 counts already agree. Reads only the staged ``*_events.tsv``/``*_beh.tsv``, so
 a full pass is seconds rather than minutes and needs no access to the raw
 acquisition tree.
@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
-from meg_tokens.core.constants import TASK_CONDITION_LABELS
+from meg_tokens.core.constants import MS_PER_S, TASK_CONDITION_LABELS
 from meg_tokens.meg.epoching import (
     KNOWN_GO_RECONSTRUCTION_RUNS,
     KNOWN_TRAILING_TRIAL_MISMATCHES,
@@ -79,7 +79,7 @@ def simulate_alignment(subject, condition, run, starts, gos, beh):
     except ValueError as error:
         return {"ok": False, "error": str(error)}
     preceding = np.searchsorted(starts, go, side="right") - 1
-    residuals = (go - starts[preceding]) * 1000.0 - trials["tGO"].to_numpy(float)
+    residuals = (go - starts[preceding]) * MS_PER_S - trials["tGO"].to_numpy(float)
     return {
         "ok": True, "n_epochs": len(trials),
         "max_residual_ms": float(np.abs(residuals).max()),
@@ -106,7 +106,7 @@ def audit_run(starts, gos, beh):
         in_window = gos[(gos > starts[i]) & (gos < window_end)]
         residual = np.nan
         if len(in_window) == 1 and not never_started:
-            residual = (in_window[0] - starts[i]) * 1000.0 - float(trial["tGO"])
+            residual = (in_window[0] - starts[i]) * MS_PER_S - float(trial["tGO"])
         rows.append({
             "trial": int(trial["nTrialIndex"]), "never_started": never_started,
             "has_start": True, "n_go": len(in_window), "go_residual_ms": residual,
@@ -120,7 +120,9 @@ def main():
     )
     parser.add_argument("bids_root", type=Path)
     parser.add_argument("--subjects", nargs="+", help="Default: every staged sub-H* subject.")
-    parser.add_argument("--verbose", action="store_true", help="Print every run, not just problems.")
+    parser.add_argument(
+        "--verbose", action="store_true", help="Print every run, not just problems.",
+    )
     args = parser.parse_args()
 
     subject_dirs = sorted(
@@ -130,7 +132,9 @@ def main():
     if not subject_dirs:
         raise SystemExit(f"No staged subjects found under {args.bids_root}")
 
-    audits, alignments, problems = [], [], []
+    audits = []
+    alignments = []
+    problems = []
     for subject_dir in subject_dirs:
         subject = subject_dir.name[4:]
         for events_path in sorted((subject_dir / "meg").glob("*_events.tsv")):
@@ -225,10 +229,13 @@ def main():
 
             outcome = simulate_alignment(subject, condition, run, starts, gos, beh)
             if not outcome["ok"]:
-                problems.append(f"{subject} {condition}{run}: go-alignment fails -- {outcome['error']}")
-            elif outcome["max_residual_ms"] > MAX_ALIGNMENT_RESIDUAL_MS:
                 problems.append(
-                    f"{subject} {condition}{run}: go-alignment leaves a {outcome['max_residual_ms']:.0f}ms "
+                    f"{subject} {condition}{run}: go-alignment fails -- {outcome['error']}"
+                )
+            elif outcome["max_residual_ms"] > MAX_ALIGNMENT_RESIDUAL_MS:
+                max_res = outcome["max_residual_ms"]
+                problems.append(
+                    f"{subject} {condition}{run}: go-alignment leaves a {max_res:.0f}ms "
                     "start->go residual -- epochs are paired with the wrong trials"
                 )
             alignments.append({
@@ -241,7 +248,10 @@ def main():
     combined = pd.concat(audits, ignore_index=True)
     never = combined[combined["never_started"]]
     started = combined[~combined["never_started"]]
-    print(f"\n===== {len(subject_dirs)} subject(s), {len(audits)} run(s), {len(combined)} trials =====")
+    print(
+        f"\n===== {len(subject_dirs)} subject(s), {len(audits)} run(s), "
+        f"{len(combined)} trials ====="
+    )
     print(f"OUTCOME_NEVER_STARTED trials:      {len(never)}")
     print(f"  with a Start pulse:              {int(never['has_start'].sum())}/{len(never)}")
     print(f"  with NO go-cue (as assumed):     {int((never['n_go'] == 0).sum())}/{len(never)}")

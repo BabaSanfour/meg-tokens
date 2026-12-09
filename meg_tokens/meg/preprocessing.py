@@ -226,7 +226,8 @@ def repair_flux_jumps(raw: mne.io.BaseRaw) -> tuple[mne.Annotations, list[dict]]
         moved = np.flatnonzero(
             np.abs(statistic[:, at - 2 : at + 3]).max(axis=1) > JUMP_COUPLED_T
         )
-        start, stop = max(at - edge, 1), min(at + edge, data.shape[1] - 1)
+        start = max(at - edge, 1)
+        stop = min(at + edge, data.shape[1] - 1)
         steps = {}
         for channel in moved:
             trace = data[channel]
@@ -350,7 +351,9 @@ def dss_subtract(raw: mne.io.BaseRaw, bias) -> tuple[mne.io.BaseRaw, int]:
     return cleaned, n_removed
 
 
-def clean_dss(raw: mne.io.BaseRaw, events: dict[str, np.ndarray]) -> tuple[mne.io.BaseRaw, int, dict]:
+def clean_dss(
+    raw: mne.io.BaseRaw, events: dict[str, np.ndarray],
+) -> tuple[mne.io.BaseRaw, int, dict]:
     """Cardiac, blinks, then saccades in each direction -- each a DSS bias
     locked to one artifact's events.
 
@@ -362,7 +365,9 @@ def clean_dss(raw: mne.io.BaseRaw, events: dict[str, np.ndarray]) -> tuple[mne.i
     from mne_denoise.dss.denoisers import CycleAverageBias
 
     sfreq = float(raw.info["sfreq"])
-    current, removed, detail = raw, 0, {}
+    current = raw
+    removed = 0
+    detail = {}
 
     for label, key, window, required in (
         ("qrs", "ecg", QRS_WINDOW, True),
@@ -417,7 +422,8 @@ def remove_muscle(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.Ba
         lfilter(b, a, data, axis=1), sfreq,
         cutoff=ASR_CUTOFF, window_length=ASR_WINDOW, filter_kind="none",
     )
-    state.filter_b, state.filter_a = b, a
+    state.filter_b = b
+    state.filter_a = a
     state.filter_zi = np.zeros((len(picks), ASR_STATISTICS_FILTER_ORDER))
     cleaned, diagnostics = process_asr(
         data, sfreq, state, window_length=ASR_WINDOW, max_dims=ASR_MAX_DIMS,
@@ -451,7 +457,9 @@ def _spectral_slope(sources: np.ndarray, sfreq: float) -> np.ndarray:
     return np.polyfit(np.log10(freqs[fit]), np.log10(power[:, fit]).T, 1)[0]
 
 
-def remove_tonic_muscle_dss(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, int, dict]:
+def remove_tonic_muscle_dss(
+    raw: mne.io.BaseRaw, *, copy: bool = False,
+) -> tuple[mne.io.BaseRaw, int, dict]:
     """DSS biased to 30-140 Hz power, in place.
 
     Components are ordered by the share of their power in the band, on the
@@ -472,9 +480,8 @@ def remove_tonic_muscle_dss(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple
         return x @ x.T / x.shape[1]
 
     broadband = covariance(data)
-    band = covariance(
-        sosfiltfilt(butter(4, TONIC_DSS_BAND, btype="bandpass", fs=sfreq, output="sos"), data, axis=1)
-    )
+    sos = butter(4, TONIC_DSS_BAND, btype="bandpass", fs=sfreq, output="sos")
+    band = covariance(sosfiltfilt(sos, data, axis=1))
     values, vectors = np.linalg.eigh(broadband)
     leading = slice(-TONIC_DSS_N_PCS, None)
     whitener = vectors[:, leading] / np.sqrt(values[leading])
@@ -490,7 +497,9 @@ def remove_tonic_muscle_dss(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple
     return raw, n_removed, {"components": n_removed}
 
 
-def remove_tonic_muscle_ica(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, int, dict]:
+def remove_tonic_muscle_ica(
+    raw: mne.io.BaseRaw, *, copy: bool = False,
+) -> tuple[mne.io.BaseRaw, int, dict]:
     """A second ICA, in place, removing every component whose spectrum does
     not fall steeply enough.
 
@@ -546,9 +555,9 @@ def remove_head_movement(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mn
 
 
 def finish(raw: mne.io.BaseRaw) -> tuple[mne.io.BaseRaw, dict]:
-    """Bad segments pass 2, then resample -- last, after the low-pass.
+    """Post-cleaning bad-segment annotation, then resample -- last, after the low-pass.
 
-    The second annotation pass is the paper's own stated purpose: residual
+    The post-cleaning annotation step is the paper's own stated purpose: residual
     artifact "not captured by any component". Only a post-clean pass can see it.
     The trunk's muscle annotations stay on the recording through ASR, so what
     it reconstructed can still be excluded downstream.

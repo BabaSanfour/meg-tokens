@@ -48,6 +48,7 @@ from meg_tokens.behavior.analyses.sequential_sampling.evaluation import (
 )
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import ProjectConfig, WorkflowResult
+from meg_tokens.core.constants import BEHAVIOR_ANALYSIS_CONDITIONS
 from meg_tokens.io import (
     DerivativeLayout,
     load_table,
@@ -68,14 +69,18 @@ _MODEL_SPEC: dict[str, object] = {
     ),
     "timing": {
         "token_interval_s": TOKEN_INTERVAL_S,
-        "decision_time_origin": "go cue; dt_ms is tEnterTarget - tGO minus the hand's motor baseline",
+        "decision_time_origin": (
+            "go cue; dt_ms is tEnterTarget - tGO minus the hand's motor baseline"
+        ),
         "evidence_step_k_at_s": "0.2 * k (first token about 0.214 s after the go cue)",
         "evidence_after_last_token": "hold",
     },
     "likelihood": {
         "loss": "PyDDM LossLikelihood",
         "mixture_coef": MIXTURE_COEF,
-        "mixture_distribution": "uniform contaminant over [0, t_dur_s], the same horizon for every fit",
+        "mixture_distribution": (
+            "uniform contaminant over [0, t_dur_s], the same horizon for every fit"
+        ),
     },
     "fit_seed": FIT_SEED,
     "optimizer": {
@@ -174,11 +179,11 @@ def _ssm_fit_metadata(
         "n_jobs": n_jobs,
         "n_starts": n_starts,
         "uncertainty": {
-            "final_full_data": "finite-difference observed-information Hessian",
+            "full_data": "finite-difference observed-information Hessian",
             "hessian_step_fraction_of_range": HESSIAN_STEP_FRACTION,
             "hessian_min_nondecision_solver_steps": HESSIAN_MIN_SOLVER_STEPS,
             "parameters_at_range_limit": "held at estimate; standard error NaN",
-            "outside_final_full_data": "disabled for held-out/recovery/robustness",
+            "outside_full_data": "disabled for held-out/recovery/robustness",
         },
         **_MODEL_SPEC,
         **runtime_provenance(packages=_SSM_PACKAGES),
@@ -286,17 +291,26 @@ def _write(
     def values(column: str) -> list:
         if column not in table:
             return []
-        return sorted(pd.to_numeric(table[column], errors="coerce").dropna().astype(int).unique().tolist())
+        numeric = pd.to_numeric(table[column], errors="coerce").dropna().astype(int)
+        return sorted(numeric.unique().tolist())
 
     if "recovery" in name:
         stage = "thura2012_recovery"
-        eligibility_scope = "synthetic simulations on each source cell's eligible trials and token paths"
+        eligibility_scope = (
+            "synthetic simulations on each source cell's eligible trials and token paths"
+        )
     elif name.startswith("ssmrobustness"):
         stage = "thura2012_robustness"
-        eligibility_scope = "canonical primary_analysis_eligible; named robustness configuration is stored in the table"
+        eligibility_scope = (
+            "canonical primary_analysis_eligible; named robustness configuration "
+            "is stored in the table"
+        )
     else:
         stage = "thura2012_mechanistic_evaluation"
-        eligibility_scope = "canonical primary_analysis_eligible; non-positive dt excluded only by first-passage scoring"
+        eligibility_scope = (
+            "canonical primary_analysis_eligible; non-positive dt excluded only "
+            "by first-passage scoring"
+        )
     if settings is not None and configuration_settings is not None:
         raise ValueError("pass either settings or configuration_settings, not both")
     settings_meta = (
@@ -322,7 +336,10 @@ def _write(
         "n_starts": values("n_starts"),
         "simulation_seeds": values("simulation_seed"),
         "recovery_repetition_indices": values("repetition"),
-        "uncertainty": "observed-information finite-difference Hessian for final full-data fits; disabled for held-out/recovery/robustness candidates",
+        "uncertainty": (
+            "observed-information finite-difference Hessian for full-data fits; "
+            "disabled for held-out/recovery/robustness candidates"
+        ),
         "eligibility": eligibility_scope,
         "source": "Thura et al. (2012), doi:10.1152/jn.01071.2011",
     }
@@ -347,11 +364,10 @@ def _validate_heldout_coverage(
     missing_columns = sorted(required.difference(heldout.columns))
     if missing_columns:
         raise ValueError(f"held-out derivative is missing coverage columns: {missing_columns}")
-    conditions = ("all", "fast", "slow")
     expected = {
         (str(subject), condition, model, fold)
         for subject in subjects
-        for condition in conditions
+        for condition in BEHAVIOR_ANALYSIS_CONDITIONS
         for model in MECHANISTIC_MODELS
         for fold in range(int(folds))
     }
@@ -379,7 +395,7 @@ def _complete_fits(layout: DerivativeLayout, subjects: Sequence[str]) -> tuple[p
     path = layout.behavior_analysis("ssmcomparison")
     fits = load_table(require_file(path, purpose="complete mechanistic model fits"))
     fits = fits.loc[fits["subject"].astype(str).isin(subjects)].copy()
-    expected = len(subjects) * 3 * len(MECHANISTIC_MODELS)
+    expected = len(subjects) * len(BEHAVIOR_ANALYSIS_CONDITIONS) * len(MECHANISTIC_MODELS)
     if len(fits) != expected:
         raise ValueError(f"expected {expected} complete fit rows, found {len(fits)}")
     return fits, path
@@ -580,7 +596,9 @@ def _subject_fit_provenance(
         payload = json.loads(metadata_path.read_text(encoding="utf-8"))
         metadata = payload.get("metadata", {})
     except (AttributeError, OSError, TypeError, ValueError, json.JSONDecodeError) as error:
-        raise ValueError(f"invalid fit provenance sidecar for {subject}: {metadata_path}") from error
+        raise ValueError(
+            f"invalid fit provenance sidecar for {subject}: {metadata_path}"
+        ) from error
     if not isinstance(metadata, Mapping):
         raise ValueError(f"invalid fit provenance sidecar for {subject}: {metadata_path}")
     commit = metadata.get("git_commit")
@@ -646,7 +664,7 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
             return [whole], load_table(whole)
         parts = [
             layout.behavior_subject_analysis(subject, f"{name}{condition}")
-            for condition in ("all", "fast", "slow")
+            for condition in BEHAVIOR_ANALYSIS_CONDITIONS
         ]
         found = [path for path in parts if path.is_file()]
         if not found:
@@ -660,7 +678,7 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
             continue
         expected_keys = {
             (condition, model)
-            for condition in ("all", "fast", "slow")
+            for condition in BEHAVIOR_ANALYSIS_CONDITIONS
             for model in MECHANISTIC_MODELS
         }
         observed_keys = set(zip(fit_table.get("condition", []), fit_table.get("model", [])))
@@ -668,7 +686,9 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
             raise ValueError(
                 f"incomplete mechanistic fit for {subject}: expected {len(expected_keys)} rows"
             )
-        _validate_primary_fit_diagnostics(fit_table, subject=subject, required_n_starts=FIT_N_STARTS)
+        _validate_primary_fit_diagnostics(
+            fit_table, subject=subject, required_n_starts=FIT_N_STARTS,
+        )
         fit_paths_by_subject[subject] = fit_paths
         for name in names:
             paths, table = subject_tables(subject, name)
@@ -944,7 +964,9 @@ def aggregate_robustness_stage(project: ProjectConfig) -> WorkflowResult:
     )
     merged = pd.concat(tables, ignore_index=True)
     expected = (
-        len(subjects) * len(ROBUSTNESS_CONFIGURATIONS) * 3
+        len(subjects)
+        * len(ROBUSTNESS_CONFIGURATIONS)
+        * len(BEHAVIOR_ANALYSIS_CONDITIONS)
         * len(MECHANISTIC_MODELS)
     )
     if len(merged) != expected:
@@ -953,7 +975,7 @@ def aggregate_robustness_stage(project: ProjectConfig) -> WorkflowResult:
         raise ValueError("robustness configuration coverage is incomplete")
     if set(merged["model"]) != set(MECHANISTIC_MODELS):
         raise ValueError("robustness model coverage is incomplete")
-    if set(merged["condition"]) != {"all", "fast", "slow"}:
+    if set(merged["condition"]) != set(BEHAVIOR_ANALYSIS_CONDITIONS):
         raise ValueError("robustness condition coverage is incomplete")
     write = partial(
         _write,
@@ -974,7 +996,7 @@ def aggregate_robustness_stage(project: ProjectConfig) -> WorkflowResult:
             "subjects": subjects,
             "n_rows": int(len(merged)),
             "models": list(MECHANISTIC_MODELS),
-            "conditions": ["all", "fast", "slow"],
+            "conditions": list(BEHAVIOR_ANALYSIS_CONDITIONS),
             "configurations": list(ROBUSTNESS_CONFIGURATIONS),
             **accepted_provenance,
         },

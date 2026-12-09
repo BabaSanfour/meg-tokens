@@ -47,10 +47,15 @@ def source_models(
         emptyroom, hours = nearest_emptyroom(project.bids_root, subject)
         er_raw, er_record = preprocess_emptyroom(emptyroom)
         meta = runtime_provenance(packages=("mne",))
-        cov = mne.compute_raw_covariance(er_raw, picks="mag", method=COVARIANCE_METHOD, verbose=False)
+        cov = mne.compute_raw_covariance(
+            er_raw, picks="mag", method=COVARIANCE_METHOD, verbose=False,
+        )
         cov.save(paths["cov"], overwrite=True, verbose=False)
         save_sidecar(paths["cov"], {
-            **meta, **er_record, "method": COVARIANCE_METHOD, "hours_from_recording": round(hours, 1),
+            **meta,
+            **er_record,
+            "method": COVARIANCE_METHOD,
+            "hours_from_recording": round(hours, 1),
         })
         band_covs, band_records = band_noise_covariances(er_raw)
         for band, band_cov in band_covs.items():
@@ -91,15 +96,16 @@ def load_cleaning_map(
 ) -> tuple[mne.io.BaseRaw, np.ndarray, int, dict]:
     """Read a stream's cleaned run, artifact estimate, and rank, and fit its linear cleaning map."""
     paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
+    label = f"{run.subject} {run.condition} {run.run} {stream}"
     raw = mne.io.read_raw_fif(
-        require_file(paths["cleaned"], purpose=f"{run.subject} {run.condition} {run.run} {stream} cleaned"),
+        require_file(paths["cleaned"], purpose=f"{label} cleaned"),
         preload=True, verbose=False,
     )
     artifact = mne.io.read_raw_fif(
-        require_file(paths["artifact"], purpose=f"{run.subject} {run.condition} {run.run} {stream} artifact"),
+        require_file(paths["artifact"], purpose=f"{label} artifact"),
         preload=True, verbose=False,
     )
-    sidecar = require_file(paths["sidecar"], purpose=f"{run.subject} {run.condition} {run.run} {stream} sidecar")
+    sidecar = require_file(paths["sidecar"], purpose=f"{label} sidecar")
     rank = json.loads(sidecar.read_text(encoding="utf-8"))["rank"]
     operator, record = cleaning_operator(raw, artifact, rank)
     return raw, operator, rank, record
@@ -127,10 +133,13 @@ def source_operators(
         ),
         purpose=f"{run.subject} {run.condition} {run.run} transform; run `meg coreg` first",
     )
+    run_label = f"{run.subject} {run.condition} {run.run}"
     recordings = {
         stream: {
-            kind: require_file(path, purpose=f"{run.subject} {run.condition} {run.run} {stream} {kind}")
-            for kind, path in stream_paths(layout, run.subject, run.condition, run.run, stream).items()
+            kind: require_file(path, purpose=f"{run_label} {stream} {kind}")
+            for kind, path in stream_paths(
+                layout, run.subject, run.condition, run.run, stream,
+            ).items()
         }
         for stream in streams
     }

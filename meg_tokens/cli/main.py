@@ -35,7 +35,9 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the side-effect-free project command parser."""
     parser = argparse.ArgumentParser(prog="meg-tokens")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("--config", required=True, help="Project or state-space TOML configuration.")
+    parser.add_argument(
+        "--config", required=True, help="Project or state-space TOML configuration.",
+    )
     domains = parser.add_subparsers(dest="domain", required=True)
 
     # --- state-space (TOML-driven state-space analysis pipeline) -------------
@@ -52,12 +54,15 @@ def build_parser() -> argparse.ArgumentParser:
     trial_tables.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
     pca_cmd = state_space_commands.add_parser(
         "pca",
-        help="Step 2: fit shared press-locked PCA, project all locks/splits, run replication checks.",
+        help="Step 2: fit shared press-locked PCA, project locks/splits, and run replication.",
     )
     pca_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
     geometry_cmd = state_space_commands.add_parser(
         "geometry",
-        help="Step 3: per-participant trajectory speed, separation, turn time, and exploratory metrics.",
+        help=(
+            "Step 3: per-participant trajectory speed, separation, turn time, "
+            "curvature, and tortuosity."
+        ),
     )
     geometry_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
 
@@ -65,7 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
     behavior = domains.add_parser("behavior", help="Behavior ingestion and analysis.")
     behavior_commands = behavior.add_subparsers(dest="behavior_command", required=True)
 
-    ingest = behavior_commands.add_parser("ingest", help="Parse TDMS runs into behavior derivatives.")
+    ingest = behavior_commands.add_parser(
+        "ingest", help="Parse TDMS runs into behavior derivatives.",
+    )
     ingest.add_argument("--subjects", nargs="+")
     ingest.add_argument("--dry-run", dest="dry_run", action="store_true")
 
@@ -76,7 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     characterization = behavior_commands.add_parser(
         "characterization",
-        help="Stage 2b: run the behavioral characterization analyses over the staged trial-feature table.",
+        help="Stage 2b: behavioral characterization analyses over the staged trial-feature table.",
     )
     characterization.add_argument("--subjects", nargs="+")
     characterization.add_argument("--neural-metrics", dest="neural_metrics")
@@ -200,39 +207,69 @@ def build_parser() -> argparse.ArgumentParser:
     band_power.add_argument("--condition", required=True)
     band_power.add_argument("--stream", choices=STREAMS, required=True)
     band_power.add_argument("--band", help="single band (theta, alpha, beta, gamma or highgamma)")
-    band_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: enter, go, decision, feedback")
-    band_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering (default: 1)")
-    band_power.add_argument("--induced", action="store_true",
-                            help="take every task event's response out first and write the second copy")
-    band_power.add_argument("--source-root", help="read inverse operators from this root (default: bids_root)")
-    band_power.add_argument("--output-root", help="write the region part under this root instead of the BIDS root")
+    band_power.add_argument(
+        "--locks", nargs="+", choices=EPOCH_LOCKS, help="default: enter, go, decision, feedback",
+    )
+    band_power.add_argument(
+        "--n-jobs", type=int, default=1, help="cores for filtering (default: 1)",
+    )
+    band_power.add_argument(
+        "--induced",
+        action="store_true",
+        help="take every task event's response out first and write the second copy",
+    )
+    band_power.add_argument(
+        "--source-root", help="read inverse operators from this root (default: bids_root)",
+    )
+    band_power.add_argument(
+        "--output-root",
+        help="write the region part under this root instead of the BIDS root",
+    )
     band_power.add_argument(
         "--fsaverage-root",
-        help="also write every trial's power on fsaverage under this root (about 24 TB for the cohort); "
-        "empty for none",
+        help=(
+            "also write every trial's power on fsaverage under this root "
+            "(about 24 TB for the cohort); empty for none"
+        ),
     )
 
     beamformer_power = meg_commands.add_parser(
         "beamformer-power",
-        help="Single-trial band power through band LCMV beamformers, for one subject, stream and band.",
+        help=(
+            "Single-trial band power through band LCMV beamformers, "
+            "for one subject, stream and band."
+        ),
     )
     beamformer_power.add_argument("--subjects", nargs=1, required=True)
     beamformer_power.add_argument("--stream", choices=STREAMS, required=True)
     beamformer_power.add_argument("--band", required=True)
-    beamformer_power.add_argument("--source-root", help="read source models and forwards from this root (default: bids_root)")
+    beamformer_power.add_argument(
+        "--source-root",
+        help="read source models and forwards from this root (default: bids_root)",
+    )
     beamformer_power.add_argument("--output-root")
     beamformer_power.add_argument("--n-jobs", type=int, default=1)
     beamformer_power.add_argument("--overwrite", action="store_true")
-    beamformer_power.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS, help="default: enter, go, decision, feedback")
+    beamformer_power.add_argument(
+        "--locks", nargs="+", choices=EPOCH_LOCKS, help="default: enter, go, decision, feedback",
+    )
 
     leakage = meg_commands.add_parser(
         "leakage",
-        help="Deep-structure cross-talk and point-spread leakage per run and stream, or cohort summary.",
+        help=(
+            "Deep-structure cross-talk and point-spread leakage per run and stream, "
+            "or cohort summary."
+        ),
     )
     leakage.add_argument("--subjects", nargs=1)
-    leakage.add_argument("--summary", help="directory of leakage_*.json files to summarise into --out")
+    leakage.add_argument(
+        "--summary", help="directory of leakage_*.json files to summarise into --out",
+    )
     leakage.add_argument("--out", required=True)
-    leakage.add_argument("--source-root", help="read source models, forwards and inverses from this root (default: bids_root)")
+    leakage.add_argument(
+        "--source-root",
+        help="read source models, forwards and inverses from this root (default: bids_root)",
+    )
     leakage.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
     leakage.add_argument("--bands", nargs="+", default=["beta"])
     leakage.add_argument("--per-run", action="store_true")
@@ -249,7 +286,9 @@ def build_parser() -> argparse.ArgumentParser:
         "band-power-means-fsaverage", help="Subject mean fsaverage band power per condition."
     )
     band_power_means_fsaverage.add_argument("--subjects", nargs="+", required=True)
-    band_power_means_fsaverage.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
+    band_power_means_fsaverage.add_argument(
+        "--streams", nargs="+", choices=STREAMS, default=list(STREAMS),
+    )
     band_power_means_fsaverage.add_argument("--bands", nargs="+")
     band_power_means_fsaverage.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS)
     band_power_means_fsaverage.add_argument("--fsaverage-root", required=True)
@@ -312,7 +351,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     band_choice_report = report_commands.add_parser(
         "band-choice",
-        help="Fit spectral peaks (computing missing sensor spectra if needed) and render the band-choice figure.",
+        help=(
+            "Fit spectral peaks (computing missing sensor spectra if needed) "
+            "and render the band-choice figure."
+        ),
     )
     band_choice_report.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
     band_choice_report.add_argument("--lock", choices=EPOCH_LOCKS, default=DEFAULT_FIT_LOCK)
@@ -331,7 +373,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     checks_report.add_argument("--output-root")
 
-    coreg_report = report_commands.add_parser("coreg", help="Rebuild MEG-MRI coregistration QC figures.")
+    coreg_report = report_commands.add_parser(
+        "coreg", help="Rebuild MEG-MRI coregistration QC figures.",
+    )
     coreg_report.add_argument("--subjects", nargs="+")
     coreg_report.add_argument("--output-root")
     coreg_report.add_argument("--subjects-dir")
@@ -631,7 +675,10 @@ def _meg_leakage(project: ProjectConfig, args: argparse.Namespace) -> object:
 def _meg_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.checks import cleaning_checks
 
-    return [cleaning_checks(project, subject, output_root=args.output_root) for subject in args.subjects]
+    return [
+        cleaning_checks(project, subject, output_root=args.output_root)
+        for subject in args.subjects
+    ]
 
 
 def _meg_band_power_means_fsaverage(project: ProjectConfig, args: argparse.Namespace) -> object:
