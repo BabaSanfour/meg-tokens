@@ -55,7 +55,7 @@ def _write_cohort(in_dir):
     ]
     for sub in dv.ALL_SUBJECTS:
         for st in STREAMS:
-            for band in dv.DEEP_VAL_BANDS:
+            for band in BANDS:
                 (in_dir / "osc" / f"sub-{sub}_proc-{st}_band-{band}_osc.json").write_text(json.dumps({
                     "subject": sub, "stream": st, "band": band, "snr_rec": 2.0, "n_null_blocks": 5, "n_null_trials": 250,
                     "centroids_head_m": centroids, "null": {m: null_m for m in dv.OSC_METHODS}, "injections": injs,
@@ -63,7 +63,7 @@ def _write_cohort(in_dir):
             (in_dir / "gmap" / f"sub-{sub}_proc-{st}_gmap.json").write_text(json.dumps({"subject": sub, "stream": st, "calls": gmap_calls}), encoding="utf-8")
     for sub in dv.CTRL_SUBJECTS:
         for st in STREAMS:
-            for band in dv.DEEP_VAL_BANDS:
+            for band in BANDS:
                 (in_dir / "ctrl" / f"sub-{sub}_proc-{st}_band-{band}_ctrl.json").write_text(json.dumps({
                     "subject": sub, "stream": st, "band": band,
                     "omitted_controls": [{"injected_locus": "Right-VentralDC", "method": "sloreta", "dle_excess_mm": 12.0, "global_peak_structure": s0, "peak_deep_structure": s0, "fpr_by_structure": {n: (0.2 if n == s0 else 0.0) for n in VOLUME_LABELS}}],
@@ -220,17 +220,17 @@ def test_omitted_and_nearest_controls_exact(synth_deep_mixed, tmp_path, monkeypa
     monkeypatch.setattr(dv, "DEFAULT_N_NULL_BLOCKS", 1)
 
     proj = SimpleNamespace(bids_root=tmp_path, subjects_dir=tmp_path, task="tokens")
-    res = dv.run_omitted_and_nearest_controls(proj, subject="H01", stream="dss", band="beta", out_dir=tmp_path, seed=17)
+    res = dv.run_omitted_and_nearest_controls(proj, subject="H01", stream="dss", band="beta", out_dir=tmp_path)
     payload = json.loads(res.outputs[0].read_text(encoding="utf-8"))
     assert len(payload["omitted_controls"]) == len(dv.OMITTED_CONTROL_STRUCTURES) * len(dv.OSC_METHODS)
     assert len(payload["nearest_cortex_controls"]) == len(dv.NEAREST_CORTEX_TARGETS) * 2 * len(dv.OSC_METHODS)
 
-    nb = dv.run_null_blocks(assets, subject="H01", stream="dss", band="beta", seed=17)
+    nb = dv.run_null_blocks(assets, subject="H01", stream="dss", band="beta", seed=dv.DEFAULT_SEED)
     omit_name = dv.OMITTED_CONTROL_STRUCTURES[0]
     fwd_omit = cleaned_forward(s.info, mne.make_forward_solution(s.info, trans=s.trans, src=vol_src, bem=s.sphere, meg=True, eeg=False, mindist=5.0, verbose=False), s.M)
     v_omit, pos_omit = dv.nearest_centroid_vertex(fwd_omit["source_rr"])
-    ori = dv.random_unit_vector(dv.child_rng(17, "H01", "dss", "beta", "omitted_ori", omit_name))
-    raw_omit = dv.simulate_burst_raw(s.info, fwd_omit, v_omit, dv.BENCHMARK_MOMENT_NAM, "beta", nb["n_sim"], nb["onsets"], nb["base_len"], nb["targ_len"], dv.child_rng(17, "H01", "dss", "beta", "omitted_wave", omit_name), ori_unit=ori)
+    ori = dv.random_unit_vector(dv.child_rng(dv.DEFAULT_SEED, "H01", "dss", "beta", "omitted_ori", omit_name))
+    raw_omit = dv.simulate_burst_raw(s.info, fwd_omit, v_omit, dv.BENCHMARK_MOMENT_NAM, "beta", nb["n_sim"], nb["onsets"], nb["base_len"], nb["targ_len"], dv.child_rng(dv.DEFAULT_SEED, "H01", "dss", "beta", "omitted_wave", omit_name), ori_unit=ori)
     rec_inj, _ = dv.inject_and_reconstruct(assets, nb["y_null_0"], raw_omit, "beta", nb["onsets"], nb["base_len"], nb["targ_len"])
     ref_fpr = np.mean(rec_inj["sloreta"]["targ_power"][:, len(s.labels):] > nb["null_pooled"]["sloreta"]["tau_pow"][None, len(s.labels):], axis=0)
     rec0 = next(r for r in payload["omitted_controls"] if r["injected_locus"] == omit_name and r["method"] == "sloreta")
@@ -248,7 +248,7 @@ def test_run_null_blocks_same_seed(synth_deep_mixed, monkeypatch):
     rb = dv.run_null_blocks(s.assets, subject="H01", stream="dss", band="beta", seed=42)
     rc = dv.run_null_blocks(s.assets, subject="H01", stream="dss", band="beta", seed=43)
     np.testing.assert_array_equal(ra["y_null_0"], rb["y_null_0"])
-    assert ra["scale_ctx_0"] == rb["scale_ctx_0"] and not np.array_equal(ra["y_null_0"], rc["y_null_0"])
+    assert not np.array_equal(ra["y_null_0"], rc["y_null_0"])
     for m in dv.OSC_METHODS:
         np.testing.assert_array_equal(ra["null_pooled"][m]["tau_pow"], rb["null_pooled"][m]["tau_pow"])
 

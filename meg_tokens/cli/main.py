@@ -1098,9 +1098,7 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
         return run_oscillatory_subject_band(project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir)
     if mode == "gmap":
         return run_gamma_map_subject(project, subject=sub, stream=args.stream, out_dir=args.out_dir)
-    if mode == "ctrl":
-        return run_omitted_and_nearest_controls(project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir)
-    raise ValueError(f"Unsupported deep-validation mode: {mode}")
+    return run_omitted_and_nearest_controls(project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir)
 
 
 def _features_power(project: ProjectConfig, args: argparse.Namespace) -> object:
