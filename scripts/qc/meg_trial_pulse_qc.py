@@ -36,8 +36,8 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
+from meg_tokens.core.constants import TASK_CONDITION_LABELS
 from meg_tokens.meg.epoching import (
-    EPOCH_CONDITIONS,
     KNOWN_GO_RECONSTRUCTION_RUNS,
     KNOWN_TRAILING_TRIAL_MISMATCHES,
     KNOWN_UNRECOVERABLE_TRIALS,
@@ -138,7 +138,7 @@ def main():
             if entities is None:
                 continue
             condition = _ACQ_TO_CONDITION[entities.group("acq")]
-            if condition not in EPOCH_CONDITIONS:
+            if condition not in TASK_CONDITION_LABELS:
                 continue
             run = entities.group("run")
             beh_path = subject_dir / "beh" / events_path.name.replace("_events.tsv", "_beh.tsv")

@@ -44,7 +44,7 @@ from meg_tokens.behavior.analyses.sequential_sampling.predictive import (
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.behavior.trials import subject_condition_groups, task_trials
 from meg_tokens.core.constants import LATENT_MODELS
-from meg_tokens.io import git_provenance
+from meg_tokens.io.provenance import runtime_provenance
 
 DEFAULT_MODELS = (
     "ddm",
@@ -111,7 +111,7 @@ def main() -> None:
     course.to_csv(out / "urgency_time_course.tsv", sep="\t", index=False)
     urgency_time_course_statistics(course).to_csv(out / "urgency_time_course_stats.tsv", sep="\t", index=False)
     if args.urgency_only:
-        commit = git_provenance()["git_commit"]
+        commit = runtime_provenance()["git_commit"] or ""
         (out / "urgency_provenance.json").write_text(json.dumps({
             "fits": str(args.fits), "commit": commit,
             "outputs": ["urgency_time_course.tsv", "urgency_time_course_stats.tsv"],
@@ -138,7 +138,7 @@ def main() -> None:
     pd.concat(summary, ignore_index=True).to_csv(out / "predictive_summary.tsv", sep="\t", index=False)
     _high_spd_errors(features).to_csv(out / "high_spd_errors.tsv", sep="\t", index=False)
 
-    commit = git_provenance()["git_commit"]
+    commit = runtime_provenance()["git_commit"] or ""
     (out / "provenance.json").write_text(json.dumps({
         "features": str(args.features), "fits": str(args.fits),
         "replicates": args.replicates, "models": args.models, "commit": commit,

@@ -1,43 +1,25 @@
 # State-space analysis specification (HCP-MMP1 cortical regions).
-# Copy this file to your run directory, fill in [paths], and override only the
-# fields that differ from the main specification (DSS x total sLORETA, HCP-MMP1
-# cortical regions, 4 groups, dB against per-run pre-go reference, grand-average fit).
+# Copy this file to your run directory, set [paths], and add optional [data],
+# [pca], or [geometry] overrides only where a run differs from StateSpaceConfig
+# defaults (DSS x total sLORETA, 5 canonical bands, 4groups, db_run,
+# n_components = 20, equal-N draws = 50, smooth_sigma_ms = 25.0).
 
 [paths]
 bids_root = "/scratch/hamza97/meg-tokens/BIDS"
 behavior_root = "/scratch/hamza97/meg-tokens/BIDS"
 output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space"
-task = "tokens"
-# Omit subjects to use every participant present in bids_root for the chosen stream.
+# Omit subjects to use every staged participant in bids_root.
 # subjects = ["H01", "H02"]
 
-[data]
-stream = "dss"                                        # "dss" | "ica"
-source_method = "sloreta"                             # "sloreta" | "induced" | "lcmv"
-bands = ["theta", "alpha", "beta", "gamma", "highgamma"]
-fit_lock = "enter"                                    # "enter" | "go" | "decision" | "feedback"
-project_locks = ["go", "decision", "enter", "feedback"]
-
-[pca]
-condition_set = "4groups"                             # "4groups" | "12classes" | "fast_only" | "slow_only" | "8groups"
-fit_window_s = [-1.25, 1.2]
-measure = "db_run"                                    # "db_run" | "log10"
-single_trial_components = 20
-top_k_check = 4
-loo_median_min = 0.90
-loo_min_min = 0.80
-split_half_n = 200
-split_half_seed = 0
-split_half_median_min = 0.80
-split_half_q05_min = 0.60
-
-[geometry]
-smooth_sigma_ms = 25.0
-smooth_checks_ms = [10.0, 50.0]
-equalize_trials = true
-equalize_draws = 50
-equalize_seed = 0
-turn_window_s = [-1.0, 0.13]
-turn_margin_s = 0.10
-turn_step_ms = 10.0
-turn_wide_window_s = [-1.0, 0.30]
+# Optional overrides (set only fields that differ from defaults):
+# [data]
+# stream = "ica"                  # default: "dss" ("dss" | "ica")
+# source_method = "induced"       # default: "sloreta" ("sloreta" | "induced" | "lcmv")
+#
+# [pca]
+# condition_set = "12classes"     # default: "4groups" ("4groups" | "12classes" | "fast_only" | "slow_only" | "8groups")
+# measure = "log10"               # default: "db_run" ("db_run" | "log10")
+# n_components = 10               # default: 20
+#
+# [geometry]
+# smooth_sigma_ms = 10.0          # default: 25.0

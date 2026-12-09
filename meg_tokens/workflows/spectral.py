@@ -55,14 +55,19 @@ def sensor_spectra(
     layout = DerivativeLayout(project.bids_root, task=project.task)
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     total, count, freqs, channels, inputs = 0.0, 0, None, None, []
+    n_fft, n_overlap = SPECTRAL_N_FFT, SPECTRAL_N_OVERLAP
     for _, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream):
         epochs = mne.read_epochs(path, preload=True, verbose=False)
+        if len(epochs) == 0:
+            continue
+        n_fft = min(SPECTRAL_N_FFT, epochs.times.size)
+        n_overlap = min(SPECTRAL_N_OVERLAP, max(0, n_fft - 1))
         spectrum = epochs.compute_psd(
             method="welch",
             fmin=SPECTRAL_FMIN,
             fmax=SPECTRAL_FMAX,
-            n_fft=SPECTRAL_N_FFT,
-            n_overlap=SPECTRAL_N_OVERLAP,
+            n_fft=n_fft,
+            n_overlap=n_overlap,
             picks="mag",
             verbose=False,
         )
@@ -83,8 +88,8 @@ def sensor_spectra(
         handle.create_dataset("n_epochs", data=count)
     save_sidecar(path, {
         "stage": "sensor_spectra", "subject": subject, "stream": stream, "lock": lock,
-        "method": "welch", "fmin_hz": SPECTRAL_FMIN, "fmax_hz": SPECTRAL_FMAX, "n_fft": SPECTRAL_N_FFT,
-        "n_overlap": SPECTRAL_N_OVERLAP, "resolution_hz": float(freqs[1] - freqs[0]), "n_epochs": count,
+        "method": "welch", "fmin_hz": SPECTRAL_FMIN, "fmax_hz": SPECTRAL_FMAX, "n_fft": n_fft,
+        "n_overlap": n_overlap, "resolution_hz": float(freqs[1] - freqs[0]), "n_epochs": count,
         "n_runs": len(inputs), "inputs": [str(p) for p in inputs],
     })
     return WorkflowResult(
@@ -93,7 +98,7 @@ def sensor_spectra(
         settings={
             "subject": subject, "stream": stream, "lock": lock,
             "fmin": SPECTRAL_FMIN, "fmax": SPECTRAL_FMAX,
-            "n_fft": SPECTRAL_N_FFT, "n_overlap": SPECTRAL_N_OVERLAP,
+            "n_fft": n_fft, "n_overlap": n_overlap,
         },
     )
 

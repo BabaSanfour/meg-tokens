@@ -138,6 +138,23 @@ def plan_raw_staging(
         for subject in subjects
     }
     review_rows = table[table["action"] == "review"].to_dict(orient="records")
+    for subject, counts in summary_by_subject.items():
+        counts_text = ", ".join(f"{action}={count}" for action, count in sorted(counts.items()))
+        print(f"{subject}: {counts_text}")
+    if review_rows:
+        print(f"\n{len(review_rows)} row(s) need review before applying:")
+        for row in review_rows:
+            reason = row["note"] or (
+                f"{row['count_agreement']} (MEG start pulses={row['meg_start_pulse_count']}, "
+                f"behavior trials={row['behavior_trial_count']})"
+            )
+            label = " ".join(
+                str(row[col])
+                for col in ("subject", "kind", "condition", "run")
+                if row[col] not in ("", None)
+            )
+            print(f"  {label}: {reason}")
+        print("Review flagged rows, then run `meg-tokens meg apply-raw-staging`.")
 
     return WorkflowResult(
         stage="raw_staging_plan",

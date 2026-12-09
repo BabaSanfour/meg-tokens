@@ -70,7 +70,7 @@ class StateSpaceConfig:
     condition_set: str = const.DEFAULT_CONDITION_SET
     fit_window_s: Tuple[float, float] = const.FIT_WINDOW_S
     measure: str = const.DEFAULT_STATE_SPACE_MEASURE
-    n_components: Optional[int] = None
+    n_components: int = const.PCA_N_COMPONENTS
     single_trial_components: int = const.SINGLE_TRIAL_COMPONENTS
     top_k_check: int = const.TOP_K_COMPONENTS
     loo_median_min: float = const.LOO_MEDIAN_MIN
@@ -83,7 +83,6 @@ class StateSpaceConfig:
     # [geometry]
     smooth_sigma_ms: float = const.SMOOTH_SIGMA_MS
     smooth_checks_ms: Tuple[float, ...] = const.SMOOTH_CHECKS_MS
-    equalize_trials: bool = const.EQUALIZE_TRIALS
     equalize_draws: int = const.EQUALIZE_DRAWS
     equalize_seed: int = const.EQUALIZE_SEED
     turn_window_s: Tuple[float, float] = const.TURN_WINDOW_S
@@ -109,13 +108,6 @@ class StateSpaceConfig:
             lo, hi = getattr(self, key)
             object.__setattr__(self, key, (float(lo), float(hi)))
 
-        out_res = self.output_root.resolve()
-        for label, root in (("bids_root", self.bids_root), ("behavior_root", self.behavior_root)):
-            root_res = root.resolve()
-            if out_res.is_relative_to(root_res):
-                raise ValueError(
-                    f"output_root ({out_res}) must not equal or lie inside read-only {label} ({root_res})"
-                )
         for name, allowed in (
             ("stream", STREAMS),
             ("source_method", const.STATE_SPACE_SOURCE_SPECS),
@@ -132,10 +124,15 @@ class StateSpaceConfig:
                 raise ValueError(f"{name} must be a non-empty subset of {allowed}, got {vals}")
         if not self.fit_window_s[0] < self.fit_window_s[1]:
             raise ValueError(f"fit_window_s must satisfy tmin < tmax, got {self.fit_window_s}")
-        if self.n_components is not None and self.n_components < 1:
-            raise ValueError("n_components must be positive or None")
-        if self.single_trial_components < 1 or self.top_k_check < 1 or self.equalize_draws < 1:
-            raise ValueError("single_trial_components, top_k_check, and equalize_draws must be positive")
+        if (
+            self.n_components < 1
+            or self.single_trial_components < 1
+            or self.top_k_check < 1
+            or self.equalize_draws < 1
+        ):
+            raise ValueError(
+                "n_components, single_trial_components, top_k_check, and equalize_draws must be positive"
+            )
         if self.split_half_n < 0:
             raise ValueError("split_half_n must be non-negative")
         for key in ("loo_median_min", "loo_min_min", "split_half_median_min", "split_half_q05_min"):
