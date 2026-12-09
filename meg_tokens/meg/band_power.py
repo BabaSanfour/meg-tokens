@@ -26,10 +26,10 @@ from meg_tokens.core.constants import BANDS, FSAVERAGE_SPACE, PARCELLATION, WIND
 from meg_tokens.meg.sources import SPACING, VOLUME_LABELS
 
 # Transition widths below and above each band, in Hz. A zero-phase FIR is down
-# 6 dB half a transition outside the band, so neighbouring bands meet without
-# overlapping: theta 4.5-8.5, alpha 8.5-14, beta 15-26, gamma 28-61, high gamma
-# 59-92.5 Hz. Only gamma and high gamma, which share the 60 Hz edge, meet over
-# a band (59-61 Hz). MNE's default transitions make them share 52-68 Hz.
+# 6 dB half a transition outside the band (θ 4.5–8.5, α 8.5–14, β 15–26,
+# γ 28–61, high γ 59–92.5 Hz), so θ and α meet at 8.5 Hz; α and β are separated
+# by 14–15 Hz, and β and γ by 26–28 Hz; γ and high γ overlap at 59–61 Hz (all
+# at −6 dB). MNE's default transitions make γ and high γ share 52–68 Hz.
 TRANSITIONS = {
     "theta": (1.0, 1.0),
     "alpha": (1.0, 2.0),
