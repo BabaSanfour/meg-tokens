@@ -24,7 +24,7 @@ dependencies = [
     "scipy>=1.7.0",
     "statsmodels>=0.14.6",
     "mne>=1.13.2",
-    "mne-bids>=0.12.0",
+    "mne-bids>=0.21",
     "h5io>=0.2.5",
     "h5py",
     "mne-denoise[mne]==0.0.3",
