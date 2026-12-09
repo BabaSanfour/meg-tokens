@@ -100,15 +100,17 @@ derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_desc-fast-go_epo.json
 Go cues come from the raw BIDS `events.tsv`, paired with the run's started
 trials. The recordings carry no press or feedback trigger, so the other locks
 sit at a behavioral offset from the go cue (`rawRT`, `tTrialEnd - tGO`,
-`dt_ms`); a trial without a response has no `enter` or `decision` epoch. Epochs keep the MEG and reference sensors, carry the trial features
-plus `tGO`, `tEnterTarget`, `tTrialEnd`, `go_onset_s` and `lock_onset_s` as
-metadata, and span the lock's analysis window. An epoch whose window touches a
-`BAD` annotation or runs past the recording is dropped and its reason kept in
-the drop log; anything filtered is filtered on the continuous recording, not
-on the epochs. An epoch the marks keep is still dropped, as `OUTLIER`, when any
+`dt_ms`); a trial without a response has no `enter` or `decision` epoch. Epochs
+keep the MEG and reference sensors, carry the trial features plus `tGO`,
+`tEnterTarget`, `tTrialEnd`, `go_onset_s` and `lock_onset_s` as metadata, and
+span the lock's analysis window. An epoch whose window touches a `BAD`
+annotation or runs past the recording is dropped and its reason kept in the drop
+log; anything filtered is filtered on the continuous recording, not on the
+epochs. An epoch the marks keep is still dropped, as `OUTLIER`, when any
 magnetometer's log peak-to-peak over its analysis window exceeds that sensor's
-cohort threshold for the stream and lock. The sidecar records the window, `outlier_sd`, the counts, the go cues
-reconstructed, trials excluded or truncated, and the dropped epochs by reason.
+cohort threshold for the stream and lock. The sidecar records the window,
+`outlier_sd`, the counts, the go cues reconstructed, trials excluded or
+truncated, and the dropped epochs by reason.
 A file whose rejection kept no epoch (16 of 2,048, all H10's) is still written
 with its sidecar (`n_epochs` 0) as the record of why; MNE reads it back without
 its metadata columns, and `epoched_meg_runs` does not return it.
@@ -175,7 +177,8 @@ stream and lock (`go`, `decision`, `enter`, `feedback`): every kept trial of the
 Fast and Slow runs, in run order, with one table of its trials.
 
 ```
-derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_space-HCPMMP1_desc-fast-alpha_power.h5   (part, removed once assembled)
+# Per-run part (removed once assembled):
+derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_space-HCPMMP1_desc-fast-alpha_power.h5
 derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_space-HCPMMP1_desc-go_power.h5
 derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_desc-go_trials.tsv
 <fsaverage_root>/derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_space-fsaverage_desc-fast-alpha_power.h5
@@ -251,7 +254,10 @@ part and are skipped cleanly during merge and means assembly.
 
 Per subject, stream and lock, the twelve condition averages (Fast/Slow ×
 easy/ambiguous/misleading × right/left choice), every Fast and Slow run
-combined in source space, one file per run in the sensors:
+combined in source space, one file per run in the sensors. Each condition is
+defined as an MNE metadata query string in `meg_tokens/core/constants.py`
+(`TWELVE_CONDITION_QUERIES`, including `primary_analysis_eligible == True`) and
+selected with `epochs[query]`:
 
 ```
 derivatives/sub-H01/meg/sub-H01_task-tokens_proc-dss_space-HCPMMP1_desc-enter_erp.h5
@@ -298,12 +304,22 @@ Configured by one TOML file (`config/state_space.toml.template`; default
 `output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`).
 Paths are built by `StateSpaceLayout` (`meg_tokens/io/layout.py`). When
 `subjects` is omitted from the TOML file, Steps 1–3 discover participants via
-`meg_bids.staged_subjects` and stop with a missing-file error if a staged
-participant lacks band power. Each step copies the TOML file to `config.toml`
-and writes `<step>_provenance.json` (`trial_tables`, `pca`, `geometry`)
-recording git and package provenance through `meg_tokens/io/provenance.py`
-(`coco_pipe.utils.get_environment_info`), timings, resolved settings, and
-health counts.
+`meg_bids.staged_subjects`, which delegates to
+`mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom")`
+(returning all 32 staged participants `H01`–`H32` on `fir`), and stop with a
+missing-file error if a staged participant lacks band power. Each step copies
+the TOML file to `config.toml` and writes `<step>_provenance.json`
+(`trial_tables`, `pca`, `geometry`) recording git and package provenance through
+`meg_tokens/io/provenance.py` (`coco_pipe.utils.get_environment_info`), timings,
+resolved settings, and run-health counts.
+
+Condition, 12-class, and error groups are defined as MNE-style query strings in
+`meg_tokens/core/constants.py` (`CONDITION_GROUP_QUERIES`,
+`TWELVE_CONDITION_QUERIES`, `ERROR_EVIDENCE_SIDE_QUERIES`,
+`ERROR_CHOSEN_SIDE_QUERIES`), each including
+`primary_analysis_eligible == True`. Steps 2–3 select groups with `trials.query`
+or `DataContainer.select`; decision-time quintiles are built by
+`build_quintile_groups` using `pd.qcut`.
 
 ```text
 <output_root>/config.toml
@@ -335,40 +351,51 @@ health counts.
   `model_time_at_lock_zero_s`, `{model}_filtered_evidence_{correct,chosen}`,
   `{model}_urgency`, `{model}_decision_variable_{correct,chosen}`,
   `{model}_commit_index`, and `success_probability_{correct,chosen}`).
-- **Step 2 (`state-space pca`).** Reads HCP-MMP1 cortical single-trial band
-  power (excluding the 17 deep structures and any region without finite values)
-  into `coco-pipe` `DataContainer` objects indexed by the Step 1 trial table
-  (raising if trial counts differ), applies `primary_analysis_eligible` when
-  forming condition, error, and decision-time quintile groups, and fits one
-  grand-average PCA per band (`n_components = 20`, `covariance_eigh` solver) on
-  the press-locked fit window (−1.25 to +1.2 s). Under `db_run` (default),
-  power is converted to decibels against each run's pre-go −0.5 to −0.2 s
-  baseline (persisted in `run_baselines.h5` and `run_baseline_counts.tsv`);
-  `log10` provides a sensitivity check without run baselines.
-  `band-<band>_pca.h5` holds `components` (20 × regions), `mean`,
-  `explained_variance_ratio`, `explained_variance`, `participation_ratio`,
-  `fit_counts`, `subjects`, `fit_groups`, `sources`, `dropped_sources`,
-  `fit_times`, and `projections/<lock>/` (`fit_scores`, `class12_scores`,
-  `err_ev_scores`, `err_ch_scores`, `quintile_scores` on `go` and `enter`,
-  group counts, and per-component `projected_variance_ratio`; per-subject
-  `reconstruction_error`, `projected_reconstruction_error`, and
-  `projected_total_variance_ratio` are not computed). `band-<band>_replication.h5`
-  holds leave-one-participant-out (`loo`) and split-half (`split_half`)
-  stability outputs with each split half matched to the full-fit components via
-  `coco-pipe` `match_components`, so row `i` refers to the same full-fit
-  component in both checks. `single_trials/*_scores.h5` stores centred
-  20-component single-trial scores (`bands × trials × times × 20`).
+- **Step 2 (`state-space pca`).** Uses one per-participant loader and projector
+  (`_subject_lock_means`) across `fit_state_space_basis` and
+  `project_state_space_locks` without a temporary disk cache. Each band of
+  HCP-MMP1 cortical single-trial power (excluding the 17 deep structures and any
+  region without finite values) is read in one HDF5 slice into a `coco-pipe`
+  `DataContainer` with the Step 1 trial-table columns as coordinates (raising if
+  trial counts differ). Under `db_run` (default), run baselines are aggregated
+  directly by `(condition, run)` over the pre-go −0.5 to −0.2 s window via
+  `DataContainer.aggregate` (persisted in `run_baselines.h5` and
+  `run_baseline_counts.tsv`), and power is converted to decibels relative to
+  each run's baseline; `log10` provides a sensitivity variant centred per region
+  without run baselines. One grand-average PCA per band (`n_components = 20`,
+  `covariance_eigh` solver) is fitted on the press-locked fit window (−1.25 to
+  +1.2 s), and each band is projected onto the fitted basis in one
+  `project_basis` call. `band-<band>_pca.h5` holds `components` (20 × regions),
+  `mean`, `explained_variance_ratio`, `explained_variance`,
+  `participation_ratio`, `fit_counts`, `subjects`, `fit_groups`, `sources`,
+  `dropped_sources`, `fit_times`, and `projections/<lock>/` (`fit_scores`,
+  `class12_scores`, `err_ev_scores`, `err_ch_scores`, `quintile_scores` on `go`
+  and `enter`, group counts, and per-component `projected_variance_ratio`).
+  `band-<band>_replication.h5` holds leave-one-participant-out (`loo`) and
+  split-half (`split_half`) stability outputs with each split half matched to
+  the full-fit components via `coco-pipe` `match_components`, so row `i` refers
+  to the same full-fit component in both stability analyses.
+  `single_trials/*_scores.h5` stores centred 20-component single-trial scores
+  (`bands × trials × times × 20`).
 - **Step 3 (`state-space geometry`).** Computes per-participant trajectory
-  geometry from Step 2 single-trial projections in `top4` (or `top<k>`) and
-  single-component (`pc1`–`pc4`) spaces via `coco-pipe`. Condition metrics
-  record Gaussian-smoothed speed time courses and summaries, hinge turn times,
-  and exploratory curvature, turning angle, and tortuosity; trajectories are
+  geometry in `top4` (or `top<k>`) and single-component (`pc1`–`pc4`) spaces via
+  `coco-pipe`. Condition means are read directly from Step 2's
+  `projections/<lock>/fit_scores` (cropped to `fit_window_s` and sliced to the
+  top `k` components), while pairwise metrics read Step 2's single-trial
+  projections (`single_trials/*_scores.h5`) filtered by
+  `CONDITION_GROUP_QUERIES` (`trials.query` / `DataContainer.select`). Condition
+  metrics record Gaussian-smoothed speed time courses and summaries, hinge turn
+  times, and curvature, turning angle, and tortuosity under keys
+  `mean_curvature`, `mean_turning_angle`, and `tortuosity`; trajectories are
   cropped to `turn_window_s` (−1.0 to +0.13 s) and `turn_wide_window_s`
-  (−1.0 to +0.30 s) before smoothing (10, 25, and 50 ms) so post-window
-  feedback activity does not enter the hinge turn-time fit. Pairwise metrics
-  always use matched-trial-count (equal-N) draws (`equalize_draws = 50`) plus
+  (−1.0 to +0.30 s) before smoothing (10, 25, and 50 ms) so post-window feedback
+  activity does not enter the hinge turn-time fit. Pairwise metrics use
+  matched-trial-count (equal-N) draws (`equalize_draws = 50`) plus
   cross-validated split-half separation and speed (`cv_separation_sq`,
-  `cv_speed_sq_a`, `cv_speed_sq_b`).
+  `cv_speed_sq_a`, `cv_speed_sq_b`). `geometry/summary.tsv` records NaN counts
+  under `nan_speed`, `nan_turn`, and `nan_centroid_sep` (aggregated in
+  `geometry_provenance.json` as `total_nan_speed`, `total_nan_turn`, and
+  `total_nan_centroid_sep`).
 
 ## Stage 0: Raw BIDSification
 
@@ -617,9 +644,9 @@ shares a path. `behavior ssm-aggregate` pools a subject's whole-subject table,
 or its three condition tables when there is none, checks that every
 condition × model row is present and that the parts carry matching git
 provenance, and is the only writer of the `ssm*` group tables. `behavior
-characterization` neither reads nor writes any `ssm*` table. `behavior subjects` prints the subject list the
-steps agree on. Every model needs the optional `pyddm` dependency
-(`pip install meg-tokens[modeling]`). The code is the package
+characterization` neither reads nor writes any `ssm*` table. `behavior subjects`
+prints the subject list the steps agree on. Every model needs the optional
+`pyddm` dependency (`pip install meg-tokens[modeling]`). The code is the package
 `meg_tokens/behavior/analyses/sequential_sampling/` (`models`, `fitting`,
 `evaluation`, `recovery`).
 
@@ -672,6 +699,6 @@ generations) did not stop at its iteration limit; `start_objectives`,
 model reduces there to a simpler one in the set (`collapse_rate`,
 `additive_scale`, `start_fraction` or `nondecision_spread_s` at 0,
 `filter_tau_s` at its upper limit) and in `boundary_parameters` otherwise;
-`boundary_hit` flags the latter. Neither kind gets a standard error. Anticipations (non-positive `dt_ms`)
-are dropped rather than flagged -- the one place in the pipeline a trial is
-deleted.
+`boundary_hit` flags the latter. Neither kind gets a standard error.
+Anticipations (non-positive `dt_ms`) are dropped rather than flagged -- the one
+place in the pipeline a trial is deleted.

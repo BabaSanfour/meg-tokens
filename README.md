@@ -1,22 +1,32 @@
 # MEG Tokens Task Analysis (DDM Project)
 
-Analysis library for decision-making dynamics on the **Tokens Task** with MEG. `archive/` iEEG notebooks are out of scope.
+Analysis library for decision-making dynamics on the **Tokens Task** with MEG.
+`archive/` iEEG notebooks are out of scope.
 
 ## Project Structure
 
 *   **`meg_tokens/`**: package.
-    *   `core/`: subject/run identifiers, project config, workflow result models.
+    *   `core/`: shared constants (bands, locks, query definitions, analysis defaults),
+        subject/run identifiers, project config, workflow result models.
     *   `behavior/`: TDMS parsing, behavioral metrics.
-    *   `meg/`: raw staging, coregistration, two-stream preprocessing (DSS and ICA), epoching, source localization, band-power extraction.
-    *   `analysis/`: trial-table/model-latent joining, PCA (`coco-pipe`), trajectory geometry (`coco-pipe`), band-choice spectral analysis.
+    *   `meg/`: raw staging, coregistration, two-stream preprocessing (DSS and ICA),
+        epoching, source localization, band-power extraction.
+    *   `analysis/`: trial-table/model-latent joining, PCA (`coco-pipe`), trajectory
+        geometry (`coco-pipe`), band-choice spectral analysis.
     *   `workflows/`: filesystem-aware processing and state-space analysis stages.
     *   `reports/`: MEG-check, coregistration, and band-choice figures.
     *   `cli/`: the `meg-tokens` command.
-    *   `io/`: BIDS derivative layout (`DerivativeLayout`) and state-space run layout (`StateSpaceLayout`).
+    *   `io/`: BIDS derivative layout (`DerivativeLayout`) and state-space run layout
+        (`StateSpaceLayout`).
 *   **`tests/`**: unit tests.
-*   **`docs/`**: [`behavior.md`](docs/behavior.md) (behavioral results, figures and their conventions), [`meg.md`](docs/meg.md) (MEG pipeline specification, deviations from the paper, open decisions, alignment QC and subject exclusion), [`data_contract.md`](docs/data_contract.md) (persisted data and metadata).
+*   **`docs/`**: [`behavior.md`](docs/behavior.md) (behavioral results, figures and their
+    conventions), [`meg.md`](docs/meg.md) (MEG pipeline specification, deviations from the
+    paper, open decisions, alignment QC and subject exclusion),
+    [`data_contract.md`](docs/data_contract.md) (persisted data and metadata).
 *   **`pyproject.toml`**: package metadata/deps.
-*   **`archive/`**: raw scripts copied from the external drives -- `DDM_scripts/` (`scripts_new/` Python/Jupyter + `matlab_scripts/`), `DDM_analysis_scripts/` (Jupyter, from `DDM/scripts/`).
+*   **`archive/`**: raw scripts copied from the external drives -- `DDM_scripts/`
+    (`scripts_new/` Python/Jupyter + `matlab_scripts/`), `DDM_analysis_scripts/` (Jupyter,
+    from `DDM/scripts/`).
 
 Dependencies point down this list and never back up: `core` → `io` → domain
 packages (`behavior`, `meg`, `analysis`, `reports`) → `workflows` → `cli`.
@@ -25,7 +35,8 @@ never import workflows or the CLI. There are no `utils` modules.
 
 ## Pipeline Execution Flow & Module Map
 
-Module map, in pipeline order. Stage numbers live only under [Running the Pipeline](#running-the-pipeline-cli), not here.
+Module map, in pipeline order. Stage numbers live only under
+[Running the Pipeline](#running-the-pipeline-cli).
 
 | Stage | Module | Purpose |
 | :--- | :--- | :--- |
@@ -206,7 +217,10 @@ meg-tokens --config tokens.toml meg preprocess --subjects H01 --run Slow1
 ```
 
 ### Stage 4: Epoch Extraction & Event Alignment
-Cuts the Fast and Slow runs of both Stage 3 streams into padded epochs around the go cue, the button press, the feedback and the decision, with the trial features as metadata; `--locks` and `--streams` narrow it. Outlier epochs are dropped against thresholds from the whole cohort, so the amplitudes of every subject and the thresholds come first:
+Cuts the Fast and Slow runs of both Stage 3 streams into epochs around the go cue, the
+button press, the feedback, and the decision, with the trial features as metadata; `--locks`
+and `--streams` narrow the run. Outlier epochs are dropped against thresholds from the whole
+cohort, so the amplitudes of every subject and the cohort thresholds are computed first:
 ```bash
 meg-tokens --config tokens.toml meg epoch-amplitudes --subjects H01 H02
 meg-tokens --config tokens.toml meg epoch-thresholds
@@ -214,7 +228,9 @@ meg-tokens --config tokens.toml meg epoch --subjects H01 H02
 ```
 
 ### Stage 5: Behavioral Figures
-Generates model-predicted behavioral checks (`scripts/ssm_predictive_checks.py`) and builds Figure 1 (via `scripts/behavior_figure1.py`), Supplementary Figures S1–S2, and Supplementary Table 1 from the group derivatives:
+Generates model-predicted behavioral checks (`scripts/ssm_predictive_checks.py`) and builds
+Figure 1 (via `scripts/behavior_figure1.py`), Supplementary Figures S1–S2, and Supplementary
+Table 1 from the group derivatives:
 ```bash
 python scripts/ssm_predictive_checks.py <trialfeatures.tsv> <ssmcomparison.tsv> <predictive_dir>
 python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>
@@ -222,8 +238,8 @@ python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>
 
 ### Stages 6 onward: checks, band choice, and state-space analyses
 
-`report band-choice` regenerates the cohort's sensor-spectra band-choice
-results and figures (specparam group report and band-edge figures) in one command (`scripts/band_choice.sh`).
+`report band-choice` regenerates the cohort's sensor-spectra band-choice results and figures
+(specparam group report and band-edge figures) in one command (`scripts/band_choice.sh`).
 
 `meg checks`, `analyze checks` and `report checks` measure what the cleaning
 does (line noise, clean spectra, artifact-locked averages) and draw the report's
@@ -232,20 +248,36 @@ through `scripts/checks_array.sh` and `scripts/checks.sh`.
 
 ## State-space analysis pipeline
 
-One TOML file specifies a state-space analysis run ([`config/state_space.toml.template`](config/state_space.toml.template)).
+One TOML file specifies a state-space analysis run
+([`config/state_space.toml.template`](config/state_space.toml.template)).
 Every step reads the previous step's outputs and writes only under `output_root`,
 alongside a copy of the config and a `<step>_provenance.json` record (git commits,
-package versions, timings, and run-health checks). Upstream MEG derivatives
+package versions, timings, and run-health counts). Upstream MEG derivatives
 (`/scratch/hamza97/meg-tokens/BIDS/derivatives`, with fsaverage means under
 `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`) and behavioral
 derivatives are never modified. Omitting `subjects` discovers participants via
-`meg_bids.staged_subjects` and stops with a missing-file error if a staged
-participant lacks band power.
+`meg_bids.staged_subjects`, which delegates to
+`mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom")`
+(returning all 32 staged participants `H01`–`H32` on `fir`), and stops with a
+missing-file error if a staged participant lacks band power.
 
-### Main specification (DSS × total sLORETA, 4 groups, `db_run`, 20 PCs, HCP-MMP1 regions)
+Condition, 12-class, and error groups are defined as MNE-style metadata query
+strings in `meg_tokens/core/constants.py` (each including
+`primary_analysis_eligible == True`); Steps 2–3 evaluate them with `trials.query`
+or `DataContainer.select`, and build decision-time quintiles with
+`build_quintile_groups` (`pd.qcut`). Step 2 (`state-space pca`) uses one
+per-participant loader and projector across basis fitting and lock projection
+without a temporary disk cache, reads each band once into a `DataContainer`,
+computes `db_run` baselines directly with `DataContainer.aggregate` by
+`(condition, run)`, and projects each band with one `project_basis` call. Step 3
+(`state-space geometry`) reads condition means directly from Step 2's
+`projections/<lock>/fit_scores` and writes curvature, turning angle, and
+tortuosity under `mean_curvature`, `mean_turning_angle`, and `tortuosity`.
 
-Create `main.toml` with the three paths (all analysis settings default to the
-main specification, including `n_components = 20`):
+### Primary specification (DSS × total sLORETA, 4 groups, `db_run`, 20 PCs, HCP-MMP1 regions)
+
+Create `main.toml` with the three paths (all analysis settings default to this
+specification, including `n_components = 20`):
 
 ```toml
 [paths]
@@ -261,7 +293,8 @@ expected clean commits):
 ```bash
 mkdir -p logs
 EXPECTED_COMMIT=$(git rev-parse HEAD) COCO_PIPE_EXPECTED_COMMIT=<coco-pipe-sha> \
-    sbatch scripts/state_space.sh /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space/main.toml
+    sbatch scripts/state_space.sh \
+    /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space/main.toml
 ```
 
 Or run one step at a time (each command takes the same TOML file):
@@ -272,7 +305,7 @@ meg-tokens --config main.toml state-space pca
 meg-tokens --config main.toml state-space geometry
 ```
 
-### Example check (ICA stream with 12 trial classes)
+### Example variant (ICA stream with 12 trial classes)
 
 Override only the settings that change and point `output_root` to a separate run folder:
 
@@ -294,5 +327,6 @@ Then submit the same launcher:
 ```bash
 mkdir -p logs
 EXPECTED_COMMIT=$(git rev-parse HEAD) COCO_PIPE_EXPECTED_COMMIT=<coco-pipe-sha> \
-    sbatch scripts/state_space.sh /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space_ica_12classes/check.toml
+    sbatch scripts/state_space.sh \
+    /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space_ica_12classes/ica_12classes.toml
 ```
