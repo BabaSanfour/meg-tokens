@@ -12,14 +12,23 @@ import pytest
 from meg_tokens.analysis.geometry import compute_band_geometry
 from meg_tokens.analysis.pca import fit_pca, pca_replication
 from meg_tokens.analysis.trials import join_trial_table
-from meg_tokens.cli import build_parser
 from meg_tokens.core import StateSpaceConfig, constants as C
+from meg_tokens.io import DerivativeLayout, StateSpaceLayout
 from meg_tokens.meg.evoked import build_quintile_groups
+from meg_tokens.meg.sources import VOLUME_LABELS
 from meg_tokens.workflows.state_space import (
-    _aggregate_split_means,
     _load_band_container,
-    _subject_run_baselines,
+    fit_state_space_basis,
+    project_state_space_locks,
 )
+
+
+def _config(tmp_path, **overrides) -> StateSpaceConfig:
+    bids = tmp_path / "BIDS"
+    return StateSpaceConfig(
+        bids_root=bids, behavior_root=bids,
+        output_root=bids / "derivatives" / "state_space", **overrides,
+    )
 
 
 def _geometry_inputs(subjects, group_names, trajs, counts, times):
@@ -56,12 +65,6 @@ def _trials_df(n: int, **cols) -> pd.DataFrame:
     return pd.DataFrame(base)
 
 
-def _ortho_waves(n_groups: int = 2, n_times: int = 6, k: int = 4) -> np.ndarray:
-    idx = np.arange(n_groups * n_times, dtype=np.float64)
-    z = np.stack([np.cos(2.0 * np.pi * (i + 1) * idx / idx.size) for i in range(k)])
-    return z / np.linalg.norm(z, axis=1, keepdims=True)
-
-
 def test_fit_pca_recovers_planted_component():
     rng = np.random.default_rng(0)
     u1, u2 = np.linalg.qr(rng.standard_normal((22, 2)))[0].T
@@ -72,7 +75,7 @@ def test_fit_pca_recovers_planted_component():
     offsets = rng.standard_normal((4, 2, 12, 22))
     means = ga.reshape(1, 2, 12, 22) + 0.1 * (offsets - offsets.mean(axis=0, keepdims=True))
 
-    _, summary = fit_pca(means)
+    summary = fit_pca(means, n_components=C.PCA_N_COMPONENTS)
     assert set(summary) == {
         "components", "mean", "explained_variance_ratio",
         "explained_variance", "participation_ratio",
@@ -84,10 +87,10 @@ def test_fit_pca_recovers_planted_component():
     assert_allclose(summary["explained_variance_ratio"][:2], [100 / 109, 9 / 109], atol=1e-12)
     assert_allclose(summary["explained_variance_ratio"][2:], 0.0, atol=1e-12)
     assert np.isclose(float(summary["participation_ratio"]), 109**2 / (100**2 + 9**2), atol=1e-10)
-    assert fit_pca(means[..., :8])[1]["components"].shape == (8, 8)
+    assert fit_pca(means[..., :8], n_components=C.PCA_N_COMPONENTS)["components"].shape == (8, 8)
 
 
-def test_compute_band_geometry_returns_known_distance_and_speed():
+def test_compute_band_geometry_returns_known_distance_and_speed(tmp_path):
     subjects = ["H01", "H02"]
     group_names = ["fast-right", "fast-left", "slow-right", "slow-left"]
     counts = {"fast-right": 8, "fast-left": 6, "slow-right": 4, "slow-left": 6}
@@ -103,10 +106,8 @@ def test_compute_band_geometry_returns_known_distance_and_speed():
     }
     trajs = {g: (speed_v * times[:, None]) * direction + offsets[g] for g in group_names}
     cond_means, container = _geometry_inputs(subjects, group_names, trajs, counts, times)
-    geom = compute_band_geometry(
-        cond_means, container, subjects, group_names,
-        smooth_checks_ms=(), equalize_draws=5, equalize_seed=0,
-    )
+    cfg = _config(tmp_path, smooth_sigmas_ms=(25.0,), equalize_draws=5, equalize_seed=0)
+    geom = compute_band_geometry(cond_means, container, subjects, group_names, config=cfg)
 
     assert set(geom["pair_metrics"]["top4"]) == {name for name, _, _ in C.GEOMETRY_PAIR_SPECS}
     pair = geom["pair_metrics"]["top4"]["fast-right_vs_slow-right"]
@@ -130,23 +131,21 @@ def test_compute_band_geometry_returns_known_distance_and_speed():
     assert_allclose(cm["tortuosity"], 1.0, atol=1e-12)
 
 
-def test_compute_band_geometry_cuts_turn_window_before_smoothing():
+def test_compute_band_geometry_cuts_turn_window_before_smoothing(tmp_path):
     subjects = ["H01"]
-    group_names = ["fast-right", "slow-right"]
-    counts = {"fast-right": 4, "slow-right": 4}
+    group_names = list(C.FIT_GROUP_QUERIES)
+    counts = {g: 4 for g in group_names}
     times = np.round(np.arange(-1.0, 0.35 + C.WINDOW_TOL_S, 0.01), 6)
     tau_true = -0.30
     hinge = np.column_stack([np.minimum(times - tau_true, 0.0), np.maximum(times - tau_true, 0.0)])
     spiked = hinge.copy()
     spiked[np.isclose(times, 0.15)] += 1e4  # outside TURN_WINDOW_S, inside TURN_WIDE_WINDOW_S
+    cfg = _config(tmp_path, smooth_sigmas_ms=(25.0, 50.0), equalize_draws=2, equalize_seed=0)
 
     def run(traj):
-        pair = {"fast-right": traj, "slow-right": traj + 1.0}
-        m, c = _geometry_inputs(subjects, group_names, pair, counts, times)
-        geom = compute_band_geometry(
-            m, c, subjects, group_names,
-            smooth_checks_ms=(50.0,), equalize_draws=2, equalize_seed=0,
-        )
+        trajs = {g: traj + i for i, g in enumerate(group_names)}
+        m, c = _geometry_inputs(subjects, group_names, trajs, counts, times)
+        geom = compute_band_geometry(m, c, subjects, group_names, config=cfg)
         return geom["condition_metrics"]["top2"]
 
     clean_cm = run(hinge)
@@ -211,9 +210,10 @@ def test_condition_group_queries_select_expected_trials():
     trials = pd.DataFrame([
         {
             "condition": sp, "trial_class_name": tc, "choice_side": sn, "chosen_side_label": sl,
+            "evidence_side_at_decision": "left" if sl == "right" else "right",
             "isCorrect": tc != "misleading", "primary_analysis_eligible": True,
         }
-        for sp in C.TASK_CONDITION_LABELS
+        for sp in ("Fast", "Slow")
         for tc in C.TRIAL_CLASSES
         for sn, sl in C.SIDE_NAMES.items()
     ])
@@ -221,21 +221,20 @@ def test_condition_group_queries_select_expected_trials():
     def select(queries: dict[str, str]) -> dict[str, list[int]]:
         return {k: trials.query(q).index.tolist() for k, q in queries.items()}
 
-    g4 = select(C.CONDITION_GROUP_QUERIES["4groups"])
-    assert g4 == {
+    assert select(C.FIT_GROUP_QUERIES) == {
         "fast-right": [0, 2, 4], "fast-left": [1, 3, 5],
         "slow-right": [6, 8, 10], "slow-left": [7, 9, 11],
     }
-    assert select(C.CONDITION_GROUP_QUERIES["fast_only"]) == dict(list(g4.items())[:2])
-    assert select(C.CONDITION_GROUP_QUERIES["slow_only"]) == dict(list(g4.items())[2:])
-    assert select(C.CONDITION_GROUP_QUERIES["8groups"]) == {
-        "fast-right-correct": [0, 2], "fast-right-error": [4],
-        "fast-left-correct": [1, 3], "fast-left-error": [5],
-        "slow-right-correct": [6, 8], "slow-right-error": [10],
-        "slow-left-correct": [7, 9], "slow-left-error": [11],
-    }
-    assert select(C.CONDITION_GROUP_QUERIES["12classes"]) == {
+    assert select(C.TWELVE_CONDITION_QUERIES) == {
         name: [i] for i, name in enumerate(C.TWELVE_CONDITIONS)
+    }
+    assert select(C.ERROR_EVIDENCE_SIDE_QUERIES) == {
+        "fast-err-ev_right": [5], "fast-err-ev_left": [4],
+        "slow-err-ev_right": [11], "slow-err-ev_left": [10],
+    }
+    assert select(C.ERROR_CHOSEN_SIDE_QUERIES) == {
+        "fast-err-ch_right": [4], "fast-err-ch_left": [5],
+        "slow-err-ch_right": [10], "slow-err-ch_left": [11],
     }
 
 
@@ -252,9 +251,9 @@ def test_queries_and_quintiles_exclude_ineligible_trials():
         dt_ms=dts + [10.0, 5000.0, 20.0],
         primary_analysis_eligible=[True] * 10 + [False, False, pd.NA],
     )
-    for cset in ("4groups", "8groups", "12classes"):
-        queries = C.CONDITION_GROUP_QUERIES[cset].values()
-        assert {int(i) for q in queries for i in trials.query(q).index} == set(range(10))
+    for query_map in (C.FIT_GROUP_QUERIES, C.TWELVE_CONDITION_QUERIES):
+        selected = {int(i) for q in query_map.values() for i in trials.query(q).index}
+        assert selected == set(range(10))
 
     ev = {k: trials.query(q).index.tolist() for k, q in C.ERROR_EVIDENCE_SIDE_QUERIES.items()}
     ch = {k: trials.query(q).index.tolist() for k, q in C.ERROR_CHOSEN_SIDE_QUERIES.items()}
@@ -275,156 +274,143 @@ def test_queries_and_quintiles_exclude_ineligible_trials():
     assert got_dt == pytest.approx([100.0, 500.0, 1100.0, 1500.0])
 
 
-def test_load_band_container_rejects_mismatched_trial_count(tmp_path):
-    with h5py.File(tmp_path / "bp.h5", "w") as h:
-        h.create_dataset("power", data=np.ones((3, 1, 2, 2), dtype=np.float32))
-        with pytest.raises(ValueError):
-            _load_band_container(
-                h["power"], 0, np.array([True, True]), _trials_df(2),
-                sources=np.array(["R0", "R1"]), times=np.array([0.0, 0.1]),
-            )
-
-
-def test_step2_group_means_db_run_and_log10_handle_nans(tmp_path):
-    # 4 trials, 1 band, 3 sources (2 cortical + 1 excluded volume), 2 times.
-    power = np.empty((4, 1, 3, 2), dtype=np.float32)
-    power[0, 0, :2, :] = 100.0     # A, base=10  -> log10=2, dB=10
-    power[1, 0, :2, :] = 10000.0   # A, base=100 -> log10=4, dB=20
-    power[2, 0, :2, :] = 10.0      # B, base=1   -> log10=1, dB=10
-    power[3, 0, 0, :] = 1000.0     # B, base=1   -> log10=3, dB=30
-    power[3, 0, 1, :] = 100.0      # B, base=1   -> log10=2, dB=20
-    power[:, 0, 2, :] = np.nan
-    power[1, 0, 0, 0] = np.nan     # NaN in trial 1, R0, t0
-    power[1, 0, 1, 1] = 0.0        # zero -> log10=-inf -> NaN in trial 1, R1, t1
-
-    trials = _trials_df(4, condition=["Fast", "Fast", "Slow", "Slow"], run=["1", "2", "1", "1"])
+def test_load_band_container_log10_centers_and_masks_nonfinite(tmp_path):
+    power = np.array(
+        [
+            [[[100.0, 100.0], [10.0, 10.0], [np.nan, np.nan]]],
+            [[[np.nan, 10000.0], [10000.0, 0.0], [np.nan, np.nan]]],
+        ],
+        dtype=np.float32,
+    )
+    trials = _trials_df(2)
     mask = np.array([True, True, False])
-    kw = dict(sources=np.array(["R0", "R1"]), times=np.array([0.0, 0.1]))
-    fit_groups = {"A": np.array([0, 1]), "B": np.array([2, 3]), "C": np.array([], dtype=int)}
-    base = np.repeat(np.array([10.0, 100.0, 1.0, 1.0])[:, None], 2, axis=1)
-
-    with h5py.File(tmp_path / "means.h5", "w") as h:
-        h.create_dataset("power", data=power)
-        dc_db, center_db = _load_band_container(
-            h["power"], 0, mask, trials,
-            measure=C.DEFAULT_STATE_SPACE_MEASURE, baseline_ref=base, **kw,
-        )
-        assert center_db is None
-        means_db, counts_db = _aggregate_split_means(dc_db, fit_groups)
-        assert_array_equal(counts_db, [2, 2, 0])
-        assert_allclose(means_db[0], [[10.0, 15.0], [15.0, 10.0]], atol=1e-12)
-        assert_allclose(means_db[1], [[20.0, 15.0], [20.0, 15.0]], atol=1e-12)
-        assert np.isnan(means_db[2]).all()
-
-        sparse_m, sparse_n = _aggregate_split_means(dc_db, {"only": np.array([2])})
-        assert_array_equal(sparse_n, [1])
-        assert_allclose(sparse_m[0], np.full((2, 2), 10.0), atol=1e-12)
-        empty_m, empty_n = _aggregate_split_means(dc_db, {"none": np.array([], dtype=int)})
-        assert empty_n.tolist() == [0] and empty_m.shape == (1, 2, 2) and np.isnan(empty_m).all()
-
-        dc_log, c_log = _load_band_container(h["power"], 0, mask, trials, measure="log10", **kw)
-        center = np.array([16.0 / 7.0, 2.0])
-        assert_allclose(c_log, center, atol=1e-12)
-        means_log, counts_log = _aggregate_split_means(dc_log, fit_groups)
-        assert_array_equal(counts_log, [2, 2, 0])
-        assert_allclose(means_log[0], np.array([[2.0, 3.0], [3.0, 2.0]]) - center, atol=1e-12)
-        assert_allclose(means_log[1], np.array([[2.0, 1.5], [2.0, 1.5]]) - center, atol=1e-12)
-        assert np.isnan(means_log[2]).all()
-
+    with h5py.File(tmp_path / "bp.h5", "w") as h:
+        h["power"] = power
+        dc, center = _load_band_container(h["power"], 0, mask, trials, measure="log10")
+        assert_allclose(center, [8.0 / 3.0, 2.0], atol=1e-12)
+        expected = [
+            [[-2.0 / 3.0, -2.0 / 3.0], [-1.0, -1.0]],
+            [[np.nan, 4.0 / 3.0], [2.0, np.nan]],
+        ]
+        assert_allclose(dc.X, expected, atol=1e-12, equal_nan=True)
         dc_ref, c_ref = _load_band_container(
-            h["power"], 0, mask, trials, measure="log10", baseline_ref=c_log, **kw
+            h["power"], 0, mask, trials, measure="log10", baseline_ref=center,
         )
         assert c_ref is None
-        assert_allclose(dc_ref.X, dc_log.X, atol=1e-12, equal_nan=True)
+        assert_allclose(dc_ref.X, dc.X, atol=1e-12, equal_nan=True)
 
 
-def test_subject_run_baselines_computes_exact_linear_and_log10_baselines(tmp_path):
-    go_times = np.array([-0.6, -0.5, -0.35, -0.2, 0.0])  # (-0.5, -0.2) selects indices [1, 2, 3]
-    go_power = np.full((3, 1, 3, 5), 1e9, dtype=np.float64)
-    go_power[0, 0, 0, 1:4] = [10.0, 100.0, 1000.0]
-    go_power[1, 0, 0, 1:4] = [np.nan, 100.0, 0.0]  # linear: 1210/5=242; log10: 8/4=2
-    go_power[:2, 0, 1, 1:4] = 100.0
-    go_power[2, 0, :2, 1:4] = 10.0
-    go_power[:, 0, 2, :] = np.nan
-    go_trials = _trials_df(3, condition=["Fast", "Fast", "Slow"], run=["1", "1", "2"])
-
-    with h5py.File(tmp_path / "go.h5", "w") as h:
-        h.create_dataset("power", data=go_power)
-        baselines, records = _subject_run_baselines(
-            h["power"], go_trials, band_idx=[0], cortex_mask=np.array([True, True, False]),
-            cortex_sources=np.array(["R0", "R1"]), go_times=go_times, subject="H01",
-        )
-    assert sorted(baselines) == [("fast", "1"), ("slow", "2")]
-    assert_allclose(baselines[("fast", "1")], [[242.0, 100.0]], atol=1e-12)
-    assert_allclose(baselines[("slow", "2")], [[10.0, 10.0]], atol=1e-12)
-    by_run = {(r["condition"], r["run"]): r for r in records}
-    assert by_run[("fast", "1")]["subject"] == "H01" and by_run[("fast", "1")]["n_go_trials"] == 2
-    assert by_run[("slow", "2")]["n_go_trials"] == 1
-    assert_allclose(by_run[("fast", "1")]["mean_log10_power"], [[2.0, 2.0]], atol=1e-12)
-    assert_allclose(by_run[("slow", "2")]["mean_log10_power"], [[1.0, 1.0]], atol=1e-12)
-
-
-def test_pca_replication_recovers_stable_planted_components():
-    z = _ortho_waves()
-    ga = sum(
-        s * np.outer(zk, u)
-        for s, zk, u in zip((20.0, 12.0, 7.0, 4.0), z, np.eye(5)[:4])
-    ).reshape(1, 2, 6, 5)
-    means = np.array([0.8, 0.9, 1.1, 1.2])[:, None, None, None] * ga
-    _, summary = fit_pca(means)
-    loo, sh = pca_replication(
-        means, summary["components"], top_k=C.TOP_K_COMPONENTS, n_splits=5, seed=0
+def test_step2_fit_and_project_end_to_end(tmp_path):
+    subjects = ["H01", "H02", "H03", "H04"]
+    cfg = _config(
+        tmp_path, bands=("alpha",), fit_lock="enter", project_locks=("go", "enter"),
+        fit_window_s=(-0.5, 0.5), n_components=2, single_trial_components=2,
+        top_k=2, split_half_n=2,
     )
+    meg_layout = DerivativeLayout(cfg.bids_root, task=cfg.task)
+    run_layout = StateSpaceLayout(cfg.output_root)
+    sources = np.array(["R0", "R1", "R2", "R3", VOLUME_LABELS[0]], dtype="S")
+    bands = np.array(["alpha"], dtype="S")
+    go_times = np.array([-0.5, -0.2, 0.2])
+    enter_times = np.array([-0.5, 0.5, 1.0])
+    # Group means in dB: (4 groups, 4 cortical regions, 3 enter times); t=1.0 is outside fit_window.
+    group_db = np.zeros((4, 4, 3), dtype=np.float64)
+    group_db[:, 0, :] = [[30, 30, 20], [30, 30, 20], [-10, -10, 20], [-10, -10, 20]]
+    group_db[:, 1, :] = [[20, 0, 10], [0, 20, 10], [20, 0, 10], [0, 20, 10]]
+    trial_db = np.repeat(group_db, 2, axis=0)
+    trial_db[:, 0, :] += np.array([10.0, -10.0] * 4)[:, None]
+    base_by_trial = np.array([10.0] * 4 + [100.0] * 4)[:, None, None]
+    shifts = [0.0, 10.0, 0.0, 10.0]
 
-    assert np.all(loo["passed"])
-    for res, n in ((loo, 4), (sh, 5)):
-        assert_allclose(res["abs_cosines"], np.ones((n, 4)), atol=1e-12)
-        assert_allclose(res["min_abs_cos"], 1.0, atol=1e-12)
-        assert_array_equal(res["rank_shifts"], 0)
-
-
-def test_pca_replication_aligns_split_half_to_full_fit_under_rank_swap():
-    z = _ortho_waves()
-    u0, u1, u2, u3, v1 = np.eye(5)
-    # Full GA singular values [10, 9, 5, 2]; half {0,1} has sqrt(90) > 6 on PC1 -> swaps PC0/PC1.
-    sub_a = (
-        6.0 * np.outer(z[0], u0) + np.outer(z[1], 9.0 * u1 + 3.0 * v1)
-        + 5.0 * np.outer(z[2], u2) + 2.0 * np.outer(z[3], u3)
-    ).reshape(2, 6, 5)
-    sub_b = (
-        14.0 * np.outer(z[0], u0) + np.outer(z[1], 9.0 * u1 - 3.0 * v1)
-        + 5.0 * np.outer(z[2], u2) + 2.0 * np.outer(z[3], u3)
-    ).reshape(2, 6, 5)
-    means = np.stack([sub_a, sub_a, sub_b, sub_b])
-    _, summary = fit_pca(means)
-    loo, sh = pca_replication(
-        means, summary["components"], top_k=C.TOP_K_COMPONENTS, n_splits=30, seed=0
-    )
-
-    expected_loo = np.tile([1.0, 9.0 / np.sqrt(82.0), 1.0, 1.0], (4, 1))
-    assert_allclose(loo["abs_cosines"], expected_loo, atol=1e-12)
-    swapped = sh["rank_shifts"][:, 0, 0] == 1
-    assert np.any(swapped) and np.any(sh["rank_shifts"][:, 1, 0] == -1)
-    assert_allclose(sh["abs_cosines"][:, 0], 1.0, atol=1e-12)
-    assert_allclose(sh["min_abs_cos"], [1.0, 0.8, 1.0, 1.0], atol=1e-12)
-    assert_allclose(sh["abs_cosines"][swapped, 1], 0.8, atol=1e-12)
-
-
-def test_state_space_config_defaults_and_validation(tmp_path):
-    bids = tmp_path / "BIDS"
-    kw = dict(bids_root=bids, behavior_root=bids, output_root=bids / "derivatives" / "state_space")
-    cfg = StateSpaceConfig(**kw)
-    assert cfg.output_root == kw["output_root"] and cfg.n_components == C.PCA_N_COMPONENTS
-    with pytest.raises(ValueError, match="measure"):
-        StateSpaceConfig(**kw, measure="invalid")
-    with pytest.raises(ValueError, match="condition_set"):
-        StateSpaceConfig(**kw, condition_set="invalid")
-
-
-def test_state_space_cli_parses_all_three_steps():
-    parser = build_parser()
-    for step in ("trial-tables", "pca", "geometry"):
-        args = parser.parse_args(["--config", "c.toml", "state-space", step, "--n-jobs", "4"])
-        assert (args.config, args.domain, args.state_space_command, args.n_jobs) == (
-            "c.toml", "state-space", step, 4,
+    for sub, shift in zip(subjects, shifts, strict=True):
+        trials = _trials_df(
+            8, trial_id=[f"{sub}_t{i}" for i in range(8)], condition=["Fast"] * 4 + ["Slow"] * 4,
+            run=["Fast1"] * 4 + ["Slow1"] * 4, choice_side=[1, 1, 2, 2, 1, 1, 2, 2],
+            dt_ms=[500.0, 600.0, 700.0, 800.0, 1100.0, 1200.0, 1300.0, 1400.0],
         )
+        go_power = np.full((8, 1, 5, 3), np.nan, dtype=np.float32)
+        go_power[:, 0, :4, :2] = base_by_trial
+        go_power[:, 0, :4, 2] = 1e6
+        enter_db = trial_db.copy()
+        enter_db[:, 0, :] += shift
+        enter_power = np.full((8, 1, 5, 3), np.nan, dtype=np.float32)
+        enter_power[:, 0, :4, :] = (base_by_trial * (10.0 ** (enter_db / 10.0))).astype(np.float32)
+        for lock, times, power in (("go", go_times, go_power), ("enter", enter_times, enter_power)):
+            bp = meg_layout.band_power(
+                subject=sub, stream=cfg.stream, lock=lock, space=C.PARCELLATION,
+            )
+            bp.parent.mkdir(parents=True, exist_ok=True)
+            with h5py.File(bp, "w") as h:
+                h["power"] = power
+                h["times"] = times
+                h["sources"] = sources
+                h["bands"] = bands
+            tp = run_layout.trial_table(subject=sub, lock=lock)
+            tp.parent.mkdir(parents=True, exist_ok=True)
+            trials.to_csv(tp, sep="\t", index=False)
+
+    _, health, basis = fit_state_space_basis(cfg, meg_layout, run_layout, subjects, workers=1)
+    _, locks = project_state_space_locks(cfg, meg_layout, run_layout, subjects, **basis, workers=1)
+    assert locks == ["go", "enter"]
+    assert health["n_runs_total"] == 8
+    assert health["n_runs_below_min_trials"] == 8
+
+    mu = np.array([15.0, 10.0, 0.0, 0.0])
+    comp = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]])
+    expected_fit = np.stack([
+        (np.transpose(group_db, (0, 2, 1)) + np.array([s, 0.0, 0.0, 0.0]) - mu) @ comp.T
+        for s in shifts
+    ])
+    with h5py.File(run_layout.pca_band(band="alpha"), "r") as h:
+        assert_allclose(h["mean"][:], mu, atol=1e-12)
+        assert_allclose(h["components"][:], comp, atol=1e-12)
+        assert_allclose(h["explained_variance_ratio"][:], [0.8, 0.2], atol=1e-12)
+        fit_ds = h["projections/enter/fit_scores"]
+        assert fit_ds.dtype == np.float64
+        assert_allclose(fit_ds[:], expected_fit, atol=1e-12)
+        assert_array_equal(h["projections/enter/fit_counts"][:], np.full((4, 4), 2))
+        pvr = h["projections/enter/projected_variance_ratio"][:]
+        assert_allclose(pvr, [9.0 / 11.0, 2.0 / 11.0], atol=1e-12)
+
+    expected_h01 = (np.transpose(trial_db, (0, 2, 1)) - mu) @ comp.T
+    with h5py.File(run_layout.pca_single_trials(subject="H01", lock="enter"), "r") as h:
+        st_ds = h["scores"]
+        assert st_ds.dtype == np.float32
+        assert_allclose(st_ds[:], expected_h01[None], atol=1e-5)
+
+    with h5py.File(run_layout.pca_run_baselines(), "r") as h:
+        conds = h["condition"].asstr()[:]
+        b_lin = h["b_run_linear"][:]
+        assert set(conds) == {"Fast", "Slow"}
+        assert_allclose(b_lin[conds == "Fast"], 10.0, atol=1e-12)
+        assert_allclose(b_lin[conds == "Slow"], 100.0, atol=1e-12)
+
+
+def test_pca_replication_applies_pass_thresholds():
+    z0 = np.array([1.0, 1.0, -1.0, -1.0])
+    z1 = np.array([1.0, -1.0, 1.0, -1.0])
+    tet = np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]], float)
+    e0, e1 = np.eye(5)[:2]
+    means = np.stack([
+        (20 * np.outer(z0, e0) + np.outer(z1, 3 * e1 + 3 * np.r_[0, 0, v])).reshape(2, 2, 5)
+        for v in tet
+    ])
+    comp = fit_pca(means, n_components=2)["components"]
+    loo, sh = pca_replication(
+        means, comp, n_components=2, top_k=2, loo_median_min=0.90, loo_min_min=0.80,
+        n_splits=2, seed=0, split_half_median_min=0.80, split_half_q05_min=0.60,
+    )
+    assert_array_equal(loo["passed"], [True, False])
+    assert_array_equal(sh["passed"], [True, False])
+
+
+def test_state_space_config_validation(tmp_path):
+    for bad in (
+        {"measure": "invalid"},
+        {"top_k": 0},
+        {"split_half_n": 0},
+        {"smooth_sigmas_ms": ()},
+        {"smooth_sigmas_ms": (-1.0,)},
+    ):
+        with pytest.raises(ValueError):
+            _config(tmp_path, **bad)

@@ -124,8 +124,8 @@ def test_fast_minus_slow_urgency_is_tested_at_each_requested_time():
 
 
 @pytest.mark.parametrize("model", ("urgency", "urgency_logodds"))
-def test_trial_urgency_trajectories_match_fitted_predictions_at_commitment(model):
-    """Per-trial trajectories reproduce stored ``fitted_predictions`` at commitment."""
+def test_trial_urgency_trajectories_match_fitted_predictions_at_decision(model):
+    """Per-trial trajectories reproduce stored ``fitted_predictions`` at decision."""
     pytest.importorskip("pyddm")
     features = trial_features(
         trial_id=[f"t{i}" for i in range(4)],
