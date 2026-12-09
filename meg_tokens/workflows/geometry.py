@@ -9,40 +9,44 @@ import sys
 import time
 from typing import Any
 
+from coco_pipe.dim_reduction import window_mask
+from coco_pipe.io import DataContainer
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 import h5py
 import numpy as np
 import pandas as pd
 
 from meg_tokens.analysis.geometry import compute_band_geometry
-from meg_tokens.analysis.pca import window_mask
 from meg_tokens.core import StateSpaceConfig, WorkflowResult
-from meg_tokens.io import StateSpaceLayout, collect_step_git, require_file, write_step_provenance
+from meg_tokens.io import StateSpaceLayout, require_file
+from meg_tokens.io.provenance import (
+    STATE_SPACE_PACKAGES,
+    runtime_provenance,
+    write_step_provenance,
+)
 from meg_tokens.meg.evoked import build_condition_groups
 
 
 def _geometry_band_worker(
-    item: tuple[str, list[np.ndarray], list[dict[str, np.ndarray]]],
+    item: tuple[str, list[DataContainer]],
     *,
     subjects: list[str],
     group_names: list[str],
-    times: np.ndarray,
     config: StateSpaceConfig,
 ) -> tuple[str, dict[str, object]]:
-    band, scores, trial_groups = item
+    band, containers = item
     geom = compute_band_geometry(
-        scores, trial_groups, subjects, group_names, times,
-        summary_window_s=config.fit_window_s,
+        containers,
+        subjects,
+        group_names,
         smooth_sigma_ms=config.smooth_sigma_ms,
         smooth_checks_ms=config.smooth_checks_ms,
-        equalize_trials=config.equalize_trials,
         equalize_draws=config.equalize_draws,
         equalize_seed=config.equalize_seed,
         turn_window_s=config.turn_window_s,
         turn_margin_s=config.turn_margin_s,
         turn_step_ms=config.turn_step_ms,
         turn_wide_window_s=config.turn_wide_window_s,
-        top_k=config.top_k_check,
     )
     return band, geom
 
@@ -53,7 +57,7 @@ def compute_state_space_geometry(
     """Step 3: per-participant trajectory geometry from Step 2 single-trial projections."""
     t0 = time.perf_counter()
     started_utc = datetime.now(timezone.utc).isoformat()
-    git_at_start = collect_step_git()
+    env_at_start = runtime_provenance(packages=STATE_SPACE_PACKAGES)
     workers = resolve_n_jobs(n_jobs)
     run_layout = StateSpaceLayout(config.output_root)
     bands = list(config.bands)
@@ -67,41 +71,58 @@ def compute_state_space_geometry(
         group_names = handle["fit_groups"].asstr()[:].tolist()
 
     n_subjects, n_groups, lock = len(subjects), len(group_names), config.fit_lock
-    scores_by_band: list[list[np.ndarray]] = [[] for _ in bands]
-    trial_groups_by_band: list[list[dict[str, np.ndarray]]] = [[] for _ in bands]
+    containers_by_band: list[list[DataContainer]] = [[] for _ in bands]
     total_counts_by_band = [np.zeros((n_subjects, n_groups), dtype=np.int32) for _ in bands]
     dropped_counts_by_band = [np.zeros((n_subjects, n_groups), dtype=np.int32) for _ in bands]
-    times: np.ndarray | None = None
 
     for s_idx, subject in enumerate(subjects):
-        t_path = require_file(run_layout.trial_table(subject=subject, lock=lock), purpose=f"{subject} {lock} joined trial table")
-        st_path = require_file(run_layout.pca_single_trials(subject=subject, lock=lock), purpose=f"{subject} {lock} single-trial PCA scores")
-        raw_groups = build_condition_groups(pd.read_csv(t_path, sep="\t", low_memory=False), config.condition_set)
+        t_path = require_file(
+            run_layout.trial_table(subject=subject, lock=lock),
+            purpose=f"{subject} {lock} joined trial table",
+        )
+        st_path = require_file(
+            run_layout.pca_single_trials(subject=subject, lock=lock),
+            purpose=f"{subject} {lock} single-trial PCA scores",
+        )
+        trials = pd.read_csv(t_path, sep="\t", low_memory=False)
+        raw_groups = build_condition_groups(trials, config.condition_set)
+        group_labels = np.full(len(trials), "", dtype=object)
+        for g_name, rows in raw_groups.items():
+            group_labels[rows] = g_name
+        trial_ids = trials["trial_id"].astype(str).to_numpy()
+
         with h5py.File(st_path, "r") as handle:
-            full_times = handle["times"][:]
-            win_mask = window_mask(full_times, config.fit_window_s)
-            if times is None:
-                times = full_times[win_mask]
+            full_times = np.asarray(handle["times"][:], dtype=np.float64)
             file_bands = handle["bands"].asstr()[:].tolist()
             for b_pos, file_b in enumerate(file_bands.index(b) for b in bands):
-                arr_win = handle["scores"][file_b, :, :, : config.top_k_check][:, win_mask, :]
-                finite_trial = np.all(np.isfinite(arr_win), axis=(1, 2))
-                filtered_groups: dict[str, np.ndarray] = {}
+                arr = handle["scores"][file_b, :, :, : config.top_k_check]
+                container = DataContainer(
+                    X=arr,
+                    dims=("obs", "time", "component"),
+                    coords={
+                        "time": full_times,
+                        "component": [f"pc{i + 1}" for i in range(arr.shape[-1])],
+                        "group": group_labels,
+                    },
+                    ids=trial_ids,
+                )
+                in_groups = container.select(
+                    time=lambda t: window_mask(t, config.fit_window_s),
+                    group=group_names,
+                )
+                finite = np.all(np.isfinite(in_groups.X), axis=(1, 2))
+                in_group_labels = in_groups.coords["group"]
                 for g_idx, g_name in enumerate(group_names):
-                    raw_rows = np.asarray(raw_groups[g_name], dtype=int)
-                    keep_rows = raw_rows[finite_trial[raw_rows]]
-                    total_counts_by_band[b_pos][s_idx, g_idx] = int(raw_rows.size)
-                    dropped_counts_by_band[b_pos][s_idx, g_idx] = int(raw_rows.size - keep_rows.size)
-                    filtered_groups[g_name] = keep_rows
-                scores_by_band[b_pos].append(arr_win)
-                trial_groups_by_band[b_pos].append(filtered_groups)
+                    g_mask = in_group_labels == g_name
+                    total_counts_by_band[b_pos][s_idx, g_idx] = int(g_mask.sum())
+                    dropped_counts_by_band[b_pos][s_idx, g_idx] = int((g_mask & ~finite).sum())
+                containers_by_band[b_pos].append(in_groups.isel(obs=np.flatnonzero(finite)))
 
-    assert times is not None
-    g_items = list(zip(bands, scores_by_band, trial_groups_by_band, strict=True))
+    g_items = list(zip(bands, containers_by_band, strict=True))
     print(f"[geometry] {len(bands)} bands with {min(workers, len(g_items))} worker(s)", file=sys.stderr, flush=True)
     geom_pairs = run_task_batch(
         g_items,
-        partial(_geometry_band_worker, subjects=subjects, group_names=group_names, times=times, config=config),
+        partial(_geometry_band_worker, subjects=subjects, group_names=group_names, config=config),
         workers,
     )
 
@@ -112,7 +133,9 @@ def compute_state_space_geometry(
     main_tag = f"sigma{int(round(config.smooth_sigma_ms))}ms"
 
     for b_pos, (band, geom) in enumerate(geom_pairs):
-        dropped_counts, total_counts, kept_counts = dropped_counts_by_band[b_pos], total_counts_by_band[b_pos], geom["condition_counts"]
+        dropped_counts = dropped_counts_by_band[b_pos]
+        total_counts = total_counts_by_band[b_pos]
+        kept_counts = geom["condition_counts"]
         dropped_by_band_subj_cond[band] = {}
         for s_idx, subject in enumerate(subjects):
             dropped_by_band_subj_cond[band][subject] = {}
@@ -120,8 +143,12 @@ def compute_state_space_geometry(
                 n_drop = int(dropped_counts[s_idx, g_idx])
                 dropped_by_band_subj_cond[band][subject][g_name] = n_drop
                 dropped_rows.append({
-                    "band": band, "subject": subject, "condition": g_name,
-                    "n_total": int(total_counts[s_idx, g_idx]), "n_kept": int(kept_counts[s_idx, g_idx]), "n_dropped_nan": n_drop,
+                    "band": band,
+                    "subject": subject,
+                    "condition": g_name,
+                    "n_total": int(total_counts[s_idx, g_idx]),
+                    "n_kept": int(kept_counts[s_idx, g_idx]),
+                    "n_dropped_nan": n_drop,
                 })
 
         g_path = run_layout.geometry_band(band=band)
@@ -149,21 +176,31 @@ def compute_state_space_geometry(
                         p_grp.create_dataset(k, data=arr)
 
             handle.attrs.update({
-                "band": band, "lock": lock, "analysis_window_s": list(config.fit_window_s),
-                "smooth_sigma_ms": float(config.smooth_sigma_ms), "turn_window_s": list(config.turn_window_s),
-                "turn_margin_s": float(config.turn_margin_s), "turn_step_ms": float(config.turn_step_ms),
+                "band": band,
+                "lock": lock,
+                "analysis_window_s": list(config.fit_window_s),
+                "smooth_sigma_ms": float(config.smooth_sigma_ms),
+                "turn_window_s": list(config.turn_window_s),
+                "turn_margin_s": float(config.turn_margin_s),
+                "turn_step_ms": float(config.turn_step_ms),
                 "turn_wide_window_s": list(config.turn_wide_window_s),
-                "equalize_trials": bool(config.equalize_trials), "equalize_draws": int(config.equalize_draws),
+                "equalize_draws": int(config.equalize_draws),
                 "equalize_seed": int(config.equalize_seed),
             })
         outputs.append(g_path)
 
         band_dropped_total = int(dropped_counts.sum())
+        n_times = int(geom["times"].size)
         for space_name in geom["spaces"]:
             cm, pm = geom["condition_metrics"][space_name], geom["pair_metrics"][space_name]
             health_rows.append({
-                "band": band, "space": space_name, "n_subjects": n_subjects, "n_groups": n_groups,
-                "n_pairs": len(pm), "n_times": int(times.size), "n_trials_dropped_nan": band_dropped_total,
+                "band": band,
+                "space": space_name,
+                "n_subjects": n_subjects,
+                "n_groups": n_groups,
+                "n_pairs": len(pm),
+                "n_times": n_times,
+                "n_trials_dropped_nan": band_dropped_total,
                 "nan_speed_main": int(np.isnan(cm[f"speed_timecourse_{main_tag}"]).sum()),
                 "nan_turn_main": int(np.isnan(cm[f"turn_time_hinge_{main_tag}"]).sum()),
                 "nan_centroid_sep": int(sum(np.isnan(p["centroid_separation"]).sum() for p in pm.values())),
@@ -176,11 +213,19 @@ def compute_state_space_geometry(
     outputs.extend([summary_path, dropped_path])
 
     prov = write_step_provenance(
-        run_layout, step="geometry", config=config, config_path=config_path,
-        elapsed_s=time.perf_counter() - t0, git_at_start=git_at_start, started_utc=started_utc,
+        run_layout,
+        step="geometry",
+        config=config,
+        config_path=config_path,
+        elapsed_s=time.perf_counter() - t0,
+        started_utc=started_utc,
+        env_at_start=env_at_start,
         health={
-            "n_subjects": n_subjects, "bands": bands,
-            "dropped_nan_trials_by_band": {b: int(c.sum()) for b, c in zip(bands, dropped_counts_by_band)},
+            "n_subjects": n_subjects,
+            "bands": bands,
+            "dropped_nan_trials_by_band": {
+                b: int(c.sum()) for b, c in zip(bands, dropped_counts_by_band, strict=True)
+            },
             "dropped_nan_trials_by_band_subject_condition": dropped_by_band_subj_cond,
             "total_nan_speed_main": int(summary_df["nan_speed_main"].sum()),
             "total_nan_turn_main": int(summary_df["nan_turn_main"].sum()),

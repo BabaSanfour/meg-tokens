@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
 from coco_pipe.dim_reduction import (
     smooth_trajectory,
@@ -14,10 +14,11 @@ from coco_pipe.dim_reduction import (
     trajectory_tortuosity,
     trajectory_turn_time,
     trajectory_turning_angle,
+    window_mask,
 )
+from coco_pipe.io import DataContainer
 import numpy as np
 
-from meg_tokens.analysis.pca import window_mask
 from meg_tokens.core import constants as const
 
 DEFAULT_PAIR_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
@@ -30,211 +31,326 @@ DEFAULT_PAIR_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
 )
 
 
-def _select_trials(groups: Mapping[str, np.ndarray], names: Sequence[str]) -> np.ndarray:
-    return np.sort(np.concatenate([np.asarray(groups[name], dtype=int) for name in names]))
+def _pair_stacked(
+    container: DataContainer,
+    groups_a: Sequence[str],
+    groups_b: Sequence[str],
+) -> tuple[np.ndarray, np.ndarray, int, int]:
+    """Select and stack two trial groups for pairwise trajectory metrics."""
+    sa = np.asarray(container.select(group=list(groups_a)).X, dtype=np.float64)
+    sb = np.asarray(container.select(group=list(groups_b)).X, dtype=np.float64)
+    n_a, n_b = sa.shape[0], sb.shape[0]
+    stacked = np.concatenate([sa, sb], axis=0)
+    labels = np.array(["A"] * n_a + ["B"] * n_b)
+    return stacked, labels, n_a, n_b
 
 
-def _condition_means(
-    scores_64: Sequence[np.ndarray],
-    trial_groups: Sequence[Mapping[str, np.ndarray]],
+def condition_means(
+    containers: Sequence[DataContainer],
     subjects: Sequence[str],
     group_names: Sequence[str],
-    n_times: int,
-    k_dims: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute per-participant condition means ``(n_sub, n_groups, n_times, k_dims)`` and counts."""
-    cond_means = np.empty((len(subjects), len(group_names), n_times, k_dims), dtype=np.float64)
-    cond_counts = np.zeros((len(subjects), len(group_names)), dtype=np.int32)
-    for s_idx, scores_sub in enumerate(scores_64):
+    n_times, k_dims = containers[0].shape[1], containers[0].shape[2]
+    means = np.empty((len(subjects), len(group_names), n_times, k_dims), dtype=np.float64)
+    counts = np.zeros((len(subjects), len(group_names)), dtype=np.int32)
+    for s_idx, (subject, container) in enumerate(zip(subjects, containers, strict=True)):
+        if container.shape[0] == 0:
+            raise ValueError(
+                f"Condition group {group_names[0]!r} for subject {subject!r} has 0 finite trials in the analysis window"
+            )
+        c64 = (
+            container
+            if container.X.dtype == np.float64
+            else container.replace(X=np.asarray(container.X, dtype=np.float64))
+        )
+        agg = c64.aggregate(by="group", stats="mean")
+        agg_index = {str(name): i for i, name in enumerate(agg.coords["obs"])}
+        agg_counts = agg.coords["epoch_count"]
         for g_idx, g_name in enumerate(group_names):
-            rows = np.asarray(trial_groups[s_idx].get(g_name, ()), dtype=int)
-            cond_counts[s_idx, g_idx] = rows.size
-            if rows.size == 0:
+            pos = agg_index.get(g_name)
+            if pos is None:
                 raise ValueError(
-                    f"Condition group {g_name!r} for subject {subjects[s_idx]!r} has 0 finite trials in the analysis window"
+                    f"Condition group {g_name!r} for subject {subject!r} has 0 finite trials in the analysis window"
                 )
-            cond_means[s_idx, g_idx] = np.mean(scores_sub[rows], axis=0)
-    return cond_means, cond_counts
+            means[s_idx, g_idx] = agg.X[pos]
+            counts[s_idx, g_idx] = int(agg_counts[pos])
+    return means, counts
 
 
-def _condition_space_metrics(
-    grid_space: np.ndarray,
-    times_arr: np.ndarray,
-    speed_times: np.ndarray,
+def condition_speed_metrics(
+    cond_means: np.ndarray,
+    times: np.ndarray,
     *,
-    summary_window_s: tuple[float, float],
-    smooth_sigma_ms: float,
-    sigmas_ms: Sequence[float],
-    turn_window_s: tuple[float, float],
-    turn_margin_s: float,
-    turn_step_s: float,
-    turn_wide_window_s: tuple[float, float],
+    sigmas_ms: Sequence[float] = (const.SMOOTH_SIGMA_MS, *const.SMOOTH_CHECKS_MS),
 ) -> dict[str, np.ndarray]:
-    """Compute per-condition speed summaries, hinge turn times, and exploratory metrics."""
-    space_out: dict[str, np.ndarray] = {}
-    spd_mask = window_mask(speed_times, summary_window_s)
-    exp_mask = window_mask(times_arr, summary_window_s)
-    is_multidim = grid_space.shape[-1] >= 2
-
+    """Compute per-condition speed timecourses and curve summaries across smoothing widths."""
+    times_arr = np.asarray(times, dtype=np.float64)
+    speed_times = times_arr[:-1]
+    out: dict[str, np.ndarray] = {}
     for sigma_ms in sigmas_ms:
         tag = f"sigma{int(round(sigma_ms))}ms"
-        sm_grid = smooth_trajectory(grid_space, sigma=sigma_ms / 1000.0, time=times_arr)
-        spd = trajectory_speed(sm_grid, time=times_arr)
-        spd_summary = trajectory_curve_summary(spd[..., spd_mask], speed_times[spd_mask])
-        tau_main, det_main = trajectory_turn_time(
-            sm_grid, times_arr, window=turn_window_s, margin=turn_margin_s, step=turn_step_s
-        )
-        space_out[f"speed_timecourse_{tag}"] = spd
-        space_out[f"speed_mean_{tag}"] = spd_summary["mean"]
-        space_out[f"speed_peak_{tag}"] = spd_summary["peak"]
-        space_out[f"speed_peak_time_{tag}"] = spd_summary["peak_time"]
-        space_out[f"speed_auc_{tag}"] = spd_summary["auc"]
-        space_out[f"turn_time_hinge_{tag}"] = tau_main
-        space_out[f"turn_angle_hinge_{tag}"] = det_main["turn_angle"]
-        space_out[f"turn_r2_hinge_{tag}"] = det_main["r2"]
-
-        if abs(sigma_ms - smooth_sigma_ms) <= 1e-9:
-            tau_wide, det_wide = trajectory_turn_time(
-                sm_grid, times_arr, window=turn_wide_window_s, margin=turn_margin_s, step=turn_step_s
-            )
-            space_out["turn_time_hinge_wide"] = tau_wide
-            space_out["turn_angle_hinge_wide"] = det_wide["turn_angle"]
-            space_out["turn_r2_hinge_wide"] = det_wide["r2"]
-            if is_multidim:
-                exp_traj = sm_grid[..., exp_mask, :]
-                space_out["exploratory_mean_curvature"] = np.mean(
-                    trajectory_curvature(exp_traj, method="cosine"), axis=-1
-                )
-                space_out["exploratory_mean_turning_angle"] = np.mean(trajectory_turning_angle(exp_traj), axis=-1)
-                space_out["exploratory_tortuosity"] = trajectory_tortuosity(exp_traj)
-    return space_out
+        sm = smooth_trajectory(cond_means, sigma=float(sigma_ms) / 1000.0, time=times_arr)
+        spd = trajectory_speed(sm, time=times_arr)
+        summary = trajectory_curve_summary(spd, speed_times)
+        out[f"speed_timecourse_{tag}"] = spd
+        out[f"speed_mean_{tag}"] = summary["mean"]
+        out[f"speed_peak_{tag}"] = summary["peak"]
+        out[f"speed_peak_time_{tag}"] = summary["peak_time"]
+        out[f"speed_auc_{tag}"] = summary["auc"]
+    return out
 
 
-def _pair_space_metrics(
-    scores_64: Sequence[np.ndarray],
-    trial_groups: Sequence[Mapping[str, np.ndarray]],
-    active_pairs: Sequence[tuple[str, tuple[str, ...], tuple[str, ...]]],
-    slc: slice,
-    times_arr: np.ndarray,
+def condition_turn_time_metrics(
+    cond_means: np.ndarray,
+    times: np.ndarray,
     *,
-    summary_window_s: tuple[float, float],
-    main_sigma_s: float,
-    equalize_trials: bool,
-    equalize_draws: int,
-    equalize_seed: int,
+    smooth_sigma_ms: float = const.SMOOTH_SIGMA_MS,
+    sigmas_ms: Sequence[float] = (const.SMOOTH_SIGMA_MS, *const.SMOOTH_CHECKS_MS),
+    turn_window_s: tuple[float, float] = const.TURN_WINDOW_S,
+    turn_margin_s: float = const.TURN_MARGIN_S,
+    turn_step_ms: float = const.TURN_STEP_MS,
+    turn_wide_window_s: tuple[float, float] = const.TURN_WIDE_WINDOW_S,
+) -> dict[str, np.ndarray]:
+    """Fit piecewise-linear hinge turn times after slicing to each turn window before smoothing."""
+    times_arr = np.asarray(times, dtype=np.float64)
+    step_s = float(turn_step_ms) / 1000.0
+    fits: list[tuple[str, tuple[float, float], float]] = [
+        *((f"sigma{int(round(s))}ms", turn_window_s, float(s)) for s in sigmas_ms),
+        ("wide", turn_wide_window_s, float(smooth_sigma_ms)),
+    ]
+    out: dict[str, np.ndarray] = {}
+    for suffix, window, sigma_ms in fits:
+        mask = window_mask(times_arr, window)
+        times_win = times_arr[mask]
+        smoothed_win = smooth_trajectory(
+            cond_means[..., mask, :], sigma=sigma_ms / 1000.0, time=times_win
+        )
+        tau, details = trajectory_turn_time(
+            smoothed_win,
+            time=times_win,
+            window=None,
+            margin=turn_margin_s,
+            step=step_s,
+        )
+        out[f"turn_time_hinge_{suffix}"] = tau
+        out[f"turn_angle_hinge_{suffix}"] = details["turn_angle"]
+        out[f"turn_r2_hinge_{suffix}"] = details["r2"]
+    return out
+
+
+def exploratory_geometry_metrics(
+    cond_means: np.ndarray,
+    times: np.ndarray,
+    *,
+    smooth_sigma_ms: float = const.SMOOTH_SIGMA_MS,
+) -> dict[str, np.ndarray]:
+    """Compute exploratory curvature, turning angle, and tortuosity on multi-dimensional spaces."""
+    if cond_means.shape[-1] < 2:
+        return {}
+    times_arr = np.asarray(times, dtype=np.float64)
+    sm = smooth_trajectory(cond_means, sigma=float(smooth_sigma_ms) / 1000.0, time=times_arr)
+    return {
+        "exploratory_mean_curvature": np.mean(trajectory_curvature(sm, method="cosine"), axis=-1),
+        "exploratory_mean_turning_angle": np.mean(trajectory_turning_angle(sm), axis=-1),
+        "exploratory_tortuosity": trajectory_tortuosity(sm),
+    }
+
+
+def pairwise_equal_n_metrics(
+    containers: Sequence[DataContainer],
+    pair_specs: Sequence[tuple[str, tuple[str, ...], tuple[str, ...]]],
+    *,
+    smooth_sigma_ms: float = const.SMOOTH_SIGMA_MS,
+    equalize_draws: int = const.EQUALIZE_DRAWS,
+    equalize_seed: int = const.EQUALIZE_SEED,
 ) -> dict[str, dict[str, np.ndarray]]:
-    """Compute pairwise equal-N separation/speed and cross-validated split-half metrics."""
-    n_subjects, n_times = len(scores_64), times_arr.size
-    t_mask = window_mask(times_arr, summary_window_s)
+    """Compute pairwise equal-N separation, smoothed speeds, and separation curve summaries."""
+    times_arr = np.asarray(containers[0].coords["time"], dtype=np.float64)
+    n_subjects, n_times = len(containers), times_arr.size
+    main_sigma_s = float(smooth_sigma_ms) / 1000.0
     out: dict[str, dict[str, np.ndarray]] = {}
 
-    for p_idx, (pair_name, groups_a, groups_b) in enumerate(active_pairs):
+    for p_idx, (pair_name, groups_a, groups_b) in enumerate(pair_specs):
         speed_a_all = np.full((n_subjects, n_times - 1), np.nan)
         speed_b_all = np.full((n_subjects, n_times - 1), np.nan)
         centroid_all = np.full((n_subjects, n_times), np.nan)
-        cv_sep_all = np.full((n_subjects, n_times), np.nan)
-        cv_va_all = np.full((n_subjects, n_times - 1), np.nan)
-        cv_vb_all = np.full((n_subjects, n_times - 1), np.nan)
         n_a_all = np.zeros(n_subjects, dtype=np.int32)
         n_b_all = np.zeros(n_subjects, dtype=np.int32)
         n_matched_all = np.zeros(n_subjects, dtype=np.int32)
 
-        for s_idx in range(n_subjects):
-            rows_a = _select_trials(trial_groups[s_idx], groups_a)
-            rows_b = _select_trials(trial_groups[s_idx], groups_b)
-            scores_sub = scores_64[s_idx][..., slc]
-            sa, sb = scores_sub[rows_a], scores_sub[rows_b]
-            n_a, n_b = sa.shape[0], sb.shape[0]
+        for s_idx, container in enumerate(containers):
+            stacked, labels, n_a, n_b = _pair_stacked(container, groups_a, groups_b)
             n_a_all[s_idx], n_b_all[s_idx], n_matched_all[s_idx] = n_a, n_b, min(n_a, n_b)
-
-            stacked = np.concatenate([sa, sb], axis=0)
-            labels = np.array(["A"] * n_a + ["B"] * n_b)
             seed = equalize_seed + 1009 * p_idx + 37 * s_idx
-
-            if equalize_trials:
-                eq = trajectory_equal_n_separation_speed(
-                    stacked, labels, times_arr, smooth_sigma=main_sigma_s, n_draws=equalize_draws, random_state=seed
-                )[("A", "B")]
-                centroid_all[s_idx], speed_a_all[s_idx], speed_b_all[s_idx] = eq["separation"], eq["speed_a"], eq["speed_b"]
-            else:
-                mean_a, mean_b = sa.mean(axis=0), sb.mean(axis=0)
-                centroid_all[s_idx] = np.linalg.norm(mean_a - mean_b, axis=-1)
-                speed_a_all[s_idx] = trajectory_speed(smooth_trajectory(mean_a, sigma=main_sigma_s, time=times_arr), time=times_arr)
-                speed_b_all[s_idx] = trajectory_speed(smooth_trajectory(mean_b, sigma=main_sigma_s, time=times_arr), time=times_arr)
-
-            cv = trajectory_cv_separation_speed(
-                stacked, labels, times_arr, smooth_sigma=main_sigma_s,
-                n_splits=const.GEOMETRY_CV_SPLIT_HALVES, random_state=seed + 10_000_000,
+            eq = trajectory_equal_n_separation_speed(
+                stacked,
+                labels,
+                times_arr,
+                smooth_sigma=main_sigma_s,
+                n_draws=equalize_draws,
+                random_state=seed,
             )[("A", "B")]
-            cv_sep_all[s_idx], cv_va_all[s_idx], cv_vb_all[s_idx] = cv["separation_sq"], cv["speed_sq_a"], cv["speed_sq_b"]
+            centroid_all[s_idx] = eq["separation"]
+            speed_a_all[s_idx] = eq["speed_a"]
+            speed_b_all[s_idx] = eq["speed_b"]
 
-        sep_summary = trajectory_curve_summary(centroid_all[..., t_mask], times_arr[t_mask])
+        sep_summary = trajectory_curve_summary(centroid_all, times_arr)
         out[pair_name] = {
-            "n_a": n_a_all, "n_b": n_b_all, "n_matched": n_matched_all,
-            "equal_n_speed_a": speed_a_all, "equal_n_speed_b": speed_b_all,
+            "n_a": n_a_all,
+            "n_b": n_b_all,
+            "n_matched": n_matched_all,
+            "equal_n_speed_a": speed_a_all,
+            "equal_n_speed_b": speed_b_all,
             "centroid_separation": centroid_all,
-            "centroid_peak": sep_summary["peak"], "centroid_peak_time": sep_summary["peak_time"], "centroid_auc": sep_summary["auc"],
-            "cv_separation_sq": cv_sep_all, "cv_speed_sq_a": cv_va_all, "cv_speed_sq_b": cv_vb_all,
+            "centroid_peak": sep_summary["peak"],
+            "centroid_peak_time": sep_summary["peak_time"],
+            "centroid_auc": sep_summary["auc"],
+        }
+    return out
+
+
+def pairwise_cv_metrics(
+    containers: Sequence[DataContainer],
+    pair_specs: Sequence[tuple[str, tuple[str, ...], tuple[str, ...]]],
+    *,
+    smooth_sigma_ms: float = const.SMOOTH_SIGMA_MS,
+    n_splits: int = const.GEOMETRY_CV_SPLIT_HALVES,
+    equalize_seed: int = const.EQUALIZE_SEED,
+) -> dict[str, dict[str, np.ndarray]]:
+    """Compute pairwise cross-validated split-half squared separation and squared speeds."""
+    times_arr = np.asarray(containers[0].coords["time"], dtype=np.float64)
+    n_subjects, n_times = len(containers), times_arr.size
+    main_sigma_s = float(smooth_sigma_ms) / 1000.0
+    out: dict[str, dict[str, np.ndarray]] = {}
+
+    for p_idx, (pair_name, groups_a, groups_b) in enumerate(pair_specs):
+        cv_sep_all = np.full((n_subjects, n_times), np.nan)
+        cv_va_all = np.full((n_subjects, n_times - 1), np.nan)
+        cv_vb_all = np.full((n_subjects, n_times - 1), np.nan)
+
+        for s_idx, container in enumerate(containers):
+            stacked, labels, _, _ = _pair_stacked(container, groups_a, groups_b)
+            seed = equalize_seed + 1009 * p_idx + 37 * s_idx + 10_000_000
+            cv = trajectory_cv_separation_speed(
+                stacked,
+                labels,
+                times_arr,
+                smooth_sigma=main_sigma_s,
+                n_splits=n_splits,
+                random_state=seed,
+            )[("A", "B")]
+            cv_sep_all[s_idx] = cv["separation_sq"]
+            cv_va_all[s_idx] = cv["speed_sq_a"]
+            cv_vb_all[s_idx] = cv["speed_sq_b"]
+
+        out[pair_name] = {
+            "cv_separation_sq": cv_sep_all,
+            "cv_speed_sq_a": cv_va_all,
+            "cv_speed_sq_b": cv_vb_all,
         }
     return out
 
 
 def compute_band_geometry(
-    single_trial_scores: Sequence[np.ndarray],
-    trial_groups: Sequence[Mapping[str, np.ndarray]],
+    containers: Sequence[DataContainer],
     subjects: Sequence[str],
     group_names: Sequence[str],
-    times: np.ndarray,
     *,
-    summary_window_s: tuple[float, float] = const.FIT_WINDOW_S,
     smooth_sigma_ms: float = const.SMOOTH_SIGMA_MS,
     smooth_checks_ms: Sequence[float] = const.SMOOTH_CHECKS_MS,
-    equalize_trials: bool = const.EQUALIZE_TRIALS,
     equalize_draws: int = const.EQUALIZE_DRAWS,
     equalize_seed: int = const.EQUALIZE_SEED,
     turn_window_s: tuple[float, float] = const.TURN_WINDOW_S,
     turn_margin_s: float = const.TURN_MARGIN_S,
     turn_step_ms: float = const.TURN_STEP_MS,
     turn_wide_window_s: tuple[float, float] = const.TURN_WIDE_WINDOW_S,
-    top_k: int = const.TOP_K_COMPONENTS,
 ) -> dict[str, object]:
     """Compute per-participant trajectory geometry for one frequency band."""
-    times_arr = np.asarray(times, dtype=np.float64)
+    times_arr = np.asarray(containers[0].coords["time"], dtype=np.float64)
     speed_times = times_arr[:-1]
-    k_dims = min(top_k, min(arr.shape[-1] for arr in single_trial_scores))
+    k_dims = containers[0].shape[-1]
     spaces = [(f"top{k_dims}", slice(0, k_dims)), *((f"pc{i + 1}", slice(i, i + 1)) for i in range(k_dims))]
-    sigmas_ms = [float(smooth_sigma_ms), *(float(s) for s in smooth_checks_ms if abs(float(s) - float(smooth_sigma_ms)) > 1e-9)]
+    sigmas_ms = [
+        float(smooth_sigma_ms),
+        *(float(s) for s in smooth_checks_ms if abs(float(s) - float(smooth_sigma_ms)) > 1e-9),
+    ]
 
     group_set = set(group_names)
-    active_pairs = [(n, a, b) for n, a, b in DEFAULT_PAIR_SPECS if all(g in group_set for g in a) and all(g in group_set for g in b)]
+    active_pairs = [
+        (name, groups_a, groups_b)
+        for name, groups_a, groups_b in DEFAULT_PAIR_SPECS
+        if all(g in group_set for g in groups_a) and all(g in group_set for g in groups_b)
+    ]
     if not active_pairs:
         raise ValueError(f"None of DEFAULT_PAIR_SPECS match group_names={list(group_names)!r}")
 
-    scores_64 = [np.asarray(arr[..., :k_dims], dtype=np.float64) for arr in single_trial_scores]
-    cond_means, cond_counts = _condition_means(scores_64, trial_groups, subjects, group_names, times_arr.size, k_dims)
+    containers_64 = [
+        c if c.X.dtype == np.float64 else c.replace(X=np.asarray(c.X, dtype=np.float64))
+        for c in containers
+    ]
+    cond_means, cond_counts = condition_means(containers_64, subjects, group_names)
 
-    condition_metrics = {
-        space_name: _condition_space_metrics(
-            cond_means[..., slc], times_arr, speed_times,
-            summary_window_s=summary_window_s, smooth_sigma_ms=smooth_sigma_ms, sigmas_ms=sigmas_ms,
-            turn_window_s=turn_window_s, turn_margin_s=turn_margin_s,
-            turn_step_s=float(turn_step_ms) / 1000.0, turn_wide_window_s=turn_wide_window_s,
+    condition_metrics: dict[str, dict[str, np.ndarray]] = {}
+    pair_metrics: dict[str, dict[str, dict[str, np.ndarray]]] = {}
+    for space_name, slc in spaces:
+        space_means = cond_means[..., slc]
+        condition_metrics[space_name] = {
+            **condition_speed_metrics(space_means, times_arr, sigmas_ms=sigmas_ms),
+            **condition_turn_time_metrics(
+                space_means,
+                times_arr,
+                smooth_sigma_ms=smooth_sigma_ms,
+                sigmas_ms=sigmas_ms,
+                turn_window_s=turn_window_s,
+                turn_margin_s=turn_margin_s,
+                turn_step_ms=turn_step_ms,
+                turn_wide_window_s=turn_wide_window_s,
+            ),
+            **exploratory_geometry_metrics(
+                space_means,
+                times_arr,
+                smooth_sigma_ms=smooth_sigma_ms,
+            ),
+        }
+        space_containers = [c.isel(component=slc) for c in containers_64]
+        eq = pairwise_equal_n_metrics(
+            space_containers,
+            active_pairs,
+            smooth_sigma_ms=smooth_sigma_ms,
+            equalize_draws=equalize_draws,
+            equalize_seed=equalize_seed,
         )
-        for space_name, slc in spaces
-    }
-    pair_metrics = {
-        space_name: _pair_space_metrics(
-            scores_64, trial_groups, active_pairs, slc, times_arr,
-            summary_window_s=summary_window_s, main_sigma_s=float(smooth_sigma_ms) / 1000.0,
-            equalize_trials=equalize_trials, equalize_draws=equalize_draws, equalize_seed=equalize_seed,
+        cv = pairwise_cv_metrics(
+            space_containers,
+            active_pairs,
+            smooth_sigma_ms=smooth_sigma_ms,
+            equalize_seed=equalize_seed,
         )
-        for space_name, slc in spaces
-    }
+        pair_metrics[space_name] = {
+            pair_name: {**eq[pair_name], **cv[pair_name]} for pair_name, _, _ in active_pairs
+        }
+
     return {
-        "subjects": list(subjects), "groups": list(group_names), "times": times_arr,
-        "speed_times": speed_times, "condition_counts": cond_counts, "spaces": [n for n, _ in spaces],
-        "sigmas_ms": sigmas_ms, "condition_metrics": condition_metrics, "pair_metrics": pair_metrics,
+        "subjects": list(subjects),
+        "groups": list(group_names),
+        "times": times_arr,
+        "speed_times": speed_times,
+        "condition_counts": cond_counts,
+        "spaces": [name for name, _ in spaces],
+        "sigmas_ms": sigmas_ms,
+        "condition_metrics": condition_metrics,
+        "pair_metrics": pair_metrics,
     }
 
 
-__all__ = ["DEFAULT_PAIR_SPECS", "compute_band_geometry"]
+__all__ = [
+    "DEFAULT_PAIR_SPECS",
+    "compute_band_geometry",
+    "condition_means",
+    "condition_speed_metrics",
+    "condition_turn_time_metrics",
+    "exploratory_geometry_metrics",
+    "pairwise_cv_metrics",
+    "pairwise_equal_n_metrics",
+]
