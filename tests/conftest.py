@@ -219,7 +219,7 @@ def write_band_power():
     """Write a synthetic band-power HDF5 file (and optionally its trials TSV) under a layout."""
     import h5py
 
-    from meg_tokens.meg.band_power import PARCELLATION
+    from meg_tokens.core.constants import PARCELLATION
 
     def _write(
         layout,

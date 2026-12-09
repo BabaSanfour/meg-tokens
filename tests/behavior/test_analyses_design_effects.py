@@ -19,7 +19,7 @@ from meg_tokens.behavior.analyses.design_effects import (
     lapse_summary,
     within_block_decile_profile,
 )
-from meg_tokens.behavior.trials import CLASS_NAMES
+from meg_tokens.core.constants import CLASS_NAMES
 
 from tests.behavior.factories import trial_features
 

@@ -119,14 +119,14 @@ def test_the_evidence_is_the_correct_target_lead_stepping_on_each_jump_and_holdi
 def test_log_odds_evidence_is_the_design_success_probability_as_log_odds():
     """The *_logodds models' evidence: log(SP / (1 - SP)) of the correct
     target's design success probability (Cisek et al. 2009, Eq. 5) after each
-    jump, 0 before the first token, and held at +/- LOG_ODDS_CAP once the
+    jump, 0 before the first token, and held at +/- MAX_LOG_ODDS once the
     outcome is decided."""
     from math import log
 
     from meg_tokens.behavior.analyses.sequential_sampling.models import (
-        LOG_ODDS_CAP,
         _evidence_log_odds,
     )
+    from meg_tokens.behavior.math.evidence import MAX_LOG_ODDS
     from meg_tokens.behavior.math.probability import success_probability_profile
 
     sequence = "121121122112212"
@@ -135,9 +135,9 @@ def test_log_odds_evidence_is_the_design_success_probability_as_log_odds():
     assert _evidence_log_odds(0.0, path) == 0.0
     for jump, sp in enumerate(profile, start=1):
         value = _evidence_log_odds(round(jump * TOKEN_INTERVAL_S, 2), path)
-        expected = LOG_ODDS_CAP if sp >= 1.0 else -LOG_ODDS_CAP if sp <= 0.0 else log(sp / (1 - sp))
+        expected = MAX_LOG_ODDS if sp >= 1.0 else -MAX_LOG_ODDS if sp <= 0.0 else log(sp / (1 - sp))
         assert value == pytest.approx(expected)
-    assert LOG_ODDS_CAP == pytest.approx(log(255.0))
+    assert MAX_LOG_ODDS == pytest.approx(log(255.0))
 
 
 def test_log_odds_models_are_their_base_model_with_the_log_odds_input():
@@ -310,17 +310,17 @@ def test_the_fit_recovers_a_planted_urgency_signal():
 
 
 def test_every_decision_must_end_a_solver_step_before_the_fit_horizon():
-    """The horizon guard of the likelihood sample (``_sample``): a decision
+    """The horizon guard of the likelihood sample (``sample``): a decision
     time at the horizon would be scored against a truncated density."""
     pytest.importorskip("pyddm")
     from meg_tokens.behavior.analyses.sequential_sampling import DEFAULT_SETTINGS
-    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _sample
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import sample
 
     last = DEFAULT_SETTINGS.t_dur_s - DEFAULT_SETTINGS.solver_step_s
     frame = pd.DataFrame({"rt": [0.6, last - 0.001], "correct": [1, 0], "lead_path": [(1,), (1,)]})
-    assert len(_sample(frame, DEFAULT_SETTINGS)) == 2
+    assert len(sample(frame, DEFAULT_SETTINGS)) == 2
     with pytest.raises(ValueError, match="horizon"):
-        _sample(frame.assign(rt=[0.6, last]), DEFAULT_SETTINGS)
+        sample(frame.assign(rt=[0.6, last]), DEFAULT_SETTINGS)
 
 
 def test_parallel_starts_give_the_sequential_fit_and_converge_only_with_the_best_start(monkeypatch):
@@ -342,7 +342,7 @@ def test_parallel_starts_give_the_sequential_fit_and_converge_only_with_the_best
 
     monkeypatch.setattr(fitting, "_fit_start", _start)
     frame = pd.DataFrame({"rt": [0.6, 0.9], "correct": [1, 0], "lead_path": [(1,), (1,)]})
-    one = fitting._fit_one("ddm", frame, n_starts=3, compute_uncertainty=False)
+    one = fitting.fit_tasks([("ddm", frame)], n_jobs=1, n_starts=3, compute_uncertainty=False)[0]
     starts = [_start("ddm", frame, start) for start in (2, 0, 1)]
     finished = fitting._finish_fit("ddm", frame, starts, n_starts=3, compute_uncertainty=False)
     # NaN standard errors compare equal only as serialised text.
@@ -379,8 +379,8 @@ def test_the_pool_returns_every_fit_in_task_order():
         "lead_path": [(1, 2, 3)] * 40 + [(1, 0, 1)] * 40,
     })
     tasks = [("ddm", frame), ("collapsing", frame.iloc[:60].reset_index(drop=True))]
-    one = [fitting._fit_one(model, data, n_starts=2, compute_uncertainty=False) for model, data in tasks]
-    pooled = fitting._fit_tasks(tasks, n_jobs=2, n_starts=2, compute_uncertainty=False)
+    one = fitting.fit_tasks(tasks, n_jobs=1, n_starts=2, compute_uncertainty=False)
+    pooled = fitting.fit_tasks(tasks, n_jobs=2, n_starts=2, compute_uncertainty=False)
     assert json.dumps(one, sort_keys=True) == json.dumps(pooled, sort_keys=True)
 
 
@@ -446,7 +446,7 @@ def test_a_condition_subset_fits_only_those_cells(monkeypatch):
         submitted.append(len(tasks))
         return [{"log_likelihood": -1.0, "optimizer_success": True} for _ in tasks]
 
-    monkeypatch.setattr(fitting, "_fit_tasks", _tasks)
+    monkeypatch.setattr(fitting, "fit_tasks", _tasks)
     features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
     table = fit_sequential_sampling_models(features, conditions=["fast"])
     # One cell, every model in it.
@@ -469,7 +469,9 @@ def test_the_fit_provenance_and_acceptance_gates_reject_a_stale_or_partial_run(t
     )
     assert metadata["n_jobs"] == 8
     assert metadata["n_starts"] == FIT_N_STARTS
-    assert metadata["source_tree_sha256"]
+    assert isinstance(metadata["git_commit"], str) and len(metadata["git_commit"]) == 40
+    assert {"python", "pyddm", "numpy", "pandas", "scipy"}.issubset(metadata["versions"])
+    assert "source_tree_sha256" not in metadata
 
     diagnostics = pd.DataFrame({
         "n_starts": [3],
@@ -539,13 +541,14 @@ def test_heldout_folds_are_stratified_deterministic_and_scored_by_pyddm(monkeypa
     they are balanced and do not depend on row order. Each fold's held-out
     log-likelihood equals PyDDM's likelihood on that fold's test sample."""
     pyddm = pytest.importorskip("pyddm")
-    from meg_tokens.behavior.analyses.sequential_sampling import evaluation, fitting
+    from meg_tokens.behavior.analyses.sequential_sampling import evaluation
     from meg_tokens.behavior.trials import task_trials
 
     values = {"drift_scale": 0.3, "bound": 1.0, "nondecision_s": 0.1}
     monkeypatch.setattr(
-        fitting, "_fit_one",
-        lambda model, frame, **kwargs: {**values, "optimizer_success": True},
+        evaluation,
+        "fit_tasks",
+        lambda tasks, **kwargs: [{**values, "optimizer_success": True} for _ in tasks],
     )
     rng = np.random.default_rng(0)
     n_trials = 120
@@ -699,13 +702,13 @@ def test_recovery_simulates_each_truth_on_its_source_cells_own_trials():
     recovery tables keep only the refitted parameters."""
     pytest.importorskip("pyddm")
     from meg_tokens.behavior.analyses.sequential_sampling import DEFAULT_SETTINGS
-    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _decision_frame
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import decision_frame
     from meg_tokens.behavior.analyses.sequential_sampling.recovery import _synthetic_frame
     from meg_tokens.behavior.trials import task_trials
 
     features, _ = _recovery_inputs()
     trials = task_trials(features)
-    cell = _decision_frame(trials.loc[trials["condition"].str.lower() == "fast"])
+    cell = decision_frame(trials.loc[trials["condition"].str.lower() == "fast"])
     values = {"drift_scale": 0.4, "bound": 1.0, "nondecision_s": 0.1}
     simulated = _synthetic_frame("ddm", values, cell, seed=3)
     assert simulated["lead_path"].value_counts().to_dict() == cell["lead_path"].value_counts().to_dict()
@@ -720,7 +723,6 @@ def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypa
     """Repetition k is one truth and one dataset in both studies; a truth at a
     nested limit is flagged and every summary is given with and without it."""
     from meg_tokens.behavior.analyses.sequential_sampling import (
-        fitting,
         model_recovery_confusion,
         parameter_recovery_statistics,
         recovery,
@@ -735,12 +737,17 @@ def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypa
 
     monkeypatch.setattr(recovery, "_synthetic_frame", _record)
     monkeypatch.setattr(
-        fitting, "_fit_one",
-        lambda model, frame, **kwargs: {
-            **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
-            "log_likelihood": -10.0 - len(MODEL_PARAMETERS[model]),
-            "optimizer_success": True, "boundary_hit": False,
-        },
+        recovery,
+        "fit_tasks",
+        lambda tasks, **kwargs: [
+            {
+                **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
+                "log_likelihood": -10.0 - len(MODEL_PARAMETERS[model]),
+                "optimizer_success": True,
+                "boundary_hit": False,
+            }
+            for model, _ in tasks
+        ],
     )
     models = ("ddm", "collapsing")
     runs = [parameter_recovery(features, fits, models=models, repetitions=2,
@@ -783,7 +790,7 @@ def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypa
 def test_recovery_fits_are_seeded_with_the_recovery_seed(monkeypatch):
     """The ``seed`` of a recovery study seeds its refits as well as its
     truths and simulations, and is the ``fit_seed`` it records."""
-    from meg_tokens.behavior.analyses.sequential_sampling import fitting, recovery
+    from meg_tokens.behavior.analyses.sequential_sampling import recovery
 
     features, fits = _recovery_inputs()
     seeds = []
@@ -792,11 +799,11 @@ def test_recovery_fits_are_seeded_with_the_recovery_seed(monkeypatch):
         lambda model, values, cell, *, seed, settings: pd.DataFrame({"rt": [0.5] * 20}),
     )
 
-    def _record(model, frame, *, seed, **kwargs):
+    def _record(tasks, *, seed, **kwargs):
         seeds.append(seed)
-        return {parameter: 1.0 for parameter in MODEL_PARAMETERS[model]}
+        return [{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]} for model, _ in tasks]
 
-    monkeypatch.setattr(fitting, "_fit_one", _record)
+    monkeypatch.setattr(recovery, "fit_tasks", _record)
     table = parameter_recovery(features, fits, models=("ddm",), repetitions=1, seed=7)
     assert seeds == [7] and set(table["fit_seed"]) == {7}
     model_recovery(features, fits, models=("ddm", "collapsing"), repetitions=1, seed=7)
@@ -825,14 +832,17 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
 
     received = []
 
-    def _record(model, frame, *, settings, **kwargs):
-        received.append(settings)
-        return {
-            **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
-            "log_likelihood": -10.0, "t_dur_s": 2.0, "optimizer_success": True,
-        }
+    def _record(tasks, *, settings, **kwargs):
+        results = []
+        for model, _ in tasks:
+            received.append(settings)
+            results.append({
+                **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
+                "log_likelihood": -10.0, "t_dur_s": 2.0, "optimizer_success": True,
+            })
+        return results
 
-    monkeypatch.setattr(fitting, "_fit_one", _record)
+    monkeypatch.setattr(fitting, "fit_tasks", _record)
     features = trial_features(dt_ms=[600.0] * 60, isCorrect=[True, False] * 30)
     table = robustness_grid(features)
 
@@ -1043,20 +1053,24 @@ def _valid_fit_diagnostics(n_starts: int = FIT_N_STARTS) -> dict[str, object]:
 
 
 def test_provenance_reads_repo_git_outside_cwd(tmp_path, monkeypatch):
-    """``git_provenance`` and ``_model_provenance`` resolve the repo commit even
-    when invoked from a working directory outside the checkout."""
-    from meg_tokens.io import git_provenance
-    from meg_tokens.workflows.sequential_sampling import _model_provenance
+    """``runtime_provenance`` and ``_ssm_fit_metadata`` resolve the repo commit
+    even when invoked from a working directory outside the checkout."""
+    from meg_tokens.io import runtime_provenance
 
     monkeypatch.chdir(tmp_path)
-    repo_meta = git_provenance()
-    provenance = _model_provenance()
+    repo_meta = runtime_provenance()
+    provenance = _ssm_fit_metadata(
+        models=MECHANISTIC_MODELS,
+        n_jobs=1,
+        features_path=tmp_path / "trialfeatures.tsv",
+        excluded=set(),
+    )
     commit = provenance["git_commit"]
     assert repo_meta["git_commit"] == commit
     assert isinstance(commit, str) and len(commit) == 40
     assert all(ch in "0123456789abcdef" for ch in commit)
-    assert isinstance(provenance["source_tree_sha256"], str)
-    assert len(provenance["source_tree_sha256"]) == 64
+    assert "source_tree_sha256" not in provenance
+    assert {"python", "pyddm", "numpy", "pandas", "scipy"}.issubset(provenance["versions"])
 
 
 def test_evaluate_thura2012_checks_complete_fits_before_running_heldout(
@@ -1100,9 +1114,8 @@ def test_evaluate_thura2012_checks_complete_fits_before_running_heldout(
 
 def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_path):
     """``aggregate_mechanistic_evaluation`` writes all four group tables with
-    provenance, tolerates an empty git_commit on a matching source hash,
-    and rejects single-start fits, hash mismatches, commit conflicts, and
-    empty subject tables."""
+    provenance, tolerates an empty git_commit, and rejects single-start fits,
+    commit conflicts, and empty subject tables."""
     from meg_tokens.core import ProjectConfig
     from meg_tokens.io import DerivativeLayout, load_table, save_table, sidecar_path
     from meg_tokens.workflows import sequential_sampling as wf
@@ -1154,17 +1167,16 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
                     })
         return pd.DataFrame(rows)
 
-    shared_hash = "a" * 64
     commit = "1" * 40
     save_table(
         layout.behavior_subject_analysis("H01", "ssmheldout"),
         _subject_heldout("H01", 0),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": ""},
+        metadata={"git_commit": ""},
     )
     save_table(
         layout.behavior_subject_analysis("H02", "ssmheldout"),
         _subject_heldout("H02", 1),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+        metadata={"git_commit": commit},
     )
 
     result = wf.aggregate_mechanistic_evaluation(project, folds=2)
@@ -1193,7 +1205,7 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
     for path in result.outputs:
         meta = json.loads(sidecar_path(path).read_text())["metadata"]
         assert meta["accepted_subject_count"] == 2
-        assert meta["accepted_subject_source_tree_sha256"] == shared_hash
+        assert "accepted_subject_source_tree_sha256" not in meta
         assert meta["accepted_subject_git_commit"] == commit
         assert meta["required_n_starts"] == FIT_N_STARTS
         assert len(meta["git_commit"]) == 40
@@ -1202,30 +1214,21 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
     save_table(
         layout.behavior_subject_analysis("H02", "ssmheldout"),
         _subject_heldout("H02", 1, n_starts=1),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+        metadata={"git_commit": commit},
     )
     with pytest.raises(ValueError, match="n_starts=3"):
         wf.aggregate_mechanistic_evaluation(project, folds=2)
 
-    # Mismatched source_tree_sha256 is rejected.
-    save_table(
-        layout.behavior_subject_analysis("H02", "ssmheldout"),
-        _subject_heldout("H02", 1),
-        metadata={"source_tree_sha256": "b" * 64, "git_commit": commit},
-    )
-    with pytest.raises(ValueError, match="different source trees"):
-        wf.aggregate_mechanistic_evaluation(project, folds=2)
-
-    # Conflicting non-empty git commits are rejected even with the same hash.
+    # Conflicting non-empty git commits are rejected.
     save_table(
         layout.behavior_subject_analysis("H01", "ssmheldout"),
         _subject_heldout("H01", 0),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": "2" * 40},
+        metadata={"git_commit": "2" * 40},
     )
     save_table(
         layout.behavior_subject_analysis("H02", "ssmheldout"),
         _subject_heldout("H02", 1),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+        metadata={"git_commit": commit},
     )
     with pytest.raises(ValueError, match="different git commits"):
         wf.aggregate_mechanistic_evaluation(project, folds=2)
@@ -1234,7 +1237,7 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
     save_table(
         layout.behavior_subject_analysis("H02", "ssmheldout"),
         _subject_heldout("H02", 1).iloc[:0],
-        metadata={"source_tree_sha256": shared_hash, "git_commit": "2" * 40},
+        metadata={"git_commit": "2" * 40},
     )
     with pytest.raises(ValueError, match="empty ssmheldout"):
         wf.aggregate_mechanistic_evaluation(project, folds=2)
@@ -1246,8 +1249,7 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
     """``aggregate_robustness_stage`` writes pooled robustness tables with
     per-configuration settings (no misleading default top-level solver or
     parameter ranges), records repo provenance from any cwd, tolerates an
-    empty git_commit on a matching hash, and enforces diagnostics and hash
-    consistency."""
+    empty git_commit, and enforces diagnostics and commit consistency."""
     from meg_tokens.behavior.analyses.sequential_sampling.evaluation import (
         robustness_settings,
     )
@@ -1298,17 +1300,16 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
                 rows.append(row)
         return pd.DataFrame(rows)
 
-    shared_hash = "c" * 64
     commit = "3" * 40
     for s_idx, subject in enumerate(subjects):
         for configuration in ROBUSTNESS_CONFIGURATIONS:
             name = "ssmrobustness" + configuration.replace("_", "")
-            # Empty git_commit on a matching source hash is tolerated.
+            # Empty git_commit is tolerated when require_commit=False.
             row_commit = "" if (subject == "H01" and configuration == "solver_20ms") else commit
             save_table(
                 layout.behavior_subject_analysis(subject, name),
                 _subject_robustness(subject, s_idx, configuration),
-                metadata={"source_tree_sha256": shared_hash, "git_commit": row_commit},
+                metadata={"git_commit": row_commit},
             )
 
     monkeypatch.chdir(tmp_path)
@@ -1341,7 +1342,7 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
         assert cfg_meta["nondecision_below_zero"]["parameter_ranges"]["nondecision_s"] == [-0.3, 1.0]
         assert isinstance(meta["git_commit"], str) and len(meta["git_commit"]) == 40
         assert meta["accepted_subject_count"] == 2
-        assert meta["accepted_subject_source_tree_sha256"] == shared_hash
+        assert "accepted_subject_source_tree_sha256" not in meta
         assert meta["accepted_subject_git_commit"] == commit
         assert meta["required_n_starts"] == FIT_N_STARTS
 
@@ -1368,23 +1369,23 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
     save_table(
         layout.behavior_subject_analysis("H02", "ssmrobustnesssolver20ms"),
         _subject_robustness("H02", 1, "solver_20ms", n_starts=1),
-        metadata={"source_tree_sha256": shared_hash, "git_commit": commit},
+        metadata={"git_commit": commit},
     )
     with pytest.raises(ValueError, match="n_starts=3"):
         wf.aggregate_robustness_stage(project)
 
-    # Mismatched source_tree_sha256 is rejected.
+    # Conflicting non-empty git commits are rejected.
     save_table(
         layout.behavior_subject_analysis("H02", "ssmrobustnesssolver20ms"),
         _subject_robustness("H02", 1, "solver_20ms"),
-        metadata={"source_tree_sha256": "d" * 64, "git_commit": commit},
+        metadata={"git_commit": "4" * 40},
     )
-    with pytest.raises(ValueError, match="different source trees"):
+    with pytest.raises(ValueError, match="different git commits"):
         wf.aggregate_robustness_stage(project)
 
 
 def test_fit_tasks_rejects_zero_n_jobs():
-    from meg_tokens.behavior.analyses.sequential_sampling.fitting import _fit_tasks
+    from meg_tokens.behavior.analyses.sequential_sampling.fitting import fit_tasks
 
     with pytest.raises(ValueError, match="n_jobs"):
-        _fit_tasks([], n_jobs=0)
+        fit_tasks([], n_jobs=0)

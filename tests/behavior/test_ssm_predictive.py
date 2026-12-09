@@ -190,11 +190,12 @@ def test_running_success_probability_steps_at_token_jumps_and_holds():
     sp_t1 = running_success_probability(seq, 1, times_s)
     sp_t2 = running_success_probability(seq, 2, times_s)
 
-    # Before first jump: 0.5; after 1 jump for target 1 (1-0, 14 left): 0.5 + C(14,7)/2^15 / ? exact binomial:
+    # Before first jump: 0.5; after 1 jump for target 1 (1-0, 14 left, needs 7):
+    # (2^13 + C(14, 7)/2) / 2^14 = 9908 / 16384 = 2477 / 4096;
     # 3-0 after 3 jumps (0.60 s): 3302 / 4096; after all 15 jumps (3 for t1, 12 for t2): 0.0 for t1, 1.0 for t2.
     assert sp_t1[0] == pytest.approx(0.5)
     assert sp_t1[1] == pytest.approx(0.5)
-    assert sp_t1[2] > 0.5
+    assert sp_t1[2] == pytest.approx(2477 / 4096)
     assert sp_t1[3] == pytest.approx(3302 / 4096)
     assert sp_t1[4] == pytest.approx(0.0)
     assert np.allclose(sp_t1 + sp_t2, 1.0)
