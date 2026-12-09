@@ -55,6 +55,7 @@ BENCHMARK_MOMENT_NAM: float = 20.0
 DEFAULT_SEED: int = 20261206
 DEFAULT_N_NULL_BLOCKS: int = 5
 DEFAULT_N_TRIALS_PER_BLOCK: int = 50
+SNR_FLOOR: float = 0.1
 LEAKAGE_GAIN_FLOOR_DB: float = 0.05
 GAMMA_MAP_MAXIT: int = 10000
 GAMMA_MAP_TOL: float = 1e-6
@@ -136,6 +137,7 @@ class SubjectRun1Assets:
     noise_cov_path: Path | None = None
     band_noise_cov: mne.Covariance | None = None
     snr_rec: float | None = None
+    snr_rec_raw: float | None = None
 
 
 def child_rng(base_seed: int, *tags: Any) -> np.random.Generator:
@@ -295,14 +297,22 @@ def cleaned_emptyroom_data(project: ProjectConfig, subject: str, sim_info: mne.I
     return np.ascontiguousarray(operator @ er_mag, dtype=np.float64)
 
 
-def recorded_band_snr(raw_real: mne.io.BaseRaw, er_clean_raw: mne.io.BaseRaw, band: str) -> float:
-    """Band-limited excess brain power over cleaned empty-room noise power across magnetometers."""
+def recorded_band_snr(raw_real: mne.io.BaseRaw, er_clean_raw: mne.io.BaseRaw, band: str) -> tuple[float, float]:
+    """Return ``(snr_floored, snr_raw)``: excess brain power over cleaned empty-room noise on shared good magnetometers."""
     cov_real, _ = empirical_band_covariance(raw_real, band, n_jobs=1)
     cov_er, _ = empirical_band_covariance(er_clean_raw, band, n_jobs=1)
-    p_er = float(np.trace(cov_er.data))
+    bads = set(raw_real.info["bads"]) | set(er_clean_raw.info["bads"])
+    real_idx = {ch: i for i, ch in enumerate(cov_real.ch_names)}
+    er_idx = {ch: i for i, ch in enumerate(cov_er.ch_names)}
+    shared = [ch for ch in cov_er.ch_names if ch in real_idx and ch not in bads]
+    if not shared:
+        raise ValueError(f"No shared good magnetometers for {band} SNR")
+    p_real = float(np.sum(np.diag(cov_real.data)[[real_idx[ch] for ch in shared]]))
+    p_er = float(np.sum(np.diag(cov_er.data)[[er_idx[ch] for ch in shared]]))
     if p_er <= 0.0:
         raise ValueError(f"Empty-room {band} covariance trace must be positive (got {p_er})")
-    return float(max((float(np.trace(cov_real.data)) - p_er) / p_er, 0.1))
+    snr_raw = float((p_real - p_er) / p_er)
+    return float(max(snr_raw, SNR_FLOOR)), snr_raw
 
 
 def make_trial_grid(sfreq: float, n_valid_total: int, half_len: int) -> tuple[np.ndarray, int, int]:
@@ -611,7 +621,13 @@ def score_injection(
 
 
 def load_run1_assets(
-    project: ProjectConfig, subject: str, stream: str, band: str | None = None, *, snr_rec: float | None = None,
+    project: ProjectConfig,
+    subject: str,
+    stream: str,
+    band: str | None = None,
+    *,
+    snr_rec: float | None = None,
+    snr_rec_raw: float | None = None,
 ) -> SubjectRun1Assets:
     """Load Fast run 1 forward, inverse, parcellation, empty room, and optional band covariance/SNR."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
@@ -640,11 +656,12 @@ def load_run1_assets(
     noise_cov_path: Path | None = None
     band_noise_cov: mne.Covariance | None = None
     snr_val: float | None = float(snr_rec) if snr_rec is not None else None
+    snr_raw_val: float | None = float(snr_rec_raw) if snr_rec_raw is not None else None
     if band is not None:
         noise_cov_path = require_file(layout.band_noise_cov(subject=subject, band=band), purpose=f"{subject} {band} band noise covariance")
         band_noise_cov = mne.read_cov(noise_cov_path, verbose=False)
         if snr_val is None:
-            snr_val = recorded_band_snr(raw_real, mne.io.RawArray(er_clean, sim_info.copy(), verbose=False), band)
+            snr_val, snr_raw_val = recorded_band_snr(raw_real, mne.io.RawArray(er_clean, sim_info.copy(), verbose=False), band)
 
     return SubjectRun1Assets(
         layout=layout, subjects_dir=subjects_dir, operator=operator, rank=int(rank),
@@ -652,7 +669,8 @@ def load_run1_assets(
         fwd_mag=fwd_mag, fwd_ctx_mag=fwd_ctx_mag, inv_names=inv_names, mag_names=mag_names,
         k_inv=k_inv, n_cortex=int(n_cortex), n_vol=int(n_vol), sim_info=sim_info,
         anatomy=anatomy, labels=labels, structures=structures, avg_mat=avg_mat,
-        er_clean=er_clean, noise_cov_path=noise_cov_path, band_noise_cov=band_noise_cov, snr_rec=snr_val,
+        er_clean=er_clean, noise_cov_path=noise_cov_path, band_noise_cov=band_noise_cov,
+        snr_rec=snr_val, snr_rec_raw=snr_raw_val,
     )
 
 
@@ -661,19 +679,28 @@ def load_band_assets(
 ) -> SubjectRun1Assets:
     """Load run-1 assets with optional CP4 SNR reuse and positive-SNR validation."""
     snr_val: float | None = None
+    snr_raw_val: float | None = None
     if cp4_dir is not None:
         osc_json = require_file(
             Path(cp4_dir) / "osc" / f"sub-{subject}_proc-{stream}_band-{band}_osc.json",
             purpose=f"Checkpoint 4 oscillatory JSON for SNR lookup ({subject} {stream} {band})",
         )
-        raw_snr = json.loads(osc_json.read_text(encoding="utf-8")).get("snr_rec")
+        payload = json.loads(osc_json.read_text(encoding="utf-8"))
+        raw_snr = payload.get("snr_rec")
         try:
             snr_val = float(raw_snr)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid snr_rec ({raw_snr!r}) in {osc_json}") from exc
         if not np.isfinite(snr_val) or snr_val <= 0.0:
             raise ValueError(f"Invalid snr_rec ({raw_snr!r}) in {osc_json}")
-    return load_run1_assets(project, subject, stream, band=band, snr_rec=snr_val)
+        if (raw_unfloored := payload.get("snr_rec_raw")) is not None:
+            try:
+                snr_raw_val = float(raw_unfloored)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid snr_rec_raw ({raw_unfloored!r}) in {osc_json}") from exc
+            if not np.isfinite(snr_raw_val):
+                raise ValueError(f"Invalid snr_rec_raw ({raw_unfloored!r}) in {osc_json}")
+    return load_run1_assets(project, subject, stream, band=band, snr_rec=snr_val, snr_rec_raw=snr_raw_val)
 
 
 def run_null_blocks(
@@ -807,7 +834,9 @@ def run_oscillatory_subject_band(
         **provenance_metadata(),
         "subject": subject, "stream": stream, "band": band,
         "n_null_blocks": DEFAULT_N_NULL_BLOCKS, "n_null_trials": DEFAULT_N_NULL_BLOCKS * n_trials,
-        "snr_rec": float(assets.snr_rec), "centroids_head_m": centroids_head_m.tolist(),
+        "snr_rec": float(assets.snr_rec),
+        "snr_rec_raw": None if assets.snr_rec_raw is None else float(assets.snr_rec_raw),
+        "centroids_head_m": centroids_head_m.tolist(),
         "null": null_summary_json, "injections": injection_records,
     })
     return WorkflowResult(

@@ -359,3 +359,18 @@ def test_compute_leakage_gain_exact():
     assert np.isnan(res["leakage_gain"][2]) and np.isnan(res["leakage_gain"][3])
     assert res["used_abs_fallback"].tolist() == [False, True, False, False]
     assert res["is_nan_denom"].tolist() == [False, False, True, False]
+
+
+# 16. recorded_band_snr exact (above floor, floor binding, shared good magnetometers)
+def test_recorded_band_snr_exact():
+    sfreq, n_t = 200.0, 4000
+    t = np.arange(n_t, dtype=np.float64) / sfreq
+    base = np.vstack([np.sin(2.0 * np.pi * 20.0 * t), np.cos(2.0 * np.pi * 20.0 * t)]) * 1e-13
+    info = mne.create_info(["MAG0", "MAG1"], sfreq, "mag")
+    er_raw = mne.io.RawArray(base, info.copy(), verbose=False)
+    assert dv.recorded_band_snr(mne.io.RawArray(2.0 * base, info.copy(), verbose=False), er_raw, "beta") == pytest.approx((3.0, 3.0), abs=1e-12)
+    assert dv.recorded_band_snr(mne.io.RawArray(0.5 * base, info.copy(), verbose=False), er_raw, "beta") == pytest.approx((0.1, -0.75), abs=1e-12)
+    bad_info = info.copy()
+    bad_info["bads"] = ["MAG1"]
+    bad_data = np.vstack([2.0 * base[0], 100.0 * base[1]])
+    assert dv.recorded_band_snr(mne.io.RawArray(bad_data, bad_info, verbose=False), er_raw, "beta") == pytest.approx((3.0, 3.0), abs=1e-12)
