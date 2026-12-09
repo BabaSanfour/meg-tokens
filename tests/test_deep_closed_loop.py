@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import h5py
+import mne
 import numpy as np
 import pytest
 
@@ -49,12 +50,14 @@ def test_closed_loop_isolation(synth_deep_mixed, tmp_path):
         )
 
     out_a, out_a_alt, out_b = _run(raw_a, lay_a), _run(raw_a, lay_b), _run(raw_b, lay_b)
+    snr_a, snr_a_raw = dv.recorded_band_snr(raw_a, mne.io.RawArray(s.er_clean, s.info.copy(), verbose=False), "beta")
+    assert (out_a["snr_meas"], out_a["snr_meas_raw"]) == pytest.approx((snr_a, snr_a_raw), abs=1e-12)
 
     def _oracle(wb, wt):
         out = {m: [] for m in dv.OSC_METHODS}
         for es, ss in zip(er_seeds, sim_seeds):
             er = dcl.phase_randomised_emptyroom(s.er_clean, s.er_clean.shape[1], np.random.default_rng(es))
-            raw_l, _ = dv.simulate_cortical_null_raw(s.info, s.fwd_ctx_mag, s.labels, wb, wt, er, 1.8, "beta", onsets, bl, tl, np.random.default_rng(ss))
+            raw_l, _ = dv.simulate_cortical_null_raw(s.info, s.fwd_ctx_mag, s.labels, wb, wt, er, snr_a, "beta", onsets, bl, tl, np.random.default_rng(ss))
             rec = dv.reconstruct_oscillatory(raw_l, s.assets, "beta", onsets, bl, tl)
             for m in dv.OSC_METHODS:
                 out[m].append(dcl.extract_deep_unit_metrics(rec[m], len(s.labels), s.structures)[2].mean(axis=0))
@@ -69,6 +72,10 @@ def test_closed_loop_isolation(synth_deep_mixed, tmp_path):
         assert float(np.max(np.abs(out_a["methods"][m]["leak_db_mean"] - ref_true[m]))) > 1e-2
         np.testing.assert_array_equal(out_a["methods"][m]["leak_db_mean"], out_a_alt["methods"][m]["leak_db_mean"])
         assert not np.allclose(out_a["methods"][m]["leak_db_mean"], out_b["methods"][m]["leak_db_mean"])
+
+    raw_hi = mne.io.RawArray(2.0 * raw_a.get_data(), s.info.copy(), verbose=False)
+    out_hi = _run(raw_hi, lay_a)
+    assert out_hi["snr_meas"] > out_a["snr_meas"] and out_hi["snr_meas_raw"] > out_a["snr_meas_raw"]
 
 
 # 16. Step 2b: phase-randomised empty-room surrogate

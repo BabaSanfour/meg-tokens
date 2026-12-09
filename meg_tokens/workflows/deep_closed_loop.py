@@ -32,6 +32,7 @@ from meg_tokens.workflows.deep_validation import (
     nearest_centroid_vertex,
     random_unit_vector,
     reconstruct_oscillatory,
+    recorded_band_snr,
     resolution_ctf_by_method,
     run_null_blocks,
     score_injection,
@@ -105,6 +106,9 @@ def run_closed_loop_recording(
     """Run one 3-step closed-loop validation recording (``1 + R`` reconstructions)."""
     n_ctx, n_sim = len(assets.labels), int(raw_obs.n_times)
 
+    snr_meas, snr_meas_raw = recorded_band_snr(
+        raw_obs, mne.io.RawArray(assets.er_clean, assets.sim_info.copy(), verbose=False), band,
+    )
     rec_obs = reconstruct_oscillatory(raw_obs, assets, band, onsets, base_len, targ_len)
     imag_max = float(rec_obs["lcmv"]["imag_ratio"])
     w_base_hat, w_targ_hat = (
@@ -126,7 +130,7 @@ def run_closed_loop_recording(
         er_seg_r = phase_randomised_emptyroom(assets.er_clean, n_sim, er_rng)
         raw_leak_r, scale_r = simulate_cortical_null_raw(
             assets.sim_info, assets.fwd_ctx_mag, assets.labels, w_base_hat, w_targ_hat,
-            er_seg_r, float(assets.snr_rec), band, onsets, base_len, targ_len, ctx_rng,
+            er_seg_r, snr_meas, band, onsets, base_len, targ_len, ctx_rng,
         )
         scale_ctx_leak[r] = float(scale_r)
         rec_leak_r = reconstruct_oscillatory(raw_leak_r, assets, band, onsets, base_len, targ_len)
@@ -144,6 +148,7 @@ def run_closed_loop_recording(
 
     return {
         "w_base_hat": w_base_hat, "w_targ_hat": w_targ_hat, "scale_ctx_leak": scale_ctx_leak,
+        "snr_meas": snr_meas, "snr_meas_raw": snr_meas_raw,
         "lcmv_imag_ratio_max": imag_max, "methods": method_out,
     }
 
@@ -218,6 +223,11 @@ def run_closed_loop_subject_band(
     attrs: dict[str, Any] = {
         "subject": subject, "stream": stream, "band": band, "seed": int(DEFAULT_CLOSED_LOOP_SEED),
         "snr_rec": float(run_assets.snr_rec),
+        "snr_rec_raw": float("nan") if run_assets.snr_rec_raw is None else float(run_assets.snr_rec_raw),
+        "null_snr_meas": [r["snr_meas"] for r in null_results],
+        "null_snr_meas_raw": [r["snr_meas_raw"] for r in null_results],
+        "inj_snr_meas": [r["snr_meas"] for r in inj_results],
+        "inj_snr_meas_raw": [r["snr_meas_raw"] for r in inj_results],
         "lcmv_imag_ratio_max": float(max(r["lcmv_imag_ratio_max"] for r in (*null_results, *inj_results))),
         **provenance_metadata(hdf5=True),
     }
@@ -389,7 +399,9 @@ def run_v5_buried_cortex_controls(
     h5_path = Path(out_dir) / "v5_controls" / f"sub-{subject}_proc-{stream}_band-{band}_v5controls.h5"
     attrs: dict[str, Any] = {
         "subject": subject, "stream": stream, "band": band, "seed": int(DEFAULT_CLOSED_LOOP_SEED),
-        "snr_rec": float(run_assets.snr_rec), "lcmv_imag_ratio_max": float(imag_max),
+        "snr_rec": float(run_assets.snr_rec),
+        "snr_rec_raw": float("nan") if run_assets.snr_rec_raw is None else float(run_assets.snr_rec_raw),
+        "lcmv_imag_ratio_max": float(imag_max),
         **provenance_metadata(hdf5=True),
     }
     h5_tree: dict[str, Any] = {

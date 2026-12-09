@@ -441,7 +441,7 @@ def test_recorded_band_snr_excludes_bads_both_sides():
     raw_r = mne.io.RawArray(np.vstack([1000.0 * beta, 3.0 * beta, 50.0 * beta, beta]), info_r, verbose=False)
     raw_e = mne.io.RawArray(np.vstack([100.0 * beta, beta, 100.0 * beta]), info_e, verbose=False)
     # Only M1 is good on both sides: power ratio = 3^2 / 1^2 = 9 -> excess SNR = 8.0.
-    assert dv.recorded_band_snr(raw_r, raw_e, "beta") == pytest.approx(8.0, rel=1e-12, abs=0.0)
+    assert dv.recorded_band_snr(raw_r, raw_e, "beta") == pytest.approx((8.0, 8.0), rel=1e-12, abs=0.0)
 
 
 # Evoked simulation floor hit and gmap JSON metadata
@@ -478,3 +478,18 @@ def test_evoked_floor_hit_and_gmap_subject_json(synth_deep_mixed, tmp_path, monk
     res = dv.run_gamma_map_subject(SimpleNamespace(bids_root=tmp_path, subjects_dir=tmp_path, task="tokens"), subject="H01", stream="dss", out_dir=tmp_path)
     payload = json.loads(res.outputs[0].read_text(encoding="utf-8"))
     assert payload["n_iterations_base"] == 1 and payload["evoked_floor_hits"] == 1 and len(payload["calls"]) == 83
+
+
+# recorded_band_snr exact (above floor, floor binding, shared good magnetometers)
+def test_recorded_band_snr_exact():
+    sfreq, n_t = 200.0, 4000
+    t = np.arange(n_t, dtype=np.float64) / sfreq
+    base = np.vstack([np.sin(2.0 * np.pi * 20.0 * t), np.cos(2.0 * np.pi * 20.0 * t)]) * 1e-13
+    info = mne.create_info(["MAG0", "MAG1"], sfreq, "mag")
+    er_raw = mne.io.RawArray(base, info.copy(), verbose=False)
+    assert dv.recorded_band_snr(mne.io.RawArray(2.0 * base, info.copy(), verbose=False), er_raw, "beta") == pytest.approx((3.0, 3.0), abs=1e-12)
+    assert dv.recorded_band_snr(mne.io.RawArray(0.5 * base, info.copy(), verbose=False), er_raw, "beta") == pytest.approx((0.1, -0.75), abs=1e-12)
+    bad_info = info.copy()
+    bad_info["bads"] = ["MAG1"]
+    bad_data = np.vstack([2.0 * base[0], 100.0 * base[1]])
+    assert dv.recorded_band_snr(mne.io.RawArray(bad_data, bad_info, verbose=False), er_raw, "beta") == pytest.approx((3.0, 3.0), abs=1e-12)
