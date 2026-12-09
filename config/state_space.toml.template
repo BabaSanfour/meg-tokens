@@ -1,8 +1,8 @@
 # State-space analysis specification (HCP-MMP1 cortical regions).
 # Copy this file to your run directory, set [paths], and add optional [data],
 # [pca], or [geometry] overrides only where a run differs from StateSpaceConfig
-# defaults (DSS x total sLORETA, 5 canonical bands, 4groups, db_run,
-# n_components = 20, equal-N draws = 50, smooth_sigma_ms = 25.0).
+# defaults (DSS x total sLORETA, 5 canonical bands, 4 fit groups, db_run,
+# n_components = 20, equal-N draws = 50, smooth_sigmas_ms = [25.0, 10.0, 50.0]).
 
 [paths]
 bids_root = "/scratch/hamza97/meg-tokens/BIDS"
@@ -17,10 +17,8 @@ output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space"
 # source_method = "induced"       # default: "sloreta" ("sloreta" | "induced" | "lcmv")
 #
 # [pca]
-# condition_set = "12classes"     # default: "4groups"
-#                                 # ("4groups"|"12classes"|"fast_only"|"slow_only"|"8groups")
 # measure = "log10"               # default: "db_run" ("db_run" | "log10")
 # n_components = 10               # default: 20
 #
 # [geometry]
-# smooth_sigma_ms = 10.0          # default: 25.0
+# smooth_sigmas_ms = [10.0, 25.0, 50.0]  # default: [25.0, 10.0, 50.0] (first is primary)

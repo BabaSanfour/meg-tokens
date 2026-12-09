@@ -1,6 +1,8 @@
-"""Step 2: grand-average press-locked PCA and component replication via ``coco-pipe``."""
+"""Step 2: grand-average PCA and component replication via ``coco-pipe``."""
 
 from __future__ import annotations
+
+from typing import Any
 
 from coco_pipe.dim_reduction import (
     DimReduction,
@@ -9,84 +11,65 @@ from coco_pipe.dim_reduction import (
 )
 import numpy as np
 
-from meg_tokens.core.constants import (
-    LOO_MEDIAN_MIN,
-    LOO_MIN_MIN,
-    PCA_METHOD,
-    PCA_N_COMPONENTS,
-    PCA_PARAMS,
-    SPLIT_HALF_N,
-    SPLIT_HALF_SEED,
-    TOP_K_COMPONENTS,
-)
+from meg_tokens.core.constants import PCA_METHOD, PCA_PARAMS
 
 
-def fit_pca(
-    means: np.ndarray, *, n_components: int | None = PCA_N_COMPONENTS
-) -> tuple[DimReduction, dict[str, np.ndarray | float]]:
-    """Fit grand-average PCA on ``means`` ``(n_subjects, n_groups, n_times, n_regions)``."""
-    design = means.mean(axis=0, dtype=np.float64).reshape(-1, means.shape[-1])
-    k = None if n_components is None else min(n_components, *design.shape)
+def fit_pca(fit_means: np.ndarray, *, n_components: int) -> dict[str, Any]:
+    """Fit grand-average PCA on ``fit_means`` ``(n_subjects, n_groups, n_times, n_regions)``."""
+    design = fit_means.mean(axis=0, dtype=np.float64).reshape(-1, fit_means.shape[-1])
+    k = min(n_components, *design.shape)
     reducer = DimReduction(PCA_METHOD, n_components=k, **PCA_PARAMS).fit(design)
     pca = reducer.reducer
-    summary: dict[str, np.ndarray | float] = {
+    return {
         "components": np.asarray(reducer.get_components(), dtype=np.float64),
         "mean": np.asarray(pca.model.mean_, dtype=np.float64),
         "explained_variance_ratio": np.asarray(pca.explained_variance_ratio_, dtype=np.float64),
         "explained_variance": np.asarray(pca.model.explained_variance_, dtype=np.float64),
         "participation_ratio": float(pca.participation_ratio_),
     }
-    return reducer, summary
 
 
 def pca_replication(
-    means: np.ndarray,
-    full_components: np.ndarray,
+    fit_means: np.ndarray,
+    components: np.ndarray,
     *,
-    top_k: int = TOP_K_COMPONENTS,
-    loo_median_min: float = LOO_MEDIAN_MIN,
-    loo_min_min: float = LOO_MIN_MIN,
-    n_splits: int = SPLIT_HALF_N,
-    seed: int = SPLIT_HALF_SEED,
-) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    n_components: int,
+    top_k: int,
+    loo_median_min: float,
+    loo_min_min: float,
+    n_splits: int,
+    seed: int,
+    split_half_median_min: float,
+    split_half_q05_min: float,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run leave-one-participant-out and split-half replication via ``coco-pipe``."""
-    means64 = np.asarray(means, dtype=np.float64)
-    n_subjects, _, _, n_regions = means64.shape
-    n_components = full_components.shape[0]
-    k = min(top_k, n_components)
+    n_regions = fit_means.shape[-1]
+    k = min(top_k, components.shape[0])
 
     def _fit_components(design: np.ndarray) -> np.ndarray:
+        flat = design.reshape(-1, n_regions)
+        n_fit = min(n_components, *flat.shape)
         return (
-            DimReduction(PCA_METHOD, n_components=n_components, **PCA_PARAMS)
-            .fit(design.reshape(-1, n_regions))
+            DimReduction(PCA_METHOD, n_components=n_fit, **PCA_PARAMS)
+            .fit(flat)
             .get_components()
         )
 
-    loo = leave_one_out_stability(means64, _fit_components, full_components, n_reference=k)
+    loo = leave_one_out_stability(fit_means, _fit_components, components, n_reference=k)
     loo["passed"] = (loo["median_abs_cos"] >= loo_median_min) & (
         loo["min_abs_cos"] >= loo_min_min
     )
-
-    if n_splits > 0 and n_subjects >= 4:
-        sh = split_half_stability(
-            means64,
-            _fit_components,
-            reference=full_components,
-            n_splits=n_splits,
-            n_reference=k,
-            random_state=seed,
-        )
-    else:
-        sh = {
-            "splits": np.empty((0, n_subjects), dtype=np.int32),
-            "abs_cosines": np.empty((0, k), dtype=np.float64),
-            "matched_indices": np.empty((0, k, 2), dtype=np.int64),
-            "rank_shifts": np.empty((0, k, 2), dtype=np.int64),
-            "signs": np.empty((0, k), dtype=np.float64),
-            "median_abs_cos": np.full(k, np.nan),
-            "q05_abs_cos": np.full(k, np.nan),
-            "min_abs_cos": np.full(k, np.nan),
-        }
+    sh = split_half_stability(
+        fit_means,
+        _fit_components,
+        reference=components,
+        n_splits=n_splits,
+        n_reference=k,
+        random_state=seed,
+    )
+    sh["passed"] = (sh["median_abs_cos"] >= split_half_median_min) & (
+        sh["q05_abs_cos"] >= split_half_q05_min
+    )
     return loo, sh
 
 

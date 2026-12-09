@@ -32,7 +32,9 @@ class EpochingConfig:
         for name, values, allowed in specs:
             unknown = sorted(set(values) - set(allowed))
             if unknown or not values:
-                raise ValueError(f"{name}s must be a non-empty subset of {list(allowed)}, got {list(values)}")
+                raise ValueError(
+                    f"{name}s must be a non-empty subset of {list(allowed)}, got {list(values)}"
+                )
 
 
 @dataclass(frozen=True)
@@ -70,12 +72,11 @@ class StateSpaceConfig:
     project_locks: Tuple[str, ...] = const.PROJECT_LOCKS
 
     # [pca]
-    condition_set: str = const.DEFAULT_CONDITION_SET
     fit_window_s: Tuple[float, float] = const.FIT_WINDOW_S
     measure: str = const.DEFAULT_STATE_SPACE_MEASURE
     n_components: int = const.PCA_N_COMPONENTS
     single_trial_components: int = const.SINGLE_TRIAL_COMPONENTS
-    top_k_check: int = const.TOP_K_COMPONENTS
+    top_k: int = const.TOP_K_COMPONENTS
     loo_median_min: float = const.LOO_MEDIAN_MIN
     loo_min_min: float = const.LOO_MIN_MIN
     split_half_n: int = const.SPLIT_HALF_N
@@ -84,8 +85,7 @@ class StateSpaceConfig:
     split_half_q05_min: float = const.SPLIT_HALF_Q05_MIN
 
     # [geometry]
-    smooth_sigma_ms: float = const.SMOOTH_SIGMA_MS
-    smooth_checks_ms: Tuple[float, ...] = const.SMOOTH_CHECKS_MS
+    smooth_sigmas_ms: Tuple[float, ...] = const.SMOOTH_SIGMAS_MS
     equalize_draws: int = const.EQUALIZE_DRAWS
     equalize_seed: int = const.EQUALIZE_SEED
     turn_window_s: Tuple[float, float] = const.TURN_WINDOW_S
@@ -106,7 +106,9 @@ class StateSpaceConfig:
 
         object.__setattr__(self, "bands", tuple(self.bands))
         object.__setattr__(self, "project_locks", tuple(self.project_locks))
-        object.__setattr__(self, "smooth_checks_ms", tuple(float(s) for s in self.smooth_checks_ms))
+        object.__setattr__(
+            self, "smooth_sigmas_ms", tuple(float(s) for s in self.smooth_sigmas_ms)
+        )
         for key in ("fit_window_s", "turn_window_s", "turn_wide_window_s"):
             lo, hi = getattr(self, key)
             object.__setattr__(self, key, (float(lo), float(hi)))
@@ -115,7 +117,6 @@ class StateSpaceConfig:
             ("stream", STREAMS),
             ("source_method", const.STATE_SPACE_SOURCE_SPECS),
             ("fit_lock", EPOCH_LOCKS),
-            ("condition_set", const.CONDITION_SETS),
             ("measure", const.STATE_SPACE_MEASURES),
         ):
             val = getattr(self, name)
@@ -130,22 +131,21 @@ class StateSpaceConfig:
         if (
             self.n_components < 1
             or self.single_trial_components < 1
-            or self.top_k_check < 1
+            or self.top_k < 1
             or self.equalize_draws < 1
         ):
             raise ValueError(
-                "n_components, single_trial_components, top_k_check, and equalize_draws "
-                "must be positive"
+                "n_components, single_trial_components, top_k, and equalize_draws must be positive"
             )
-        if self.split_half_n < 0:
-            raise ValueError("split_half_n must be non-negative")
+        if self.split_half_n < 1:
+            raise ValueError("split_half_n must be positive")
         for key in ("loo_median_min", "loo_min_min", "split_half_median_min", "split_half_q05_min"):
             val = float(getattr(self, key))
             object.__setattr__(self, key, val)
             if not 0.0 <= val <= 1.0:
                 raise ValueError(f"{key} must be in [0, 1], got {val!r}")
-        if self.smooth_sigma_ms < 0 or any(s < 0 for s in self.smooth_checks_ms):
-            raise ValueError("smoothing sigmas must be non-negative")
+        if not self.smooth_sigmas_ms or any(s < 0 for s in self.smooth_sigmas_ms):
+            raise ValueError("smooth_sigmas_ms must be non-empty and non-negative")
         if self.turn_margin_s < 0:
             raise ValueError("turn_margin_s must be non-negative")
         turn_windows = (
