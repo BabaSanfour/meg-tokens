@@ -45,7 +45,6 @@ from meg_tokens.behavior.tdms import (
     parse_tdms_file,
     parse_tdms_filename,
 )
-from meg_tokens.core.constants import MS_PER_S
 from meg_tokens.meg.anat_bids import RAW_T1_RELATIVE_PATH, discover_anat
 from meg_tokens.meg.epoching import KNOWN_TRAILING_TRIAL_MISMATCHES
 
@@ -340,7 +339,7 @@ def read_start_pulse_times(ds_path: Path, subject: str) -> np.ndarray:
     samples = np.sort(events[events[:, 2] == start_code][:, 0])
     if len(samples) == 0:
         return np.empty(0, dtype=float)
-    return (samples - samples[0]) / raw.info["sfreq"] * MS_PER_S
+    return (samples - samples[0]) / raw.info["sfreq"] * 1000.0
 
 
 @dataclass(frozen=True)

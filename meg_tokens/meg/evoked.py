@@ -23,10 +23,9 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.core.constants import (
-    CONDITION_LABEL_BY_KEY,
     ELIGIBLE_QUERY,
     QUINTILE_COUNT,
-    QUINTILE_PREFIX,
+    TASK_CONDITIONS,
 )
 from meg_tokens.meg.sources import LAMBDA2, METHOD
 
@@ -36,32 +35,24 @@ def build_quintile_groups(
 ) -> tuple[dict[str, np.ndarray], dict[str, float]]:
     """Split eligible Fast and Slow trials into per-condition decision-time quantiles.
 
-    Returns ``(group_indices, mean_dt_ms)`` keyed by
-    ``'{speed}-{QUINTILE_PREFIX}{1..n_quantiles}'``.
+    Returns ``(group_indices, mean_dt_ms)`` keyed by ``'{speed}-q{1..n_quantiles}'``.
     """
-    indexed = trials.reset_index(drop=True)
-    groups: dict[str, np.ndarray] = {}
-    mean_dt: dict[str, float] = {}
-    for speed, label in CONDITION_LABEL_BY_KEY.items():
-        eligible = indexed.query(f"{ELIGIBLE_QUERY} and condition == '{label}'")
-        dt = pd.to_numeric(eligible["dt_ms"], errors="coerce").to_numpy(
-            dtype=float, na_value=np.nan
-        )
-        finite = np.isfinite(dt)
-        pos = eligible.index.to_numpy(dtype=int)[finite]
-        vals = dt[finite]
-        if pos.size >= 2:
-            ranked = pd.Series(vals).rank(method="first")
-            bins = pd.qcut(ranked, n_quantiles, labels=False).to_numpy()
-        elif pos.size == 1:
-            bins = np.zeros(1, dtype=int)
-        else:
-            bins = np.empty(0, dtype=int)
-        for q in range(n_quantiles):
-            name = f"{speed}-{QUINTILE_PREFIX}{q + 1}"
-            in_bin = bins == q
-            groups[name] = pos[in_bin]
-            mean_dt[name] = float(np.mean(vals[in_bin])) if in_bin.any() else float("nan")
+    valid = trials.reset_index(drop=True).query(ELIGIBLE_QUERY).dropna(subset=["dt_ms"])
+    q = valid.groupby("condition")["dt_ms"].transform(
+        lambda s: pd.qcut(s.rank(method="first"), n_quantiles, labels=False) + 1
+    )
+    by_bin = valid.assign(q=q).groupby(["condition", "q"])
+    means = by_bin["dt_ms"].mean().to_dict()
+    keys = [
+        (sp.capitalize(), i, f"{sp}-q{i}")
+        for sp in TASK_CONDITIONS
+        for i in range(1, n_quantiles + 1)
+    ]
+    groups = {
+        name: np.asarray(by_bin.groups.get((cond, i), ()), dtype=int)
+        for cond, i, name in keys
+    }
+    mean_dt = {name: float(means.get((cond, i), np.nan)) for cond, i, name in keys}
     return groups, mean_dt
 
 

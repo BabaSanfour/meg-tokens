@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
-from meg_tokens.core.constants import MS_PER_S, TASK_CONDITION_LABELS
+from meg_tokens.core.constants import TASK_CONDITIONS
 from meg_tokens.meg.epoching import (
     KNOWN_GO_RECONSTRUCTION_RUNS,
     KNOWN_TRAILING_TRIAL_MISMATCHES,
@@ -79,7 +79,7 @@ def simulate_alignment(subject, condition, run, starts, gos, beh):
     except ValueError as error:
         return {"ok": False, "error": str(error)}
     preceding = np.searchsorted(starts, go, side="right") - 1
-    residuals = (go - starts[preceding]) * MS_PER_S - trials["tGO"].to_numpy(float)
+    residuals = (go - starts[preceding]) * 1000.0 - trials["tGO"].to_numpy(float)
     return {
         "ok": True, "n_epochs": len(trials),
         "max_residual_ms": float(np.abs(residuals).max()),
@@ -106,7 +106,7 @@ def audit_run(starts, gos, beh):
         in_window = gos[(gos > starts[i]) & (gos < window_end)]
         residual = np.nan
         if len(in_window) == 1 and not never_started:
-            residual = (in_window[0] - starts[i]) * MS_PER_S - float(trial["tGO"])
+            residual = (in_window[0] - starts[i]) * 1000.0 - float(trial["tGO"])
         rows.append({
             "trial": int(trial["nTrialIndex"]), "never_started": never_started,
             "has_start": True, "n_go": len(in_window), "go_residual_ms": residual,
@@ -140,7 +140,7 @@ def main():
             if entities is None:
                 continue
             condition = _ACQ_TO_CONDITION[entities.group("acq")]
-            if condition not in TASK_CONDITION_LABELS:
+            if condition not in {c.capitalize() for c in TASK_CONDITIONS}:
                 continue
             run = entities.group("run")
             beh_path = subject_dir / "beh" / events_path.name.replace("_events.tsv", "_beh.tsv")

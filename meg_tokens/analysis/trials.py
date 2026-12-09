@@ -32,9 +32,6 @@ def join_trial_table(
     ssm_predictions: pd.DataFrame,
 ) -> tuple[pd.DataFrame, dict[str, object]]:
     """Join one subject/lock MEG trial table to behaviour tables and SSM predictions."""
-    if meg_trials.empty:
-        raise ValueError("MEG trial table is empty")
-
     merged = meg_trials.merge(
         behavior_features,
         on="trial_id",
@@ -127,7 +124,6 @@ def trial_latent_time_courses(
     sign = np.where(correct_mask, 1.0, -1.0)
     out: dict[str, np.ndarray] = {}
     commit_by_model: dict[str, np.ndarray] = {}
-    times_s: np.ndarray | None = None
 
     for model_name in LATENT_MODELS:
         traj = trial_urgency_trajectories(joined_trials, ssm_fits, model=model_name)
@@ -148,7 +144,6 @@ def trial_latent_time_courses(
             out[f"{model_name}_{suffix}"] = np.where(keep, arr, np.nan).astype(np.float32)
         out[f"{model_name}_commit_index"] = commit_idx
 
-    assert times_s is not None
     out["times_s"] = times_s
 
     cutoff_idx = commit_by_model[URGENCY_MODEL]

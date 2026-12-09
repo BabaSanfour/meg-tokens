@@ -29,7 +29,6 @@ from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.behavior.trials import scorable_mask, task_trials
 from meg_tokens.core.constants import (
     LATENT_MODELS,
-    MS_PER_S,
     TASK_CONDITIONS,
     URGENCY_MODEL,
     WINDOW_TOL_S,
@@ -153,7 +152,7 @@ def simulated_trial_features(
         correct = np.array([is_correct for *_, is_correct in rows])
         correct_side = simulated["nCorrectChoice"].astype(int).to_numpy()
         choice = np.where(correct, correct_side, 3 - correct_side)
-        simulated["dt_ms"] = decision_s * MS_PER_S
+        simulated["dt_ms"] = decision_s * 1000.0
         simulated["isCorrect"] = correct
         simulated["choice_side"] = choice
         simulated["nChoiceMade"] = choice
@@ -302,7 +301,7 @@ def trial_urgency_trajectories(
 
     cond_lower = trials["condition"].astype(str).str.strip().str.lower().to_numpy()
     scorable = scorable_mask(trials)
-    dt_s = pd.to_numeric(trials["dt_ms"], errors="coerce").to_numpy(dtype=float) / MS_PER_S
+    dt_s = pd.to_numeric(trials["dt_ms"], errors="coerce").to_numpy(dtype=float) / 1000.0
     directions_col = trials["token_directions"].astype(str).to_numpy()
     correct_target_col = pd.to_numeric(trials["nCorrectChoice"], errors="coerce").to_numpy()
 

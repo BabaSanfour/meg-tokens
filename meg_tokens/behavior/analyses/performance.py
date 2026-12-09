@@ -20,7 +20,6 @@ from meg_tokens.behavior.trials import (
 )
 from meg_tokens.core.constants import (
     CLASS_NAMES,
-    TASK_CONDITION_LABELS,
     TASK_CONDITIONS,
     TRIAL_CLASSES,
 )
@@ -158,8 +157,8 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
             "contrast": "fast_vs_slow",
             "view": "primary",
             "unit": "ms",
-            "label_a": TASK_CONDITION_LABELS[0],
-            "label_b": TASK_CONDITION_LABELS[1],
+            "label_a": TASK_CONDITIONS[0].capitalize(),
+            "label_b": TASK_CONDITIONS[1].capitalize(),
             "column_a": "mean_fast_dt_ms",
             "column_b": "mean_slow_dt_ms",
         },
@@ -168,8 +167,8 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
             "contrast": "fast_vs_slow",
             "view": "primary",
             "unit": "trials",
-            "label_a": TASK_CONDITION_LABELS[0],
-            "label_b": TASK_CONDITION_LABELS[1],
+            "label_a": TASK_CONDITIONS[0].capitalize(),
+            "label_b": TASK_CONDITIONS[1].capitalize(),
             "column_a": "n_fast_error_trials",
             "column_b": "n_slow_error_trials",
         },

@@ -356,10 +356,8 @@ def build_parser() -> argparse.ArgumentParser:
     checks_report = report_commands.add_parser(
         "checks", help="Render the report's MEG QC figures."
     )
-    checks_report.add_argument(
-        "--figures", nargs="+", default=["all"],
-        choices=["all", "linenoise", "sensorspectra", "artifactlocked"],
-    )
+    checks_report.add_argument("--figures", nargs="+", default=["all"],
+                               choices=["all", "linenoise", "sensorspectra", "artifactlocked"])
     checks_report.add_argument("--output-root")
 
     coreg_report = report_commands.add_parser(
@@ -505,9 +503,9 @@ def _behavior_ssm_robustness_aggregate(project: ProjectConfig, args: argparse.Na
 
 
 def _behavior_subjects(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.workflows.sequential_sampling import _selected_features
+    from meg_tokens.workflows.sequential_sampling import selected_features
 
-    _, _, subjects, _ = _selected_features(project, None)
+    _, _, subjects, _ = selected_features(project, None)
     for subject in subjects:
         print(subject)
     return None
@@ -591,15 +589,13 @@ def _meg_source(project: ProjectConfig, args: argparse.Namespace) -> object:
 
     if args.run is None:
         return source_operator_subjects(
-            project, subjects=args.subjects, streams=args.streams, output_root=args.output_root
+            project, subjects=args.subjects, streams=args.streams, output_root=args.output_root,
         )
     if len(args.subjects) != 1:
         raise SystemExit("--run narrows to a single recording, so it needs exactly one --subjects.")
     return source_operators(
-        project,
-        RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
-        streams=args.streams,
-        output_root=args.output_root,
+        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
+        streams=args.streams, output_root=args.output_root,
     )
 
 
@@ -610,16 +606,10 @@ def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
         raise SystemExit(f"--band must be among {', '.join(BANDS)}; got {args.band}")
     bands = [args.band] if args.band else list(BANDS)
     return band_power_run(
-        project,
-        RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
-        stream=args.stream,
-        bands=bands,
-        locks=args.locks or EPOCH_LOCKS,
-        fsaverage_root=args.fsaverage_root or None,
-        source_root=args.source_root,
-        output_root=args.output_root,
-        n_jobs=args.n_jobs,
-        induced=args.induced,
+        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
+        stream=args.stream, bands=bands, locks=args.locks or EPOCH_LOCKS,
+        fsaverage_root=args.fsaverage_root or None, source_root=args.source_root,
+        output_root=args.output_root, n_jobs=args.n_jobs, induced=args.induced,
     )
 
 
@@ -678,13 +668,8 @@ def _meg_band_power_means_fsaverage(project: ProjectConfig, args: argparse.Names
         raise SystemExit(f"--bands must be among {', '.join(BANDS)}, got {unknown}")
     return [
         band_power_means_fsaverage(
-            project,
-            subject,
-            stream=stream,
-            band=band,
-            locks=args.locks or EPOCH_LOCKS,
-            fsaverage_root=args.fsaverage_root,
-            output_root=args.output_root,
+            project, subject, stream=stream, band=band, locks=args.locks or EPOCH_LOCKS,
+            fsaverage_root=args.fsaverage_root, output_root=args.output_root,
             induced=args.induced,
         )
         for subject in args.subjects
@@ -717,14 +702,8 @@ def _meg_erp(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.evoked import evoked_subject
 
     return [
-        evoked_subject(
-            project,
-            subject,
-            stream=stream,
-            locks=args.locks or EPOCH_LOCKS,
-            source_root=args.source_root,
-            output_root=args.output_root,
-        )
+        evoked_subject(project, subject, stream=stream, locks=args.locks or EPOCH_LOCKS,
+                       source_root=args.source_root, output_root=args.output_root)
         for subject in args.subjects
         for stream in args.streams
     ]
@@ -735,13 +714,8 @@ def _meg_band_power_means(project: ProjectConfig, args: argparse.Namespace) -> o
 
     return [
         band_power_means(
-            project,
-            subject,
-            stream=stream,
-            locks=args.locks or EPOCH_LOCKS,
-            induced=args.induced,
-            variant=args.variant,
-            output_root=args.output_root,
+            project, subject, stream=stream, locks=args.locks or EPOCH_LOCKS, induced=args.induced,
+            variant=args.variant, output_root=args.output_root,
         )
         for subject in args.subjects
         for stream in args.streams
@@ -753,13 +727,8 @@ def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> o
 
     return [
         band_power_merge(
-            project,
-            subject,
-            stream=stream,
-            locks=args.locks or EPOCH_LOCKS,
-            induced=args.induced,
-            variant=args.variant,
-            output_root=args.output_root,
+            project, subject, stream=stream, locks=args.locks or EPOCH_LOCKS, induced=args.induced,
+            variant=args.variant, output_root=args.output_root,
         )
         for subject in args.subjects
         for stream in args.streams

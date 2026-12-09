@@ -493,14 +493,8 @@ class StateSpaceLayout:
     def pca_run_baselines(self) -> Path:
         return self.output_root / "pca" / "run_baselines.h5"
 
-    def pca_run_baseline_counts(self) -> Path:
-        return self.output_root / "pca" / "run_baseline_counts.tsv"
-
     def geometry_band(self, *, band: str) -> Path:
         return self.output_root / "geometry" / f"band-{band}_geometry.h5"
 
     def geometry_summary(self) -> Path:
         return self.output_root / "geometry" / "summary.tsv"
-
-    def geometry_dropped_trials(self) -> Path:
-        return self.output_root / "geometry" / "dropped_trials.tsv"

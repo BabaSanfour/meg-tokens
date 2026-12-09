@@ -25,7 +25,7 @@ from mne_bids.read import events_file_to_annotation_kwargs
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 from meg_tokens.behavior.trials import started_trials
 from meg_tokens.core import WINDOWS, ProjectConfig, RunSpec
-from meg_tokens.core.constants import DEFAULT_TASK, MS_PER_S
+from meg_tokens.core.constants import DEFAULT_TASK
 from meg_tokens.io import save_sidecar
 from meg_tokens.meg.meg_bids import raw_meg_path
 from meg_tokens.meg.preprocessing import magnetometer_names
@@ -140,7 +140,7 @@ def reconstruct_missing_go(
             f"Only {len(starts)} trial-start pulses for {n_trials} behavior rows: "
             "no start pulse to anchor each trial."
         )
-    tgo = behavior["tGO"].to_numpy(dtype=float) / MS_PER_S
+    tgo = behavior["tGO"].to_numpy(dtype=float) / 1000.0
     never_started = (behavior["nOutcome"] == OUTCOME_NEVER_STARTED).to_numpy()
     expected = starts[:n_trials] + tgo
 
@@ -229,7 +229,7 @@ def lock_offset(metadata: pd.DataFrame, lock: str) -> np.ndarray:
     """Seconds from the go cue to the lock event; NaN where the trial has none."""
     if lock not in WINDOWS:
         raise ValueError(f"unknown lock {lock!r}; expected one of {list(WINDOWS)}")
-    return _OFFSETS[lock](metadata) / MS_PER_S
+    return _OFFSETS[lock](metadata) / 1000.0
 
 
 def epoch(raw: mne.io.BaseRaw, go: np.ndarray, metadata: pd.DataFrame, lock: str) -> mne.Epochs:
@@ -338,10 +338,10 @@ def task_events(
     after = "token after press fast" if condition.lower() == "fast" else "token after press slow"
     rows = []  # (seconds, event type, place of a token before the press or 0, trial)
     for number, (onset, trial) in enumerate(zip(go, trials.itertuples())):
-        start = onset - trial.tGO / MS_PER_S
-        press = trial.tEnterTarget / MS_PER_S if trial.tEnterTarget > 0 else np.inf
+        start = onset - trial.tGO / 1000.0
+        press = trial.tEnterTarget / 1000.0 if trial.tEnterTarget > 0 else np.inf
         rows.append((onset, "go", 0, number))
-        token_times = np.asarray(trial.tTime, float) / MS_PER_S
+        token_times = np.asarray(trial.tTime, float) / 1000.0
         for place, (time, side) in enumerate(zip(token_times, trial.nTokenDir), start=1):
             if time <= press:
                 side_name = "right" if side == 1 else "left"
@@ -351,7 +351,7 @@ def task_events(
         if trial.tEnterTarget > 0:
             rows.append((start + press, "press", 0, number))
         if trial.tTrialEnd > 0:
-            rows.append((start + trial.tTrialEnd / MS_PER_S, "feedback", 0, number))
+            rows.append((start + trial.tTrialEnd / 1000.0, "feedback", 0, number))
     times, names, places, numbers = (np.array(column) for column in zip(*rows))
     samples = first_samp + np.round(times * sfreq).astype(int)
     order = np.lexsort((np.char.startswith(names, "token"), samples))

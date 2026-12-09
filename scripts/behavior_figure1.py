@@ -34,7 +34,7 @@ from meg_tokens.behavior.math.evidence import log_posterior_odds
 from meg_tokens.behavior.math.inference import confidence_interval, one_sample_statistics
 from meg_tokens.behavior.math.probability import TOTAL_TOKENS, success_probability
 from meg_tokens.behavior.tables import read_trial_features
-from meg_tokens.core.constants import MS_PER_S, URGENCY_MODEL, WINDOW_TOL_S
+from meg_tokens.core.constants import URGENCY_MODEL, WINDOW_TOL_S
 from meg_tokens.io import DerivativeLayout
 from meg_tokens.reports import style
 
@@ -94,7 +94,7 @@ NATURE_WIDTH_IN = 183 / 25.4
 NATURE_MAX_HEIGHT_IN = 170 / 25.4
 
 _RC = {
-    **style._PUBLICATION_RC,
+    **style.PUBLICATION_RC,
     "figure.constrained_layout.use": False,
     "savefig.bbox": "standard",
     "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
@@ -225,7 +225,7 @@ def significance_marker(p: float | None) -> str:
     return "n.s."
 
 
-def _ci(values) -> tuple[float, float]:
+def ci(values) -> tuple[float, float]:
     """Mean and 95% Student-t CI half-width over finite ``values``."""
     stats = one_sample_statistics(values)
     if stats["n_subjects"] < 2:
@@ -389,11 +389,16 @@ def spd_panel(ax, tables: BehaviorTableSet) -> None:
 def class_condition_bars(ax, tables: BehaviorTableSet, measure: str, ylabel: str) -> None:
     """Participant means by class, Fast and Slow side by side, with paired Slow - Fast brackets."""
     cells = tables.analysis("conditionclass")
-    scale = 1.0 / MS_PER_S if measure == "mean_dt_ms" else 1.0
+    scale = 1e-3 if measure == "mean_dt_ms" else 1.0
     tops = np.zeros(3)
     for offset, condition in ((-0.2, "fast"), (0.2, "slow")):
-        stats = [_ci(scale * cells.loc[(cells["condition"] == condition) & (cells["trial_class_name"] == name),
-                                       measure]) for name in CLASS]
+        stats = [
+            ci(scale * cells.loc[
+                (cells["condition"] == condition) & (cells["trial_class_name"] == name),
+                measure,
+            ])
+            for name in CLASS
+        ]
         x = np.arange(3) + offset
         mean = np.array([m for m, _ in stats])
         half = np.array([h for _, h in stats])
@@ -422,7 +427,7 @@ def early_state_panel(ax, tables: BehaviorTableSet, measure: str, ylabel: str) -
     profile = tables.analysis("continuousevidenceprofile")
     profile = profile.loc[profile["condition"] == "all"]
     n_subjects = profile["subject"].nunique()
-    scale = 1.0 / MS_PER_S if measure == "mean_dt_ms" else 1.0
+    scale = 1e-3 if measure == "mean_dt_ms" else 1.0
     offsets = {"easy": -0.012, "ambiguous": 0.0, "misleading": 0.012}
     tops: dict[float, float] = {}
     for name in CLASS:
@@ -432,7 +437,10 @@ def early_state_panel(ax, tables: BehaviorTableSet, measure: str, ylabel: str) -
         levels = sorted(float(level) for level in counts[counts == n_subjects].index)
         if not levels:
             continue
-        stats = [_ci(scale * rows.loc[rows["sp_design_early"] == level, measure]) for level in levels]
+        stats = [
+            ci(scale * rows.loc[rows["sp_design_early"] == level, measure])
+            for level in levels
+        ]
         x = np.array(levels, dtype=float) + offsets[name]
         mean = np.array([m for m, _ in stats])
         half = np.array([h for _, h in stats])
@@ -600,7 +608,7 @@ def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float]) ->
     tops: dict[float, float] = {}
     for condition in COND:
         subset = rows.loc[rows["condition"] == condition]
-        stats = subset.groupby("time_s")["urgency"].apply(lambda v: _ci(v.to_numpy()))
+        stats = subset.groupby("time_s")["urgency"].apply(lambda v: ci(v.to_numpy()))
         mean = pd.Series([m for m, _ in stats], index=stats.index)
         half = np.array([h for _, h in stats])
         ax.fill_between(mean.index, mean - half, mean + half, color=COND[condition], alpha=0.2, lw=0)

@@ -19,7 +19,6 @@ from meg_tokens.behavior.trials import (
     task_trials,
 )
 from meg_tokens.core.constants import (
-    MS_PER_S,
     TASK_CONDITIONS,
     URGENCY_MODEL,
     WINDOW_TOL_S,
@@ -577,7 +576,7 @@ def _cell_predictions(
                 "trial_id": trial["trial_id"],
                 **keys,
                 "trial_class": trial["trial_class"],
-                "dt_ms": float(trial["rt"] * MS_PER_S),
+                "dt_ms": float(trial["rt"] * 1000.0),
                 "criterion_at_decision": float(criterion[index]),
                 "decision_variable_at_decision": float(
                     trajectories[trial["lead_path"]][index]

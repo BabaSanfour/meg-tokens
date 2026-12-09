@@ -163,13 +163,9 @@ def render_band_choice(
             figure.savefig(target, dpi=style.SAVEFIG_DPI)
             written.append(target)
         save_sidecar(written[0], {
-            "stage": "band_choice_report",
-            "stream": stream,
-            **settings.__dict__,
-            "min_r2": min_r2,
-            "formats": list(FIGURE_FORMATS),
-            "inputs": [str(bands), str(model_path)],
-            "specparam_report": str(report),
+            "stage": "band_choice_report", "stream": stream, **settings.__dict__,
+            "min_r2": min_r2, "formats": list(FIGURE_FORMATS),
+            "inputs": [str(bands), str(model_path)], "specparam_report": str(report),
         })
         outputs += [report, *written]
     return WorkflowResult(

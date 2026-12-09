@@ -32,7 +32,7 @@ PANEL_HEIGHT_IN: Final[float] = 2.85
 PANEL_LETTER_PT: Final[float] = 12.0
 SAVEFIG_DPI: Final[int] = 400
 
-_PUBLICATION_RC: Final[dict[str, object]] = {
+PUBLICATION_RC: Final[dict[str, object]] = {
     "font.family": "sans-serif",
     "font.sans-serif": ["DejaVu Sans"],
     "font.size": 9,
@@ -67,7 +67,7 @@ _PUBLICATION_RC: Final[dict[str, object]] = {
 @contextmanager
 def apply_publication_style() -> Iterator[None]:
     """Scoped publication rcParams. Never leaks into the caller's session."""
-    with plt.rc_context(_PUBLICATION_RC):
+    with plt.rc_context(PUBLICATION_RC):
         yield
 
 

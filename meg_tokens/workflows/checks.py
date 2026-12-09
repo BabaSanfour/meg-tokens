@@ -14,7 +14,7 @@ import mne
 import numpy as np
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
-from meg_tokens.core.constants import CLEANING_CHECK_BANDS, STREAMS
+from meg_tokens.core.constants import CLEANING_BANDS, STREAMS
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.checks import (
     artifact_locked, clean_spectra, line_noise, line_noise_qa, random_times, rim_index, tonic_muscle_mask,
@@ -95,12 +95,9 @@ def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Option
             times, courses, kept = artifact_locked(versions, events)
 
             datasets = {
-                "line_freqs": line_freqs,
-                **{f"line_{k}": v for k, v in lines.items()},
-                "freqs": freqs,
-                "spectrum_raw": raw_spectrum["raw"],
-                **{f"spectrum_{k}": v for k, v in spectra.items()},
-                "locked_times": times,
+                "line_freqs": line_freqs, **{f"line_{k}": v for k, v in lines.items()},
+                "freqs": freqs, "spectrum_raw": raw_spectrum["raw"],
+                **{f"spectrum_{k}": v for k, v in spectra.items()}, "locked_times": times,
                 **{f"locked/{k}": v for k, v in courses.items()},
             }
             for name, data in datasets.items():
@@ -211,15 +208,11 @@ def checks_group(
     for place in ("median", "rim"):
         for stream in STREAMS:
             change = 10 * (by_subject[f"{stream}_{place}"] - by_subject[f"trunk_{place}"])
-            for name, (lo, hi) in CLEANING_CHECK_BANDS:
+            for name, (lo, hi) in CLEANING_BANDS:
                 band_mean = change[:, (freqs >= lo) & (freqs <= hi)].mean(axis=1)
                 numbers["stream_change_db"][f"{place}_{stream}_{name}"] = {
-                    label: (
-                        round(float(np.median(band_mean[members])), 2)
-                        if members.any() else None
-                    )
-                    for label, members in (("the_23", ~nine), ("the_nine", nine))
-                }
+                    label: round(float(np.median(band_mean[members])), 2) if members.any() else None
+                    for label, members in (("the_23", ~nine), ("the_nine", nine))}
     lo_t, hi_t = LOCKED_PEAK_WINDOW_S
     window = (times >= lo_t) & (times <= hi_t)
     for kind in LOCKED_KINDS[:-1]:
@@ -236,12 +229,8 @@ def checks_group(
                                              **{f"{v}_max": round(float(np.nanmax(c[window])), 1) for v, c in curves.items()}}
     tonic_subjects = [s for s, flag in zip(selected, nine) if flag]
     save_sidecar(cleaning, {
-        "stage": "cleaning_checks_group",
-        "subjects": selected,
-        "n_recordings": n_recordings,
-        "tonic_muscle_subjects": tonic_subjects,
-        "numbers": _finite(numbers),
-        "inputs": [str(p) for p in inputs],
-    })
+        "stage": "cleaning_checks_group", "subjects": selected, "n_recordings": n_recordings,
+        "tonic_muscle_subjects": tonic_subjects, "numbers": _finite(numbers),
+        "inputs": [str(p) for p in inputs]})
     return WorkflowResult(stage="checks_group", outputs=(cleaning,),
                           settings={"subjects": selected})

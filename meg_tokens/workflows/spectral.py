@@ -99,17 +99,9 @@ def sensor_spectra(
         handle.create_dataset("n_epochs", data=count)
     assert freqs is not None
     save_sidecar(path, {
-        "stage": "sensor_spectra",
-        "subject": subject,
-        "stream": stream,
-        "lock": lock,
-        "method": "welch",
-        "fmin_hz": SPECTRAL_FMIN_HZ,
-        "fmax_hz": SPECTRAL_FMAX_HZ,
-        "n_fft": n_fft,
-        "n_overlap": n_overlap,
-        "resolution_hz": float(freqs[1] - freqs[0]),
-        "n_epochs": count,
+        "stage": "sensor_spectra", "subject": subject, "stream": stream, "lock": lock,
+        "method": "welch", "fmin_hz": SPECTRAL_FMIN_HZ, "fmax_hz": SPECTRAL_FMAX_HZ, "n_fft": n_fft,
+        "n_overlap": n_overlap, "resolution_hz": float(freqs[1] - freqs[0]), "n_epochs": count,
         "n_runs": len(inputs), "inputs": [str(p) for p in inputs],
     })
     return WorkflowResult(
@@ -246,22 +238,15 @@ def band_choice(
     )
     shares_interval = np.percentile(resampled_shares, BAND_CHOICE_CI_PERCENTILES, axis=0)
     datasets = {
-        "freqs": model.data.freqs,
-        "periodic": periodic,
+        "freqs": model.data.freqs, "periodic": periodic,
         "periodic_interval": periodic_interval,
-        "edges": edges,
-        "shares": shares,
-        "shares_interval": shares_interval,
-        "bands": chosen,
-        "bands_resampled": bands_resampled,
+        "edges": edges, "shares": shares, "shares_interval": shares_interval,
+        "bands": chosen, "bands_resampled": bands_resampled,
         "bands_interval": bands_interval,
-        "reference_bands": np.array(list(reference_bands.values())),
-        "lines": sweep_lines,
+        "reference_bands": np.array(list(reference_bands.values())), "lines": sweep_lines,
         "sweep": line_sweep(shares.mean(axis=0), sweep_lines),
-        "exponent": aperiodic[:, -1],
-        "r2": r2,
-        "error": error,
-        "subject": owner,
+        "exponent": aperiodic[:, -1], "r2": r2,
+        "error": error, "subject": owner,
     }
     with h5py.File(path, "w") as handle:
         for name, data in datasets.items():
@@ -299,30 +284,20 @@ def band_choice(
         **{k: (str(v) if k == "max_n_peaks" else v) for k, v in FOOOF_SETTINGS.items()},
         "aperiodic_mode": settings.aperiodic,
     }
-    save_sidecar(
-        path,
-        {
-            "stage": "band_choice",
-            "stream": stream,
-            **resolved,
-            "specparam": specparam_meta,
-            "subjects": selected,
-            "n_spectra": int(spectra.shape[0]),
-            "n_peaks": int(centre.size),
-            "peaks_per_spectrum": round(centre.size / spectra.shape[0], 2),
-            "exponent_range": [
-                round(float(aperiodic[:, -1].min()), 3),
-                round(float(aperiodic[:, -1].max()), 3),
-            ],
-            "r2_range": [round(float(r2.min()), 3), round(float(r2.max()), 3)],
-            "spectra_below_min_r2": int((r2 < min_r2).sum()),
-            "bands_above_mean_bin": [list(band) for band in found],
-            "bands": band_summary,
-            "resamples_theta_alpha_one_band": theta_alpha_merged,
-            "model": str(model_path),
-            "inputs": [str(p) for p in inputs],
-        },
-    )
+    save_sidecar(path, {
+        "stage": "band_choice", "stream": stream, **resolved, "specparam": specparam_meta,
+        "subjects": selected, "n_spectra": int(spectra.shape[0]), "n_peaks": int(centre.size),
+        "peaks_per_spectrum": round(centre.size / spectra.shape[0], 2),
+        "exponent_range": [
+            round(float(aperiodic[:, -1].min()), 3), round(float(aperiodic[:, -1].max()), 3),
+        ],
+        "r2_range": [round(float(r2.min()), 3), round(float(r2.max()), 3)],
+        "spectra_below_min_r2": int((r2 < min_r2).sum()),
+        "bands_above_mean_bin": [list(band) for band in found],
+        "bands": band_summary,
+        "resamples_theta_alpha_one_band": theta_alpha_merged,
+        "model": str(model_path), "inputs": [str(p) for p in inputs],
+    })
     return WorkflowResult(
         stage="band_choice",
         outputs=(model_path, path),

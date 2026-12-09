@@ -19,6 +19,7 @@ STATE_SPACE_PACKAGES: tuple[str, ...] = (
     "pandas",
     "scikit-learn",
     "mne",
+    "mne-bids",
     "h5py",
     "pyddm",
     "coco-pipe",

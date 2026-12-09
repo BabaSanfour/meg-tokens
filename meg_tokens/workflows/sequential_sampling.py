@@ -132,7 +132,7 @@ def _robustness_configuration_settings(
     return {name: robustness_settings(name) for name in configurations}
 
 
-def _selected_features(
+def selected_features(
     project: ProjectConfig,
     subjects: Optional[Sequence[str]],
 ) -> tuple[pd.DataFrame, Path, list[str], list[str]]:
@@ -206,7 +206,7 @@ def fit_subject_sequential_sampling(
     validates and pools them into group derivatives.
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    features, features_path, _, excluded = _selected_features(project, subjects)
+    features, features_path, _, excluded = selected_features(project, subjects)
     fits = fit_sequential_sampling_models(
         features, n_jobs=n_jobs, models=models, n_starts=FIT_N_STARTS,
         conditions=conditions,
@@ -407,7 +407,7 @@ def evaluate_thura2012(
     ``ssmheldoutpairwise``.
     """
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    features, features_path, selected_subjects, excluded = _selected_features(project, subjects)
+    features, features_path, selected_subjects, excluded = selected_features(project, subjects)
     fits: pd.DataFrame | None = None
     fit_path: Path | None = None
     if subjects is None:
@@ -466,7 +466,7 @@ def aggregate_mechanistic_evaluation(
 ) -> WorkflowResult:
     """Merge subject-array held-out tables and compute group-level statistics."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    _, features_path, subjects, excluded = _selected_features(project, None)
+    _, features_path, subjects, excluded = selected_features(project, None)
     fits, fit_path = _complete_fits(layout, subjects)
     pooled: dict[str, list[pd.DataFrame]] = {name: [] for name in _EVALUATION_TABLES}
     paths_by_subject: dict[str, list[Path]] = {subject: [] for subject in subjects}
@@ -641,7 +641,7 @@ def _validate_subject_provenance(
 def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
     """Pool only complete subject SSM outputs; never rewrite other analyses."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    _, features_path, subjects, excluded = _selected_features(project, None)
+    _, features_path, subjects, excluded = selected_features(project, None)
     names = ("ssmcomparison", "ssmtimecourse", "ssmtrialpredictions", "ssmdistributionchecks")
     pooled: dict[str, list[pd.DataFrame]] = {name: [] for name in names}
     inputs = [features_path]
@@ -742,7 +742,7 @@ def run_recovery_stage(
     if repetition_index is not None and not 0 <= repetition_index < repetitions:
         raise ValueError("repetition_index must lie within repetitions")
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    features, features_path, subjects, excluded = _selected_features(project, None)
+    features, features_path, subjects, excluded = selected_features(project, None)
     fit_path = layout.behavior_analysis("ssmcomparison")
     truth_fits = load_table(
         require_file(fit_path, purpose="accepted fits supplying recovery truths")
@@ -808,7 +808,7 @@ def aggregate_recovery_stage(
     if repetitions < 8:
         raise ValueError("recovery requires at least 8 truth repetitions")
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    _, features_path, subjects, excluded = _selected_features(project, None)
+    _, features_path, subjects, excluded = selected_features(project, None)
     expected = {
         "ssmparameterrecovery": (
             ("true_model", "parameter"),
@@ -875,7 +875,7 @@ def run_robustness_stage(
             f"{list(ROBUSTNESS_CONFIGURATIONS)}"
         )
     selected = [subject] if subject else None
-    features, features_path, subjects, excluded = _selected_features(project, selected)
+    features, features_path, subjects, excluded = selected_features(project, selected)
     requested = (configuration,) if configuration else None
     table = robustness_grid(
         features,
@@ -922,7 +922,7 @@ def run_robustness_stage(
 def aggregate_robustness_stage(project: ProjectConfig) -> WorkflowResult:
     """Merge the subject × configuration robustness array outputs."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    _, features_path, subjects, excluded = _selected_features(project, None)
+    _, features_path, subjects, excluded = selected_features(project, None)
     tables = []
     paths_by_subject: dict[str, list[Path]] = {subject: [] for subject in subjects}
     inputs = [features_path]
