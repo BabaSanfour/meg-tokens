@@ -17,7 +17,8 @@ output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space"
 # source_method = "induced"       # default: "sloreta" ("sloreta" | "induced" | "lcmv")
 #
 # [pca]
-# condition_set = "12classes"     # default: "4groups" ("4groups" | "12classes" | "fast_only" | "slow_only" | "8groups")
+# condition_set = "12classes"     # default: "4groups"
+#                                 # ("4groups"|"12classes"|"fast_only"|"slow_only"|"8groups")
 # measure = "log10"               # default: "db_run" ("db_run" | "log10")
 # n_components = 10               # default: 20
 #

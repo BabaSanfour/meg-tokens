@@ -74,7 +74,8 @@ def derivative_path(
     only as a compact filename discriminator when multiple outputs share the
     same BIDS entities and suffix.
     """
-    # mne_bids.BIDSPath(check=False) rejects hyphens inside `description`, which existing cohort derivatives use.
+    # mne_bids.BIDSPath(check=False) rejects hyphens inside `description`, which existing
+    # cohort derivatives use.
     subject_clean = _clean_entity(subject)
     if subject_clean is None:
         raise ValueError("subject is required")

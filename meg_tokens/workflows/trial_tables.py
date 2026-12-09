@@ -17,7 +17,7 @@ import pandas as pd
 from meg_tokens.analysis.trials import join_trial_table, trial_latent_time_courses
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import StateSpaceConfig, WorkflowResult
-from meg_tokens.core.constants import TASK_CONDITIONS
+from meg_tokens.core.constants import TASK_CONDITIONS, URGENCY_MODEL
 from meg_tokens.io import DerivativeLayout, StateSpaceLayout, require_file
 from meg_tokens.io.provenance import (
     STATE_SPACE_PACKAGES,
@@ -99,7 +99,7 @@ def _trial_tables_subject_worker(
             **audit,
             "n_model_times": int(latents["times_s"].size),
             "urgency_post_commit_nans": int(
-                np.isnan(latents["urgency_filtered_evidence_correct"]).sum()
+                np.isnan(latents[f"{URGENCY_MODEL}_filtered_evidence_correct"]).sum()
             ),
         })
     return outputs, summary_rows

@@ -17,7 +17,7 @@ from meg_tokens.behavior.features import (
     side_label,
 )
 from meg_tokens.behavior.trials import scorable_mask
-from meg_tokens.core.constants import LATENT_MODELS, MAIN_LATENT_MODEL
+from meg_tokens.core.constants import LATENT_MODELS, URGENCY_MODEL
 
 _SSM_PRED_COLUMNS: dict[str, str] = {
     "criterion_at_decision": "criterion_at_decision",
@@ -64,7 +64,9 @@ def join_trial_table(
     out["correct_side_label"] = side_label(out["nCorrectChoice"])
     out["token_lead_at_decision_correct"] = lead_correct
     out["token_lead_at_decision_chosen"] = lead_chosen
-    out["evidence_side_at_decision"] = evidence_side_at_decision(lead_correct, out["nCorrectChoice"])
+    out["evidence_side_at_decision"] = evidence_side_at_decision(
+        lead_correct, out["nCorrectChoice"]
+    )
     out["model_time_at_lock_zero_s"] = (
         pd.to_numeric(out["lock_onset_s"], errors="coerce")
         - pd.to_numeric(out["go_onset_s"], errors="coerce")
@@ -136,18 +138,21 @@ def trial_latent_time_courses(
         ev = traj["filtered_evidence"]
         dv = traj["decision_variable"]
 
-        out[f"{model_name}_filtered_evidence_correct"] = np.where(keep, ev, np.nan).astype(np.float32)
-        out[f"{model_name}_filtered_evidence_chosen"] = np.where(keep, sign[:, None] * ev, np.nan).astype(np.float32)
-        out[f"{model_name}_urgency"] = np.where(keep, traj["urgency"], np.nan).astype(np.float32)
-        out[f"{model_name}_decision_variable_correct"] = np.where(keep, dv, np.nan).astype(np.float32)
-        out[f"{model_name}_decision_variable_chosen"] = np.where(keep, sign[:, None] * dv, np.nan).astype(np.float32)
+        for suffix, arr in (
+            ("filtered_evidence_correct", ev),
+            ("filtered_evidence_chosen", sign[:, None] * ev),
+            ("urgency", traj["urgency"]),
+            ("decision_variable_correct", dv),
+            ("decision_variable_chosen", sign[:, None] * dv),
+        ):
+            out[f"{model_name}_{suffix}"] = np.where(keep, arr, np.nan).astype(np.float32)
         out[f"{model_name}_commit_index"] = commit_idx
 
     assert times_s is not None
     out["times_s"] = times_s
 
-    cutoff_idx = commit_by_model[MAIN_LATENT_MODEL]
-    keep_main = np.arange(times_s.size)[None, :] <= cutoff_idx[:, None]
+    cutoff_idx = commit_by_model[URGENCY_MODEL]
+    keep_urgency = np.arange(times_s.size)[None, :] <= cutoff_idx[:, None]
     sp_raw = np.full((len(joined_trials), times_s.size), np.nan, dtype=np.float64)
     directions_col = joined_trials["token_directions"].astype(str).to_numpy()
     correct_target_col = pd.to_numeric(joined_trials["nCorrectChoice"], errors="coerce").to_numpy()
@@ -158,9 +163,9 @@ def trial_latent_time_courses(
             sp_cache[key] = running_success_probability(key[0], key[1], times_s)
         sp_raw[idx] = sp_cache[key]
 
-    out["success_probability_correct"] = np.where(keep_main, sp_raw, np.nan).astype(np.float32)
+    out["success_probability_correct"] = np.where(keep_urgency, sp_raw, np.nan).astype(np.float32)
     out["success_probability_chosen"] = np.where(
-        keep_main, np.where(correct_mask[:, None], sp_raw, 1.0 - sp_raw), np.nan
+        keep_urgency, np.where(correct_mask[:, None], sp_raw, 1.0 - sp_raw), np.nan
     ).astype(np.float32)
     return out
 

@@ -8,15 +8,12 @@ import tomllib
 from typing import Any, Mapping, Optional, Tuple
 
 from . import constants as const
-from .constants import EPOCH_LOCKS, STREAMS, WINDOWS
+from .constants import EPOCH_LOCKS, STREAMS
 
 __all__ = [
     "BandChoiceConfig",
-    "EPOCH_LOCKS",
     "EpochingConfig",
-    "STREAMS",
     "StateSpaceConfig",
-    "WINDOWS",
 ]
 
 
@@ -28,10 +25,16 @@ class EpochingConfig:
     streams: Tuple[str, ...] = STREAMS
 
     def __post_init__(self) -> None:
-        for name, values, allowed in (("lock", self.locks, EPOCH_LOCKS), ("stream", self.streams, STREAMS)):
+        specs = (
+            ("lock", self.locks, EPOCH_LOCKS),
+            ("stream", self.streams, STREAMS),
+        )
+        for name, values, allowed in specs:
             unknown = sorted(set(values) - set(allowed))
             if unknown or not values:
-                raise ValueError(f"{name}s must be a non-empty subset of {list(allowed)}, got {list(values)}")
+                raise ValueError(
+                    f"{name}s must be a non-empty subset of {list(allowed)}, got {list(values)}"
+                )
 
 
 @dataclass(frozen=True)
@@ -45,7 +48,9 @@ class BandChoiceConfig:
         if self.lock not in EPOCH_LOCKS:
             raise ValueError(f"lock must be one of {EPOCH_LOCKS}, got {self.lock!r}")
         if self.aperiodic not in const.APERIODIC_MODES:
-            raise ValueError(f"aperiodic must be one of {const.APERIODIC_MODES}, got {self.aperiodic!r}")
+            raise ValueError(
+                f"aperiodic must be one of {const.APERIODIC_MODES}, got {self.aperiodic!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -131,7 +136,8 @@ class StateSpaceConfig:
             or self.equalize_draws < 1
         ):
             raise ValueError(
-                "n_components, single_trial_components, top_k_check, and equalize_draws must be positive"
+                "n_components, single_trial_components, top_k_check, and equalize_draws "
+                "must be positive"
             )
         if self.split_half_n < 0:
             raise ValueError("split_half_n must be non-negative")
@@ -144,9 +150,15 @@ class StateSpaceConfig:
             raise ValueError("smoothing sigmas must be non-negative")
         if self.turn_margin_s < 0:
             raise ValueError("turn_margin_s must be non-negative")
-        for label, win in (("turn_window_s", self.turn_window_s), ("turn_wide_window_s", self.turn_wide_window_s)):
+        turn_windows = (
+            ("turn_window_s", self.turn_window_s),
+            ("turn_wide_window_s", self.turn_wide_window_s),
+        )
+        for label, win in turn_windows:
             if not win[0] + 2 * self.turn_margin_s < win[1]:
-                raise ValueError(f"{label} {win} too narrow for turn_margin_s={self.turn_margin_s}")
+                raise ValueError(
+                    f"{label} {win} too narrow for turn_margin_s={self.turn_margin_s}"
+                )
         if self.turn_step_ms <= 0:
             raise ValueError("turn_step_ms must be positive")
 

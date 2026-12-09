@@ -1,4 +1,4 @@
-"""Step 2: grand-average press-locked PCA and component replication checks via ``coco-pipe``."""
+"""Step 2: grand-average press-locked PCA and component replication via ``coco-pipe``."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from meg_tokens.core.constants import (
 def fit_pca(
     means: np.ndarray, *, n_components: int | None = PCA_N_COMPONENTS
 ) -> tuple[DimReduction, dict[str, np.ndarray | float]]:
-    """Fit grand-average PCA on ``means`` of shape ``(n_subjects, n_groups, n_times, n_regions)``."""
+    """Fit grand-average PCA on ``means`` ``(n_subjects, n_groups, n_times, n_regions)``."""
     design = means.mean(axis=0, dtype=np.float64).reshape(-1, means.shape[-1])
     k = None if n_components is None else min(n_components, *design.shape)
     reducer = DimReduction(PCA_METHOD, n_components=k, **PCA_PARAMS).fit(design)
@@ -52,8 +52,6 @@ def pca_replication(
     """Run leave-one-participant-out and split-half replication via ``coco-pipe``."""
     means64 = np.asarray(means, dtype=np.float64)
     n_subjects, _, _, n_regions = means64.shape
-    if n_subjects < 3:
-        raise ValueError(f"Leave-one-out stability requires >= 3 subjects, got {n_subjects}")
     n_components = full_components.shape[0]
     k = min(top_k, n_components)
 

@@ -32,7 +32,7 @@ def runtime_provenance(
     repo_dir: Path | None = None,
     hdf5: bool = False,
 ) -> dict[str, Any]:
-    """Return git state and optional package versions via ``coco_pipe.utils.get_environment_info``."""
+    """Return git state and optional package versions via ``get_environment_info``."""
     target = REPO_ROOT if repo_dir is None else Path(repo_dir)
     pkg_map = {name: name for name in packages} if packages else None
     env = get_environment_info(cwd=target, packages=pkg_map, short_hash=False)
@@ -77,7 +77,8 @@ def write_step_provenance(
     """Copy the run TOML and write ``<step>_provenance.json``."""
     run_layout.output_root.mkdir(parents=True, exist_ok=True)
     if config_path is not None:
-        src, dst = Path(config_path), run_layout.config_copy()
+        src = Path(config_path)
+        dst = run_layout.config_copy()
         if src.is_file() and src.resolve() != dst.resolve():
             shutil.copy2(src, dst)
 

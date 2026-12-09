@@ -1,4 +1,4 @@
-"""Frequency bands derived from cohort sensor spectral peaks via specparam, with bootstrap edge intervals.
+"""Cohort frequency bands from sensor spectral peaks via specparam and bootstrap edges.
 
 Fits specparam to every subject's sensor spectra and keeps the bands where the
 histogram of peak centre frequencies rises above its mean bin, weighting every
@@ -12,11 +12,13 @@ from typing import Mapping
 
 import numpy as np
 
-# specparam peak-fitting defaults: peaks 0.5-12 Hz wide, unbounded count, peak threshold 2 SD.
-FOOOF_SETTINGS = dict(peak_width_limits=(0.5, 12.0), max_n_peaks=np.inf, min_peak_height=0.0, peak_threshold=2.0)
 
-
-def peak_shares(centre_frequencies: np.ndarray, owners: np.ndarray, n_subjects: int, edges: np.ndarray) -> np.ndarray:
+def peak_shares(
+    centre_frequencies: np.ndarray,
+    owners: np.ndarray,
+    n_subjects: int,
+    edges: np.ndarray,
+) -> np.ndarray:
     """Each subject's peaks per bin as a percentage of its own peaks: subjects x bins."""
     shares = np.zeros((n_subjects, edges.size - 1))
     for subject in range(n_subjects):
@@ -26,25 +28,37 @@ def peak_shares(centre_frequencies: np.ndarray, owners: np.ndarray, n_subjects: 
     return shares
 
 
-def bands_above(values: np.ndarray, edges: np.ndarray, line: float) -> list[tuple[float, float]]:
-    """The frequency ranges where a histogram (``values`` per bin between ``edges``) is above ``line``."""
+def bands_above(
+    values: np.ndarray, edges: np.ndarray, line: float
+) -> list[tuple[float, float]]:
+    """Frequency ranges where a histogram (``values`` per bin) lies above ``line``."""
     above = np.diff(np.r_[False, values > line, False].astype(int))
-    return [(float(edges[a]), float(edges[b])) for a, b in zip(np.flatnonzero(above == 1), np.flatnonzero(above == -1))]
+    starts = np.flatnonzero(above == 1)
+    stops = np.flatnonzero(above == -1)
+    return [(float(edges[a]), float(edges[b])) for a, b in zip(starts, stops, strict=True)]
 
 
-def band_at(found: list[tuple[float, float]], band: tuple[float, float]) -> tuple[float, float] | None:
+def band_at(
+    found: list[tuple[float, float]], band: tuple[float, float]
+) -> tuple[float, float] | None:
     """The range of ``found`` holding ``band``'s centre, or ``None``."""
     centre = (band[0] + band[1]) / 2
     return next(((lo, hi) for lo, hi in found if lo <= centre < hi), None)
 
 
 def resampled_bands(
-    shares: np.ndarray, edges: np.ndarray, bands: Mapping[str, tuple[float, float]], resamples: np.ndarray,
+    shares: np.ndarray,
+    edges: np.ndarray,
+    bands: Mapping[str, tuple[float, float]],
+    resamples: np.ndarray,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """Subjects resampled with replacement (``resamples``: resamples x subjects, indices): the mean shares
-    of each resample (resamples x bins) and, per band, the edges of the range above that resample's mean bin
-    holding the band's centre (resamples x 2, NaN where none does)."""
-    means = np.stack([shares[pick].mean(axis=0) for pick in resamples])
+    """Resample subjects with replacement (``resamples``: resamples x subjects).
+
+    Returns the mean shares of each resample (resamples x bins) and, per band,
+    the edges of the range above that resample's mean bin holding the band's
+    centre (resamples x 2, NaN where none does).
+    """
+    means = shares[resamples].mean(axis=1)
     found = {name: np.full((len(resamples), 2), np.nan) for name in bands}
     for i, mean in enumerate(means):
         above = bands_above(mean, edges, mean.mean())
@@ -56,5 +70,5 @@ def resampled_bands(
 
 
 def line_sweep(shares: np.ndarray, lines: np.ndarray) -> np.ndarray:
-    """Which bins of the mean shares lie above each line, ``lines`` in multiples of the mean bin: lines x bins."""
+    """Mask of bins above each threshold in ``lines`` (multiples of the mean bin)."""
     return shares[None, :] > lines[:, None] * shares.mean()
