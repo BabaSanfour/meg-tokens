@@ -33,11 +33,10 @@ from meg_tokens.behavior.schema import (
     validate_boolean_values,
 )
 from meg_tokens.behavior.trials import (
-    CLASS_NAMES,
-    require_columns,
     subject_condition_groups,
     task_trials,
 )
+from meg_tokens.core.constants import TASK_CONDITIONS, TRIAL_CLASSES
 
 
 DEFAULT_KERNEL_JUMPS: Final[int] = 8
@@ -46,7 +45,7 @@ DEFAULT_ACCURACY_BINS: Final[int] = 5
 UNCLASSIFIED_CLASS: Final[str] = "unclassified"
 POOLED_STRATUM: Final[str] = "all"
 ACCURACY_STRATA: Final[tuple[str, ...]] = (
-    POOLED_STRATUM, *CLASS_NAMES.values(), UNCLASSIFIED_CLASS,
+    POOLED_STRATUM, *TRIAL_CLASSES, UNCLASSIFIED_CLASS,
 )
 SPARSE_CELL_MIN_TRIALS: Final[int] = 5
 
@@ -113,10 +112,6 @@ def reverse_correlation(
     if n_jumps < 1:
         raise ValueError("n_jumps must be at least 1")
     trials = task_trials(features)
-    require_columns(
-        trials,
-        ["token_directions", "choice_side", "decision_token_index", "subject", "condition"],
-    )
     jumps = [f"jump{index:02d}" for index in range(1, n_jumps + 1)]
     rows = []
     for subject, condition, selected in subject_condition_groups(trials):
@@ -252,9 +247,6 @@ def conditional_accuracy_functions(
     if n_bins < 1:
         raise ValueError("n_bins must be at least 1")
     trials = task_trials(features)
-    require_columns(
-        trials, ["dt_ms", "isCorrect", "subject", "condition", "trial_class_name"]
-    )
     trials = _decision_columns(trials)
     trials = trials.loc[trials["_dt"].notna() & trials["_correct"].notna()].copy()
     # Computed once per subject across all trials, not per condition subset.
@@ -308,7 +300,6 @@ def continuous_evidence_effects(
 ) -> pd.DataFrame:
     """Regress DT on early evidence strength and correctness on signed evidence."""
     trials = task_trials(features)
-    require_columns(trials, ["dt_ms", "isCorrect", *predictors])
     rows = []
     for subject, condition, selected in subject_condition_groups(trials):
         if selected.empty:
@@ -404,11 +395,6 @@ def continuous_evidence_effects(
 def early_evidence_profile(features: pd.DataFrame) -> pd.DataFrame:
     """Summarize decision time and accuracy by early-evidence level and class."""
     trials = task_trials(features)
-    require_columns(
-        trials,
-        ["dt_ms", "isCorrect", "trial_class_name", EARLY_EVIDENCE_PREDICTOR,
-         "sum_log_lr_design_early"],
-    )
     trials = _decision_columns(
         trials,
         _level=pd.to_numeric(trials[EARLY_EVIDENCE_PREDICTOR], errors="coerce"),
@@ -601,15 +587,6 @@ TEST_BIN_SUBJECT_FRACTION: Final[float] = 0.9
 def _matched_criterion_trials(features: pd.DataFrame) -> pd.DataFrame:
     """Eligible post-first-token aligned trials with chosen-target first-order SumLogLR."""
     trials = task_trials(features)
-    require_columns(
-        trials,
-        [
-            "decision_token_index",
-            "token_lead_at_decision",
-            "isCorrect",
-            "design_time_alignment_valid",
-        ],
-    )
     validate_boolean_values(trials["isCorrect"], field="isCorrect", optional=True)
     validate_boolean_values(
         trials["design_time_alignment_valid"],
@@ -637,7 +614,6 @@ def criterion_scale_comparison(features: pd.DataFrame) -> pd.DataFrame:
     on the same post-first-token eligible trials per subject and condition.
     """
     trials = _matched_criterion_trials(features)
-    require_columns(trials, ["dt_ms", "subject", "condition", *CRITERION_SCALES.values()])
     rows = []
     for scale, response in CRITERION_SCALES.items():
         for subject, condition, selected in subject_condition_groups(trials):
@@ -709,7 +685,7 @@ def criterion_scale_comparison_statistics(
         })
 
         wide = scale_fits.pivot_table(index="subject", columns="condition", values="slope")
-        if {"fast", "slow"}.issubset(wide.columns):
+        if set(TASK_CONDITIONS).issubset(wide.columns):
             differences = (wide["fast"] - wide["slow"]).dropna()
             rows.append({
                 "analysis": "criterion_scale", "scale": scale, "term": "fast_minus_slow",

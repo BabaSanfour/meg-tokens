@@ -9,10 +9,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from meg_tokens.behavior.trials import (
-    CLASS_NAMES,
-    require_columns,
-)
+from meg_tokens.behavior.trials import require_columns
+from meg_tokens.core.constants import TRIAL_CLASSES
 
 
 DEFAULT_PROFILE_MEASURES: Final[tuple[str, ...]] = (
@@ -57,8 +55,8 @@ def individual_profile(
                 "fast_percent_error",
                 "slow_percent_error",
                 "motor_baseline_ms",
-                *[f"mean_{name}_dt_ms" for name in CLASS_NAMES.values()],
-                *[f"mean_{name}_spd" for name in CLASS_NAMES.values()],
+                *[f"mean_{name}_dt_ms" for name in TRIAL_CLASSES],
+                *[f"mean_{name}_spd" for name in TRIAL_CLASSES],
             )
             if column in subject_summary.columns
         ]
@@ -67,18 +65,18 @@ def individual_profile(
     profile["sat_adjustment_ms"] = profile["mean_slow_dt_ms"] - profile["mean_fast_dt_ms"]
 
     if criterion_scale is not None and len(criterion_scale):
+        require_columns(criterion_scale, ["response"])
         profile = _merge_condition_value(
             profile,
-            _one_response(criterion_scale, "spd_log_odds"),
+            criterion_scale.loc[criterion_scale["response"] == "spd_log_odds"],
             "slope",
             "criterion_slope_log_odds_per_second",
         )
         profile = _merge_condition_value(
             profile,
-            _one_response(
-                criterion_scale,
-                "chosen_sum_log_lr_first_order_at_decision",
-            ),
+            criterion_scale.loc[
+                criterion_scale["response"] == "chosen_sum_log_lr_first_order_at_decision"
+            ],
             "slope",
             "criterion_slope_sum_log_lr_per_second",
         )
@@ -99,12 +97,6 @@ def individual_profile(
             raise ValueError("neural_metrics must contain one row per subject")
         profile = profile.merge(neural_metrics, on="subject", how="left")
     return profile
-
-
-def _one_response(table: pd.DataFrame, response: str) -> pd.DataFrame:
-    """Select rows matching one exact ``response`` scale."""
-    require_columns(table, ["response"])
-    return table.loc[table["response"] == response]
 
 
 def _merge_condition_value(

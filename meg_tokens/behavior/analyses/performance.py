@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import combinations
+
 import numpy as np
 import pandas as pd
 
@@ -12,11 +14,15 @@ from meg_tokens.behavior.math.inference import (
 )
 from meg_tokens.behavior.schema import validate_boolean_values
 from meg_tokens.behavior.trials import (
-    CLASS_NAMES,
-    TASK_CONDITIONS,
     finite_values,
     require_columns,
     task_trials,
+)
+from meg_tokens.core.constants import (
+    CLASS_NAMES,
+    TASK_CONDITION_LABELS,
+    TASK_CONDITIONS,
+    TRIAL_CLASSES,
 )
 
 
@@ -27,7 +33,6 @@ def compare_fast_slow(features: pd.DataFrame) -> dict:
     anticipations. Empty means are ``NaN``.
     """
     trials = task_trials(features)
-    require_columns(trials, ["condition", "dt_ms"])
     condition = trials["condition"].astype(str).str.lower()
     fast = finite_values(trials.loc[condition == "fast", "dt_ms"])
     slow = finite_values(trials.loc[condition == "slow", "dt_ms"])
@@ -44,7 +49,6 @@ def compare_fast_slow(features: pd.DataFrame) -> dict:
 def analyze_trial_classes(features: pd.DataFrame) -> dict:
     """Summarize finite decision times for the three declared trial classes."""
     trials = task_trials(features)
-    require_columns(trials, ["trial_class", "dt_ms"])
     values = {
         name: finite_values(trials.loc[trials["trial_class"] == code, "dt_ms"])
         for code, name in CLASS_NAMES.items()
@@ -71,12 +75,10 @@ def compare_correct_error(
     ``isCorrect`` contribute.
     """
     trials = task_trials(features)
-    require_columns(trials, ["condition", "dt_ms", "isCorrect"])
     if condition is not None:
-        declared_conditions = {name.lower() for name in TASK_CONDITIONS}
-        if condition.lower() not in declared_conditions:
+        if condition.lower() not in TASK_CONDITIONS:
             raise ValueError(
-                f"condition must be one of {sorted(declared_conditions)}"
+                f"condition must be one of {sorted(TASK_CONDITIONS)}"
             )
         trials = trials.loc[
             trials["condition"].astype(str).str.lower() == condition.lower()
@@ -108,23 +110,11 @@ def analyze_post_error_slowing(features: pd.DataFrame) -> dict:
     and run whose ``run_trial_index`` values differ by 1, excluding pairs with
     missing preceding correctness or non-finite following decision time.
     """
-    require_columns(
-        features,
-        [
-            "subject",
-            "condition",
-            "run",
-            "run_trial_index",
-            "is_started",
-            "isCorrect",
-            "dt_ms",
-        ],
-    )
     validate_boolean_values(features["is_started"], field="is_started")
     validate_boolean_values(features["isCorrect"], field="isCorrect", optional=True)
     trials = features.loc[features["is_started"].astype("boolean")].copy()
     trials = trials.loc[
-        trials["condition"].astype(str).str.lower().isin({"fast", "slow"})
+        trials["condition"].astype(str).str.lower().isin(TASK_CONDITIONS)
     ]
     post_correct = []
     post_error = []
@@ -161,19 +151,15 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
     :func:`~meg_tokens.behavior.math.inference.paired_subject_statistics` and a
     90% confidence interval on each paired difference.
     """
-    class_pairs = (
-        ("easy", "ambiguous"),
-        ("easy", "misleading"),
-        ("ambiguous", "misleading"),
-    )
+    class_pairs = tuple(combinations(TRIAL_CLASSES, 2))
     contrasts = [
         {
             "analysis": "decision_time",
             "contrast": "fast_vs_slow",
             "view": "primary",
             "unit": "ms",
-            "label_a": "Fast",
-            "label_b": "Slow",
+            "label_a": TASK_CONDITION_LABELS[0],
+            "label_b": TASK_CONDITION_LABELS[1],
             "column_a": "mean_fast_dt_ms",
             "column_b": "mean_slow_dt_ms",
         },
@@ -182,8 +168,8 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
             "contrast": "fast_vs_slow",
             "view": "primary",
             "unit": "trials",
-            "label_a": "Fast",
-            "label_b": "Slow",
+            "label_a": TASK_CONDITION_LABELS[0],
+            "label_b": TASK_CONDITION_LABELS[1],
             "column_a": "n_fast_error_trials",
             "column_b": "n_slow_error_trials",
         },

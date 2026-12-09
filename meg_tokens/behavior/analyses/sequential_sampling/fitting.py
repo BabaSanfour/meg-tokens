@@ -22,7 +22,7 @@ from meg_tokens.behavior.math.inference import (
 )
 from meg_tokens.behavior.schema import validate_boolean_values
 from meg_tokens.behavior.trials import (
-    require_columns,
+    scorable_mask,
     subject_condition_groups,
     task_trials,
 )
@@ -48,7 +48,7 @@ from .models import (
 )
 
 
-def _decision_frame(trials: pd.DataFrame) -> pd.DataFrame:
+def decision_frame(trials: pd.DataFrame) -> pd.DataFrame:
     """Reduce task trials to decision times, choices, and evidence paths.
 
     Parameters
@@ -72,24 +72,21 @@ def _decision_frame(trials: pd.DataFrame) -> pd.DataFrame:
     solves the model once for each distinct sequence.
     """
     validate_boolean_values(trials["isCorrect"], field="isCorrect", optional=True)
-    frame = pd.DataFrame(
+    kept = trials.loc[scorable_mask(trials)]
+    return pd.DataFrame(
         {
-            "rt": pd.to_numeric(trials["dt_ms"], errors="coerce") / 1000.0,
-            "correct": trials["isCorrect"].astype("boolean"),
+            "rt": pd.to_numeric(kept["dt_ms"], errors="coerce").to_numpy(dtype=float) / 1000.0,
+            "correct": kept["isCorrect"].astype("boolean").astype(int).to_numpy(),
             "lead_path": [
                 lead_path(directions, int(target))
                 for directions, target in zip(
-                    trials["token_directions"], trials["nCorrectChoice"]
+                    kept["token_directions"], kept["nCorrectChoice"]
                 )
             ],
-            "trial_class": trials["trial_class_name"].astype(str).to_numpy(),
-            "trial_id": trials["trial_id"].astype(str).to_numpy(),
+            "trial_class": kept["trial_class_name"].astype(str).to_numpy(),
+            "trial_id": kept["trial_id"].astype(str).to_numpy(),
         }
     )
-    frame = frame.loc[
-        np.isfinite(frame["rt"]) & (frame["rt"] > 0.0) & frame["correct"].notna()
-    ]
-    return frame.astype({"correct": int}).reset_index(drop=True)
 
 
 def _at_limit(values, lower, upper, side: str):
@@ -124,7 +121,7 @@ def limit_parameters(
     return nested, other
 
 
-def _sample(frame: pd.DataFrame, settings: FitSettings):
+def sample(frame: pd.DataFrame, settings: FitSettings):
     """Return the ``pyddm`` sample of a decision frame.
 
     Raises
@@ -265,10 +262,10 @@ def _fit_start(
     """
     import pyddm
 
-    sample = _sample(frame, settings)
+    data_sample = sample(frame, settings)
     try:
         fitted = pyddm.fit_adjust_model(
-            sample,
+            data_sample,
             build_model(model, settings=settings),
             lossfunction=pyddm.LossLikelihood,
             fitparams={"seed": int(seed + start), "maxiter": FIT_MAXITER},
@@ -304,7 +301,7 @@ def _start_converged(result: dict[str, object]) -> bool:
 
 
 # Diagnostics of a fit that produced no estimate.
-_NO_FIT: dict[str, object] = {
+NO_FIT: dict[str, object] = {
     "log_likelihood": float("nan"),
     "best_start": -1,
     "optimizer_success": False,
@@ -316,8 +313,8 @@ _NO_FIT: dict[str, object] = {
     "start_messages": "{}",
     "fit_error": "",
 }
-_DIAGNOSTIC_COLUMNS = (
-    "n_starts", *(name for name in _NO_FIT if name != "log_likelihood"),
+DIAGNOSTIC_COLUMNS = (
+    "n_starts", *(name for name in NO_FIT if name != "log_likelihood"),
 )
 
 
@@ -343,7 +340,7 @@ def _finish_fit(
     ]
     fit_errors = [result["error"] for result in starts if result["error"]]
     if not candidates:
-        return {**_NO_FIT, "n_starts": n_starts, "fit_error": " | ".join(fit_errors)}
+        return {**NO_FIT, "n_starts": n_starts, "fit_error": " | ".join(fit_errors)}
     best = min(candidates, key=lambda result: result["objective"])
     estimates = dict(best["estimates"])
     nested_parameters, boundary_parameters = limit_parameters(
@@ -351,7 +348,7 @@ def _finish_fit(
     )
     if compute_uncertainty:
         standard_errors = _standard_errors(
-            model, _sample(frame, settings), estimates,
+            model, sample(frame, settings), estimates,
             nested_parameters + boundary_parameters, settings=settings,
         )
     else:
@@ -374,26 +371,6 @@ def _finish_fit(
         **estimates,
         **{f"{name}_se": value for name, value in standard_errors.items()},
     }
-
-
-def _fit_one(
-    model: str,
-    frame: pd.DataFrame,
-    *,
-    n_starts: int = FIT_N_STARTS,
-    seed: int = FIT_SEED,
-    compute_uncertainty: bool = True,
-    settings: FitSettings = DEFAULT_SETTINGS,
-) -> dict[str, float | str | int | bool]:
-    """Fit one accumulator with seeded multi-start maximum likelihood."""
-    starts = [
-        _fit_start(model, frame, start, seed=seed, settings=settings)
-        for start in range(max(1, int(n_starts)))
-    ]
-    return _finish_fit(
-        model, frame, starts, n_starts=len(starts),
-        compute_uncertainty=compute_uncertainty, settings=settings,
-    )
 
 
 def _fit_cost(model: str, frame: pd.DataFrame) -> float:
@@ -434,7 +411,7 @@ def _run_finish(
     )
 
 
-def _fit_tasks(
+def fit_tasks(
     tasks: Sequence[tuple[str, pd.DataFrame]],
     *,
     n_jobs: int,
@@ -443,20 +420,8 @@ def _fit_tasks(
     compute_uncertainty: bool = True,
     settings: FitSettings = DEFAULT_SETTINGS,
 ) -> list[dict[str, float | str | int | bool]]:
-    """Fit every ``(model, frame)`` task serially or via ``coco_pipe.utils.run_task_batch``."""
+    """Fit every ``(model, frame)`` task via ``coco_pipe.utils.run_task_batch``."""
     workers = resolve_n_jobs(n_jobs)
-    if workers == 1:
-        return [
-            _fit_one(
-                model,
-                frame,
-                n_starts=n_starts,
-                seed=seed,
-                compute_uncertainty=compute_uncertainty,
-                settings=settings,
-            )
-            for model, frame in tasks
-        ]
     n_starts = max(1, int(n_starts))
     order = sorted(range(len(tasks)), key=lambda position: -_fit_cost(*tasks[position]))
     start_keys = [(position, start) for position in order for start in range(n_starts)]
@@ -470,28 +435,16 @@ def _fit_tasks(
     for (position, _), result in zip(start_keys, start_results):
         collected[position].append(result)
     finish_items = [(*tasks[position], collected[position]) for position in order]
-    if compute_uncertainty:
-        finished = run_task_batch(
-            finish_items,
-            partial(
-                _run_finish,
-                n_starts=n_starts,
-                compute_uncertainty=True,
-                settings=settings,
-            ),
-            workers,
-        )
-    else:
-        finished = [
-            _finish_fit(
-                *tasks[position],
-                collected[position],
-                n_starts=n_starts,
-                compute_uncertainty=False,
-                settings=settings,
-            )
-            for position in order
-        ]
+    finished = run_task_batch(
+        finish_items,
+        partial(
+            _run_finish,
+            n_starts=n_starts,
+            compute_uncertainty=compute_uncertainty,
+            settings=settings,
+        ),
+        workers if compute_uncertainty else 1,
+    )
     results: list[dict[str, float | str | int | bool]] = [{} for _ in tasks]
     for position, result in zip(order, finished):
         results[position] = result
@@ -516,7 +469,6 @@ def fit_sequential_sampling_models(
     Cells with fewer than :data:`MINIMUM_FIT_TRIALS` scorable trials are
     reported with ``NaN`` estimates and ``converged=False``.
     """
-    resolve_n_jobs(n_jobs)
     models = tuple(models)
     if not models or "ddm" not in models:
         raise ValueError("models must be non-empty and include the fixed ddm baseline")
@@ -529,13 +481,8 @@ def fit_sequential_sampling_models(
         raise ValueError(f"conditions must be from all/fast/slow, got {list(conditions)}")
     settings = DEFAULT_SETTINGS if settings is None else settings
     trials = task_trials(features)
-    require_columns(
-        trials,
-        ["dt_ms", "isCorrect", "token_directions", "nCorrectChoice",
-         "trial_class_name", "trial_id", "subject", "condition"],
-    )
     cells = [
-        (subject, condition, _decision_frame(selected))
+        (subject, condition, decision_frame(selected))
         for subject, condition, selected in subject_condition_groups(trials)
         if conditions is None or condition in conditions
     ]
@@ -545,7 +492,7 @@ def fit_sequential_sampling_models(
         if len(frame) >= MINIMUM_FIT_TRIALS
         for model in models
     ]
-    fits = _fit_tasks(
+    fits = fit_tasks(
         [(model, cells[index][2]) for index, model in tasks],
         n_jobs=n_jobs, n_starts=n_starts,
         compute_uncertainty=compute_uncertainty, settings=settings,
@@ -557,7 +504,7 @@ def fit_sequential_sampling_models(
         for name in MODEL_PARAMETERS[model]
         for column in (name, f"{name}_se")
     ))
-    defaults = {**_NO_FIT, "n_starts": n_starts}
+    defaults = {**NO_FIT, "n_starts": n_starts}
     fitted = {key: {**defaults, **fit} for key, fit in fitted.items()}
     not_fitted = {**defaults, "fit_error": "insufficient_trials"}
     rows = []
@@ -587,7 +534,7 @@ def fit_sequential_sampling_models(
                 "delta_bic": criteria[model]["bic"] - criteria["ddm"]["bic"],
                 "converged": bool(fit["optimizer_success"]),
                 **{column: fit.get(column, float("nan")) for column in parameter_columns},
-                **{column: fit[column] for column in _DIAGNOSTIC_COLUMNS},
+                **{column: fit[column] for column in DIAGNOSTIC_COLUMNS},
             })
     return pd.DataFrame(rows)
 
@@ -607,7 +554,7 @@ def mechanistic_model_statistics(fits: pd.DataFrame) -> pd.DataFrame:
     candidates = fits.loc[fits["model"] != "ddm"] if not fits.empty else fits
     for (model, condition), group in candidates.groupby(["model", "condition"], sort=True):
         for criterion in ("aic", "bic"):
-            contrast = _paired_contrast_from_differences(group[f"delta_{criterion}"])
+            contrast = paired_contrast_from_differences(group[f"delta_{criterion}"])
             rows.append({
                 "analysis": "ssm_mechanistic_model_comparison",
                 "model": model,
@@ -621,7 +568,7 @@ def mechanistic_model_statistics(fits: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _paired_contrast_from_differences(differences: pd.Series) -> dict[str, object]:
+def paired_contrast_from_differences(differences: pd.Series) -> dict[str, object]:
     """One-sample test of paired differences against zero, with a 95% t CI.
 
     ``n_subjects_favoring_a`` counts positive and ``n_subjects_favoring_b``
@@ -652,11 +599,6 @@ def near_limit(fits: pd.DataFrame, parameter: str, side: str = "upper") -> pd.Se
     lower = column(f"{parameter}_lower_bound", PARAMETER_RANGES[parameter][0])
     upper = column(f"{parameter}_upper_bound", PARAMETER_RANGES[parameter][1])
     return _at_limit(values, lower, upper, side) & values.notna()
-
-
-def near_upper_bound(fits: pd.DataFrame, parameter: str) -> pd.Series:
-    """Per-row flag: ``parameter`` sits at its upper limit (censored)."""
-    return near_limit(fits, parameter, "upper")
 
 
 def boundary_convergence_audit(fits: pd.DataFrame) -> pd.DataFrame:

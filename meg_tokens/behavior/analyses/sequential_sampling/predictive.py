@@ -18,7 +18,7 @@ import hashlib
 import numpy as np
 import pandas as pd
 
-from meg_tokens.behavior.features import _design_evidence, design_spd_at_decision
+from meg_tokens.behavior.features import design_evidence, design_spd_at_decision
 from meg_tokens.behavior.math.evidence import (
     evidence_after_tokens,
     log_posterior_odds,
@@ -26,8 +26,8 @@ from meg_tokens.behavior.math.evidence import (
 from meg_tokens.behavior.math.inference import paired_subject_statistics
 from meg_tokens.behavior.math.probability import success_probability_profile
 from meg_tokens.behavior.schema import parse_token_directions
-from meg_tokens.behavior.trials import task_trials
-from meg_tokens.core.constants import LATENT_MODELS, TASK_CONDITIONS
+from meg_tokens.behavior.trials import scorable_mask, task_trials
+from meg_tokens.core.constants import LATENT_MODELS, MAIN_LATENT_MODEL, TASK_CONDITIONS
 
 from .models import (
     DEFAULT_SETTINGS,
@@ -39,8 +39,6 @@ from .models import (
     lead_path,
     mean_decision_variable,
 )
-
-SIMULATED_CONDITIONS = TASK_CONDITIONS
 
 
 def tokens_seen(decision_time_s: float, n_tokens: int) -> int:
@@ -96,7 +94,7 @@ def simulated_trial_features(
     parameters = MODEL_PARAMETERS[model]
     selected_fits = fits.loc[
         (fits["model"].astype(str) == model)
-        & fits["condition"].astype(str).str.lower().isin(SIMULATED_CONDITIONS)
+        & fits["condition"].astype(str).str.lower().isin(TASK_CONDITIONS)
         & fits["converged"].astype(bool)
     ]
     trials = task_trials(features)
@@ -107,9 +105,7 @@ def simulated_trial_features(
             (trials["subject"].astype(str) == str(subject))
             & (trials["condition"].astype(str).str.lower() == condition)
         ]
-        dt = pd.to_numeric(cell["dt_ms"], errors="coerce")
-        correct_flag = cell["isCorrect"].astype("boolean")
-        cell = cell.loc[np.isfinite(dt) & (dt > 0) & correct_flag.notna()]
+        cell = cell.loc[scorable_mask(cell)]
         if cell.empty:
             continue
         values = {name: float(fit[name]) for name in parameters}
@@ -170,7 +166,7 @@ def simulated_trial_features(
         simulated["evidence_at_decision"] = np.asarray(spd, dtype=float) - 0.5
         design = pd.DataFrame(
             [
-                _design_evidence(directions, target=int(target), n_tokens_at_decision=k)
+                design_evidence(directions, target=int(target), n_tokens_at_decision=k)
                 for directions, target, k in zip(
                     simulated["token_directions"], correct_side, seen
                 )
@@ -193,7 +189,7 @@ def simulated_trial_features(
 def urgency_time_course(
     fits: pd.DataFrame,
     *,
-    model: str = "urgency",
+    model: str = MAIN_LATENT_MODEL,
     times_s: np.ndarray | None = None,
 ) -> pd.DataFrame:
     """Urgency signal ``max(t + urgency_onset_s, 0.2 s) / urgency_scale`` of each fit.
@@ -206,7 +202,7 @@ def urgency_time_course(
     times = np.round(np.arange(0.0, 3.0001, 0.05), 3) if times_s is None else np.asarray(times_s)
     selected = fits.loc[
         (fits["model"].astype(str) == model)
-        & fits["condition"].astype(str).str.lower().isin(SIMULATED_CONDITIONS)
+        & fits["condition"].astype(str).str.lower().isin(TASK_CONDITIONS)
         & fits["converged"].astype(bool)
     ]
     rows = []
@@ -248,7 +244,7 @@ def urgency_time_course_statistics(
     for model, model_rows in course.groupby("model", sort=True):
         wide = model_rows.pivot_table(index=["subject", "time_s"], columns="condition", values="urgency")
         for time in times_s:
-            at = wide.xs(round(float(time), 3), level="time_s")[["fast", "slow"]].dropna()
+            at = wide.xs(round(float(time), 3), level="time_s")[list(TASK_CONDITIONS)].dropna()
             rows.append({
                 "analysis": "urgency_condition_time_contrast",
                 "model": model,
@@ -282,7 +278,7 @@ def trial_urgency_trajectories(
     trials: pd.DataFrame,
     fits: pd.DataFrame,
     *,
-    model: str = "urgency",
+    model: str = MAIN_LATENT_MODEL,
     settings: FitSettings = DEFAULT_SETTINGS,
 ) -> dict[str, np.ndarray]:
     """Per-trial filtered evidence, urgency, their product (correct-target frame), and commit index."""
@@ -299,8 +295,8 @@ def trial_urgency_trajectories(
     commit_index = np.full(n_trials, -1, dtype=np.int32)
 
     cond_lower = trials["condition"].astype(str).str.strip().str.lower().to_numpy()
+    scorable = scorable_mask(trials)
     dt_s = pd.to_numeric(trials["dt_ms"], errors="coerce").to_numpy(dtype=float) / 1000.0
-    has_correct = trials["isCorrect"].astype("boolean").notna().to_numpy(dtype=bool)
     directions_col = trials["token_directions"].astype(str).to_numpy()
     correct_target_col = pd.to_numeric(trials["nCorrectChoice"], errors="coerce").to_numpy()
 
@@ -328,15 +324,10 @@ def trial_urgency_trajectories(
 
         path_cache: dict[tuple[int, ...], np.ndarray] = {}
         for idx in row_indices:
-            rt = dt_s[idx]
             c_target = correct_target_col[idx]
-            if (
-                not np.isfinite(rt)
-                or rt <= 0.0
-                or not has_correct[idx]
-                or not np.isfinite(c_target)
-            ):
+            if not scorable[idx] or not np.isfinite(c_target):
                 continue
+            rt = dt_s[idx]
             path = lead_path(directions_col[idx], int(c_target))
             if path not in path_cache:
                 path_cache[path] = mean_decision_variable(solver, path)

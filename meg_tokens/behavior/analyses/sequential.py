@@ -10,9 +10,10 @@ from meg_tokens.behavior.math.inference import (
     paired_subject_statistics,
 )
 from meg_tokens.behavior.schema import validate_boolean_values
-from meg_tokens.behavior.trials import (
+from meg_tokens.behavior.trials import require_columns
+from meg_tokens.core.constants import (
+    BEHAVIOR_ANALYSIS_CONDITIONS,
     TASK_CONDITIONS,
-    require_columns,
 )
 
 
@@ -22,20 +23,6 @@ def _ordered_task_runs(features: pd.DataFrame) -> pd.DataFrame:
     Neighbours are linked only when ``run_trial_index`` differs by 1 within
     started Fast/Slow trials of the same subject, condition, and run.
     """
-    require_columns(
-        features,
-        [
-            "subject",
-            "condition",
-            "run",
-            "run_trial_index",
-            "dt_ms",
-            "isCorrect",
-            "choice_side",
-            "trial_class",
-            "is_started",
-        ],
-    )
     validate_boolean_values(
         features["isCorrect"],
         field="isCorrect",
@@ -44,7 +31,7 @@ def _ordered_task_runs(features: pd.DataFrame) -> pd.DataFrame:
     validate_boolean_values(features["is_started"], field="is_started")
     condition = features["condition"].astype(str).str.lower()
     trials = features.loc[
-        condition.isin({name.lower() for name in TASK_CONDITIONS})
+        condition.isin(TASK_CONDITIONS)
         & features["is_started"].astype("boolean")
     ].copy()
     trials["condition"] = condition.loc[trials.index]
@@ -96,7 +83,7 @@ def robust_post_error_slowing(features: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
         subject_errors = is_error.loc[subject_trials.index]
-        for name in ("all", *[item.lower() for item in TASK_CONDITIONS]):
+        for name in BEHAVIOR_ANALYSIS_CONDITIONS:
             selection = (
                 pd.Series(True, index=subject_trials.index)
                 if name == "all"
@@ -227,7 +214,7 @@ def choice_history(features: pd.DataFrame) -> pd.DataFrame:
     trials = _ordered_task_runs(features)
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
-        for name in ("all", *[item.lower() for item in TASK_CONDITIONS]):
+        for name in BEHAVIOR_ANALYSIS_CONDITIONS:
             selected = (
                 subject_trials
                 if name == "all"

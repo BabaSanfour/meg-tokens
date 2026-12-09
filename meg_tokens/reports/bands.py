@@ -24,11 +24,9 @@ from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.reports import style
 
 BAND_SHADE = "#f0efec"
-FORMATS = FIGURE_FORMATS
-DEFAULT_MIN_R2 = BAND_CHOICE_MIN_R2
 
 
-def plot_band_choice(path: str | Path, *, min_r2: float = DEFAULT_MIN_R2) -> Figure:
+def plot_band_choice(path: str | Path, *, min_r2: float = BAND_CHOICE_MIN_R2) -> Figure:
     """One stream's band choice: A the power above the aperiodic fit, with the bands above the mean bin and
     their edges' 95 % intervals beneath it; B each subject's peaks per bin and the mean bin; C the bands as
     the line moves from 0.5 to 2 times the mean bin; D the aperiodic exponents and E the fits' R2."""
@@ -120,7 +118,7 @@ def render_band_choice(
     streams: Sequence[str],
     settings: BandChoiceConfig = BandChoiceConfig(),
     output_root: Optional[str | Path] = None,
-    min_r2: float = DEFAULT_MIN_R2,
+    min_r2: float = BAND_CHOICE_MIN_R2,
 ) -> WorkflowResult:
     """For each stream, specparam's group report of the model and the band-choice figure, under ``fig``."""
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
@@ -145,13 +143,13 @@ def render_band_choice(
 
         figure = plot_band_choice(bands, min_r2=min_r2)
         written = []
-        for extension in FORMATS:
+        for extension in FIGURE_FORMATS:
             target = destination.band_choice(**entities, suffix="bands", extension=extension, datatype="fig")
             figure.savefig(target, dpi=style.SAVEFIG_DPI)
             written.append(target)
         save_sidecar(written[0], {
             "stage": "band_choice_report", "stream": stream, **settings.__dict__, "min_r2": min_r2,
-            "formats": list(FORMATS), "inputs": [str(bands), str(model_path)], "specparam_report": str(report),
+            "formats": list(FIGURE_FORMATS), "inputs": [str(bands), str(model_path)], "specparam_report": str(report),
         })
         outputs += [report, *written]
     return WorkflowResult(

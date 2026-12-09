@@ -15,7 +15,6 @@ from typing import Final, Mapping
 import numpy as np
 
 from meg_tokens.behavior.math.evidence import (
-    MAX_LOG_ODDS,
     log_posterior_odds,
     token_lead_profile,
 )
@@ -243,12 +242,9 @@ def lead_path(directions: str, correct_target: int) -> tuple[int, ...]:
     return tuple(token_lead_profile(parse_token_directions(directions), target=correct_target))
 
 
-LOG_ODDS_CAP: Final[float] = MAX_LOG_ODDS
-
-
 @lru_cache(maxsize=None)
 def _log_odds_of_winning(jumps: int, lead: int) -> float:
-    """Log odds that the correct target wins, clipped to +/- :data:`LOG_ODDS_CAP`."""
+    """Log odds that the correct target wins, clipped to +/- ``MAX_LOG_ODDS``."""
     correct = (jumps + lead) // 2
     other = jumps - correct
     return log_posterior_odds(success_probability(correct, other, TOTAL_TOKENS - jumps))[0]

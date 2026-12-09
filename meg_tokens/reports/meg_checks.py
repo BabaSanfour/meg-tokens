@@ -19,12 +19,11 @@ import numpy as np
 from matplotlib.figure import Figure
 
 from meg_tokens.core import ProjectConfig, WorkflowResult
-from meg_tokens.core.constants import FIGURE_FORMATS
+from meg_tokens.core.constants import FIGURE_FORMATS, STREAMS
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.checks import tonic_muscle_mask
 from meg_tokens.reports import style
 
-FORMATS = FIGURE_FORMATS
 VERSION_COLORS = {"raw": style.INK_MUTED, "trunk": style.INK_SECONDARY, **style.STREAM_COLORS}
 VERSION_LABELS = {"raw": "raw", "trunk": "no cleaning", **style.STREAM_LABELS}
 
@@ -75,7 +74,7 @@ def plot_sensor_spectra(cleaning: dict[str, np.ndarray]) -> Figure:
         fig, axes = style.figure_grid(2, 2, panel_height_in=2.7)
         for col, place in enumerate(("median", "rim")):
             ax = axes[0, col]
-            for version in ("raw", "trunk", *style.STREAM_ORDER):
+            for version in ("raw", "trunk", *STREAMS):
                 _band(ax, freqs, _db(cleaning[f"{version}_{place}"]), VERSION_COLORS[version],
                       ls=(0, (3, 2)) if version == "raw" else "-", label=VERSION_LABELS[version])
             ax.set_xscale("log")
@@ -84,7 +83,7 @@ def plot_sensor_spectra(cleaning: dict[str, np.ndarray]) -> Figure:
             ax.set_xlabel("frequency (Hz)")
             ax = axes[1, col]
             ax.axhline(0, color=style.INK_MUTED, lw=0.8, zorder=0)
-            for stream in style.STREAM_ORDER:
+            for stream in STREAMS:
                 change = 10 * (cleaning[f"{stream}_{place}"] - cleaning[f"trunk_{place}"])
                 for group, ls, label in ((~nine, "-", "the other 23"), (nine, (0, (3, 2)), "the nine with tonic muscle")):
                     if not group.any():
@@ -111,7 +110,7 @@ def plot_artifact_locked(cleaning: dict[str, np.ndarray]) -> Figure:
         for ax, (kind, title) in zip(axes.flat, titles.items()):
             ax.axhline(0, color=style.INK_MUTED, lw=0.8, zorder=0)
             ax.axvline(0, color=style.INK_MUTED, lw=0.6, ls=":", zorder=0)
-            for version in ("trunk", *style.STREAM_ORDER):
+            for version in ("trunk", *STREAMS):
                 _band(ax, times, cleaning[f"locked_{kind}_{version}"], VERSION_COLORS[version], label=VERSION_LABELS[version])
             ax.set_title(title)
             ax.set_xlabel("time from event (s)")
@@ -143,14 +142,14 @@ def render_checks(
                 loaded[check] = {name: handle[name][:] for name in handle}
         figure = plot(loaded[check])
         written = []
-        for fmt in FORMATS:
+        for fmt in FIGURE_FORMATS:
             target = destination.checks_figure(view=view, extension=fmt)
             target.parent.mkdir(parents=True, exist_ok=True)
             figure.savefig(target, dpi=style.SAVEFIG_DPI)
             written.append(target)
         plt.close(figure)
         save_sidecar(written[0], {"stage": "checks_report", "figure": view, "source": str(source),
-                                  "formats": list(FORMATS), "dpi": style.SAVEFIG_DPI})
+                                  "formats": list(FIGURE_FORMATS), "dpi": style.SAVEFIG_DPI})
         outputs.extend(written)
     return WorkflowResult(stage="checks_report", outputs=tuple(outputs),
                           settings={"figures": list(figures)})

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import combinations
 from typing import Final, Sequence
 
 import numpy as np
@@ -14,12 +15,14 @@ from meg_tokens.behavior.math.inference import (
     paired_subject_statistics,
 )
 from meg_tokens.behavior.trials import (
-    CLASS_NAMES,
-    TASK_CONDITIONS,
     classified_trials,
     finite_values,
-    require_columns,
     task_trials,
+)
+from meg_tokens.core.constants import (
+    CLASS_NAMES,
+    TASK_CONDITIONS,
+    TRIAL_CLASSES,
 )
 
 
@@ -77,7 +80,7 @@ def decision_time_distributions(
             ("overall", "all_task_trials", pd.Series(True, index=subject_trials.index))
         ]
         for name in TASK_CONDITIONS:
-            strata.append(("condition", name.lower(), condition == name.lower()))
+            strata.append(("condition", name, condition == name))
         for code, name in CLASS_NAMES.items():
             strata.append(("class", name, subject_trials["trial_class"] == code))
         for name in TASK_CONDITIONS:
@@ -85,8 +88,8 @@ def decision_time_distributions(
                 strata.append(
                     (
                         "condition_class",
-                        f"{name.lower()}_{class_name}",
-                        (condition == name.lower())
+                        f"{name}_{class_name}",
+                        (condition == name)
                         & (subject_trials["trial_class"] == code),
                     )
                 )
@@ -116,10 +119,8 @@ def decision_time_distribution_statistics(
         index="subject", columns="stratum", values=available
     )
     contrasts = [
-        ("class", "easy", "ambiguous"),
-        ("class", "easy", "misleading"),
-        ("class", "ambiguous", "misleading"),
-        ("condition", "fast", "slow"),
+        *(("class", first, second) for first, second in combinations(TRIAL_CLASSES, 2)),
+        ("condition", *TASK_CONDITIONS),
     ]
     rows = []
     for stratum_type, first, second in contrasts:
@@ -192,10 +193,8 @@ def spd_cumulative_distributions(
 
 
 GEOMETRY_CONTRASTS: Final[tuple[tuple[str, str, str], ...]] = (
-    ("condition", "fast", "slow"),
-    ("class", "easy", "ambiguous"),
-    ("class", "easy", "misleading"),
-    ("class", "ambiguous", "misleading"),
+    ("condition", *TASK_CONDITIONS),
+    *(("class", first, second) for first, second in combinations(TRIAL_CLASSES, 2)),
 )
 
 
@@ -211,7 +210,6 @@ def decision_time_geometry(
     side ``b``'s quantiles on side ``a``'s through the origin.
     """
     trials = task_trials(features)
-    require_columns(trials, ["subject", "condition", "trial_class_name", "dt_ms"])
     probabilities = tuple(float(value) for value in quantiles)
     labels = [f"q{int(round(value * 100)):02d}" for value in probabilities]
 
@@ -220,12 +218,12 @@ def decision_time_geometry(
         condition = subject_trials["condition"].astype(str).str.lower()
         class_name = subject_trials["trial_class_name"].astype(str).str.lower()
         samples: dict[tuple[str, str], np.ndarray] = {
-            ("condition", name.lower()): finite_values(
-                subject_trials.loc[condition == name.lower(), "dt_ms"]
+            ("condition", name): finite_values(
+                subject_trials.loc[condition == name, "dt_ms"]
             )
             for name in TASK_CONDITIONS
         }
-        for label in CLASS_NAMES.values():
+        for label in TRIAL_CLASSES:
             samples[("class", label)] = finite_values(
                 subject_trials.loc[class_name == label, "dt_ms"]
             )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import combinations
 from typing import Callable, Final
 
 import numpy as np
@@ -17,21 +18,23 @@ from meg_tokens.behavior.math.inference import (
 from meg_tokens.behavior.schema import validate_boolean_values
 from meg_tokens.behavior.trials import (
     CHANCE_ACCURACY,
-    CLASS_NAMES,
-    classified_trials,
     LAPSE_OUTCOMES,
     OUTCOME_LABELS,
-    TASK_CONDITIONS,
+    classified_trials,
     finite_values,
     lapse_trials,
     require_columns,
     subject_condition_groups,
     task_trials,
 )
+from meg_tokens.core.constants import (
+    BEHAVIOR_ANALYSIS_CONDITIONS,
+    CLASS_NAMES,
+    SIDE_NAMES,
+    TASK_CONDITIONS,
+    TRIAL_CLASSES,
+)
 
-
-# Side 1 is the right target (0 deg), side 2 the left.
-SIDE_NAMES: Final[dict[int, str]] = {1: "right", 2: "left"}
 
 # Scaled MAD cutoff for flagging extreme decision times (reported, not dropped).
 DEFAULT_MAD_THRESHOLD: Final[float] = 5.0
@@ -40,7 +43,6 @@ DEFAULT_MAD_THRESHOLD: Final[float] = 5.0
 def condition_class_cells(features: pd.DataFrame) -> pd.DataFrame:
     """Summarize decision time and accuracy for every condition-by-class cell."""
     trials = classified_trials(features)
-    require_columns(trials, ["condition", "trial_class", "dt_ms", "isCorrect"])
     validate_boolean_values(
         trials["isCorrect"],
         field="isCorrect",
@@ -54,7 +56,7 @@ def condition_class_cells(features: pd.DataFrame) -> pd.DataFrame:
         subject_correct = correct.loc[subject_trials.index]
         for name in TASK_CONDITIONS:
             for code, class_name in CLASS_NAMES.items():
-                selection = (subject_condition == name.lower()) & (
+                selection = (subject_condition == name) & (
                     subject_trials["trial_class"] == code
                 )
                 cell = subject_trials.loc[selection]
@@ -63,7 +65,7 @@ def condition_class_cells(features: pd.DataFrame) -> pd.DataFrame:
                 rows.append(
                     {
                         "subject": subject,
-                        "condition": name.lower(),
+                        "condition": name,
                         "trial_class": code,
                         "trial_class_name": class_name,
                         "n_trials": int(len(cell)),
@@ -103,7 +105,7 @@ def condition_class_statistics(cells: pd.DataFrame) -> pd.DataFrame:
         if measure == "log_mean_dt_ms":
             wide = np.log(wide.where(wide > 0))
         ordered = [
-            (name.lower(), code)
+            (name, code)
             for name in TASK_CONDITIONS
             for code in CLASS_NAMES
         ]
@@ -133,7 +135,6 @@ def condition_class_statistics(cells: pd.DataFrame) -> pd.DataFrame:
 def choice_side_summary(features: pd.DataFrame) -> pd.DataFrame:
     """Summarize response-side and correct-side balance within each subject."""
     trials = task_trials(features)
-    require_columns(trials, ["choice_side", "correct_side", "dt_ms", "isCorrect"])
     validate_boolean_values(
         trials["isCorrect"],
         field="isCorrect",
@@ -278,7 +279,7 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
         index="subject", columns=["condition", "trial_class_name"], values="mean_dt_ms"
     )
     additive: dict[str, pd.Series] = {}
-    for class_name in CLASS_NAMES.values():
+    for class_name in TRIAL_CLASSES:
         if ("slow", class_name) not in dt_wide or ("fast", class_name) not in dt_wide:
             continue
         slow = dt_wide[("slow", class_name)]
@@ -328,7 +329,7 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
     condition_accuracy = cells.pivot_table(
         index="subject", columns=["condition", "trial_class_name"], values="accuracy"
     )
-    for class_name in CLASS_NAMES.values():
+    for class_name in TRIAL_CLASSES:
         if ("slow", class_name) not in condition_accuracy or ("fast", class_name) not in condition_accuracy:
             continue
         rows.append(
@@ -344,7 +345,7 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
     accuracy_wide = cells.pivot_table(
         index="subject", columns="trial_class_name", values="accuracy"
     )
-    for first, second in (("easy", "ambiguous"), ("easy", "misleading"), ("ambiguous", "misleading")):
+    for first, second in combinations(TRIAL_CLASSES, 2):
         if first not in accuracy_wide or second not in accuracy_wide:
             continue
         rows.append(
@@ -356,7 +357,7 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
                 test="one_sample_vs_zero",
             )
         )
-    for class_name in CLASS_NAMES.values():
+    for class_name in TRIAL_CLASSES:
         if class_name not in accuracy_wide:
             continue
         values = accuracy_wide[class_name].dropna()
@@ -384,11 +385,6 @@ def within_block_decile_profile(features: pd.DataFrame) -> pd.DataFrame:
     unclassified trials) and adds back the subject's grand mean.
     """
     trials = task_trials(features)
-    require_columns(
-        trials,
-        ["dt_ms", "run_trial_index", "initial_time_ms", "condition", "run",
-         "trial_class_name"],
-    )
     trials = trials.assign(block_position=session_block_order(trials))
     trials["dt_ms"] = pd.to_numeric(trials["dt_ms"], errors="coerce")
     trials = trials.loc[np.isfinite(trials["dt_ms"])].copy()
@@ -424,7 +420,7 @@ def within_block_decile_profile(features: pd.DataFrame) -> pd.DataFrame:
                         f"proportion_{class_name}": float(
                             (classes == class_name).mean()
                         )
-                        for class_name in CLASS_NAMES.values()
+                        for class_name in TRIAL_CLASSES
                     },
                 }
             )
@@ -434,7 +430,6 @@ def within_block_decile_profile(features: pd.DataFrame) -> pd.DataFrame:
 def condition_order_effects(features: pd.DataFrame) -> pd.DataFrame:
     """Summarize each subject's first chronological condition and Slow - Fast DT."""
     trials = task_trials(features)
-    require_columns(trials, ["dt_ms", "condition", "initial_time_ms"])
     trials = trials.assign(block_position=session_block_order(trials))
     condition = trials["condition"].astype(str).str.lower()
     rows = []
@@ -448,7 +443,7 @@ def condition_order_effects(features: pd.DataFrame) -> pd.DataFrame:
             name: float(np.mean(finite_values(subject_trials.loc[subject_condition == name, "dt_ms"])))
             if (subject_condition == name).any()
             else float("nan")
-            for name in (item.lower() for item in TASK_CONDITIONS)
+            for name in TASK_CONDITIONS
         }
         rows.append(
             {
@@ -558,19 +553,16 @@ def condition_order_statistics(order_table: pd.DataFrame) -> pd.DataFrame:
 
 def lapse_summary(features: pd.DataFrame) -> pd.DataFrame:
     """Summarize no-choice lapses among started task trials per subject and condition."""
-    require_columns(features, ["nOutcome", "condition", "is_started", "has_choice"])
     lapses = lapse_trials(features)
     started = features.loc[
-        features["condition"].astype(str).str.lower().isin(
-            {name.lower() for name in TASK_CONDITIONS}
-        )
+        features["condition"].astype(str).str.lower().isin(TASK_CONDITIONS)
         & features["is_started"].astype(bool)
     ]
     rows = []
     for subject, subject_started in started.groupby("subject", sort=True):
         subject_lapses = lapses.loc[lapses["subject"] == subject]
         condition = subject_started["condition"].astype(str).str.lower()
-        for name in ("all", *[item.lower() for item in TASK_CONDITIONS]):
+        for name in BEHAVIOR_ANALYSIS_CONDITIONS:
             selection = (
                 pd.Series(True, index=subject_started.index)
                 if name == "all"
@@ -614,7 +606,6 @@ def extreme_decision_times(
     trial is flagged. Observations are counted only and never removed.
     """
     trials = task_trials(features)
-    require_columns(trials, ["dt_ms"])
     counts = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
         dt = pd.to_numeric(subject_trials["dt_ms"], errors="coerce")

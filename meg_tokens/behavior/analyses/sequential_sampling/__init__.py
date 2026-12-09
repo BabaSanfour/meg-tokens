@@ -21,7 +21,6 @@ from .fitting import (
     boundary_convergence_audit,
     fit_sequential_sampling_models,
     mechanistic_model_statistics,
-    near_upper_bound,
     urgency_condition_contrast,
 )
 from .models import (
@@ -32,7 +31,6 @@ from .models import (
     FIT_SEED,
     HESSIAN_MIN_SOLVER_STEPS,
     HESSIAN_STEP_FRACTION,
-    LOG_ODDS_CAP,
     LOGODDS_BASE,
     MECHANISTIC_MODELS,
     MINIMUM_FIT_TRIALS,
@@ -76,7 +74,6 @@ __all__ = [
     "boundary_convergence_audit",
     "fit_sequential_sampling_models",
     "mechanistic_model_statistics",
-    "near_upper_bound",
     "urgency_condition_contrast",
     "DEFAULT_SETTINGS",
     "FILTER_TAU_S",
@@ -85,7 +82,6 @@ __all__ = [
     "FIT_SEED",
     "HESSIAN_MIN_SOLVER_STEPS",
     "HESSIAN_STEP_FRACTION",
-    "LOG_ODDS_CAP",
     "LOGODDS_BASE",
     "MECHANISTIC_MODELS",
     "MINIMUM_FIT_TRIALS",

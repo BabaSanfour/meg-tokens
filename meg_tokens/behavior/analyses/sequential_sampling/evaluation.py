@@ -18,17 +18,17 @@ from meg_tokens.behavior.trials import (
     subject_condition_groups,
     task_trials,
 )
+from meg_tokens.core.constants import MAIN_LATENT_MODEL, TASK_CONDITIONS
 
 from .fitting import (
-    _DIAGNOSTIC_COLUMNS,
-    _NO_FIT,
-    _decision_frame,
-    _fit_tasks,
-    _paired_contrast_from_differences,
-    _sample,
+    DIAGNOSTIC_COLUMNS,
+    NO_FIT,
+    decision_frame,
     fit_sequential_sampling_models,
+    fit_tasks,
     near_limit,
-    near_upper_bound,
+    paired_contrast_from_differences,
+    sample,
     urgency_condition_contrast,
 )
 from .models import (
@@ -56,7 +56,7 @@ def _heldout_splits(trials: pd.DataFrame, folds: int):
     row order or on which other subjects are in the table.
     """
     for subject, condition, selected in subject_condition_groups(trials):
-        frame = _decision_frame(selected)
+        frame = decision_frame(selected)
         digest = frame["trial_id"].map(
             lambda trial: hashlib.sha1(trial.encode("utf-8")).hexdigest()
         )
@@ -84,7 +84,7 @@ _HELDOUT_COLUMNS = (
     "heldout_log_likelihood", "heldout_log_likelihood_per_trial",
     "observed_accuracy", "predicted_accuracy", "observed_mean_rt_s",
     "observed_q50_rt_s", "observed_q90_rt_s", "predicted_q50_rt_s",
-    "predicted_q90_rt_s", *_DIAGNOSTIC_COLUMNS, "converged",
+    "predicted_q90_rt_s", *DIAGNOSTIC_COLUMNS, "converged",
 )
 
 
@@ -108,11 +108,6 @@ def heldout_model_evaluation(
         raise ValueError("folds must be at least 2")
     settings = DEFAULT_SETTINGS if settings is None else settings
     trials = task_trials(features)
-    require_columns(
-        trials,
-        ["dt_ms", "isCorrect", "token_directions", "nCorrectChoice", "trial_class_name",
-         "trial_id", "subject", "condition"],
-    )
     splits = list(_heldout_splits(trials, folds))
     keys, tasks = [], []
     for subject, condition, fold, train, test in splits:
@@ -122,7 +117,7 @@ def heldout_model_evaluation(
                 tasks.append((model_name, train))
     fits = dict(zip(
         keys,
-        _fit_tasks(
+        fit_tasks(
             tasks, n_jobs=n_jobs, n_starts=n_starts, compute_uncertainty=False, settings=settings
         ),
     ))
@@ -142,7 +137,7 @@ def heldout_model_evaluation(
         }
         for model_name in models:
             fit = fits.get((subject, condition, fold, model_name))
-            row = {**_NO_FIT, "n_starts": n_starts, **(fit or {}), **cell,
+            row = {**NO_FIT, "n_starts": n_starts, **(fit or {}), **cell,
                    "model": model_name, "converged": False}
             if fit is None:
                 rows.append({**row, "fit_error": "insufficient_train_or_test_trials"})
@@ -150,7 +145,7 @@ def heldout_model_evaluation(
             if not fit["optimizer_success"]:
                 rows.append({**row, "fit_error": fit["fit_error"] or "optimizer_not_converged"})
                 continue
-            _sample(test, settings)  # the horizon check
+            sample(test, settings)  # the horizon check
             model = build_model(
                 model_name,
                 {name: float(fit[name]) for name in MODEL_PARAMETERS[model_name]},
@@ -250,7 +245,7 @@ def heldout_pairwise_model_statistics(
             differences = (group[model_a] - group[model_b]).replace([np.inf, -np.inf], np.nan).dropna()
             if differences.empty:
                 continue
-            contrast = _paired_contrast_from_differences(differences)
+            contrast = paired_contrast_from_differences(differences)
             rows.append({
                 "analysis": "ssm_heldout_pairwise_comparison",
                 "model_a": model_a,
@@ -325,7 +320,7 @@ def fitted_distribution_check_statistics(checks: pd.DataFrame) -> pd.DataFrame:
             "mean_observed_rt_s": float(group["observed_rt_s"].mean()),
             "mean_predicted_rt_s": float(group["predicted_rt_s"].mean()),
             "mean_residual_s": float(residuals.mean()),
-            **_paired_contrast_from_differences(residuals),
+            **paired_contrast_from_differences(residuals),
         })
     return pd.DataFrame(rows)
 
@@ -397,9 +392,9 @@ def robustness_statistics(robustness: pd.DataFrame) -> pd.DataFrame:
     for (configuration, condition, model), group in robustness.groupby(
         ["configuration", "condition", "model"], sort=True
     ):
-        contrast = _paired_contrast_from_differences(pd.to_numeric(group["delta_bic"], errors="coerce"))
+        contrast = paired_contrast_from_differences(pd.to_numeric(group["delta_bic"], errors="coerce"))
         censored = {
-            parameter: near_upper_bound(group, parameter)
+            parameter: near_limit(group, parameter, "upper")
             for parameter in _EXPANDED_UPPER_PARAMETERS
         }
         converged = group["converged"].fillna(False).astype(bool)
@@ -424,12 +419,12 @@ def robustness_statistics(robustness: pd.DataFrame) -> pd.DataFrame:
         })
     # A table without the urgency parameters (criterion columns only) has no
     # parameter contrast.
-    has_parameters = set(MODEL_PARAMETERS["urgency"]).issubset(robustness.columns)
+    has_parameters = set(MODEL_PARAMETERS[MAIN_LATENT_MODEL]).issubset(robustness.columns)
     for configuration, group in (
         robustness.groupby("configuration", sort=True) if has_parameters else []
     ):
         urgency_cells = group.loc[
-            (group["model"] == "urgency") & group["condition"].isin(["fast", "slow"])
+            (group["model"] == MAIN_LATENT_MODEL) & group["condition"].isin(TASK_CONDITIONS)
         ]
         for row in urgency_condition_contrast(urgency_cells).to_dict("records"):
             parameter = str(row["parameter"])
@@ -437,10 +432,10 @@ def robustness_statistics(robustness: pd.DataFrame) -> pd.DataFrame:
                 "analysis": "ssm_robustness_parameter_contrast",
                 "configuration": configuration,
                 "condition": "fast_minus_slow",
-                "model": "urgency",
+                "model": MAIN_LATENT_MODEL,
                 "criterion": parameter,
                 "parameter": parameter,
-                "n_cells_near_upper_bound": int(near_upper_bound(urgency_cells, parameter).sum()),
+                "n_cells_near_upper_bound": int(near_limit(urgency_cells, parameter, "upper").sum()),
                 **{key: value for key, value in row.items()
                    if key not in {"analysis", "parameter", "test"}},
             })
@@ -457,7 +452,7 @@ def fitted_predictions(
     settings = DEFAULT_SETTINGS if settings is None else settings
     trials = task_trials(features)
     frames = {
-        (subject, condition): _decision_frame(selected)
+        (subject, condition): decision_frame(selected)
         for subject, condition, selected in subject_condition_groups(trials)
     }
     tables: tuple[list, list, list] = ([], [], [])

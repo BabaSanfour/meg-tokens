@@ -22,7 +22,7 @@ import mne
 import numpy as np
 from scipy import sparse
 
-from meg_tokens.core.constants import BANDS, EPOCH_LOCKS, PARCELLATION, WINDOWS
+from meg_tokens.core.constants import BANDS, FSAVERAGE_SPACE, PARCELLATION, WINDOWS
 from meg_tokens.meg.sources import SPACING, VOLUME_LABELS
 
 # Transition widths below and above each band, in Hz. A zero-phase FIR is down
@@ -37,7 +37,6 @@ TRANSITIONS = {
     "gamma": (4.0, 2.0),
     "highgamma": (2.0, 5.0),
 }
-LOCKS = EPOCH_LOCKS
 # Steps the filter spreads into the samples around them; the trunk repairs
 # flux jumps, but what is left of one is still a step.
 INVALID_NEAR = ("BAD_jump",)
@@ -97,17 +96,17 @@ def morph_map(subject: str, subjects_dir: str | Path) -> Path:
     :func:`prepare_morph_map` builds it beforehand, once.
     """
     folder = Path(subjects_dir) / "morph-maps"
-    for name in (f"{subject}-fsaverage-morph.fif", f"fsaverage-{subject}-morph.fif"):
+    for name in (f"{subject}-{FSAVERAGE_SPACE}-morph.fif", f"{FSAVERAGE_SPACE}-{subject}-morph.fif"):
         if (folder / name).is_file():
             return folder / name
     raise FileNotFoundError(
-        f"No morph map between {subject} and fsaverage in {folder}; run `meg band-power-prepare` first"
+        f"No morph map between {subject} and {FSAVERAGE_SPACE} in {folder}; run `meg band-power-prepare` first"
     )
 
 
 def prepare_morph_map(subject: str, subjects_dir: str | Path) -> Path:
     """Build the subject's morph map with ``fsaverage`` if it is missing (MNE writes it)."""
-    mne.read_morph_map(subject, "fsaverage", subjects_dir=subjects_dir, verbose=False)
+    mne.read_morph_map(subject, FSAVERAGE_SPACE, subjects_dir=subjects_dir, verbose=False)
     return morph_map(subject, subjects_dir)
 
 
@@ -119,15 +118,15 @@ def hcp_labels(subject: str, subjects_dir: str | Path) -> list[mne.Label]:
     ``subjects_dir`` the first time.
     """
     labels = [
-        label for label in mne.read_labels_from_annot("fsaverage", PARCELLATION, subjects_dir=subjects_dir, verbose=False)
+        label for label in mne.read_labels_from_annot(FSAVERAGE_SPACE, PARCELLATION, subjects_dir=subjects_dir, verbose=False)
         if not label.name.startswith("???")
     ]
-    return mne.morph_labels(labels, subject, "fsaverage", subjects_dir, verbose=False)
+    return mne.morph_labels(labels, subject, FSAVERAGE_SPACE, subjects_dir, verbose=False)
 
 
 def _fsaverage_source_space(subjects_dir: str | Path) -> mne.SourceSpaces:
     """The ``fsaverage`` ``oct6`` cortical source space."""
-    return mne.setup_source_space("fsaverage", SPACING, subjects_dir=subjects_dir, add_dist=False, verbose=False)
+    return mne.setup_source_space(FSAVERAGE_SPACE, SPACING, subjects_dir=subjects_dir, add_dist=False, verbose=False)
 
 
 def fsaverage_morph(src: mne.SourceSpaces, subjects_dir: str | Path) -> mne.SourceMorph:
@@ -138,7 +137,7 @@ def fsaverage_morph(src: mne.SourceSpaces, subjects_dir: str | Path) -> mne.Sour
     """
     target = _fsaverage_source_space(subjects_dir)
     return mne.compute_source_morph(
-        mne.SourceSpaces(list(src[:2])), src[0]["subject_his_id"], "fsaverage", subjects_dir=subjects_dir,
+        mne.SourceSpaces(list(src[:2])), src[0]["subject_his_id"], FSAVERAGE_SPACE, subjects_dir=subjects_dir,
         src_to=target, verbose=False,
     )
 

@@ -14,13 +14,18 @@ from meg_tokens.core import (
     BANDS,
     EPOCH_LOCKS,
     STREAMS,
-    TASK_CONDITIONS,
     BandChoiceConfig,
     EpochingConfig,
     ProjectConfig,
     RunSpec,
     StateSpaceConfig,
     normalize_subject_id,
+)
+from meg_tokens.core.constants import (
+    APERIODIC_MODES,
+    BEHAVIOR_ANALYSIS_CONDITIONS,
+    DEFAULT_APERIODIC_MODE,
+    DEFAULT_FIT_LOCK,
 )
 
 Handler = Callable[[object, argparse.Namespace], object]
@@ -43,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
         "trial-tables",
         help="Step 1: join MEG trial tables to behaviour and compute model latent signals.",
     )
+    trial_tables.add_argument("--subjects", nargs="+")
     trial_tables.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
     pca_cmd = state_space_commands.add_parser(
         "pca",
@@ -79,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
         "ssm-fit", help="Stage 2b, sequential-sampling fit per subject."
     )
     ssm_fit.add_argument("--subjects", nargs="+")
-    ssm_fit.add_argument("--conditions", nargs="+", choices=("all", *TASK_CONDITIONS))
+    ssm_fit.add_argument("--conditions", nargs="+", choices=BEHAVIOR_ANALYSIS_CONDITIONS)
     ssm_fit.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
 
     ssm_evaluate = behavior_commands.add_parser(
@@ -309,8 +315,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fit spectral peaks (computing missing sensor spectra if needed) and render the band-choice figure.",
     )
     band_choice_report.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
-    band_choice_report.add_argument("--lock", choices=EPOCH_LOCKS, default="enter")
-    band_choice_report.add_argument("--aperiodic", choices=["fixed", "knee"], default="fixed")
+    band_choice_report.add_argument("--lock", choices=EPOCH_LOCKS, default=DEFAULT_FIT_LOCK)
+    band_choice_report.add_argument(
+        "--aperiodic", choices=APERIODIC_MODES, default=DEFAULT_APERIODIC_MODE
+    )
     band_choice_report.add_argument("--subjects", nargs="+")
     band_choice_report.add_argument("--output-root")
 
@@ -352,7 +360,10 @@ _COMMAND_DEST: dict[str, str] = {
 def _state_space_trial_tables(config: StateSpaceConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.trial_tables import build_trial_tables
 
-    return build_trial_tables(config, config_path=args.config, n_jobs=args.n_jobs)
+    kwargs: dict[str, object] = {"config_path": args.config, "n_jobs": args.n_jobs}
+    if args.subjects:
+        kwargs["subjects"] = args.subjects
+    return build_trial_tables(config, **kwargs)
 
 
 def _state_space_pca(config: StateSpaceConfig, args: argparse.Namespace) -> object:

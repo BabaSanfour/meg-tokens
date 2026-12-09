@@ -13,18 +13,19 @@ from meg_tokens.behavior.analyses.performance import (
 )
 from meg_tokens.behavior.schema import validate_trial_features
 from meg_tokens.behavior.trials import (
+    finite_values,
+    task_trials,
+)
+from meg_tokens.core.constants import (
     CLASS_NAMES,
     TASK_CONDITIONS,
-    finite_values,
-    require_columns,
-    task_trials,
+    TRIAL_CLASSES,
 )
 
 
 def _summarize_spd(features: pd.DataFrame) -> dict:
     """Summarize finite chosen-target SPD overall and by trial class."""
     trials = task_trials(features)
-    require_columns(trials, ["trial_class", "spd"])
     values = finite_values(trials["spd"])
     classes = {}
     for trial_class, name in CLASS_NAMES.items():
@@ -60,10 +61,7 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
     if features["subject"].isna().any():
         raise ValueError("subject must not be missing")
     condition_values = features["condition"].astype(str).str.lower()
-    declared_conditions = {
-        "rt",
-        *[condition.lower() for condition in TASK_CONDITIONS],
-    }
+    declared_conditions = {"rt", *TASK_CONDITIONS}
     unknown_conditions = sorted(set(condition_values) - declared_conditions)
     if unknown_conditions:
         raise ValueError(f"unknown behavioral conditions: {unknown_conditions}")
@@ -102,8 +100,8 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
 
         speed = compare_fast_slow(subject_features)
         accuracy = compare_correct_error(subject_features)
-        fast_accuracy = compare_correct_error(subject_features, condition="Fast")
-        slow_accuracy = compare_correct_error(subject_features, condition="Slow")
+        fast_accuracy = compare_correct_error(subject_features, condition=TASK_CONDITIONS[0])
+        slow_accuracy = compare_correct_error(subject_features, condition=TASK_CONDITIONS[1])
         classes = analyze_trial_classes(subject_features)
         spd = _summarize_spd(subject_features)
         post_error = analyze_post_error_slowing(subject_features)
@@ -137,21 +135,21 @@ def summarize_behavior(features: pd.DataFrame) -> pd.DataFrame:
             "mean_error_dt_ms": accuracy["mean_error"],
             **{
                 f"n_{name}_trials": classes["counts"][name]
-                for name in CLASS_NAMES.values()
+                for name in TRIAL_CLASSES
             },
             **{
                 f"mean_{name}_dt_ms": classes["means"][name]
-                for name in CLASS_NAMES.values()
+                for name in TRIAL_CLASSES
             },
             "n_spd": spd["n_trials"],
             "mean_spd": spd["mean_spd"],
             **{
                 f"n_{name}_spd": spd["classes"][name]["n_trials"]
-                for name in CLASS_NAMES.values()
+                for name in TRIAL_CLASSES
             },
             **{
                 f"mean_{name}_spd": spd["classes"][name]["mean_spd"]
-                for name in CLASS_NAMES.values()
+                for name in TRIAL_CLASSES
             },
             "n_post_correct_trials": post_error["n_post_correct"],
             "n_post_error_trials": post_error["n_post_error"],

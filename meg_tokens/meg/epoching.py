@@ -25,7 +25,7 @@ from mne_bids.read import events_file_to_annotation_kwargs
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 from meg_tokens.behavior.trials import started_trials
 from meg_tokens.core import WINDOWS, ProjectConfig, RunSpec
-from meg_tokens.core.constants import TASK_CONDITION_LABELS
+from meg_tokens.core.constants import DEFAULT_TASK
 from meg_tokens.io import save_sidecar
 from meg_tokens.meg.meg_bids import raw_meg_path
 from meg_tokens.meg.preprocessing import magnetometer_names
@@ -45,10 +45,6 @@ _OFFSETS = {
 # lock.
 OUTLIER_SD = 5.0
 OUTLIER_REASON = "OUTLIER"
-
-# The RT blocks measure the motor baseline that decision time subtracts; their
-# trials are not analysed, so they are not epoched.
-EPOCH_CONDITIONS = TASK_CONDITION_LABELS
 
 # Stage 1 timing columns carried next to the trial features.
 TIMING_COLUMNS = ["tGO", "tEnterTarget", "tTrialEnd"]
@@ -106,7 +102,7 @@ KNOWN_GO_RECONSTRUCTION_RUNS = {
 }
 
 
-def read_triggers(bids_root: str | Path, subject: str, condition: str, run, *, task: str = "tokens") -> dict[str, np.ndarray]:
+def read_triggers(bids_root: str | Path, subject: str, condition: str, run, *, task: str = DEFAULT_TASK) -> dict[str, np.ndarray]:
     """Trigger onsets in seconds from the first sample, by name, from the raw BIDS ``events.tsv``.
 
     Staging writes that file from the trigger channel with each subject's own

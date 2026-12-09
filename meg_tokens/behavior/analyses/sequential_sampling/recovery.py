@@ -18,7 +18,7 @@ from scipy import stats
 
 from meg_tokens.behavior.trials import require_columns, subject_condition_groups, task_trials
 
-from .fitting import _decision_frame, _fit_tasks, limit_parameters
+from .fitting import decision_frame, fit_tasks, limit_parameters
 from .models import (
     DEFAULT_SETTINGS,
     FIT_N_STARTS,
@@ -45,7 +45,7 @@ def _synthetic_frame(
     model_name, values
         The generating model and its parameters.
     cell
-        Decision frame of the source cell (:func:`_decision_frame`).
+        Decision frame of the source cell (:func:`decision_frame`).
     seed
         Seed of the first distinct path; path ``k`` (in sorted order) uses
         ``seed + k``.
@@ -189,7 +189,7 @@ def _truth_runs(
     if any(not 0 <= int(index) < repetitions for index in indices):
         raise ValueError("repetition_indices must lie within the repetitions")
     cells = {
-        (str(subject), condition): _decision_frame(selected)
+        (str(subject), condition): decision_frame(selected)
         for subject, condition, selected in subject_condition_groups(task_trials(features))
     }
     for repetition in indices:
@@ -256,7 +256,7 @@ def parameter_recovery(
         features, fits, models=models, repetitions=repetitions,
         repetition_indices=repetition_indices, seed=seed, settings=settings,
     ))
-    estimates = _fit_tasks(
+    estimates = fit_tasks(
         [(run.true_model, run.frame) for run in runs],
         n_jobs=n_jobs, n_starts=n_starts, seed=seed, compute_uncertainty=False,
         settings=settings,
@@ -301,7 +301,7 @@ def model_recovery(
         repetition_indices=repetition_indices, seed=seed, settings=settings,
     ))
     pairs = [(run, fitted_model) for run in runs for fitted_model in models]
-    estimates = _fit_tasks(
+    estimates = fit_tasks(
         [(fitted_model, run.frame) for run, fitted_model in pairs],
         n_jobs=n_jobs, n_starts=n_starts, seed=seed, compute_uncertainty=False,
         settings=settings,

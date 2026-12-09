@@ -42,6 +42,7 @@ WINDOWS: Final[dict[str, tuple[float, float]]] = {
 EPOCH_LOCKS: Final[tuple[str, ...]] = tuple(WINDOWS)
 PROJECT_LOCKS: Final[tuple[str, ...]] = ("go", "decision", "enter", "feedback")
 DEFAULT_FIT_LOCK: Final[str] = "enter"
+BASELINE_LOCK: Final[str] = "go"
 QUINTILE_LOCKS: Final[tuple[str, ...]] = ("go", "enter")
 QUINTILE_COUNT: Final[int] = 5
 
@@ -98,6 +99,7 @@ DEFAULT_STATE_SPACE_MEASURE: Final[str] = "db_run"
 PCA_METHOD: Final[str] = "PCA"
 PCA_PARAMS: Final[dict[str, object]] = {"svd_solver": "covariance_eigh"}
 FIT_WINDOW_S: Final[tuple[float, float]] = (-1.25, 1.2)
+PCA_N_COMPONENTS: Final[int] = 20
 SINGLE_TRIAL_COMPONENTS: Final[int] = 20
 TOP_K_COMPONENTS: Final[int] = 4
 
