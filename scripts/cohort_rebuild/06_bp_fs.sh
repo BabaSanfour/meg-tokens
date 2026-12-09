@@ -32,10 +32,15 @@ export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export NUMEXPR_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 PY="${PY:-/home/hamza97/meg-tokens/.venv/bin/python}"
 CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
-NEW_PROJ="${NEW_PROJ:-/home/hamza97/projects/rrg-kjerbi/hamza97/meg-tokens/BIDS}"
+PROJ_ROOT="${PROJ_ROOT:-/home/hamza97/projects/rrg-kjerbi/hamza97/meg-tokens/BIDS}"
 MAN="${MAN:-/home/hamza97/meg-scratch/cohort_rebuild/manifests}"
 
-read -r SUB STREAM BAND <<< "$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/tasks_sub_stream_band.txt")"
-echo "[$(date -Is)] rb-bp-fs task=${SLURM_ARRAY_TASK_ID} ${SUB} ${STREAM} ${BAND} commit=$(git -C "$REPO" rev-parse --short HEAD)"
-"$PY" -m meg_tokens.cli.main --config "$CFG" meg band-power-means-fsaverage --subjects "$SUB" --streams "$STREAM" --bands "$BAND" --locks go decision enter feedback --fsaverage-root "$NEW_PROJ" --output-root "$NEW_PROJ"
+ROW=$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" "$MAN/tasks_sub_stream_band.txt")
+read -r SUB STREAM BAND <<< "$ROW"
+COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
+echo "[$(date -Is)] rb-bp-fs task=${SLURM_ARRAY_TASK_ID} ${SUB} ${STREAM} ${BAND} ${COMMIT}"
+"$PY" -m meg_tokens.cli.main --config "$CFG" meg band-power-means-fsaverage \
+  --subjects "$SUB" --streams "$STREAM" --bands "$BAND" \
+  --locks go decision enter feedback \
+  --fsaverage-root "$PROJ_ROOT" --output-root "$PROJ_ROOT"
 echo "[$(date -Is)] DONE rb-bp-fs ${SUB} ${STREAM} ${BAND}"

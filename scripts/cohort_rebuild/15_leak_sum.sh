@@ -32,8 +32,9 @@ export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 export NUMEXPR_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
 PY="${PY:-/home/hamza97/meg-tokens/.venv/bin/python}"
 CFG="${CFG:-/home/hamza97/meg-tokens/tokens.toml}"
-NEW_LEAK="${NEW_LEAK:-/scratch/hamza97/meg-tokens/leakage}"
+LEAK_DIR="${LEAK_DIR:-/scratch/hamza97/meg-tokens/leakage}"
 
 echo "[$(date -Is)] rb-leak-sum commit=$(git -C "$REPO" rev-parse --short HEAD)"
-"$PY" -m meg_tokens.cli.main --config "$CFG" meg leakage --summary "$NEW_LEAK" --out "$NEW_LEAK/summary.json"
+"$PY" -m meg_tokens.cli.main --config "$CFG" meg leakage \
+  --summary "$LEAK_DIR" --out "$LEAK_DIR/summary.json"
 echo "[$(date -Is)] DONE rb-leak-sum"

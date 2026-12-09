@@ -3,7 +3,7 @@
 # subject (32). Never run this command directly on a login node.
 #
 #   mkdir -p logs
-#   sbatch --array=0 scripts/checks_array.sh tokens.toml                        # single-subject check
+#   sbatch --array=0 scripts/checks_array.sh tokens.toml          # single-subject run
 #   sbatch --array=1-31 --dependency=afterok:<first_job_id> scripts/checks_array.sh tokens.toml
 #
 # Task i takes subject i. Measured on fir, one core: about 6 minutes and 7 GB
@@ -29,8 +29,10 @@ if [ "$INDEX" -ge "${#SUBJECTS[@]}" ]; then
 fi
 SUBJECT="${SUBJECTS[$INDEX]}"
 
-export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}" OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK}" MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
-echo "started=$(date --iso-8601=seconds) job=${SLURM_JOB_ID} task=${SLURM_ARRAY_TASK_ID} subject=${SUBJECT}"
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
+export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
+export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK}"
+echo "started=$(date --iso-8601=seconds) job=${SLURM_JOB_ID} task=${INDEX} subject=${SUBJECT}"
 echo "commit=$(git rev-parse HEAD) dirty=$(git status --porcelain | tr '\n' ';') host=$(hostname)"
 
 # GNU time logs the task's peak resident memory; sacct's MaxRSS counts page cache.
