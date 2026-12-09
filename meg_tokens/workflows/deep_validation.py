@@ -127,6 +127,7 @@ class SubjectRun1Assets:
     k_inv: np.ndarray
     n_cortex: int
     n_vol: int
+    raw_info: mne.Info
     sim_info: mne.Info
     anatomy: str
     labels: list[mne.Label]
@@ -296,9 +297,15 @@ def cleaned_emptyroom_data(project: ProjectConfig, subject: str, sim_info: mne.I
 
 
 def recorded_band_snr(raw_real: mne.io.BaseRaw, er_clean_raw: mne.io.BaseRaw, band: str) -> float:
-    """Band-limited excess brain power over cleaned empty-room noise power across magnetometers."""
-    cov_real, _ = empirical_band_covariance(raw_real, band, n_jobs=1)
-    cov_er, _ = empirical_band_covariance(er_clean_raw, band, n_jobs=1)
+    """Band-limited excess brain power over cleaned empty-room noise power across shared good magnetometers."""
+    er_good = set(magnetometer_names(er_clean_raw.info))
+    good_mags = [ch for ch in magnetometer_names(raw_real.info) if ch in er_good]
+    if not good_mags:
+        raise ValueError("No shared good magnetometer channels between real and empty-room recordings")
+    raw_r = raw_real if raw_real.ch_names == good_mags else raw_real.copy().pick(good_mags)
+    raw_e = er_clean_raw if er_clean_raw.ch_names == good_mags else er_clean_raw.copy().pick(good_mags)
+    cov_real, _ = empirical_band_covariance(raw_r, band, n_jobs=1)
+    cov_er, _ = empirical_band_covariance(raw_e, band, n_jobs=1)
     p_er = float(np.trace(cov_er.data))
     if p_er <= 0.0:
         raise ValueError(f"Empty-room {band} covariance trace must be positive (got {p_er})")
@@ -650,8 +657,8 @@ def load_run1_assets(
         layout=layout, subjects_dir=subjects_dir, operator=operator, rank=int(rank),
         fwd_path=fwd_path, inv_path=inv_path, fwd=fwd, inv=inv, fwd_clean=fwd_clean,
         fwd_mag=fwd_mag, fwd_ctx_mag=fwd_ctx_mag, inv_names=inv_names, mag_names=mag_names,
-        k_inv=k_inv, n_cortex=int(n_cortex), n_vol=int(n_vol), sim_info=sim_info,
-        anatomy=anatomy, labels=labels, structures=structures, avg_mat=avg_mat,
+        k_inv=k_inv, n_cortex=int(n_cortex), n_vol=int(n_vol), raw_info=raw_real.info.copy(),
+        sim_info=sim_info, anatomy=anatomy, labels=labels, structures=structures, avg_mat=avg_mat,
         er_clean=er_clean, noise_cov_path=noise_cov_path, band_noise_cov=band_noise_cov, snr_rec=snr_val,
     )
 
@@ -1055,8 +1062,9 @@ def run_omitted_and_nearest_controls(
             subjects_dir=run_assets.subjects_dir, single_volume=True, add_interpolator=False, verbose=False,
         )
         fwd_omit = mne.make_forward_solution(
-            run_assets.sim_info, trans=trans, src=vol_src, bem=bem, meg=True, eeg=False, mindist=MINDIST_MM, verbose=False,
+            run_assets.raw_info, trans=trans, src=vol_src, bem=bem, meg=True, eeg=False, mindist=MINDIST_MM, verbose=False,
         )
+        fwd_omit = mne.pick_channels_forward(fwd_omit, run_assets.mag_names, ordered=True, verbose=False)
         fwd_omit_clean = cleaned_forward(run_assets.sim_info, fwd_omit, run_assets.operator)
         vert_idx, pos_omit = nearest_centroid_vertex(fwd_omit_clean["source_rr"])
         ori_unit = random_unit_vector(child_rng(seed, subject, stream, band, "omitted_ori", omitted_name))

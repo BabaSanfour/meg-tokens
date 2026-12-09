@@ -359,3 +359,79 @@ def test_compute_leakage_gain_exact():
     assert np.isnan(res["leakage_gain"][2]) and np.isnan(res["leakage_gain"][3])
     assert res["used_abs_fallback"].tolist() == [False, True, False, False]
     assert res["is_nan_denom"].tolist() == [False, False, True, False]
+
+
+# 16. Omitted-structure forward applies CTF grade-3 compensation from raw_info
+def test_omitted_forward_applies_ctf_compensation(synth_deep_mixed, tmp_path, monkeypatch):
+    from mne.io.constants import FIFF
+
+    s = synth_deep_mixed
+    mag_names, ref_names = list(s.info.ch_names), [f"REF{i}" for i in range(4)]
+    all_mags = [*mag_names, "MAG_BAD"]
+    raw_info = mne.create_info(all_mags + ref_names, sfreq=s.sfreq, ch_types=["mag"] * len(all_mags) + ["ref_meg"] * 4)
+    comp_mat = np.linspace(-0.4, 0.8, len(all_mags) * 4).reshape(len(all_mags), 4)
+    ref_locs = [np.array([*p, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]) for p in ((0.18, 0.0, 0.05), (-0.18, 0.0, 0.05), (0.0, 0.18, 0.05), (0.0, -0.18, 0.05))]
+    mag_locs = [ch["loc"].copy() for ch in s.info["chs"]] + [np.array([0.0, 0.0, 0.12, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])]
+    with raw_info._unlock():
+        raw_info["dev_head_t"], raw_info["bads"] = s.info["dev_head_t"], ["MAG_BAD"]
+        for i, ch in enumerate(raw_info["chs"]):
+            ch["coord_frame"] = FIFF.FIFFV_COORD_DEVICE
+            ch["loc"] = mag_locs[i] if i < len(all_mags) else ref_locs[i - len(all_mags)]
+            ch["coil_type"] = int(FIFF.FIFFV_COIL_POINT_MAGNETOMETER) | ((3 << 16) if i < len(all_mags) else 0)
+        raw_info["comps"] = [{
+            "ctfkind": 3, "kind": 3, "save_calibrated": False, "rowcals": np.ones(len(all_mags)), "colcals": np.ones(4),
+            "data": {"nrow": len(all_mags), "ncol": 4, "row_names": all_mags, "col_names": ref_names, "data": comp_mat},
+        }]
+    sim_info = mne.pick_info(raw_info, list(range(len(mag_names))), copy=True, verbose=False)
+    sim_info["bads"] = []
+    assert len(raw_info["comps"]) == 1 and len(sim_info["comps"]) == 0
+
+    lay = DerivativeLayout(tmp_path, task="tokens")
+    for p in (lay.source_models(subject="H01")["bem"], lay.trans(subject="H01", run="1", condition="Fast")):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.touch()
+    vol_src = mne.setup_volume_source_space(subject=None, pos=20.0, sphere=(0.0, 0.0, 0.0, 0.03), add_interpolator=False, verbose=False)
+    fwd_comp = mne.make_forward_solution(raw_info, trans=s.trans, src=s.src, bem=s.sphere, meg=True, eeg=False, verbose=False)
+    fwd_comp_clean = cleaned_forward(raw_info, fwd_comp, s.M)
+    assets = replace(
+        s.assets, layout=lay, raw_info=raw_info, sim_info=sim_info, fwd=fwd_comp, fwd_clean=fwd_comp_clean,
+        fwd_mag=mne.pick_channels_forward(fwd_comp_clean, mag_names, ordered=True, verbose=False),
+        fwd_ctx_mag=dv.slice_cortical_forward(fwd_comp_clean, mag_names),
+    )
+    captured, orig_sim_burst = [], dv.simulate_burst_raw
+    monkeypatch.setattr(dv, "load_run1_assets", lambda *a, **kw: assets)
+    monkeypatch.setattr(mne, "read_bem_solution", lambda *a, **kw: s.sphere)
+    monkeypatch.setattr(mne, "read_trans", lambda *a, **kw: s.trans)
+    monkeypatch.setattr(mne, "setup_volume_source_space", lambda *a, **kw: vol_src)
+    monkeypatch.setattr(dv, "cortical_task_weights", lambda *a, **kw: (1e-9 * np.ones(len(s.labels)), 2e-9 * np.ones(len(s.labels))))
+    monkeypatch.setattr(dv, "DEFAULT_N_NULL_BLOCKS", 1)
+    monkeypatch.setattr(dv, "OMITTED_CONTROL_STRUCTURES", ("Right-VentralDC",))
+    monkeypatch.setattr(dv, "NEAREST_CORTEX_TARGETS", ())
+    monkeypatch.setattr(dv, "simulate_burst_raw", lambda info, fwd_mag, *a, **kw: (captured.append(fwd_mag), orig_sim_burst(info, fwd_mag, *a, **kw))[1])
+
+    dv.run_omitted_and_nearest_controls(SimpleNamespace(bids_root=tmp_path, subjects_dir=tmp_path, task="tokens"), subject="H01", stream="dss", band="beta", out_dir=tmp_path, seed=17)
+    fwd_used = captured[0]
+    assert len(captured) == 1 and fwd_used["sol"]["row_names"] == mag_names and np.array_equal(fwd_used["sol"]["data"], fwd_used["_orig_sol"])
+
+    g_uncomp = mne.make_forward_solution(sim_info, trans=s.trans, src=vol_src, bem=s.sphere, meg=True, eeg=False, mindist=5.0, verbose=False)["sol"]["data"]
+    ref_info = mne.pick_info(raw_info, list(range(len(all_mags), len(all_mags) + 4)), copy=True, verbose=False)
+    for ch in ref_info["chs"]:
+        ch["kind"] = FIFF.FIFFV_MEG_CH
+    g_ref = mne.make_forward_solution(ref_info, trans=s.trans, src=vol_src, bem=s.sphere, meg=True, eeg=False, mindist=5.0, verbose=False)["sol"]["data"]
+    g_expected = s.M @ (g_uncomp - comp_mat[: len(mag_names)] @ g_ref)
+    np.testing.assert_allclose(fwd_used["sol"]["data"], g_expected, rtol=1e-12, atol=0.0)
+    assert np.linalg.norm(fwd_used["sol"]["data"] - s.M @ g_uncomp) / np.linalg.norm(g_expected) > 0.05
+
+
+# 17. recorded_band_snr excludes bad channels from both sides
+def test_recorded_band_snr_excludes_bads_both_sides():
+    sfreq, n_t = 200.0, 2000
+    beta = np.sin(2.0 * np.pi * 20.0 * np.arange(n_t) / sfreq)
+    info_r = mne.create_info(["M0", "M1", "M2", "REF0"], sfreq, ["mag", "mag", "mag", "ref_meg"])
+    info_r["bads"] = ["M0"]
+    info_e = mne.create_info(["M0", "M1", "M2"], sfreq, ["mag", "mag", "mag"])
+    info_e["bads"] = ["M2"]
+    raw_r = mne.io.RawArray(np.vstack([1000.0 * beta, 3.0 * beta, 50.0 * beta, beta]), info_r, verbose=False)
+    raw_e = mne.io.RawArray(np.vstack([100.0 * beta, beta, 100.0 * beta]), info_e, verbose=False)
+    # Only M1 is good on both sides: power ratio = 3^2 / 1^2 = 9 -> excess SNR = 8.0.
+    assert dv.recorded_band_snr(raw_r, raw_e, "beta") == pytest.approx(8.0, rel=1e-12, abs=0.0)
