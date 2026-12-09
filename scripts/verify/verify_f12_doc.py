@@ -33,7 +33,9 @@ if contrast.loc[contrast["p"] < 0.05, "jump"].tolist() != [1.0, 3.0, 4.0, 5.0, 6
     failures.append("uncorrected jumps are not 1, 3, 4, 5, 6")
 early = contrast.loc[contrast["jump"] <= 6, "mean_difference"]
 if (round(float(early.min()), 2), round(float(early.max()), 2)) != (0.28, 0.63):
-    failures.append(f"jumps 1-6 difference range: {early.min():.4f} to {early.max():.4f} vs 0.28 to 0.63")
+    failures.append(
+        f"jumps 1-6 difference range: {early.min():.4f} to {early.max():.4f} vs 0.28 to 0.63"
+    )
 for jump, delta, bound in ((6, 0.55, 0.94), (7, -0.25, 0.72), (8, 0.16, 0.52)):
     row = contrast.loc[contrast["jump"] == jump].iloc[0]
     if round(float(row["mean_difference"]), 2) != delta:

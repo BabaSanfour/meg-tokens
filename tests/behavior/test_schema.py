@@ -22,9 +22,7 @@ def test_runtime_token_log_must_be_consistent_and_flagged_when_short():
 
     mislabelled = stage1_run(raw_rts=[900.0])
     mislabelled["token_log_short"] = [True]
-    with pytest.raises(
-        ValueError, match="token_log_short must be true exactly for 14-row logs"
-    ):
+    with pytest.raises(ValueError, match="token_log_short must be true exactly for 14-row logs"):
         validate_behavior_table(mislabelled)
 
     short = stage1_run(raw_rts=[900.0], log_rows=14)
@@ -55,8 +53,10 @@ def test_meg_join_key_identifies_exactly_one_trial_across_runs_and_conditions():
     with pytest.raises(ValueError, match="join keys must be unique"):
         validate_trial_features(
             trial_features(
-                subject=["H01", "H01"], condition=["Fast", "Fast"],
-                run=[1, 1], run_trial_index=[3, 3],
+                subject=["H01", "H01"],
+                condition=["Fast", "Fast"],
+                run=[1, 1],
+                run_trial_index=[3, 3],
             )
         )
 

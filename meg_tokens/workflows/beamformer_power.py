@@ -47,8 +47,9 @@ VARIANT = POWER_VARIANT_LCMV
 CHUNK = 6000
 
 
-def pooled_covariances(project: ProjectConfig, runs: Sequence[RunSpec], stream: str,
-                       bands: Sequence[str]) -> dict[str, mne.Covariance]:
+def pooled_covariances(
+    project: ProjectConfig, runs: Sequence[RunSpec], stream: str, bands: Sequence[str]
+) -> dict[str, mne.Covariance]:
     """Per band, one empirical covariance shared by a participant's Fast and Slow runs.
 
     Each condition's covariance is the sample-weighted mean over its runs'
@@ -110,7 +111,8 @@ def run_part(
         verbose=False,
     )
     fwd = mne.read_forward_solution(
-        require_file(sources_layout.forward(**entities), purpose="forward"), verbose=False,
+        require_file(sources_layout.forward(**entities), purpose="forward"),
+        verbose=False,
     )
     filters = beamformer(raw.info, fwd, cov, shared, operator, rank)
     names = list(filters["ch_names"])
@@ -124,41 +126,83 @@ def run_part(
     n_cortex = int(fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"])
 
     result = band_power_run(
-        project, run, stream=stream, bands=(band,), locks=locks,
-        source_root=source_root, output_root=output_root, n_jobs=n_jobs,
-        variant=VARIANT, raw=raw, operator=(fwd["src"], names, weights, n_cortex, 0),
+        project,
+        run,
+        stream=stream,
+        bands=(band,),
+        locks=locks,
+        source_root=source_root,
+        output_root=output_root,
+        n_jobs=n_jobs,
+        variant=VARIANT,
+        raw=raw,
+        operator=(fwd["src"], names, weights, n_cortex, 0),
         attrs={
-            "method": "LCMV", "event_responses": "kept",
+            "method": "LCMV",
+            "event_responses": "kept",
             "orientation": "max-power per source",
             "covariance": "band, pooled over Fast and Slow runs, conditions equal",
-            "noise_covariance": "band-matched empty room", "rank": rank, "reg": BEAMFORMER_REG,
+            "noise_covariance": "band-matched empty room",
+            "rank": rank,
+            "reg": BEAMFORMER_REG,
             "loading_over_median_kept": loading_over_median_kept,
             "filter_imaginary_ratio": imaginary,
         },
-        dtype=np.float32, chunk=CHUNK,
+        dtype=np.float32,
+        chunk=CHUNK,
     )
     return result.outputs[0]
 
 
 def subject_band(
-    project: ProjectConfig, subject: str, *, stream: str, band: str,
-    source_root: Optional[str | Path] = None, output_root: Optional[str | Path] = None,
-    n_jobs: int = 1, overwrite: bool = False, locks: Sequence[str] = LOCKS,
+    project: ProjectConfig,
+    subject: str,
+    *,
+    stream: str,
+    band: str,
+    source_root: Optional[str | Path] = None,
+    output_root: Optional[str | Path] = None,
+    n_jobs: int = 1,
+    overwrite: bool = False,
+    locks: Sequence[str] = LOCKS,
 ) -> WorkflowResult:
     """Every Fast and Slow run of one subject in one stream and band, through band LCMV filters."""
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     runs = [run for run, _ in task_meg_sessions(project.bids_root, subject, task=project.task)]
-    todo = [run for run in runs if overwrite or not destination.band_power_part(
-        subject=subject, run=run.run, condition=run.condition, stream=stream, band=band, space=PARCELLATION,
-        variant=VARIANT).is_file()]
+    todo = [
+        run
+        for run in runs
+        if overwrite
+        or not destination.band_power_part(
+            subject=subject,
+            run=run.run,
+            condition=run.condition,
+            stream=stream,
+            band=band,
+            space=PARCELLATION,
+            variant=VARIANT,
+        ).is_file()
+    ]
     outputs = []
     if todo:
         shared = pooled_covariances(project, runs, stream, [band])[band]
         for run in todo:
-            written = run_part(project, run, stream=stream, band=band, shared=shared, locks=locks,
-                               source_root=source_root, output_root=output_root, n_jobs=n_jobs)
+            written = run_part(
+                project,
+                run,
+                stream=stream,
+                band=band,
+                shared=shared,
+                locks=locks,
+                source_root=source_root,
+                output_root=output_root,
+                n_jobs=n_jobs,
+            )
             if written is not None:
                 outputs.append(written)
                 print("wrote", written, flush=True)
-    return WorkflowResult(stage="beamformer_power", outputs=tuple(outputs),
-                          settings={"subject": subject, "stream": stream, "band": band, "variant": VARIANT})
+    return WorkflowResult(
+        stage="beamformer_power",
+        outputs=tuple(outputs),
+        settings={"subject": subject, "stream": stream, "band": band, "variant": VARIANT},
+    )

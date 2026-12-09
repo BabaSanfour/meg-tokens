@@ -59,6 +59,7 @@ where = ["."]
 include = ["meg_tokens*"]
 
 [tool.ruff]
+line-length = 100
 extend-exclude = ["archive"]
 
 [tool.ruff.lint]

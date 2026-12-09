@@ -33,57 +33,75 @@ from behavior_figure1 import (
 
 
 def test_pairwise_contrast_orients_forward_and_reversed_pairs():
-    pairwise = pd.DataFrame([
-        {
-            "model_a": "filtered_fixed",
-            "model_b": "urgency",
-            "condition": "all",
-            "criterion": "heldout_log_likelihood_per_trial",
-            "direction": "a_minus_b_positive_favors_model_a",
-            "mean": -0.12,
-            "ci95_low": -0.18,
-            "ci95_high": -0.06,
-            "p": 0.0004,
-        },
-        {
-            "model_a": "filtered_fixed",
-            "model_b": "urgency",
-            "condition": "fast",
-            "criterion": "heldout_log_likelihood_per_trial",
-            "direction": "a_minus_b_positive_favors_model_a",
-            "mean": -0.99,
-            "ci95_low": -1.50,
-            "ci95_high": -0.50,
-            "p": 0.5,
-        },
-    ])
+    pairwise = pd.DataFrame(
+        [
+            {
+                "model_a": "filtered_fixed",
+                "model_b": "urgency",
+                "condition": "all",
+                "criterion": "heldout_log_likelihood_per_trial",
+                "direction": "a_minus_b_positive_favors_model_a",
+                "mean": -0.12,
+                "ci95_low": -0.18,
+                "ci95_high": -0.06,
+                "p": 0.0004,
+            },
+            {
+                "model_a": "filtered_fixed",
+                "model_b": "urgency",
+                "condition": "fast",
+                "criterion": "heldout_log_likelihood_per_trial",
+                "direction": "a_minus_b_positive_favors_model_a",
+                "mean": -0.99,
+                "ci95_low": -1.50,
+                "ci95_high": -0.50,
+                "p": 0.5,
+            },
+        ]
+    )
 
     forward = _pairwise_contrast(pairwise, "filtered_fixed", "urgency")
     assert forward == pytest.approx({"mean": -0.12, "ci_low": -0.18, "ci_high": -0.06, "p": 0.0004})
 
     reversed_row = _pairwise_contrast(pairwise, "urgency", "filtered_fixed")
-    assert reversed_row == pytest.approx({"mean": 0.12, "ci_low": 0.06, "ci_high": 0.18, "p": 0.0004})
+    assert reversed_row == pytest.approx(
+        {"mean": 0.12, "ci_low": 0.06, "ci_high": 0.18, "p": 0.0004}
+    )
     assert _pairwise_contrast(pairwise, "ddm", "urgency") is None
 
 
 def test_pairwise_contrast_rejects_unexpected_direction():
-    bad = pd.DataFrame([{
-        "model_a": "a", "model_b": "b", "condition": "all",
-        "criterion": "heldout_log_likelihood_per_trial",
-        "direction": "b_minus_a", "mean": 0.1, "ci95_low": 0.0, "ci95_high": 0.2, "p": 0.05,
-    }])
+    bad = pd.DataFrame(
+        [
+            {
+                "model_a": "a",
+                "model_b": "b",
+                "condition": "all",
+                "criterion": "heldout_log_likelihood_per_trial",
+                "direction": "b_minus_a",
+                "mean": 0.1,
+                "ci95_low": 0.0,
+                "ci95_high": 0.2,
+                "p": 0.05,
+            }
+        ]
+    )
     with pytest.raises(AssertionError):
         _pairwise_contrast(bad, "a", "b")
 
 
 def test_urgency_contrast_rows_select_model():
-    stats_table = pd.DataFrame({
-        "analysis": ["ssm_urgency_condition_contrast"] * 2 + ["other"],
-        "model": ["urgency", "urgency_logodds", "ddm"],
-        "parameter": ["urgency_scale"] * 3,
-    })
+    stats_table = pd.DataFrame(
+        {
+            "analysis": ["ssm_urgency_condition_contrast"] * 2 + ["other"],
+            "model": ["urgency", "urgency_logodds", "ddm"],
+            "parameter": ["urgency_scale"] * 3,
+        }
+    )
     assert urgency_contrast_rows(stats_table)["model"].tolist() == ["urgency"]
-    assert urgency_contrast_rows(stats_table, "urgency_logodds")["model"].tolist() == ["urgency_logodds"]
+    assert urgency_contrast_rows(stats_table, "urgency_logodds")["model"].tolist() == [
+        "urgency_logodds"
+    ]
 
 
 def test_ci_includes_zero():
@@ -112,58 +130,64 @@ def test_robustness_vertical_panel_filters_by_model_and_parameter():
     class _FakeTables:
         def analysis(self, name: str) -> pd.DataFrame:
             if name == "ssmcomparisonstats":
-                return pd.DataFrame([{
-                    "analysis": "ssm_urgency_condition_contrast",
-                    "model": "urgency",
-                    "parameter": "urgency_scale",
-                    "mean_difference": -0.20,
-                    "ci95_low": -0.25,
-                    "ci95_high": -0.15,
-                    "p": 1e-5,
-                }])
+                return pd.DataFrame(
+                    [
+                        {
+                            "analysis": "ssm_urgency_condition_contrast",
+                            "model": "urgency",
+                            "parameter": "urgency_scale",
+                            "mean_difference": -0.20,
+                            "ci95_low": -0.25,
+                            "ci95_high": -0.15,
+                            "p": 1e-5,
+                        }
+                    ]
+                )
             if name == "ssmrobustnessstats":
-                return pd.DataFrame([
-                    {
-                        "analysis": "ssm_robustness_parameter_contrast",
-                        "configuration": "solver_20ms",
-                        "model": "urgency",
-                        "parameter": "urgency_scale",
-                        "mean_difference": -0.18,
-                        "ci95_low": -0.23,
-                        "ci95_high": -0.13,
-                        "p": 1e-4,
-                    },
-                    {
-                        "analysis": "ssm_robustness_parameter_contrast",
-                        "configuration": "nondecision_below_zero",
-                        "model": "urgency",
-                        "parameter": "urgency_scale",
-                        "mean_difference": -0.16,
-                        "ci95_low": -0.21,
-                        "ci95_high": -0.11,
-                        "p": 2e-4,
-                    },
-                    {
-                        "analysis": "ssm_robustness_parameter_contrast",
-                        "configuration": "expanded_bounds",
-                        "model": "urgency",
-                        "parameter": "urgency_scale",
-                        "mean_difference": -0.24,
-                        "ci95_low": -0.30,
-                        "ci95_high": -0.18,
-                        "p": 5e-5,
-                    },
-                    {
-                        "analysis": "ssm_robustness_parameter_contrast",
-                        "configuration": "solver_20ms",
-                        "model": "urgency_logodds",
-                        "parameter": "urgency_scale",
-                        "mean_difference": -0.99,
-                        "ci95_low": -1.20,
-                        "ci95_high": -0.78,
-                        "p": 1e-4,
-                    },
-                ])
+                return pd.DataFrame(
+                    [
+                        {
+                            "analysis": "ssm_robustness_parameter_contrast",
+                            "configuration": "solver_20ms",
+                            "model": "urgency",
+                            "parameter": "urgency_scale",
+                            "mean_difference": -0.18,
+                            "ci95_low": -0.23,
+                            "ci95_high": -0.13,
+                            "p": 1e-4,
+                        },
+                        {
+                            "analysis": "ssm_robustness_parameter_contrast",
+                            "configuration": "nondecision_below_zero",
+                            "model": "urgency",
+                            "parameter": "urgency_scale",
+                            "mean_difference": -0.16,
+                            "ci95_low": -0.21,
+                            "ci95_high": -0.11,
+                            "p": 2e-4,
+                        },
+                        {
+                            "analysis": "ssm_robustness_parameter_contrast",
+                            "configuration": "expanded_bounds",
+                            "model": "urgency",
+                            "parameter": "urgency_scale",
+                            "mean_difference": -0.24,
+                            "ci95_low": -0.30,
+                            "ci95_high": -0.18,
+                            "p": 5e-5,
+                        },
+                        {
+                            "analysis": "ssm_robustness_parameter_contrast",
+                            "configuration": "solver_20ms",
+                            "model": "urgency_logodds",
+                            "parameter": "urgency_scale",
+                            "mean_difference": -0.99,
+                            "ci95_low": -1.20,
+                            "ci95_high": -0.78,
+                            "p": 1e-4,
+                        },
+                    ]
+                )
             raise KeyError(name)
 
     fig = Figure()
@@ -197,33 +221,93 @@ def test_early_state_panel_omits_incomplete_levels():
     subjects = [f"H{i:02d}" for i in range(1, 5)]
     profile_rows = []
     for idx, subject in enumerate(subjects):
-        profile_rows.extend([
-            {"subject": subject, "condition": "all", "trial_class_name": "easy",
-             "sp_design_early": levels[2], "mean_dt_ms": 1050.0 + 10 * idx, "accuracy": 0.98},
-            {"subject": subject, "condition": "all", "trial_class_name": "easy",
-             "sp_design_early": levels[3], "mean_dt_ms": 950.0 + 10 * idx, "accuracy": 0.99},
-            {"subject": subject, "condition": "all", "trial_class_name": "ambiguous",
-             "sp_design_early": levels[1], "mean_dt_ms": 1420.0 + 10 * idx, "accuracy": 0.75},
-            {"subject": subject, "condition": "all", "trial_class_name": "ambiguous",
-             "sp_design_early": levels[2], "mean_dt_ms": 1410.0 + 10 * idx, "accuracy": 0.78},
-            {"subject": subject, "condition": "all", "trial_class_name": "misleading",
-             "sp_design_early": levels[1], "mean_dt_ms": 1350.0 + 10 * idx, "accuracy": 0.38},
-        ])
+        profile_rows.extend(
+            [
+                {
+                    "subject": subject,
+                    "condition": "all",
+                    "trial_class_name": "easy",
+                    "sp_design_early": levels[2],
+                    "mean_dt_ms": 1050.0 + 10 * idx,
+                    "accuracy": 0.98,
+                },
+                {
+                    "subject": subject,
+                    "condition": "all",
+                    "trial_class_name": "easy",
+                    "sp_design_early": levels[3],
+                    "mean_dt_ms": 950.0 + 10 * idx,
+                    "accuracy": 0.99,
+                },
+                {
+                    "subject": subject,
+                    "condition": "all",
+                    "trial_class_name": "ambiguous",
+                    "sp_design_early": levels[1],
+                    "mean_dt_ms": 1420.0 + 10 * idx,
+                    "accuracy": 0.75,
+                },
+                {
+                    "subject": subject,
+                    "condition": "all",
+                    "trial_class_name": "ambiguous",
+                    "sp_design_early": levels[2],
+                    "mean_dt_ms": 1410.0 + 10 * idx,
+                    "accuracy": 0.78,
+                },
+                {
+                    "subject": subject,
+                    "condition": "all",
+                    "trial_class_name": "misleading",
+                    "sp_design_early": levels[1],
+                    "mean_dt_ms": 1350.0 + 10 * idx,
+                    "accuracy": 0.38,
+                },
+            ]
+        )
     # Partial-cohort Misleading cell at 0 of 3 tokens (1 of 4 participants).
-    profile_rows.append({
-        "subject": subjects[0], "condition": "all", "trial_class_name": "misleading",
-        "sp_design_early": levels[0], "mean_dt_ms": 780.0, "accuracy": 0.0,
-    })
-    stats_df = pd.DataFrame([
-        {"term": "class_contrast_at_level", "measure": "mean_dt_ms",
-         "trial_class_name": "ambiguous_vs_misleading", "sp_design_early": levels[1], "p": 0.002},
-        {"term": "class_contrast_at_level", "measure": "mean_dt_ms",
-         "trial_class_name": "ambiguous_vs_easy", "sp_design_early": levels[2], "p": 1e-12},
-        {"term": "class_contrast_at_level", "measure": "accuracy",
-         "trial_class_name": "ambiguous_vs_misleading", "sp_design_early": levels[1], "p": 1e-10},
-        {"term": "class_contrast_at_level", "measure": "accuracy",
-         "trial_class_name": "ambiguous_vs_easy", "sp_design_early": levels[2], "p": 1e-12},
-    ])
+    profile_rows.append(
+        {
+            "subject": subjects[0],
+            "condition": "all",
+            "trial_class_name": "misleading",
+            "sp_design_early": levels[0],
+            "mean_dt_ms": 780.0,
+            "accuracy": 0.0,
+        }
+    )
+    stats_df = pd.DataFrame(
+        [
+            {
+                "term": "class_contrast_at_level",
+                "measure": "mean_dt_ms",
+                "trial_class_name": "ambiguous_vs_misleading",
+                "sp_design_early": levels[1],
+                "p": 0.002,
+            },
+            {
+                "term": "class_contrast_at_level",
+                "measure": "mean_dt_ms",
+                "trial_class_name": "ambiguous_vs_easy",
+                "sp_design_early": levels[2],
+                "p": 1e-12,
+            },
+            {
+                "term": "class_contrast_at_level",
+                "measure": "accuracy",
+                "trial_class_name": "ambiguous_vs_misleading",
+                "sp_design_early": levels[1],
+                "p": 1e-10,
+            },
+            {
+                "term": "class_contrast_at_level",
+                "measure": "accuracy",
+                "trial_class_name": "ambiguous_vs_easy",
+                "sp_design_early": levels[2],
+                "p": 1e-12,
+            },
+        ]
+    )
 
     class _FakeTables:
         def analysis(self, name: str) -> pd.DataFrame:
@@ -237,11 +321,13 @@ def test_early_state_panel_omits_incomplete_levels():
         fig = Figure()
         ax = fig.add_subplot(111)
         early_state_panel(ax, _FakeTables(), measure, ylabel)
-        plotted_x = np.concatenate([
-            np.asarray(line.get_xdata(), dtype=float)
-            for line in ax.lines
-            if line.get_marker() == "o"
-        ])
+        plotted_x = np.concatenate(
+            [
+                np.asarray(line.get_xdata(), dtype=float)
+                for line in ax.lines
+                if line.get_marker() == "o"
+            ]
+        )
         assert plotted_x.size == 5
         assert np.all(plotted_x > levels[0] + 0.1)
         np.testing.assert_allclose(ax.get_xticks(), [levels[1], levels[2], levels[3]])

@@ -91,9 +91,7 @@ def subject_condition_groups(
             selected = (
                 subject_trials.copy()
                 if name == "all"
-                else subject_trials.loc[
-                    subject_trials["condition"] == CONDITION_BY_KEY[name]
-                ]
+                else subject_trials.loc[subject_trials["condition"] == CONDITION_BY_KEY[name]]
             )
             if skip_empty and selected.empty:
                 continue

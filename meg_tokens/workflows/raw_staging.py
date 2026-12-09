@@ -187,9 +187,7 @@ def _matching_tdms_files(project: ProjectConfig, subject: str) -> list[Path]:
     subject_dir = Path(project.behavior_root) / subject
     ignored = set(project.behavior_ignore_files)
 
-    candidates = [
-        path for path in sorted(subject_dir.glob("*.tdms")) if path.name not in ignored
-    ]
+    candidates = [path for path in sorted(subject_dir.glob("*.tdms")) if path.name not in ignored]
     unmatched = [path.name for path in candidates if not FILENAME_RE.match(path.name)]
     if unmatched:
         raise ValueError(
@@ -291,7 +289,9 @@ def apply_raw_staging(
         )
         outputs.append(anat_path.fpath)
 
-    staged_subjects = sorted(set(staged["subject"])) if subject_filter is None else sorted(subject_filter)
+    staged_subjects = (
+        sorted(set(staged["subject"])) if subject_filter is None else sorted(subject_filter)
+    )
     for subject in staged_subjects:
         for tdms_path in _matching_tdms_files(project, subject):
             beh_path = write_beh_bids(tdms_path, bids_root=project.bids_root, task=project.task)

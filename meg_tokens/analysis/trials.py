@@ -64,10 +64,9 @@ def join_trial_table(
     out["evidence_side_at_decision"] = evidence_side_at_decision(
         lead_correct, out["nCorrectChoice"]
     )
-    out["model_time_at_lock_zero_s"] = (
-        pd.to_numeric(out["lock_onset_s"], errors="coerce")
-        - pd.to_numeric(out["go_onset_s"], errors="coerce")
-    )
+    out["model_time_at_lock_zero_s"] = pd.to_numeric(
+        out["lock_onset_s"], errors="coerce"
+    ) - pd.to_numeric(out["go_onset_s"], errors="coerce")
     out["error_lead_favoured_unchosen"] = error_lead_favoured_unchosen(is_correct, lead_chosen)
 
     scorable = out["primary_analysis_eligible"].to_numpy(dtype=bool) & scorable_mask(out)
@@ -85,9 +84,7 @@ def join_trial_table(
         values=list(_SSM_PRED_COLUMNS),
     ).reindex(columns=expected_cols)
     wide_preds.columns = [
-        f"{model}_{dst}"
-        for model in LATENT_MODELS
-        for dst in _SSM_PRED_COLUMNS.values()
+        f"{model}_{dst}" for model in LATENT_MODELS for dst in _SSM_PRED_COLUMNS.values()
     ]
     out = out.join(wide_preds.astype(float), on="trial_id", how="left", validate="one_to_one")
 

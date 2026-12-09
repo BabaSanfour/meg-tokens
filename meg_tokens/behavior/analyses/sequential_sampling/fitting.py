@@ -79,9 +79,7 @@ def decision_frame(trials: pd.DataFrame) -> pd.DataFrame:
             "correct": kept["isCorrect"].astype("boolean").astype(int).to_numpy(),
             "lead_path": [
                 lead_path(directions, int(target))
-                for directions, target in zip(
-                    kept["token_directions"], kept["nCorrectChoice"]
-                )
+                for directions, target in zip(kept["token_directions"], kept["nCorrectChoice"])
             ],
             "trial_class": kept["trial_class_name"].astype(str).to_numpy(),
             "trial_id": kept["trial_id"].astype(str).to_numpy(),
@@ -134,9 +132,7 @@ def sample(frame: pd.DataFrame, settings: FitSettings):
 
     latest = float(frame["rt"].max())
     if latest >= settings.t_dur_s - settings.solver_step_s:
-        raise ValueError(
-            f"decision time {latest:.3f} s reaches the {settings.t_dur_s} s horizon"
-        )
+        raise ValueError(f"decision time {latest:.3f} s reaches the {settings.t_dur_s} s horizon")
     return pyddm.Sample.from_pandas_dataframe(
         frame[["rt", "correct", "lead_path"]],
         rt_column_name="rt",
@@ -273,8 +269,11 @@ def _fit_start(
         )
     except Exception as error:  # pragma: no cover - solver-specific failures
         return {
-            "start": int(start), "objective": None, "estimates": None,
-            "message": "", "error": f"start_{start}:{type(error).__name__}:{error}",
+            "start": int(start),
+            "objective": None,
+            "estimates": None,
+            "message": "",
+            "error": f"start_{start}:{type(error).__name__}:{error}",
         }
     return {
         "start": int(start),
@@ -314,7 +313,8 @@ NO_FIT: dict[str, object] = {
     "fit_error": "",
 }
 DIAGNOSTIC_COLUMNS = (
-    "n_starts", *(name for name in NO_FIT if name != "log_likelihood"),
+    "n_starts",
+    *(name for name in NO_FIT if name != "log_likelihood"),
 )
 
 
@@ -335,7 +335,8 @@ def _finish_fit(
     """
     starts = sorted(starts, key=lambda result: result["start"])
     candidates = [
-        result for result in starts
+        result
+        for result in starts
         if result["objective"] is not None and np.isfinite(result["objective"])
     ]
     fit_errors = [result["error"] for result in starts if result["error"]]
@@ -348,8 +349,11 @@ def _finish_fit(
     )
     if compute_uncertainty:
         standard_errors = _standard_errors(
-            model, sample(frame, settings), estimates,
-            nested_parameters + boundary_parameters, settings=settings,
+            model,
+            sample(frame, settings),
+            estimates,
+            nested_parameters + boundary_parameters,
+            settings=settings,
         )
     else:
         standard_errors = {name: float("nan") for name in MODEL_PARAMETERS[model]}
@@ -494,16 +498,20 @@ def fit_sequential_sampling_models(
     ]
     fits = fit_tasks(
         [(model, cells[index][2]) for index, model in tasks],
-        n_jobs=n_jobs, n_starts=n_starts,
-        compute_uncertainty=compute_uncertainty, settings=settings,
+        n_jobs=n_jobs,
+        n_starts=n_starts,
+        compute_uncertainty=compute_uncertainty,
+        settings=settings,
     )
     fitted = dict(zip(tasks, fits))
-    parameter_columns = list(dict.fromkeys(
-        column
-        for model in models
-        for name in MODEL_PARAMETERS[model]
-        for column in (name, f"{name}_se")
-    ))
+    parameter_columns = list(
+        dict.fromkeys(
+            column
+            for model in models
+            for name in MODEL_PARAMETERS[model]
+            for column in (name, f"{name}_se")
+        )
+    )
     defaults = {**NO_FIT, "n_starts": n_starts}
     fitted = {key: {**defaults, **fit} for key, fit in fitted.items()}
     not_fitted = {**defaults, "fit_error": "insufficient_trials"}
@@ -520,22 +528,24 @@ def fit_sequential_sampling_models(
             }
         for model in models:
             fit = fitted.get((index, model), not_fitted)
-            rows.append({
-                "subject": subject,
-                "condition": condition,
-                "model": model,
-                "n_trials": int(len(frame)),
-                "n_token_sequences": int(frame["lead_path"].nunique()),
-                "n_parameters": len(MODEL_PARAMETERS[model]),
-                "log_likelihood": fit["log_likelihood"],
-                "t_dur_s": settings.t_dur_s,
-                **criteria[model],
-                "delta_aic": criteria[model]["aic"] - criteria["ddm"]["aic"],
-                "delta_bic": criteria[model]["bic"] - criteria["ddm"]["bic"],
-                "converged": bool(fit["optimizer_success"]),
-                **{column: fit.get(column, float("nan")) for column in parameter_columns},
-                **{column: fit[column] for column in DIAGNOSTIC_COLUMNS},
-            })
+            rows.append(
+                {
+                    "subject": subject,
+                    "condition": condition,
+                    "model": model,
+                    "n_trials": int(len(frame)),
+                    "n_token_sequences": int(frame["lead_path"].nunique()),
+                    "n_parameters": len(MODEL_PARAMETERS[model]),
+                    "log_likelihood": fit["log_likelihood"],
+                    "t_dur_s": settings.t_dur_s,
+                    **criteria[model],
+                    "delta_aic": criteria[model]["aic"] - criteria["ddm"]["aic"],
+                    "delta_bic": criteria[model]["bic"] - criteria["ddm"]["bic"],
+                    "converged": bool(fit["optimizer_success"]),
+                    **{column: fit.get(column, float("nan")) for column in parameter_columns},
+                    **{column: fit[column] for column in DIAGNOSTIC_COLUMNS},
+                }
+            )
     return pd.DataFrame(rows)
 
 
@@ -555,16 +565,18 @@ def mechanistic_model_statistics(fits: pd.DataFrame) -> pd.DataFrame:
     for (model, condition), group in candidates.groupby(["model", "condition"], sort=True):
         for criterion in ("aic", "bic"):
             contrast = paired_contrast_from_differences(group[f"delta_{criterion}"])
-            rows.append({
-                "analysis": "ssm_mechanistic_model_comparison",
-                "model": model,
-                "condition": condition,
-                "criterion": criterion,
-                "test": "one_sample_vs_zero",
-                "n_subjects_favoring_candidate": contrast.pop("n_subjects_favoring_b"),
-                "n_subjects_favoring_ddm": contrast.pop("n_subjects_favoring_a"),
-                **contrast,
-            })
+            rows.append(
+                {
+                    "analysis": "ssm_mechanistic_model_comparison",
+                    "model": model,
+                    "condition": condition,
+                    "criterion": criterion,
+                    "test": "one_sample_vs_zero",
+                    "n_subjects_favoring_candidate": contrast.pop("n_subjects_favoring_b"),
+                    "n_subjects_favoring_ddm": contrast.pop("n_subjects_favoring_a"),
+                    **contrast,
+                }
+            )
     return pd.DataFrame(rows)
 
 
@@ -592,6 +604,7 @@ def near_limit(fits: pd.DataFrame, parameter: str, side: str = "upper") -> pd.Se
     (``<parameter>_lower_bound``/``_upper_bound``, which the robustness grid
     writes) is used when present, :data:`PARAMETER_RANGES` otherwise.
     """
+
     def column(name: str, default: float) -> pd.Series:
         return pd.to_numeric(fits.get(name, pd.Series(default, index=fits.index)), errors="coerce")
 

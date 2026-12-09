@@ -73,9 +73,7 @@ def test_one_sample_statistics_match_scipy_and_degrade_explicitly():
 
     empty = one_sample_statistics([])
     assert empty["n_subjects"] == 0
-    assert all(
-        np.isnan(empty[field]) for field in ("mean", "sem", "t", "p", "df", "cohens_dz")
-    )
+    assert all(np.isnan(empty[field]) for field in ("mean", "sem", "t", "p", "df", "cohens_dz"))
 
     single = one_sample_statistics([2.0])
     assert single["n_subjects"] == 1
@@ -111,13 +109,15 @@ def test_confidence_interval_matches_t_quantiles_and_rejects_invalid_df():
 
 def _cells() -> np.ndarray:
     """Five subjects by a 2 x 3 within-subject design, row-major cells."""
-    return np.array([
-        [10.0, 14.0, 19.0, 12.0, 17.0, 20.0],
-        [11.0, 16.0, 18.0, 15.0, 18.0, 24.0],
-        [9.0, 13.0, 21.0, 11.0, 16.0, 23.0],
-        [12.0, 15.0, 20.0, 14.0, 19.0, 22.0],
-        [8.0, 12.0, 17.0, 13.0, 15.0, 21.0],
-    ])
+    return np.array(
+        [
+            [10.0, 14.0, 19.0, 12.0, 17.0, 20.0],
+            [11.0, 16.0, 18.0, 15.0, 18.0, 24.0],
+            [9.0, 13.0, 21.0, 11.0, 16.0, 23.0],
+            [12.0, 15.0, 20.0, 14.0, 19.0, 22.0],
+            [8.0, 12.0, 17.0, 13.0, 15.0, 21.0],
+        ]
+    )
 
 
 def _effects(matrix, levels=(2, 3)):
@@ -160,8 +160,7 @@ def test_each_effect_is_tested_against_its_own_error_term_and_carries_none_of_th
 
     effect = effects["factor2"]
     assert effect["partial_eta_squared"] == pytest.approx(
-        effect["sum_squares_effect"]
-        / (effect["sum_squares_effect"] + effect["sum_squares_error"])
+        effect["sum_squares_effect"] / (effect["sum_squares_effect"] + effect["sum_squares_error"])
     )
     assert 0.0 <= effect["partial_eta_squared"] <= 1.0
 
@@ -177,13 +176,15 @@ def test_greenhouse_geisser_matches_abdi_2010_table_1_and_factorial_properties()
       - GG epsilon = 336^2 / (3 * 84384) = 112896 / 253152 = 0.4460
       - Adjusted df = (1.34, 5.35), p_gg = 0.060 (reported .059 in Abdi 2010)
     """
-    abdi_table_1 = np.array([
-        [76.0, 64.0, 34.0, 26.0],
-        [60.0, 48.0, 46.0, 30.0],
-        [58.0, 34.0, 32.0, 28.0],
-        [46.0, 46.0, 32.0, 28.0],
-        [30.0, 18.0, 36.0, 28.0],
-    ])
+    abdi_table_1 = np.array(
+        [
+            [76.0, 64.0, 34.0, 26.0],
+            [60.0, 48.0, 46.0, 30.0],
+            [58.0, 34.0, 32.0, 28.0],
+            [46.0, 46.0, 32.0, 28.0],
+            [30.0, 18.0, 36.0, 28.0],
+        ]
+    )
     [row] = repeated_measures_anova(abdi_table_1, (4,))
 
     assert row["df_effect"] == 3.0
@@ -214,12 +215,15 @@ def test_greenhouse_geisser_matches_abdi_2010_table_1_and_factorial_properties()
     assert effects["factor1xfactor2"]["p_gg"] == pytest.approx(diff_row["p_gg"])
 
     # Exactly spherical subject residuals across 3 levels give gg_epsilon == 1.0.
-    spherical = np.array([
-        [1.0, -1.0, 0.0],
-        [-1.0, 1.0, 0.0],
-        [1.0, 1.0, -2.0],
-        [-1.0, -1.0, 2.0],
-    ], dtype=float)
+    spherical = np.array(
+        [
+            [1.0, -1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [1.0, 1.0, -2.0],
+            [-1.0, -1.0, 2.0],
+        ],
+        dtype=float,
+    )
     spherical[:2] /= np.sqrt(2.0)
     spherical[2:] /= np.sqrt(6.0)
     spherical = spherical + np.array([0.0, 1.0, 3.0])[None, :]

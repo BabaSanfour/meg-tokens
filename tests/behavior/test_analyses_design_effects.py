@@ -49,8 +49,7 @@ def test_a_purely_multiplicative_condition_effect_interacts_on_ms_but_not_on_log
             "trial_class_name": class_name,
             "n_trials": 50,
             "mean_dt_ms": (
-                baselines[code] * subject_scale * factor
-                * float(np.exp(rng.normal(0.0, 0.04)))
+                baselines[code] * subject_scale * factor * float(np.exp(rng.normal(0.0, 0.04)))
             ),
             "accuracy": 0.8,
         }
@@ -66,9 +65,7 @@ def test_a_purely_multiplicative_condition_effect_interacts_on_ms_but_not_on_log
     assert condition_rows["gg_epsilon"].to_numpy() == pytest.approx(1.0)
     assert condition_rows["p_gg"].to_numpy() == pytest.approx(condition_rows["p"].to_numpy())
 
-    interaction = anova.loc[
-        anova["effect"] == "condition_x_trial_class"
-    ].set_index("measure")
+    interaction = anova.loc[anova["effect"] == "condition_x_trial_class"].set_index("measure")
 
     assert interaction.loc["mean_dt_ms", "p"] < 0.05
     assert interaction.loc["mean_dt_ms", "p_gg"] < 0.05
@@ -97,19 +94,22 @@ def _scaled_cells(factor=1.20, n_subjects=6, jitter=0.05):
     """
     base = {"easy": 800.0, "ambiguous": 1400.0, "misleading": 1200.0}
     accuracy = {"easy": 0.99, "ambiguous": 0.77, "misleading": 0.37}
-    return pd.DataFrame([
-        {
-            "subject": f"H{index + 1:02d}",
-            "condition": condition,
-            "trial_class_name": class_name,
-            "mean_dt_ms": (level + 20.0 * index) * (subject_factor if condition == "slow" else 1.0),
-            "accuracy": accuracy[class_name] + 0.005 * index,
-        }
-        for index in range(n_subjects)
-        for subject_factor in [factor * np.exp(jitter * (1 if index % 2 == 0 else -1))]
-        for class_name, level in base.items()
-        for condition in ("fast", "slow")
-    ])
+    return pd.DataFrame(
+        [
+            {
+                "subject": f"H{index + 1:02d}",
+                "condition": condition,
+                "trial_class_name": class_name,
+                "mean_dt_ms": (level + 20.0 * index)
+                * (subject_factor if condition == "slow" else 1.0),
+                "accuracy": accuracy[class_name] + 0.005 * index,
+            }
+            for index in range(n_subjects)
+            for subject_factor in [factor * np.exp(jitter * (1 if index % 2 == 0 else -1))]
+            for class_name, level in base.items()
+            for condition in ("fast", "slow")
+        ]
+    )
 
 
 def test_accuracy_is_tested_against_chance_not_zero():
@@ -315,7 +315,8 @@ def _scheduled_class_session(subject="H01", n_subjects=1, positional_ms=0.0):
                     trial_class_name=classes,
                     dt_ms=[
                         (800.0 if name_ == "easy" else 1200.0)
-                        + positional_ms * position + 10.0 * index
+                        + positional_ms * position
+                        + 10.0 * index
                         for name_, position in zip(classes, positions)
                     ],
                 )

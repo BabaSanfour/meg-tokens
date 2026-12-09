@@ -53,9 +53,7 @@ def pca_replication(
         )
 
     loo = leave_one_out_stability(fit_means, _fit_components, components, n_reference=k)
-    loo["passed"] = (loo["median_abs_cos"] >= loo_median_min) & (
-        loo["min_abs_cos"] >= loo_min_min
-    )
+    loo["passed"] = (loo["median_abs_cos"] >= loo_median_min) & (loo["min_abs_cos"] >= loo_min_min)
     sh = split_half_stability(
         fit_means,
         _fit_components,

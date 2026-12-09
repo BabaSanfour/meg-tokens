@@ -74,20 +74,46 @@ def _model(name, **values):
     return build_model(name, {**defaults, **values})
 
 
-_UNEQUAL_FOLDS = pd.DataFrame([
-    {"subject": "H01", "condition": "fast", "model": "ddm", "fold": 0,
-     "n_test": 1, "heldout_log_likelihood": -1.0,
-     "heldout_log_likelihood_per_trial": -1.0},
-    {"subject": "H01", "condition": "fast", "model": "ddm", "fold": 1,
-     "n_test": 3, "heldout_log_likelihood": -6.0,
-     "heldout_log_likelihood_per_trial": -2.0},
-    {"subject": "H01", "condition": "fast", "model": "urgency", "fold": 0,
-     "n_test": 1, "heldout_log_likelihood": -0.5,
-     "heldout_log_likelihood_per_trial": -0.5},
-    {"subject": "H01", "condition": "fast", "model": "urgency", "fold": 1,
-     "n_test": 3, "heldout_log_likelihood": -3.0,
-     "heldout_log_likelihood_per_trial": -1.0},
-])
+_UNEQUAL_FOLDS = pd.DataFrame(
+    [
+        {
+            "subject": "H01",
+            "condition": "fast",
+            "model": "ddm",
+            "fold": 0,
+            "n_test": 1,
+            "heldout_log_likelihood": -1.0,
+            "heldout_log_likelihood_per_trial": -1.0,
+        },
+        {
+            "subject": "H01",
+            "condition": "fast",
+            "model": "ddm",
+            "fold": 1,
+            "n_test": 3,
+            "heldout_log_likelihood": -6.0,
+            "heldout_log_likelihood_per_trial": -2.0,
+        },
+        {
+            "subject": "H01",
+            "condition": "fast",
+            "model": "urgency",
+            "fold": 0,
+            "n_test": 1,
+            "heldout_log_likelihood": -0.5,
+            "heldout_log_likelihood_per_trial": -0.5,
+        },
+        {
+            "subject": "H01",
+            "condition": "fast",
+            "model": "urgency",
+            "fold": 1,
+            "n_test": 3,
+            "heldout_log_likelihood": -3.0,
+            "heldout_log_likelihood_per_trial": -1.0,
+        },
+    ]
+)
 
 
 # --- evidence trajectory ------------------------------------------------------
@@ -187,16 +213,22 @@ def test_models_in_the_same_drift_family_compute_the_same_drift(model, reference
         pytest.param("ddm", {"bound": 1.5}, lambda t: 1.5, id="ddm"),
         pytest.param("filtered_fixed", {"bound": 1.5}, lambda t: 1.5, id="filtered_fixed"),
         pytest.param(
-            "collapsing", {"bound": 1.5, "collapse_rate": 2.0},
-            lambda t: 0.75 / (t + 0.5), id="collapsing",
+            "collapsing",
+            {"bound": 1.5, "collapse_rate": 2.0},
+            lambda t: 0.75 / (t + 0.5),
+            id="collapsing",
         ),
         pytest.param(
-            "urgency", {"urgency_scale": 0.75, "urgency_onset_s": 0.5},
-            lambda t: 0.75 / (t + 0.5), id="urgency",
+            "urgency",
+            {"urgency_scale": 0.75, "urgency_onset_s": 0.5},
+            lambda t: 0.75 / (t + 0.5),
+            id="urgency",
         ),
         pytest.param(
-            "additive_urgency", {"bound": 1.5, "additive_scale": 0.5},
-            lambda t: 1.5 - 0.5 * t, id="additive_urgency",
+            "additive_urgency",
+            {"bound": 1.5, "additive_scale": 0.5},
+            lambda t: 1.5 - 0.5 * t,
+            id="additive_urgency",
         ),
     ],
 )
@@ -217,8 +249,13 @@ def test_the_free_filter_is_the_published_filter_at_200_ms_and_integrates_when_l
     and becomes an integrator as tau grows."""
     pytest.importorskip("pyddm")
     urgency = dict(drift_scale=2.0, urgency_scale=1.0, urgency_onset_s=0.5, nondecision_s=0.0)
-    free = {"leak_gain": 10.0, "filter_tau_s": 0.2, "urgency_scale": 1.0,
-            "urgency_onset_s": 0.5, "nondecision_s": 0.0}
+    free = {
+        "leak_gain": 10.0,
+        "filter_tau_s": 0.2,
+        "urgency_scale": 1.0,
+        "urgency_onset_s": 0.5,
+        "nondecision_s": 0.0,
+    }
     long = dict(free, filter_tau_s=1e6)
     fixed = build_model("urgency", urgency).get_dependence("drift")
     leak = build_model("urgency_free_tau", free).get_dependence("drift")
@@ -258,9 +295,7 @@ def test_variability_models_reduce_to_their_base_without_variability():
     # moves before nondecision_s, so no decision mass is shifted off the grid.
     values = {**ddm, "nondecision_s": 0.0, "start_fraction": 0.0, "nondecision_spread_s": 0.3}
     delayed = build_model("ddm_variability", values).solve(conditions={"lead_path": path})
-    base = build_model("ddm", {**ddm, "nondecision_s": 0.0}).solve(
-        conditions={"lead_path": path}
-    )
+    base = build_model("ddm", {**ddm, "nondecision_s": 0.0}).solve(conditions={"lead_path": path})
     lost = (base.prob("correct") + base.prob("error")) - (
         delayed.prob("correct") + delayed.prob("error")
     )
@@ -335,12 +370,21 @@ def test_parallel_starts_give_the_sequential_fit_and_converge_only_with_the_best
     def _start(model, frame, start, *, seed=0, settings=None):
         # Start 1 is best, start 2 failed; deterministic stand-ins for PyDDM.
         if start == 2:
-            return {"start": 2, "objective": None, "estimates": None, "message": "",
-                    "error": "start_2:Boom:x"}
+            return {
+                "start": 2,
+                "objective": None,
+                "estimates": None,
+                "message": "",
+                "error": "start_2:Boom:x",
+            }
         value = {0: 12.0, 1: 10.0}[start]
-        return {"start": start, "objective": value,
-                "estimates": {name: float(start + 1) for name in MODEL_PARAMETERS[model]},
-                "message": "Optimization terminated successfully.", "error": ""}
+        return {
+            "start": start,
+            "objective": value,
+            "estimates": {name: float(start + 1) for name in MODEL_PARAMETERS[model]},
+            "message": "Optimization terminated successfully.",
+            "error": "",
+        }
 
     monkeypatch.setattr(fitting, "_fit_start", _start)
     frame = pd.DataFrame({"rt": [0.6, 0.9], "correct": [1, 0], "lead_path": [(1,), (1,)]})
@@ -354,15 +398,20 @@ def test_parallel_starts_give_the_sequential_fit_and_converge_only_with_the_best
     assert one["optimizer_success"]
 
     # A best start that stopped at the generation limit has not converged.
-    limited = [dict(start, message="Maximum number of iterations has been exceeded.")
-               if start["start"] == 1 else start for start in starts]
+    limited = [
+        dict(start, message="Maximum number of iterations has been exceeded.")
+        if start["start"] == 1
+        else start
+        for start in starts
+    ]
     stopped = fitting._finish_fit("ddm", frame, limited, n_starts=3, compute_uncertainty=False)
     assert stopped["best_start"] == 1 and not stopped["optimizer_success"]
     assert json.loads(stopped["start_converged"]) == {"0": True, "1": False}
 
     # A start without a finite objective is never the best start.
-    undefined = [dict(start, objective=float("nan")) if start["start"] == 0 else start
-                 for start in starts]
+    undefined = [
+        dict(start, objective=float("nan")) if start["start"] == 0 else start for start in starts
+    ]
     finite = fitting._finish_fit("ddm", frame, undefined, n_starts=3, compute_uncertainty=False)
     assert finite["best_start"] == 1 and finite["log_likelihood"] == -10.0
 
@@ -375,11 +424,13 @@ def test_the_pool_returns_every_fit_in_task_order():
     from meg_tokens.behavior.analyses.sequential_sampling import fitting
 
     rng = np.random.default_rng(1)
-    frame = pd.DataFrame({
-        "rt": rng.uniform(0.3, 1.5, 80),
-        "correct": rng.integers(0, 2, 80),
-        "lead_path": [(1, 2, 3)] * 40 + [(1, 0, 1)] * 40,
-    })
+    frame = pd.DataFrame(
+        {
+            "rt": rng.uniform(0.3, 1.5, 80),
+            "correct": rng.integers(0, 2, 80),
+            "lead_path": [(1, 2, 3)] * 40 + [(1, 0, 1)] * 40,
+        }
+    )
     tasks = [("ddm", frame), ("collapsing", frame.iloc[:60].reset_index(drop=True))]
     one = fitting.fit_tasks(tasks, n_jobs=1, n_starts=2, compute_uncertainty=False)
     pooled = fitting.fit_tasks(tasks, n_jobs=2, n_starts=2, compute_uncertainty=False)
@@ -426,15 +477,17 @@ def test_standard_errors_are_the_inverse_curvature_inside_the_ranges_only():
         visited.append(values.copy())
         return quadratic(values)
 
-    errors = _observed_information_se(
-        recording, near, steps, lower, upper, np.zeros(3, dtype=bool)
-    )
+    errors = _observed_information_se(recording, near, steps, lower, upper, np.zeros(3, dtype=bool))
     assert np.isnan(errors[0]) and np.isfinite(errors[1:]).all()
     assert all((point >= lower).all() and (point <= upper).all() for point in visited)
 
     # A saddle is not an information matrix.
     errors = _observed_information_se(
-        lambda values: -quadratic(values), centre, steps, lower, upper,
+        lambda values: -quadratic(values),
+        centre,
+        steps,
+        lower,
+        upper,
         np.zeros(3, dtype=bool),
     )
     assert np.isnan(errors).all()
@@ -476,15 +529,17 @@ def test_the_fit_provenance_and_acceptance_gates_reject_a_stale_or_partial_run(t
     assert {"python", "pyddm", "numpy", "pandas", "scipy"}.issubset(metadata["versions"])
     assert "source_tree_sha256" not in metadata
 
-    diagnostics = pd.DataFrame({
-        "n_starts": [3],
-        "optimizer_success": [True],
-        "boundary_hit": [False],
-        "boundary_parameters": [""],
-        "start_objectives": ['{"0": 1.0, "1": 2.0, "2": 3.0}'],
-        "start_converged": ['{"0": true, "1": true, "2": true}'],
-        "fit_error": [""],
-    })
+    diagnostics = pd.DataFrame(
+        {
+            "n_starts": [3],
+            "optimizer_success": [True],
+            "boundary_hit": [False],
+            "boundary_parameters": [""],
+            "start_objectives": ['{"0": 1.0, "1": 2.0, "2": 3.0}'],
+            "start_converged": ['{"0": true, "1": true, "2": true}'],
+            "fit_error": [""],
+        }
+    )
     _validate_primary_fit_diagnostics(diagnostics, subject="H01")
     stale = diagnostics.assign(n_starts=[1])
     with pytest.raises(ValueError, match="n_starts=3"):
@@ -493,12 +548,14 @@ def test_the_fit_provenance_and_acceptance_gates_reject_a_stale_or_partial_run(t
     with pytest.raises(ValueError, match="start_objectives has 1 starts"):
         _validate_primary_fit_diagnostics(incomplete, subject="H01")
 
-    coverage = pd.DataFrame([
-        {"subject": "H01", "condition": condition, "model": model, "fold": fold}
-        for condition in ("all", "fast", "slow")
-        for model in MECHANISTIC_MODELS
-        for fold in range(3)
-    ])
+    coverage = pd.DataFrame(
+        [
+            {"subject": "H01", "condition": condition, "model": model, "fold": fold}
+            for condition in ("all", "fast", "slow")
+            for model in MECHANISTIC_MODELS
+            for fold in range(3)
+        ]
+    )
     _validate_heldout_coverage(coverage, subjects=["H01"], folds=3)
     with pytest.raises(ValueError, match="held-out coverage is incomplete"):
         _validate_heldout_coverage(coverage.iloc[:-1], subjects=["H01"], folds=3)
@@ -514,21 +571,27 @@ def test_every_heldout_score_weights_folds_by_test_trial_count():
     assert heldout_model_statistics(_UNEQUAL_FOLDS).iloc[0]["mean"] == pytest.approx(0.875)
 
     pairwise = heldout_pairwise_model_statistics(_UNEQUAL_FOLDS)
-    row = pairwise.loc[
-        (pairwise["model_a"] == "ddm") & (pairwise["model_b"] == "urgency")
-    ].iloc[0]
+    row = pairwise.loc[(pairwise["model_a"] == "ddm") & (pairwise["model_b"] == "urgency")].iloc[0]
     assert row["mean"] == pytest.approx(-0.875)
     assert row["n_subjects_favoring_model_b"] == 1
     assert row["n_subjects_favoring_model_a"] == 0
 
     # Fold sizes 10 and 90, so the two weightings differ by a wide margin.
-    lopsided = pd.DataFrame([
-        {"subject": "H01", "condition": "all", "model": model, "fold": fold,
-         "n_test": n_test, "heldout_log_likelihood": per_trial * n_test,
-         "heldout_log_likelihood_per_trial": per_trial}
-        for fold, (n_test, urgency_score) in enumerate([(10, 0.0), (90, -1.0)])
-        for model, per_trial in (("urgency", urgency_score), ("ddm", -2.0))
-    ])
+    lopsided = pd.DataFrame(
+        [
+            {
+                "subject": "H01",
+                "condition": "all",
+                "model": model,
+                "fold": fold,
+                "n_test": n_test,
+                "heldout_log_likelihood": per_trial * n_test,
+                "heldout_log_likelihood_per_trial": per_trial,
+            }
+            for fold, (n_test, urgency_score) in enumerate([(10, 0.0), (90, -1.0)])
+            for model, per_trial in (("urgency", urgency_score), ("ddm", -2.0))
+        ]
+    )
     difference = heldout_pairwise_subject_differences(lopsided)
     difference = difference.loc[
         (difference["model_a"] == "urgency") & (difference["model_b"] == "ddm")
@@ -562,18 +625,23 @@ def test_heldout_folds_are_stratified_deterministic_and_scored_by_pyddm(monkeypa
     )
 
     def _fold_assignments(frame):
-        return pd.concat([
-            test.assign(fold=fold)
-            for _, condition, fold, _, test in evaluation._heldout_splits(task_trials(frame), 2)
-            if condition == "all"
-        ], ignore_index=True)
+        return pd.concat(
+            [
+                test.assign(fold=fold)
+                for _, condition, fold, _, test in evaluation._heldout_splits(task_trials(frame), 2)
+                if condition == "all"
+            ],
+            ignore_index=True,
+        )
 
     assigned = _fold_assignments(features)
     counts = assigned.groupby(["correct", "fold"]).size().unstack()
     assert (counts.max(axis=1) - counts.min(axis=1)).le(1).all()
     reordered = _fold_assignments(features.iloc[::-1])
-    assert reordered.set_index("trial_id")["fold"].sort_index().equals(
-        assigned.set_index("trial_id")["fold"].sort_index()
+    assert (
+        reordered.set_index("trial_id")["fold"]
+        .sort_index()
+        .equals(assigned.set_index("trial_id")["fold"].sort_index())
     )
 
     aggregate = evaluation.heldout_model_evaluation(features, models=("ddm",), folds=2)
@@ -629,8 +697,9 @@ def test_fitted_predictions_check_each_cell_against_its_own_trials():
         token_directions=["121121122112212", "111211121112111"] * 30,
     )
     values = {"drift_scale": 0.3, "bound": 1.0, "nondecision_s": 0.1}
-    fits = pd.DataFrame([{"subject": "H01", "condition": "all", "model": "ddm",
-                          "converged": True, **values}])
+    fits = pd.DataFrame(
+        [{"subject": "H01", "condition": "all", "model": "ddm", "converged": True, **values}]
+    )
     _, trials, checks = fitted_predictions(features, fits)
     assert len(trials) == 60
     pooled = checks.loc[checks["trial_class"] == "all"]
@@ -652,11 +721,13 @@ def test_trial_predictions_are_read_where_the_accumulator_commits():
     # The first jump moves the correct-target lead to 1 at 0.2 s and the
     # second back to 0 at 0.4 s. A 0.45 s decision with a 0.1 s delay commits
     # at 0.35 s, after 0.15 s of evidence 1.
-    features = trial_features(dt_ms=[450.0] * 4, isCorrect=[True, False] * 2,
-                              token_directions=["121121122112212"] * 4)
+    features = trial_features(
+        dt_ms=[450.0] * 4, isCorrect=[True, False] * 2, token_directions=["121121122112212"] * 4
+    )
     values = {"drift_scale": 0.3, "bound": 4.0, "nondecision_s": 0.1}
-    fits = pd.DataFrame([{"subject": "H01", "condition": "all", "model": "ddm",
-                          "converged": True, **values}])
+    fits = pd.DataFrame(
+        [{"subject": "H01", "condition": "all", "model": "ddm", "converged": True, **values}]
+    )
     _, trials, checks = fitted_predictions(features, fits)
     assert trials["decision_variable_at_decision"].to_numpy() == pytest.approx(0.3 * 0.15)
     assert trials["criterion_at_decision"].eq(4.0).all()
@@ -679,22 +750,32 @@ def test_trial_predictions_are_read_where_the_accumulator_commits():
 def _recovery_inputs():
     """Two condition cells of one subject, and accepted fits for both."""
     directions = ["112211221122112", "111211121112111", "121212121212121"]
-    features = pd.concat([
-        trial_features(
-            dt_ms=[700.0 + 10 * index for index in range(12)],
-            token_directions=[directions[index % 3] for index in range(12)],
-            nCorrectChoice=[1, 2] * 6,
-            condition=[condition] * 12,
-            trial_id=[f"{condition}-{index}" for index in range(12)],
-        )
-        for condition in ("Fast", "Slow")
-    ], ignore_index=True)
-    fits = pd.DataFrame([
-        {"subject": "H01", "condition": condition, "model": model, "converged": True,
-         **{name: sum(PARAMETER_RANGES[name]) / 2 for name in MODEL_PARAMETERS[model]}}
-        for condition in ("fast", "slow")
-        for model in ("ddm", "collapsing")
-    ])
+    features = pd.concat(
+        [
+            trial_features(
+                dt_ms=[700.0 + 10 * index for index in range(12)],
+                token_directions=[directions[index % 3] for index in range(12)],
+                nCorrectChoice=[1, 2] * 6,
+                condition=[condition] * 12,
+                trial_id=[f"{condition}-{index}" for index in range(12)],
+            )
+            for condition in ("Fast", "Slow")
+        ],
+        ignore_index=True,
+    )
+    fits = pd.DataFrame(
+        [
+            {
+                "subject": "H01",
+                "condition": condition,
+                "model": model,
+                "converged": True,
+                **{name: sum(PARAMETER_RANGES[name]) / 2 for name in MODEL_PARAMETERS[model]},
+            }
+            for condition in ("fast", "slow")
+            for model in ("ddm", "collapsing")
+        ]
+    )
     fits.loc[(fits["model"] == "collapsing") & (fits["condition"] == "slow"), "collapse_rate"] = 0.0
     return features, fits
 
@@ -755,14 +836,20 @@ def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypa
         ],
     )
     models = ("ddm", "collapsing")
-    runs = [parameter_recovery(features, fits, models=models, repetitions=2,
-                               repetition_indices=[index]) for index in (0, 1)]
+    runs = [
+        parameter_recovery(features, fits, models=models, repetitions=2, repetition_indices=[index])
+        for index in (0, 1)
+    ]
     parameter = pd.concat(runs, ignore_index=True)
     from_parameter = list(simulated)
     simulated[:] = []
-    model = pd.concat([model_recovery(features, fits, models=models, repetitions=2,
-                                      repetition_indices=[index]) for index in (0, 1)],
-                      ignore_index=True)
+    model = pd.concat(
+        [
+            model_recovery(features, fits, models=models, repetitions=2, repetition_indices=[index])
+            for index in (0, 1)
+        ],
+        ignore_index=True,
+    )
     assert from_parameter == simulated
     assert {cells for _, _, cells, _ in simulated} == {12}
     for column in ("truth_source", "simulation_seed", "truth_at_nested_limit"):
@@ -801,7 +888,8 @@ def test_recovery_fits_are_seeded_with_the_recovery_seed(monkeypatch):
     features, fits = _recovery_inputs()
     seeds = []
     monkeypatch.setattr(
-        recovery, "_synthetic_frame",
+        recovery,
+        "_synthetic_frame",
         lambda model, values, cell, *, seed, settings: pd.DataFrame({"rt": [0.5] * 20}),
     )
 
@@ -842,10 +930,14 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
         results = []
         for model, _ in tasks:
             received.append(settings)
-            results.append({
-                **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
-                "log_likelihood": -10.0, "t_dur_s": 2.0, "optimizer_success": True,
-            })
+            results.append(
+                {
+                    **{parameter: 1.0 for parameter in MODEL_PARAMETERS[model]},
+                    "log_likelihood": -10.0,
+                    "t_dur_s": 2.0,
+                    "optimizer_success": True,
+                }
+            )
         return results
 
     monkeypatch.setattr(fitting, "fit_tasks", _record)
@@ -881,12 +973,20 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
 def test_distribution_check_means_use_only_participants_with_that_outcome():
     """A participant with no error trials in a class has no observed error
     quantile; their predicted quantile must not enter the predicted mean."""
-    from meg_tokens.behavior.analyses.sequential_sampling import fitted_distribution_check_statistics
+    from meg_tokens.behavior.analyses.sequential_sampling import (
+        fitted_distribution_check_statistics,
+    )
 
     rows = [
         {
-            "subject": sub, "condition": "all", "model": "urgency", "trial_class": "easy",
-            "outcome": "error", "quantile": "q50", "observed_rt_s": obs, "predicted_rt_s": pred,
+            "subject": sub,
+            "condition": "all",
+            "model": "urgency",
+            "trial_class": "easy",
+            "outcome": "error",
+            "quantile": "q50",
+            "observed_rt_s": obs,
+            "predicted_rt_s": pred,
         }
         for sub, obs, pred in (("H01", 1.0, 0.8), ("H02", 2.0, 1.5), ("H03", np.nan, 0.5))
     ]
@@ -895,7 +995,8 @@ def test_distribution_check_means_use_only_participants_with_that_outcome():
     assert summary["mean_observed_rt_s"] == pytest.approx(1.5)
     assert summary["mean_predicted_rt_s"] == pytest.approx(1.15)
     assert summary["mean_observed_rt_s"] - summary["mean_predicted_rt_s"] == pytest.approx(
-        summary["mean_residual_s"])
+        summary["mean_residual_s"]
+    )
 
 
 def test_urgency_contrast_covers_both_urgency_models_and_only_converged_fits():
@@ -906,9 +1007,15 @@ def test_urgency_contrast_covers_both_urgency_models_and_only_converged_fits():
         for index in range(6):
             for condition, scale in (("fast", 1.0 + 0.05 * index), ("slow", 1.2 + 0.07 * index)):
                 failed = model == "urgency" and index == 5 and condition == "slow"
-                rows.append({"subject": f"H{index:02d}", "model": model, "condition": condition,
-                             "converged": not failed,
-                             **{name: scale for name in MODEL_PARAMETERS[model]}})
+                rows.append(
+                    {
+                        "subject": f"H{index:02d}",
+                        "model": model,
+                        "condition": condition,
+                        "converged": not failed,
+                        **{name: scale for name in MODEL_PARAMETERS[model]},
+                    }
+                )
     contrast = urgency_condition_contrast(pd.DataFrame(rows))
     assert set(contrast["model"]) == {"urgency", "urgency_logodds"}
     scale = contrast.loc[contrast["parameter"] == "urgency_scale"].set_index("model")
@@ -925,19 +1032,21 @@ def test_robustness_statistics_restricts_parameter_contrast_to_urgency_only():
         for index in range(4):
             for condition, offset in (("all", 0.0), ("fast", -0.1), ("slow", 0.1)):
                 for model in ("ddm", "urgency", "urgency_logodds"):
-                    rows.append({
-                        "configuration": configuration,
-                        "subject": f"H{index:02d}",
-                        "condition": condition,
-                        "model": model,
-                        "delta_bic": 0.0 if model == "ddm" else -10.0 - index,
-                        "converged": True,
-                        "boundary_hit": False,
-                        "drift_scale": 1.0 + 0.05 * index + offset,
-                        "urgency_scale": 0.8 + 0.04 * index + offset,
-                        "urgency_onset_s": 0.5 + 0.03 * index + offset,
-                        "nondecision_s": 0.1 + 0.01 * index,
-                    })
+                    rows.append(
+                        {
+                            "configuration": configuration,
+                            "subject": f"H{index:02d}",
+                            "condition": condition,
+                            "model": model,
+                            "delta_bic": 0.0 if model == "ddm" else -10.0 - index,
+                            "converged": True,
+                            "boundary_hit": False,
+                            "drift_scale": 1.0 + 0.05 * index + offset,
+                            "urgency_scale": 0.8 + 0.04 * index + offset,
+                            "urgency_onset_s": 0.5 + 0.03 * index + offset,
+                            "nondecision_s": 0.1 + 0.01 * index,
+                        }
+                    )
     summary = robustness_statistics(pd.DataFrame(rows))
     assert set(summary["analysis"]) == {
         "ssm_robustness_summary",
@@ -962,31 +1071,43 @@ def test_workflow_stages_omit_per_subject_and_per_rep_stats_and_record_robustnes
     layout = DerivativeLayout(project.bids_root, task=project.task)
     features = trial_features(subject=["H01"] * 4, isCorrect=[True, False] * 2)
     save_table(layout.behavior_trial_features(), features)
-    fits = pd.DataFrame([
-        {
-            "subject": "H01", "condition": condition, "model": model,
-            "converged": True, "boundary_hit": False,
-            **{name: 0.5 for name in MODEL_PARAMETERS[model]},
-        }
-        for condition in ("all", "fast", "slow")
-        for model in MECHANISTIC_MODELS
-    ])
+    fits = pd.DataFrame(
+        [
+            {
+                "subject": "H01",
+                "condition": condition,
+                "model": model,
+                "converged": True,
+                "boundary_hit": False,
+                **{name: 0.5 for name in MODEL_PARAMETERS[model]},
+            }
+            for condition in ("all", "fast", "slow")
+            for model in MECHANISTIC_MODELS
+        ]
+    )
     save_table(layout.behavior_analysis("ssmcomparison"), fits)
 
     seen_starts = []
 
     def _fake_heldout(df, *, models, folds, n_starts, n_jobs):
         seen_starts.append(("eval", n_starts))
-        return pd.DataFrame([
-            {
-                "subject": "H01", "condition": condition, "model": model, "fold": fold,
-                "n_test": 10, "heldout_log_likelihood": -10.0,
-                "heldout_log_likelihood_per_trial": -1.0, "n_starts": n_starts,
-            }
-            for condition in ("all", "fast", "slow")
-            for model in models
-            for fold in range(folds)
-        ])
+        return pd.DataFrame(
+            [
+                {
+                    "subject": "H01",
+                    "condition": condition,
+                    "model": model,
+                    "fold": fold,
+                    "n_test": 10,
+                    "heldout_log_likelihood": -10.0,
+                    "heldout_log_likelihood_per_trial": -1.0,
+                    "n_starts": n_starts,
+                }
+                for condition in ("all", "fast", "slow")
+                for model in models
+                for fold in range(folds)
+            ]
+        )
 
     monkeypatch.setattr(wf, "heldout_model_evaluation", _fake_heldout)
     subj_eval = wf.evaluate_thura2012(project, subjects=["H01"], folds=2)
@@ -1001,21 +1122,25 @@ def test_workflow_stages_omit_per_subject_and_per_rep_stats_and_record_robustnes
 
     def _fake_param_rec(df, f, *, repetitions, repetition_indices, n_starts, n_jobs):
         seen_starts.append(("param_rec", n_starts))
-        return pd.DataFrame([
-            {"repetition": idx, "true_model": m, "parameter": p, "n_starts": n_starts}
-            for idx in (repetition_indices or range(repetitions))
-            for m in MECHANISTIC_MODELS
-            for p in MODEL_PARAMETERS[m]
-        ])
+        return pd.DataFrame(
+            [
+                {"repetition": idx, "true_model": m, "parameter": p, "n_starts": n_starts}
+                for idx in (repetition_indices or range(repetitions))
+                for m in MECHANISTIC_MODELS
+                for p in MODEL_PARAMETERS[m]
+            ]
+        )
 
     def _fake_model_rec(df, f, *, repetitions, repetition_indices, n_starts, n_jobs):
         seen_starts.append(("model_rec", n_starts))
-        return pd.DataFrame([
-            {"repetition": idx, "true_model": tm, "fitted_model": fm, "n_starts": n_starts}
-            for idx in (repetition_indices or range(repetitions))
-            for tm in MECHANISTIC_MODELS
-            for fm in MECHANISTIC_MODELS
-        ])
+        return pd.DataFrame(
+            [
+                {"repetition": idx, "true_model": tm, "fitted_model": fm, "n_starts": n_starts}
+                for idx in (repetition_indices or range(repetitions))
+                for tm in MECHANISTIC_MODELS
+                for fm in MECHANISTIC_MODELS
+            ]
+        )
 
     monkeypatch.setattr(wf, "parameter_recovery", _fake_param_rec)
     monkeypatch.setattr(wf, "model_recovery", _fake_model_rec)
@@ -1027,9 +1152,9 @@ def test_workflow_stages_omit_per_subject_and_per_rep_stats_and_record_robustnes
 
     def _fake_robust(df, *, n_jobs, n_starts, configurations):
         seen_starts.append(("robust", n_starts))
-        return pd.DataFrame([
-            {"subject": "H01", "configuration": configurations[0], "n_starts": n_starts}
-        ])
+        return pd.DataFrame(
+            [{"subject": "H01", "configuration": configurations[0], "n_starts": n_starts}]
+        )
 
     monkeypatch.setattr(wf, "robustness_grid", _fake_robust)
     rob_step = wf.run_robustness_stage(project, subject="H01", configuration="solver_20ms")
@@ -1082,9 +1207,7 @@ def test_provenance_reads_repo_git_outside_cwd(tmp_path, monkeypatch):
     assert {"python", "pyddm", "numpy", "pandas", "scipy"}.issubset(provenance["versions"])
 
 
-def test_evaluate_thura2012_checks_complete_fits_before_running_heldout(
-    tmp_path, monkeypatch
-):
+def test_evaluate_thura2012_checks_complete_fits_before_running_heldout(tmp_path, monkeypatch):
     """Group ``evaluate_thura2012(project, subjects=None)`` validates the
     pooled ``ssmcomparison`` table before launching held-out fits."""
     from meg_tokens.core import ProjectConfig
@@ -1139,20 +1262,22 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
     save_table(layout.behavior_trial_features(), features)
 
     all_params = sorted({p for params in MODEL_PARAMETERS.values() for p in params})
-    fits = pd.DataFrame([
-        {
-            "subject": subject,
-            "condition": condition,
-            "model": model,
-            "converged": True,
-            "boundary_hit": False,
-            **{name: sum(PARAMETER_RANGES[name]) / 2 for name in all_params},
-            **{f"{name}_se": 0.05 for name in all_params},
-        }
-        for subject in subjects
-        for condition in ("all", "fast", "slow")
-        for model in MECHANISTIC_MODELS
-    ])
+    fits = pd.DataFrame(
+        [
+            {
+                "subject": subject,
+                "condition": condition,
+                "model": model,
+                "converged": True,
+                "boundary_hit": False,
+                **{name: sum(PARAMETER_RANGES[name]) / 2 for name in all_params},
+                **{f"{name}_se": 0.05 for name in all_params},
+            }
+            for subject in subjects
+            for condition in ("all", "fast", "slow")
+            for model in MECHANISTIC_MODELS
+        ]
+    )
     save_table(layout.behavior_analysis("ssmcomparison"), fits)
 
     def _subject_heldout(subject: str, s_idx: int, *, n_starts: int = FIT_N_STARTS) -> pd.DataFrame:
@@ -1162,18 +1287,20 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
             for m_idx, model in enumerate(MECHANISTIC_MODELS):
                 for fold in range(2):
                     score = -1.5 + 0.05 * m_idx + 0.02 * s_idx + 0.01 * fold
-                    rows.append({
-                        "subject": subject,
-                        "condition": condition,
-                        "model": model,
-                        "fold": fold,
-                        "n_train": 20,
-                        "n_test": 10,
-                        "heldout_log_likelihood": score * 10.0,
-                        "heldout_log_likelihood_per_trial": score,
-                        "converged": True,
-                        **diag,
-                    })
+                    rows.append(
+                        {
+                            "subject": subject,
+                            "condition": condition,
+                            "model": model,
+                            "fold": fold,
+                            "n_train": 20,
+                            "n_test": 10,
+                            "heldout_log_likelihood": score * 10.0,
+                            "heldout_log_likelihood_per_trial": score,
+                            "converged": True,
+                            **diag,
+                        }
+                    )
         return pd.DataFrame(rows)
 
     commit = "1" * 40

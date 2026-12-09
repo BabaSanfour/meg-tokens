@@ -186,7 +186,9 @@ class MatchResult:
     match_method: str  # "fingerprint" | "ambiguous" | "found" | "not_found"
     meg_start_pulse_count: Optional[int]
     behavior_trial_count: Optional[int]
-    count_agreement: str  # "exact" | "within_tolerance" | "mismatch" | "not_applicable" | "not_checked"
+    count_agreement: (
+        str  # "exact" | "within_tolerance" | "mismatch" | "not_applicable" | "not_checked"
+    )
     action: str  # "stage" | "review"
     note: str = ""
     # Fingerprint evidence for this row, when a fingerprint was scored:
@@ -386,10 +388,14 @@ def _best_window_error(
         overlap = min(n_candidate - candidate_start, n_run - run_start)
         if overlap < min_overlap:
             continue
-        error = float(np.mean(np.abs(
-            candidate_intervals[candidate_start:candidate_start + overlap]
-            - run_intervals[run_start:run_start + overlap]
-        )))
+        error = float(
+            np.mean(
+                np.abs(
+                    candidate_intervals[candidate_start : candidate_start + overlap]
+                    - run_intervals[run_start : run_start + overlap]
+                )
+            )
+        )
         if error < best_error:
             best_error = error
             best_shift = shift
@@ -421,9 +427,7 @@ def fingerprint_candidates(
     run_intervals = run.intervals_ms
     scores = []
     for candidate in candidates:
-        error, offset = _best_window_error(
-            np.diff(pulse_times[candidate.path]), run_intervals
-        )
+        error, offset = _best_window_error(np.diff(pulse_times[candidate.path]), run_intervals)
         scores.append(
             FingerprintScore(session=candidate, mean_abs_error_ms=error, window_offset=offset)
         )
@@ -481,9 +485,7 @@ def resolve_by_fingerprint(
     claimed: Dict[Path, int] = {}
     for session, _, _ in winners.values():
         claimed[session.path] = claimed.get(session.path, 0) + 1
-    return {
-        key: value for key, value in winners.items() if claimed[value[0].path] == 1
-    }
+    return {key: value for key, value in winners.items() if claimed[value[0].path] == 1}
 
 
 def _count_agreement(meg_count: Optional[int], behavior_count: Optional[int]) -> str:
@@ -536,21 +538,25 @@ def _build_result(
     expected, independently verified boundary artifact rather than evidence
     that the match itself is wrong.
     """
-    meg_count = (
-        int(len(context.pulse_times[candidate.path])) if candidate is not None else None
-    )
+    meg_count = int(len(context.pulse_times[candidate.path])) if candidate is not None else None
     agreement = _count_agreement(meg_count, run.trial_count)
     action = "stage" if agreement in ("exact", "within_tolerance") else "review"
-    if agreement == "mismatch" and (
-        run.subject, run.condition, str(run.run)
-    ) in KNOWN_TRAILING_TRIAL_MISMATCHES:
+    if (
+        agreement == "mismatch"
+        and (run.subject, run.condition, str(run.run)) in KNOWN_TRAILING_TRIAL_MISMATCHES
+    ):
         action = "stage"
-        note = " ".join(filter(None, [
-            note,
-            "Start-pulse count differs from a documented "
-            "KNOWN_TRAILING_TRIAL_MISMATCHES case (see docs/meg.md, "
-            "Trailing-boundary mismatches) -- independently verified as boundary-only, staging anyway.",
-        ]))
+        note = " ".join(
+            filter(
+                None,
+                [
+                    note,
+                    "Start-pulse count differs from a documented "
+                    "KNOWN_TRAILING_TRIAL_MISMATCHES case (see docs/meg.md, "
+                    "Trailing-boundary mismatches) -- independently verified as boundary-only, staging anyway.",
+                ],
+            )
+        )
     return MatchResult(
         subject=run.subject,
         kind="run",
@@ -582,10 +588,13 @@ def _ambiguous_results(
     this run's best fingerprint score and why it was not good enough -- so
     resolving the row by hand means reading the evidence, not re-deriving it.
     """
-    candidates_desc = "; ".join(
-        f"{candidate.path.name} (start pulses={len(context.pulse_times[candidate.path])})"
-        for candidate in candidates
-    ) or "none"
+    candidates_desc = (
+        "; ".join(
+            f"{candidate.path.name} (start pulses={len(context.pulse_times[candidate.path])})"
+            for candidate in candidates
+        )
+        or "none"
+    )
 
     results = []
     for run in runs:
@@ -599,7 +608,10 @@ def _ambiguous_results(
             )
         results.append(
             _build_result(
-                run, None, context, match_method="ambiguous",
+                run,
+                None,
+                context,
+                match_method="ambiguous",
                 note=(
                     f"{len(candidates)} candidate session(s) for {len(runs)} remaining "
                     f"{run_class} run(s) -- not resolved automatically. This run needs "
@@ -638,8 +650,12 @@ def _match_duration_class(
         )
         results.append(
             _build_result(
-                run, session, context,
-                match_method="fingerprint", fingerprint=(error_ms, separation), note=note,
+                run,
+                session,
+                context,
+                match_method="fingerprint",
+                fingerprint=(error_ms, separation),
+                note=note,
             )
         )
 
@@ -739,7 +755,9 @@ def match_subject_assets(
     """
     return [
         _asset_result(
-            subject, "noise", discover_noise_session(raw_root, date),
+            subject,
+            "noise",
+            discover_noise_session(raw_root, date),
             date=date,
             missing_note=(
                 "No "
@@ -748,11 +766,16 @@ def match_subject_assets(
             ),
         ),
         _asset_result(
-            subject, "headshape", discover_headshape(raw_root, subject, date),
-            date=date, missing_note="No _HEADSHAPE.eeg found.",
+            subject,
+            "headshape",
+            discover_headshape(raw_root, subject, date),
+            date=date,
+            missing_note="No _HEADSHAPE.eeg found.",
         ),
         _asset_result(
-            subject, "anat", discover_anat(subjects_dir, subject),
+            subject,
+            "anat",
+            discover_anat(subjects_dir, subject),
             date="",
             missing_note=f"No FreeSurfer {RAW_T1_RELATIVE_PATH} under subjects_dir ({subjects_dir}).",
         ),
@@ -781,13 +804,9 @@ def match_raw_to_behavior(
     raw_sessions = discover_raw_sessions(raw_root, subject)
     behavior_runs = load_behavior_runs(behavior_root, subject)
     if not raw_sessions:
-        raise FileNotFoundError(
-            f"No raw sessions found for {subject} under {raw_root}"
-        )
+        raise FileNotFoundError(f"No raw sessions found for {subject} under {raw_root}")
     if not behavior_runs:
-        raise FileNotFoundError(
-            f"No TDMS runs found for {subject} under {behavior_root}"
-        )
+        raise FileNotFoundError(f"No TDMS runs found for {subject} under {behavior_root}")
 
     date = raw_sessions[0].date
     results = match_subject(raw_sessions, behavior_runs, date=date)

@@ -108,10 +108,14 @@ def ingest_behavior(
             "and `meg-tokens meg apply-raw-staging` before ingesting."
         )
 
-    selected = list(subjects) if subjects else sorted(
-        path.name.removeprefix("sub-")
-        for path in bids_root.glob("sub-*")
-        if path.is_dir() and (path / "beh").is_dir() and path.name != "sub-emptyroom"
+    selected = (
+        list(subjects)
+        if subjects
+        else sorted(
+            path.name.removeprefix("sub-")
+            for path in bids_root.glob("sub-*")
+            if path.is_dir() and (path / "beh").is_dir() and path.name != "sub-emptyroom"
+        )
     )
     if not selected:
         raise FileNotFoundError(

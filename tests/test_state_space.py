@@ -27,8 +27,10 @@ from meg_tokens.workflows.state_space import (
 def _config(tmp_path, **overrides) -> StateSpaceConfig:
     bids = tmp_path / "BIDS"
     return StateSpaceConfig(
-        bids_root=bids, behavior_root=bids,
-        output_root=bids / "derivatives" / "state_space", **overrides,
+        bids_root=bids,
+        behavior_root=bids,
+        output_root=bids / "derivatives" / "state_space",
+        **overrides,
     )
 
 
@@ -36,7 +38,8 @@ def _geometry_inputs(subjects, group_names, trajs, counts, times):
     rows = [(s, g, i, trajs[g]) for s in subjects for g in group_names for i in range(counts[g])]
     x = np.stack([r[3] for r in rows]).astype(np.float64)
     container = DataContainer(
-        X=x, dims=("obs", "time", "component"),
+        X=x,
+        dims=("obs", "time", "component"),
         coords={
             "time": times,
             "component": np.array([f"pc{i + 1}" for i in range(x.shape[-1])], dtype=object),
@@ -78,8 +81,11 @@ def test_fit_pca_recovers_planted_component():
 
     summary = fit_pca(means, n_components=C.PCA_N_COMPONENTS)
     assert set(summary) == {
-        "components", "mean", "explained_variance_ratio",
-        "explained_variance", "participation_ratio",
+        "components",
+        "mean",
+        "explained_variance_ratio",
+        "explained_variance",
+        "participation_ratio",
     }
     comp = summary["components"]
     assert comp.shape == (C.PCA_N_COMPONENTS, 22)
@@ -120,8 +126,10 @@ def test_compute_band_geometry_returns_known_distance_and_speed(tmp_path):
     assert_allclose(pair["centroid_auc"], sep_d * (times[-1] - times[0]), atol=1e-10)
     interior = (geom["speed_times"] >= -0.7) & (geom["speed_times"] <= 0.1)
     for key, val in (
-        ("equal_n_speed_a", speed_v), ("equal_n_speed_b", speed_v),
-        ("cv_speed_sq_a", speed_v**2), ("cv_speed_sq_b", speed_v**2),
+        ("equal_n_speed_a", speed_v),
+        ("equal_n_speed_b", speed_v),
+        ("cv_speed_sq_a", speed_v**2),
+        ("cv_speed_sq_b", speed_v**2),
     ):
         assert_allclose(pair[key][:, interior], val, atol=1e-10)
     cm = geom["condition_metrics"]["top4"]
@@ -159,29 +167,53 @@ def test_compute_band_geometry_cuts_turn_window_before_smoothing(tmp_path):
 
 
 def test_join_trial_table_keeps_every_trial_once():
-    meg = pd.DataFrame({
-        "trial_id": ["t1", "t2", "t3", "t4"], "condition": ["Fast", "Fast", "Slow", "Slow"],
-        "trial_class_name": ["easy", "ambiguous", "misleading", "easy"],
-        "dt_ms": [900.0, 1100.0, 1400.0, 1600.0], "run": ["Fast1", "Fast1", "Slow1", "Slow1"],
-        "choice_side": [1, 2, 1, 2], "go_onset_s": [10.0, 20.0, 30.0, 40.0],
-        "lock_onset_s": [10.9, 21.1, 31.4, 41.6],
-    })
+    meg = pd.DataFrame(
+        {
+            "trial_id": ["t1", "t2", "t3", "t4"],
+            "condition": ["Fast", "Fast", "Slow", "Slow"],
+            "trial_class_name": ["easy", "ambiguous", "misleading", "easy"],
+            "dt_ms": [900.0, 1100.0, 1400.0, 1600.0],
+            "run": ["Fast1", "Fast1", "Slow1", "Slow1"],
+            "choice_side": [1, 2, 1, 2],
+            "go_onset_s": [10.0, 20.0, 30.0, 40.0],
+            "lock_onset_s": [10.9, 21.1, 31.4, 41.6],
+        }
+    )
     extra = dict(
-        trial_id="t_extra", condition="Slow", trial_class_name="easy",
-        dt_ms=1500.0, run="Slow1", choice_side=1,
+        trial_id="t_extra",
+        condition="Slow",
+        trial_class_name="easy",
+        dt_ms=1500.0,
+        run="Slow1",
+        choice_side=1,
     )
     beh = pd.concat([meg.iloc[:, :6], pd.DataFrame([extra])], ignore_index=True).assign(
-        isCorrect=[True, False, False, False, True], nCorrectChoice=[1, 1, 2, 1, 1],
-        token_lead_at_decision=[3.0, 2.0, 0.0, -2.0, 4.0], primary_analysis_eligible=[True] * 5,
+        isCorrect=[True, False, False, False, True],
+        nCorrectChoice=[1, 1, 2, 1, 1],
+        token_lead_at_decision=[3.0, 2.0, 0.0, -2.0, 4.0],
+        primary_analysis_eligible=[True] * 5,
     )
-    ssm = pd.DataFrame({
-        "trial_id": beh["trial_id"].tolist() * len(C.LATENT_MODELS),
-        "model": [m for m in C.LATENT_MODELS for _ in range(5)],
-        "dt_ms": beh["dt_ms"].tolist() * len(C.LATENT_MODELS),
-        "criterion_at_decision": [1.0, 0.9, 0.8, 0.7, 0.75, 1.1, 1.0, 0.9, 0.8, 0.85],
-        "decision_variable_at_decision": [0.5, 0.4, 0.3, 0.2, 0.6, 0.55, 0.45, 0.35, 0.25, 0.65],
-        "predicted_accuracy": [0.9, 0.7, 0.6, 0.5, 0.85, 0.91, 0.71, 0.61, 0.51, 0.86],
-    })
+    ssm = pd.DataFrame(
+        {
+            "trial_id": beh["trial_id"].tolist() * len(C.LATENT_MODELS),
+            "model": [m for m in C.LATENT_MODELS for _ in range(5)],
+            "dt_ms": beh["dt_ms"].tolist() * len(C.LATENT_MODELS),
+            "criterion_at_decision": [1.0, 0.9, 0.8, 0.7, 0.75, 1.1, 1.0, 0.9, 0.8, 0.85],
+            "decision_variable_at_decision": [
+                0.5,
+                0.4,
+                0.3,
+                0.2,
+                0.6,
+                0.55,
+                0.45,
+                0.35,
+                0.25,
+                0.65,
+            ],
+            "predicted_accuracy": [0.9, 0.7, 0.6, 0.5, 0.85, 0.91, 0.71, 0.61, 0.51, 0.86],
+        }
+    )
 
     joined, audit = join_trial_table(meg, beh, ssm)
     assert joined["trial_id"].tolist() == ["t1", "t2", "t3", "t4"]
@@ -194,9 +226,15 @@ def test_join_trial_table_keeps_every_trial_once():
     assert joined["correct_side_label"].tolist() == ["right", "right", "left", "right"]
     assert joined["error_lead_favoured_unchosen"].tolist() == [False, True, False, False]
     assert audit == {
-        "n_trials": 4, "n_scorable": 4, "n_has_choice": 4, "n_errors": 3,
-        "n_errors_lead_unchosen": 1, "n_errors_lead_tied": 1, "n_errors_lead_chosen": 1,
-        f"n_matched_ssm_{C.URGENCY_MODEL}": 4, "n_matched_ssm_urgency_logodds": 4,
+        "n_trials": 4,
+        "n_scorable": 4,
+        "n_has_choice": 4,
+        "n_errors": 3,
+        "n_errors_lead_unchosen": 1,
+        "n_errors_lead_tied": 1,
+        "n_errors_lead_chosen": 1,
+        f"n_matched_ssm_{C.URGENCY_MODEL}": 4,
+        "n_matched_ssm_urgency_logodds": 4,
     }
 
     with pytest.raises(ValueError):
@@ -208,34 +246,46 @@ def test_join_trial_table_keeps_every_trial_once():
 
 
 def test_condition_group_queries_select_expected_trials():
-    trials = pd.DataFrame([
-        {
-            "condition": sp, "trial_class_name": tc, "choice_side": sn, "chosen_side_label": sl,
-            "evidence_side_at_decision": "left" if sl == "right" else "right",
-            "isCorrect": tc != "misleading", "primary_analysis_eligible": True,
-        }
-        for sp in ("Fast", "Slow")
-        for tc in C.TRIAL_CLASSES
-        for sn, sl in C.SIDE_NAMES.items()
-    ])
+    trials = pd.DataFrame(
+        [
+            {
+                "condition": sp,
+                "trial_class_name": tc,
+                "choice_side": sn,
+                "chosen_side_label": sl,
+                "evidence_side_at_decision": "left" if sl == "right" else "right",
+                "isCorrect": tc != "misleading",
+                "primary_analysis_eligible": True,
+            }
+            for sp in ("Fast", "Slow")
+            for tc in C.TRIAL_CLASSES
+            for sn, sl in C.SIDE_NAMES.items()
+        ]
+    )
 
     def select(queries: dict[str, str]) -> dict[str, list[int]]:
         return {k: trials.query(q).index.tolist() for k, q in queries.items()}
 
     assert select(C.FIT_GROUP_QUERIES) == {
-        "fast-right": [0, 2, 4], "fast-left": [1, 3, 5],
-        "slow-right": [6, 8, 10], "slow-left": [7, 9, 11],
+        "fast-right": [0, 2, 4],
+        "fast-left": [1, 3, 5],
+        "slow-right": [6, 8, 10],
+        "slow-left": [7, 9, 11],
     }
     assert select(C.TWELVE_CONDITION_QUERIES) == {
         name: [i] for i, name in enumerate(C.TWELVE_CONDITIONS)
     }
     assert select(C.ERROR_EVIDENCE_SIDE_QUERIES) == {
-        "fast-err-ev_right": [5], "fast-err-ev_left": [4],
-        "slow-err-ev_right": [11], "slow-err-ev_left": [10],
+        "fast-err-ev_right": [5],
+        "fast-err-ev_left": [4],
+        "slow-err-ev_right": [11],
+        "slow-err-ev_left": [10],
     }
     assert select(C.ERROR_CHOSEN_SIDE_QUERIES) == {
-        "fast-err-ch_right": [4], "fast-err-ch_left": [5],
-        "slow-err-ch_right": [10], "slow-err-ch_left": [11],
+        "fast-err-ch_right": [4],
+        "fast-err-ch_left": [5],
+        "slow-err-ch_right": [10],
+        "slow-err-ch_left": [11],
     }
 
 
@@ -259,12 +309,16 @@ def test_queries_and_quintiles_exclude_ineligible_trials():
     ev = {k: trials.query(q).index.tolist() for k, q in C.ERROR_EVIDENCE_SIDE_QUERIES.items()}
     ch = {k: trials.query(q).index.tolist() for k, q in C.ERROR_CHOSEN_SIDE_QUERIES.items()}
     assert ev == {
-        "fast-err-ev_right": [1], "fast-err-ev_left": [],
-        "slow-err-ev_right": [], "slow-err-ev_left": [7],
+        "fast-err-ev_right": [1],
+        "fast-err-ev_left": [],
+        "slow-err-ev_right": [],
+        "slow-err-ev_left": [7],
     }
     assert ch == {
-        "fast-err-ch_right": [], "fast-err-ch_left": [1],
-        "slow-err-ch_right": [7], "slow-err-ch_left": [],
+        "fast-err-ch_right": [],
+        "fast-err-ch_left": [1],
+        "slow-err-ch_right": [7],
+        "slow-err-ch_left": [],
     }
 
     q_groups, q_dt = build_quintile_groups(trials)
@@ -295,7 +349,12 @@ def test_load_band_container_log10_centers_and_masks_nonfinite(tmp_path):
         ]
         assert_allclose(dc.X, expected, atol=1e-12, equal_nan=True)
         dc_ref, c_ref = _load_band_container(
-            h["power"], 0, mask, trials, measure="log10", baseline_ref=center,
+            h["power"],
+            0,
+            mask,
+            trials,
+            measure="log10",
+            baseline_ref=center,
         )
         assert c_ref is None
         assert_allclose(dc_ref.X, dc.X, atol=1e-12, equal_nan=True)
@@ -304,8 +363,14 @@ def test_load_band_container_log10_centers_and_masks_nonfinite(tmp_path):
 def test_step2_fit_and_project_end_to_end(tmp_path):
     subjects = ["H01", "H02", "H03", "H04"]
     cfg = _config(
-        tmp_path, bands=("alpha",), project_locks=("enter",), fit_window_s=(-0.5, 0.5),
-        n_components=2, single_trial_components=2, top_k=2, split_half_n=2,
+        tmp_path,
+        bands=("alpha",),
+        project_locks=("enter",),
+        fit_window_s=(-0.5, 0.5),
+        n_components=2,
+        single_trial_components=2,
+        top_k=2,
+        split_half_n=2,
     )
     meg = DerivativeLayout(cfg.bids_root, task=cfg.task)
     run = StateSpaceLayout(cfg.output_root)
@@ -318,8 +383,11 @@ def test_step2_fit_and_project_end_to_end(tmp_path):
     trial_db = np.repeat(group_db, 2, axis=0)
     trial_db[:, :, 0] += np.array([10.0, -10.0] * 4)[:, None]
     trials = _trials_df(
-        8, condition=["Fast"] * 4 + ["Slow"] * 4, run=[1] * 4 + [2] * 4,
-        choice_side=[1, 1, 2, 2] * 2, dt_ms=np.arange(1.0, 9.0) * 100.0,
+        8,
+        condition=["Fast"] * 4 + ["Slow"] * 4,
+        run=[1] * 4 + [2] * 4,
+        choice_side=[1, 1, 2, 2] * 2,
+        dt_ms=np.arange(1.0, 9.0) * 100.0,
     )
     base = np.array([10.0] * 4 + [100.0] * 4)[:, None, None]
     go_p = np.full((8, 1, 5, 3), np.nan, dtype=np.float32)
@@ -367,8 +435,15 @@ def test_pca_replication_applies_pass_thresholds(monkeypatch):
     monkeypatch.setattr(pca_mod, "leave_one_out_stability", lambda *_, **__: dict(loo_cos))
     monkeypatch.setattr(pca_mod, "split_half_stability", lambda *_, **__: dict(sh_cos))
     loo, sh = pca_replication(
-        np.zeros((4, 2, 2, 3)), np.eye(2, 3), top_k=2, loo_median_min=0.90, loo_min_min=0.80,
-        n_splits=2, seed=0, split_half_median_min=0.80, split_half_q05_min=0.60,
+        np.zeros((4, 2, 2, 3)),
+        np.eye(2, 3),
+        top_k=2,
+        loo_median_min=0.90,
+        loo_min_min=0.80,
+        n_splits=2,
+        seed=0,
+        split_half_median_min=0.80,
+        split_half_q05_min=0.60,
     )
     assert_array_equal(loo["passed"], [True, False])
     assert_array_equal(sh["passed"], [True, False])

@@ -177,14 +177,18 @@ def mixed_forward(tmp_path, mag_sample):
     n_vol = int(vol_head[0]["nuse"])
     n_ch = len(info.ch_names)
     fwd_mixed = fwd.copy()
-    fwd_mixed["src"] = mne.SourceSpaces([fwd["src"][0].copy(), fwd["src"][1].copy(), vol_head[0].copy()])
+    fwd_mixed["src"] = mne.SourceSpaces(
+        [fwd["src"][0].copy(), fwd["src"][1].copy(), vol_head[0].copy()]
+    )
     fwd_mixed["nsource"] = fwd["nsource"] + n_vol
     fwd_mixed["source_rr"] = np.vstack([fwd["source_rr"], vol_head[0]["rr"][vol_head[0]["vertno"]]])
     fwd_mixed["source_nn"] = np.vstack([fwd["source_nn"], np.tile(np.eye(3), (n_vol, 1))])
-    full_gain = np.hstack([
-        fwd["sol"]["data"].astype(np.float64),
-        float(np.std(fwd["sol"]["data"])) * rng.standard_normal((n_ch, 3 * n_vol)),
-    ])
+    full_gain = np.hstack(
+        [
+            fwd["sol"]["data"].astype(np.float64),
+            float(np.std(fwd["sol"]["data"])) * rng.standard_normal((n_ch, 3 * n_vol)),
+        ]
+    )
     fwd_mixed["sol"] = {**fwd["sol"], "data": full_gain, "ncol": full_gain.shape[1]}
     fwd_mixed["_orig_sol"] = full_gain.copy()
 
@@ -204,15 +208,17 @@ def make_go_trials():
     """Factory for a synthetic 20-trial go table (10 Fast, 10 Slow, easy/ambiguous)."""
 
     def _make(dt_ms=None) -> pd.DataFrame:
-        return pd.DataFrame({
-            "condition": ["Fast"] * 10 + ["Slow"] * 10,
-            "run": [1] * 20,
-            "nTrialIndex": list(range(1, 11)) * 2,
-            "trial_class_name": ["easy", "ambiguous"] * 10,
-            "choice_side": [1.0] * 20,
-            "primary_analysis_eligible": [True] * 20,
-            "dt_ms": list(range(10)) + list(range(100, 110)) if dt_ms is None else dt_ms,
-        })
+        return pd.DataFrame(
+            {
+                "condition": ["Fast"] * 10 + ["Slow"] * 10,
+                "run": [1] * 20,
+                "nTrialIndex": list(range(1, 11)) * 2,
+                "trial_class_name": ["easy", "ambiguous"] * 10,
+                "choice_side": [1.0] * 20,
+                "primary_analysis_eligible": [True] * 20,
+                "dt_ms": list(range(10)) + list(range(100, 110)) if dt_ms is None else dt_ms,
+            }
+        )
 
     return _make
 
@@ -237,7 +243,11 @@ def write_band_power():
         bands: np.ndarray | None = None,
     ) -> Path:
         path = layout.band_power(
-            subject=subject, stream=stream, lock=lock, space=PARCELLATION, variant=variant,
+            subject=subject,
+            stream=stream,
+            lock=lock,
+            space=PARCELLATION,
+            variant=variant,
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         with h5py.File(path, "w") as handle:
@@ -276,7 +286,9 @@ def tonic_recording():
     """Sixty sensors of shaped noise, optionally with a rising-spectrum tonic muscle source."""
     import mne
 
-    def _make(*, with_muscle: bool = True, exponent: float = -1.0, seed: int = 0) -> mne.io.RawArray:
+    def _make(
+        *, with_muscle: bool = True, exponent: float = -1.0, seed: int = 0
+    ) -> mne.io.RawArray:
         rng = np.random.default_rng(seed)
         sfreq = 600.0
         n_times = 36000
@@ -328,9 +340,11 @@ def cohort_checks(tmp_path):
                 },
             }.items():
                 group[name] = values
-            group.attrs.update({
-                f"kept_{k}_{v}": 5 if k == "ecg" else 20
-                for k in LOCKED_KINDS
-                for v in ("trunk", "dss", "ica")
-            })
+            group.attrs.update(
+                {
+                    f"kept_{k}_{v}": 5 if k == "ecg" else 20
+                    for k in LOCKED_KINDS
+                    for v in ("trunk", "dss", "ica")
+                }
+            )
     return project, layout

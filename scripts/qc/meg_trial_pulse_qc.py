@@ -80,7 +80,8 @@ def simulate_alignment(subject, condition, run, starts, gos, beh):
     preceding = np.searchsorted(starts, go, side="right") - 1
     residuals = (go - starts[preceding]) * 1000.0 - trials["tGO"].to_numpy(float)
     return {
-        "ok": True, "n_epochs": len(trials),
+        "ok": True,
+        "n_epochs": len(trials),
         "max_residual_ms": float(np.abs(residuals).max()),
     }
 
@@ -97,20 +98,30 @@ def audit_run(starts, gos, beh):
     for i, outcome, trial_index, t_go in beh[columns].itertuples(name=None):
         never_started = int(outcome) == OUTCOME_NEVER_STARTED
         if i >= len(starts):
-            rows.append({
-                "trial": int(trial_index), "never_started": never_started,
-                "has_start": False, "n_go": 0, "go_residual_ms": np.nan,
-            })
+            rows.append(
+                {
+                    "trial": int(trial_index),
+                    "never_started": never_started,
+                    "has_start": False,
+                    "n_go": 0,
+                    "go_residual_ms": np.nan,
+                }
+            )
             continue
         window_end = starts[i + 1] if i + 1 < len(starts) else np.inf
         in_window = gos[(gos > starts[i]) & (gos < window_end)]
         residual = np.nan
         if len(in_window) == 1 and not never_started:
             residual = (in_window[0] - starts[i]) * 1000.0 - float(t_go)
-        rows.append({
-            "trial": int(trial_index), "never_started": never_started,
-            "has_start": True, "n_go": len(in_window), "go_residual_ms": residual,
-        })
+        rows.append(
+            {
+                "trial": int(trial_index),
+                "never_started": never_started,
+                "has_start": True,
+                "n_go": len(in_window),
+                "go_residual_ms": residual,
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -120,11 +131,14 @@ def main():
     )
     parser.add_argument("bids_root", type=Path)
     parser.add_argument("--subjects", nargs="+", help="Default: every staged sub-H* subject.")
-    parser.add_argument("--verbose", action="store_true", help="Print every run, not just problems.")
+    parser.add_argument(
+        "--verbose", action="store_true", help="Print every run, not just problems."
+    )
     args = parser.parse_args()
 
     subject_dirs = sorted(
-        d for d in args.bids_root.glob("sub-H*")
+        d
+        for d in args.bids_root.glob("sub-H*")
         if d.is_dir() and (args.subjects is None or d.name[4:] in args.subjects)
     )
     if not subject_dirs:
@@ -227,32 +241,42 @@ def main():
 
             outcome = simulate_alignment(subject, condition, run, starts, gos, beh)
             if not outcome["ok"]:
-                problems.append(f"{subject} {condition}{run}: go-alignment fails -- {outcome['error']}")
+                problems.append(
+                    f"{subject} {condition}{run}: go-alignment fails -- {outcome['error']}"
+                )
             elif outcome["max_residual_ms"] > MAX_ALIGNMENT_RESIDUAL_MS:
                 max_res = outcome["max_residual_ms"]
                 problems.append(
                     f"{subject} {condition}{run}: go-alignment leaves a {max_res:.0f}ms "
                     "start->go residual -- epochs are paired with the wrong trials"
                 )
-            alignments.append({
-                "subject": subject, "condition": condition, "run": run,
-                "ok": outcome["ok"],
-                "n_epochs": outcome.get("n_epochs"),
-                "max_residual_ms": outcome.get("max_residual_ms"),
-            })
+            alignments.append(
+                {
+                    "subject": subject,
+                    "condition": condition,
+                    "run": run,
+                    "ok": outcome["ok"],
+                    "n_epochs": outcome.get("n_epochs"),
+                    "max_residual_ms": outcome.get("max_residual_ms"),
+                }
+            )
 
     combined = pd.concat(audits, ignore_index=True)
     never = combined[combined["never_started"]]
     started = combined[~combined["never_started"]]
-    print(f"\n===== {len(subject_dirs)} subject(s), {len(audits)} run(s), {len(combined)} trials =====")
+    print(
+        f"\n===== {len(subject_dirs)} subject(s), {len(audits)} run(s), {len(combined)} trials ====="
+    )
     print(f"OUTCOME_NEVER_STARTED trials:      {len(never)}")
     print(f"  with a Start pulse:              {int(never['has_start'].sum())}/{len(never)}")
     print(f"  with NO go-cue (as assumed):     {int((never['n_go'] == 0).sum())}/{len(never)}")
     print(f"Started trials:                    {len(started)}")
     print(f"  with exactly one go-cue:         {int((started['n_go'] == 1).sum())}/{len(started)}")
     residuals = started["go_residual_ms"].dropna()
-    print(f"  go-cue latency vs logged tGO:    mean={residuals.mean():.2f}ms "
-          f"sd={residuals.std():.2f}ms max|.|={residuals.abs().max():.2f}ms")
+    print(
+        f"  go-cue latency vs logged tGO:    mean={residuals.mean():.2f}ms "
+        f"sd={residuals.std():.2f}ms max|.|={residuals.abs().max():.2f}ms"
+    )
 
     alignment = pd.DataFrame(alignments)
     print("\nGo-alignment replay (the epoching stage's own decisions):")

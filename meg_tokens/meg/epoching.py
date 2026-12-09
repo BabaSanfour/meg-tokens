@@ -60,26 +60,120 @@ TIMING_COLUMNS = ["tGO", "tEnterTarget", "tTrialEnd"]
 # H12Slow2 has irregularities at both ends and is handled by
 # KNOWN_UNRECOVERABLE_TRIALS instead. Evidence in docs/meg.md.
 KNOWN_TRAILING_TRIAL_MISMATCHES = {
-    ('H01', 'Fast', '2'), ('H01', 'Fast', '3'), ('H01', 'Fast', '4'), ('H01', 'RT', '1'), ('H01', 'RT', '2'), ('H01', 'Slow', '3'),
-    ('H01', 'Slow', '4'), ('H03', 'RT', '1'), ('H03', 'RT', '2'), ('H03', 'Slow', '4'), ('H04', 'RT', '1'),
-    ('H05', 'RT', '1'), ('H05', 'RT', '2'), ('H05', 'Slow', '2'), ('H06', 'Fast', '3'), ('H06', 'RT', '1'), ('H06', 'RT', '2'),
-    ('H06', 'Slow', '2'), ('H07', 'RT', '1'), ('H07', 'RT', '2'), ('H08', 'RT', '1'), ('H08', 'RT', '2'), ('H08', 'Slow', '2'),
-    ('H09', 'RT', '1'), ('H09', 'RT', '2'), ('H10', 'Fast', '2'), ('H10', 'RT', '1'), ('H10', 'RT', '2'), ('H11', 'Fast', '1'),
-    ('H11', 'Fast', '2'), ('H11', 'Fast', '3'), ('H11', 'RT', '1'), ('H11', 'RT', '2'), ('H12', 'RT', '1'), ('H12', 'RT', '2'),
-    ('H12', 'Slow', '1'), ('H13', 'RT', '1'), ('H13', 'RT', '2'), ('H14', 'RT', '1'), ('H14', 'RT', '2'), ('H15', 'RT', '1'),
-    ('H15', 'RT', '2'), ('H15', 'Slow', '2'), ('H16', 'RT', '1'), ('H16', 'RT', '2'), ('H17', 'Fast', '3'), ('H17', 'RT', '1'),
-    ('H17', 'RT', '2'), ('H18', 'Fast', '3'), ('H18', 'RT', '1'), ('H18', 'RT', '2'), ('H18', 'Slow', '1'), ('H19', 'Fast', '4'),
-    ('H19', 'RT', '1'), ('H19', 'RT', '2'), ('H19', 'Slow', '2'), ('H19', 'Slow', '3'), ('H20', 'RT', '1'), ('H20', 'RT', '2'),
-    ('H20', 'Slow', '1'), ('H21', 'Fast', '1'), ('H21', 'RT', '1'), ('H21', 'RT', '2'), ('H22', 'Fast', '4'), ('H22', 'RT', '1'),
-    ('H22', 'RT', '2'), ('H23', 'Fast', '1'), ('H23', 'Fast', '2'), ('H23', 'RT', '1'), ('H23', 'RT', '2'), ('H23', 'Slow', '1'),
-    ('H23', 'Slow', '3'), ('H23', 'Slow', '4'), ('H24', 'RT', '1'), ('H24', 'RT', '2'), ('H24', 'Slow', '3'), ('H24', 'Slow', '4'),
-    ('H25', 'Fast', '1'), ('H25', 'Fast', '3'), ('H25', 'RT', '1'), ('H25', 'RT', '2'), ('H25', 'Slow', '3'), ('H26', 'Fast', '1'),
-    ('H26', 'Fast', '2'), ('H26', 'Fast', '3'), ('H26', 'RT', '1'), ('H26', 'RT', '2'), ('H26', 'Slow', '2'), ('H26', 'Slow', '3'),
-    ('H27', 'Fast', '2'), ('H27', 'Fast', '4'), ('H27', 'RT', '1'), ('H27', 'RT', '2'), ('H27', 'Slow', '2'), ('H27', 'Slow', '3'),
-    ('H27', 'Slow', '4'), ('H28', 'RT', '1'), ('H28', 'RT', '2'), ('H29', 'RT', '1'), ('H29', 'RT', '2'), ('H29', 'Slow', '1'),
-    ('H29', 'Slow', '3'), ('H29', 'Slow', '4'), ('H30', 'Fast', '2'), ('H30', 'Fast', '3'), ('H30', 'RT', '1'), ('H30', 'RT', '2'),
-    ('H30', 'Slow', '1'), ('H30', 'Slow', '2'), ('H31', 'RT', '1'), ('H31', 'RT', '2'), ('H32', 'Fast', '4'), ('H32', 'RT', '1'),
-    ('H32', 'RT', '2'),
+    ("H01", "Fast", "2"),
+    ("H01", "Fast", "3"),
+    ("H01", "Fast", "4"),
+    ("H01", "RT", "1"),
+    ("H01", "RT", "2"),
+    ("H01", "Slow", "3"),
+    ("H01", "Slow", "4"),
+    ("H03", "RT", "1"),
+    ("H03", "RT", "2"),
+    ("H03", "Slow", "4"),
+    ("H04", "RT", "1"),
+    ("H05", "RT", "1"),
+    ("H05", "RT", "2"),
+    ("H05", "Slow", "2"),
+    ("H06", "Fast", "3"),
+    ("H06", "RT", "1"),
+    ("H06", "RT", "2"),
+    ("H06", "Slow", "2"),
+    ("H07", "RT", "1"),
+    ("H07", "RT", "2"),
+    ("H08", "RT", "1"),
+    ("H08", "RT", "2"),
+    ("H08", "Slow", "2"),
+    ("H09", "RT", "1"),
+    ("H09", "RT", "2"),
+    ("H10", "Fast", "2"),
+    ("H10", "RT", "1"),
+    ("H10", "RT", "2"),
+    ("H11", "Fast", "1"),
+    ("H11", "Fast", "2"),
+    ("H11", "Fast", "3"),
+    ("H11", "RT", "1"),
+    ("H11", "RT", "2"),
+    ("H12", "RT", "1"),
+    ("H12", "RT", "2"),
+    ("H12", "Slow", "1"),
+    ("H13", "RT", "1"),
+    ("H13", "RT", "2"),
+    ("H14", "RT", "1"),
+    ("H14", "RT", "2"),
+    ("H15", "RT", "1"),
+    ("H15", "RT", "2"),
+    ("H15", "Slow", "2"),
+    ("H16", "RT", "1"),
+    ("H16", "RT", "2"),
+    ("H17", "Fast", "3"),
+    ("H17", "RT", "1"),
+    ("H17", "RT", "2"),
+    ("H18", "Fast", "3"),
+    ("H18", "RT", "1"),
+    ("H18", "RT", "2"),
+    ("H18", "Slow", "1"),
+    ("H19", "Fast", "4"),
+    ("H19", "RT", "1"),
+    ("H19", "RT", "2"),
+    ("H19", "Slow", "2"),
+    ("H19", "Slow", "3"),
+    ("H20", "RT", "1"),
+    ("H20", "RT", "2"),
+    ("H20", "Slow", "1"),
+    ("H21", "Fast", "1"),
+    ("H21", "RT", "1"),
+    ("H21", "RT", "2"),
+    ("H22", "Fast", "4"),
+    ("H22", "RT", "1"),
+    ("H22", "RT", "2"),
+    ("H23", "Fast", "1"),
+    ("H23", "Fast", "2"),
+    ("H23", "RT", "1"),
+    ("H23", "RT", "2"),
+    ("H23", "Slow", "1"),
+    ("H23", "Slow", "3"),
+    ("H23", "Slow", "4"),
+    ("H24", "RT", "1"),
+    ("H24", "RT", "2"),
+    ("H24", "Slow", "3"),
+    ("H24", "Slow", "4"),
+    ("H25", "Fast", "1"),
+    ("H25", "Fast", "3"),
+    ("H25", "RT", "1"),
+    ("H25", "RT", "2"),
+    ("H25", "Slow", "3"),
+    ("H26", "Fast", "1"),
+    ("H26", "Fast", "2"),
+    ("H26", "Fast", "3"),
+    ("H26", "RT", "1"),
+    ("H26", "RT", "2"),
+    ("H26", "Slow", "2"),
+    ("H26", "Slow", "3"),
+    ("H27", "Fast", "2"),
+    ("H27", "Fast", "4"),
+    ("H27", "RT", "1"),
+    ("H27", "RT", "2"),
+    ("H27", "Slow", "2"),
+    ("H27", "Slow", "3"),
+    ("H27", "Slow", "4"),
+    ("H28", "RT", "1"),
+    ("H28", "RT", "2"),
+    ("H29", "RT", "1"),
+    ("H29", "RT", "2"),
+    ("H29", "Slow", "1"),
+    ("H29", "Slow", "3"),
+    ("H29", "Slow", "4"),
+    ("H30", "Fast", "2"),
+    ("H30", "Fast", "3"),
+    ("H30", "RT", "1"),
+    ("H30", "RT", "2"),
+    ("H30", "Slow", "1"),
+    ("H30", "Slow", "2"),
+    ("H31", "RT", "1"),
+    ("H31", "RT", "2"),
+    ("H32", "Fast", "4"),
+    ("H32", "RT", "1"),
+    ("H32", "RT", "2"),
 }
 
 # Real trials with no MEG event at all, in the middle of an otherwise
@@ -87,7 +181,7 @@ KNOWN_TRAILING_TRIAL_MISMATCHES = {
 # after the behavioral log; trials 1 and 3 are never-started, trial 2 is real.
 # Without it the remaining 57 trials match MEG's 57 go events exactly.
 KNOWN_UNRECOVERABLE_TRIALS = {
-    ('H12', 'Slow', '2'): {2},
+    ("H12", "Slow", "2"): {2},
 }
 
 # Runs that lose their last trial's go cue: the recording stopped between
@@ -96,10 +190,26 @@ KNOWN_UNRECOVERABLE_TRIALS = {
 # start + tGO by 3.20 +/- 1.19 ms over 2230 trials; each run's own mean lag
 # places the missing one. Reproduce with scripts/qc/meg_trial_pulse_qc.py.
 KNOWN_GO_RECONSTRUCTION_RUNS = {
-    ('H01', 'Slow', '1'), ('H04', 'Fast', '2'), ('H05', 'Fast', '4'), ('H06', 'Fast', '2'), ('H06', 'Slow', '4'),
-    ('H07', 'Slow', '2'), ('H07', 'Slow', '4'), ('H08', 'Fast', '2'), ('H08', 'Slow', '1'), ('H10', 'Fast', '1'), ('H10', 'Slow', '3'),
-    ('H10', 'Slow', '4'), ('H14', 'Fast', '3'), ('H17', 'Fast', '4'), ('H21', 'Fast', '2'), ('H24', 'Fast', '1'), ('H26', 'Slow', '1'),
-    ('H27', 'Fast', '3'), ('H28', 'Slow', '4'), ('H32', 'Fast', '3'),
+    ("H01", "Slow", "1"),
+    ("H04", "Fast", "2"),
+    ("H05", "Fast", "4"),
+    ("H06", "Fast", "2"),
+    ("H06", "Slow", "4"),
+    ("H07", "Slow", "2"),
+    ("H07", "Slow", "4"),
+    ("H08", "Fast", "2"),
+    ("H08", "Slow", "1"),
+    ("H10", "Fast", "1"),
+    ("H10", "Slow", "3"),
+    ("H10", "Slow", "4"),
+    ("H14", "Fast", "3"),
+    ("H17", "Fast", "4"),
+    ("H21", "Fast", "2"),
+    ("H24", "Fast", "1"),
+    ("H26", "Slow", "1"),
+    ("H27", "Fast", "3"),
+    ("H28", "Slow", "4"),
+    ("H32", "Fast", "3"),
 }
 
 
@@ -117,7 +227,13 @@ def read_triggers(
     codes (H06 swaps Start and Go), so the names here are already resolved.
     """
     path = raw_meg_path(
-        bids_root, subject, condition, run, task=task, suffix="events", extension=".tsv",
+        bids_root,
+        subject,
+        condition,
+        run,
+        task=task,
+        suffix="events",
+        extension=".tsv",
     ).fpath
     events = events_file_to_annotation_kwargs(path, verbose=False)
     onsets = events["onset"]
@@ -126,7 +242,9 @@ def read_triggers(
 
 
 def reconstruct_missing_go(
-    starts: np.ndarray, gos: np.ndarray, behavior: pd.DataFrame,
+    starts: np.ndarray,
+    gos: np.ndarray,
+    behavior: pd.DataFrame,
 ) -> np.ndarray:
     """Place a go cue at ``start + tGO + lag`` for every started trial without one.
 
@@ -159,7 +277,11 @@ def reconstruct_missing_go(
 
 
 def align_go(
-    triggers: dict[str, np.ndarray], behavior: pd.DataFrame, subject: str, condition: str, run,
+    triggers: dict[str, np.ndarray],
+    behavior: pd.DataFrame,
+    subject: str,
+    condition: str,
+    run,
 ) -> tuple[np.ndarray, pd.DataFrame, dict]:
     """Pair go-cue onsets with the started trials of one run's behavioral table.
 
@@ -188,11 +310,15 @@ def align_go(
         n = min(n_go, n_trials)
         gos = gos[:n]
         trials = trials.iloc[:n]
-    return gos, trials, {
-        "n_go_reconstructed": n_reconstructed,
-        "n_trials_unrecoverable": len(unrecoverable),
-        "n_truncated": abs(n_go - n_trials),
-    }
+    return (
+        gos,
+        trials,
+        {
+            "n_go_reconstructed": n_reconstructed,
+            "n_trials_unrecoverable": len(unrecoverable),
+            "n_truncated": abs(n_go - n_trials),
+        },
+    )
 
 
 def paired_trials(
@@ -208,7 +334,9 @@ def paired_trials(
     layout = DerivativeLayout(project.bids_root, task=project.task)
     beh_path = layout.find_behavior(subject=run.subject, run=run.run, condition=run.condition)
     behavior = read_behavior_table(beh_path)
-    triggers = read_triggers(project.bids_root, run.subject, run.condition, run.run, task=project.task)
+    triggers = read_triggers(
+        project.bids_root, run.subject, run.condition, run.run, task=project.task
+    )
     go, trials, alignment = align_go(triggers, behavior, run.subject, run.condition, run.run)
     if return_alignment:
         return go, trials, alignment
@@ -218,7 +346,11 @@ def paired_trials(
 def trial_metadata(trials: pd.DataFrame, features: pd.DataFrame) -> pd.DataFrame:
     """The trial features of these trials, in their order, with the Stage 1 timings."""
     merged = trials[["nTrialIndex", *TIMING_COLUMNS]].merge(
-        features, on="nTrialIndex", how="left", validate="one_to_one", indicator=True,
+        features,
+        on="nTrialIndex",
+        how="left",
+        validate="one_to_one",
+        indicator=True,
     )
     if (merged["_merge"] != "both").any():
         missing = merged.loc[merged["_merge"] != "both", "nTrialIndex"].tolist()
@@ -242,13 +374,26 @@ def epoch(raw: mne.io.BaseRaw, go: np.ndarray, metadata: pd.DataFrame, lock: str
     offset = lock_offset(metadata, lock)
     defined = np.isfinite(offset)
     onset = go[defined] + offset[defined]
-    metadata = metadata.loc[defined].reset_index(drop=True).assign(go_onset_s=go[defined], lock_onset_s=onset)
+    metadata = (
+        metadata.loc[defined]
+        .reset_index(drop=True)
+        .assign(go_onset_s=go[defined], lock_onset_s=onset)
+    )
     samples = raw.first_samp + np.round(onset * raw.info["sfreq"]).astype(int)
     events = np.column_stack([samples, np.zeros_like(samples), np.ones_like(samples)])
     tmin, tmax = WINDOWS[lock]
     return mne.Epochs(
-        raw, events, {lock: 1}, tmin=tmin, tmax=tmax, baseline=None, picks=["meg", "ref_meg"],
-        reject_by_annotation=True, metadata=metadata, preload=True, verbose=False,
+        raw,
+        events,
+        {lock: 1},
+        tmin=tmin,
+        tmax=tmax,
+        baseline=None,
+        picks=["meg", "ref_meg"],
+        reject_by_annotation=True,
+        metadata=metadata,
+        preload=True,
+        verbose=False,
     )
 
 
@@ -316,7 +461,11 @@ TASK_EVENTS = {
 
 
 def task_events(
-    go: np.ndarray, trials: pd.DataFrame, condition: str, sfreq: float, first_samp: int,
+    go: np.ndarray,
+    trials: pd.DataFrame,
+    condition: str,
+    sfreq: float,
+    first_samp: int,
 ) -> tuple[np.ndarray, dict[str, int], dict[str, np.ndarray]]:
     """Every go cue, token jump, press and feedback of one run, as MNE events.
 
@@ -365,6 +514,7 @@ def task_events(
     present = {name: code for name, code in TASK_EVENTS.items() if code in codes}
     covariates = {
         f"place of {name}": np.where(codes == present[name], places[keep], 0).astype(float)
-        for name in ("token right before press", "token left before press") if name in present
+        for name in ("token right before press", "token left before press")
+        if name in present
     }
     return events, present, covariates, numbers[keep]

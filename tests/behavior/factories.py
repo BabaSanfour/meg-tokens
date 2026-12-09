@@ -14,8 +14,21 @@ TOKEN_DIRECTIONS = "121121122112212"
 
 # Literal 15-element design success-probability profile (test fixture input).
 DESIGN_PROBABILITIES = [
-    0.60, 0.55, 0.62, 0.70, 0.65, 0.72, 0.78, 0.72,
-    0.68, 0.75, 0.82, 0.78, 0.72, 0.80, 1.00,
+    0.60,
+    0.55,
+    0.62,
+    0.70,
+    0.65,
+    0.72,
+    0.78,
+    0.72,
+    0.68,
+    0.75,
+    0.82,
+    0.78,
+    0.72,
+    0.80,
+    1.00,
 ]
 
 # Token-log timestamps in the acquisition clock, 200 ms apart after the go cue.
@@ -47,47 +60,42 @@ def stage1_run(
     trial_classes = [1] * n_trials if trial_classes is None else trial_classes
     outcomes = [0] * n_trials if outcomes is None else outcomes
 
-    enter_target = [
-        GO_CUE_MS + float(rt) if rt is not None else 0 for rt in raw_rts
-    ]
+    enter_target = [GO_CUE_MS + float(rt) if rt is not None else 0 for rt in raw_rts]
     class_labels = {0: "x", 1: "e", 2: "a", 3: "m"}
-    table = pd.DataFrame({
-        "subject": [subject] * n_trials,
-        "condition": [condition] * n_trials,
-        "run": [run] * n_trials,
-        "source_file": [f"{subject}{condition}{run}_180131.tdms"] * n_trials,
-        "nTrialIndex": list(range(first_trial_index, first_trial_index + n_trials)),
-        "sTrialClass": trial_classes,
-        "sTrialClassRaw": [class_labels[code] for code in trial_classes],
-        "trial_class_source": ["design"] * n_trials,
-        "trial_class_rule": ["recorded_label"] * n_trials,
-        "sp_design_correct": [list(DESIGN_PROBABILITIES)] * n_trials,
-        "nInitialTime": [
-            initial_time_ms + 5000 * index for index in range(n_trials)
-        ],
-        "nChoiceMade": [
-            choice if rt is not None else 0
-            for choice, rt in zip(choices, raw_rts)
-        ],
-        "nCorrectChoice": correct_choices,
-        "tGO": [GO_CUE_MS] * n_trials,
-        "tExitCenter": enter_target,
-        "tEnterTarget": enter_target,
-        "tTrialEnd": [value + 200 for value in enter_target],
-        "sTokenDirs": [token_directions] * n_trials,
-        "nTokenDir": [
-            [int(character) for character in token_directions[:log_rows]]
-        ] * n_trials,
-        "tTime": [list(TOKEN_TIMES[:log_rows])] * n_trials,
-        "token_log_rows": [log_rows] * n_trials,
-        "token_log_short": [log_rows == 14] * n_trials,
-        "nOutcome": outcomes,
-        "rawRT": [float(rt) if rt is not None else None for rt in raw_rts],
-        "isCorrect": [
-            (choice == expected) if rt is not None else None
-            for choice, expected, rt in zip(choices, correct_choices, raw_rts)
-        ],
-    })
+    table = pd.DataFrame(
+        {
+            "subject": [subject] * n_trials,
+            "condition": [condition] * n_trials,
+            "run": [run] * n_trials,
+            "source_file": [f"{subject}{condition}{run}_180131.tdms"] * n_trials,
+            "nTrialIndex": list(range(first_trial_index, first_trial_index + n_trials)),
+            "sTrialClass": trial_classes,
+            "sTrialClassRaw": [class_labels[code] for code in trial_classes],
+            "trial_class_source": ["design"] * n_trials,
+            "trial_class_rule": ["recorded_label"] * n_trials,
+            "sp_design_correct": [list(DESIGN_PROBABILITIES)] * n_trials,
+            "nInitialTime": [initial_time_ms + 5000 * index for index in range(n_trials)],
+            "nChoiceMade": [
+                choice if rt is not None else 0 for choice, rt in zip(choices, raw_rts)
+            ],
+            "nCorrectChoice": correct_choices,
+            "tGO": [GO_CUE_MS] * n_trials,
+            "tExitCenter": enter_target,
+            "tEnterTarget": enter_target,
+            "tTrialEnd": [value + 200 for value in enter_target],
+            "sTokenDirs": [token_directions] * n_trials,
+            "nTokenDir": [[int(character) for character in token_directions[:log_rows]]] * n_trials,
+            "tTime": [list(TOKEN_TIMES[:log_rows])] * n_trials,
+            "token_log_rows": [log_rows] * n_trials,
+            "token_log_short": [log_rows == 14] * n_trials,
+            "nOutcome": outcomes,
+            "rawRT": [float(rt) if rt is not None else None for rt in raw_rts],
+            "isCorrect": [
+                (choice == expected) if rt is not None else None
+                for choice, expected, rt in zip(choices, correct_choices, raw_rts)
+            ],
+        }
+    )
     for column, values in columns.items():
         table[column] = values
     return table
@@ -186,8 +194,10 @@ def stage_behavior(bids_root, layout=SESSION_LAYOUT):
                 condition="Slow",
                 run=1,
                 raw_rts=[
-                    timing["slow"], timing["slow"] + 200.0,
-                    timing["slow"] + 100.0, timing["slow"] + 300.0,
+                    timing["slow"],
+                    timing["slow"] + 200.0,
+                    timing["slow"] + 100.0,
+                    timing["slow"] + 300.0,
                 ],
                 choices=[1, 2, 1, 2],
                 correct_choices=[1, 2, 2, 2],
@@ -199,8 +209,10 @@ def stage_behavior(bids_root, layout=SESSION_LAYOUT):
                 condition="Fast",
                 run=1,
                 raw_rts=[
-                    timing["fast"], timing["fast"] + 200.0,
-                    timing["fast"] + 100.0, timing["fast"] + 300.0,
+                    timing["fast"],
+                    timing["fast"] + 200.0,
+                    timing["fast"] + 100.0,
+                    timing["fast"] + 300.0,
                 ],
                 choices=[1, 2, 1, 2],
                 correct_choices=[1, 1, 2, 2],

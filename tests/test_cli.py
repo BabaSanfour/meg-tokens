@@ -10,6 +10,7 @@ from meg_tokens.cli.main import _HANDLERS, build_parser, main
 
 def command_tree() -> list[tuple[str, str]]:
     """Every (domain, command) pair the parser accepts."""
+
     def choices(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
         for action in parser._actions:
             if isinstance(action, argparse._SubParsersAction):

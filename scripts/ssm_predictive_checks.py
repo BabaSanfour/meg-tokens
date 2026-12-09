@@ -63,12 +63,16 @@ def _summary(trials: pd.DataFrame, source: str) -> pd.DataFrame:
     for subject, condition, cell in subject_condition_groups(task_trials(trials)):
         dt = pd.to_numeric(cell["dt_ms"], errors="coerce")
         correct = cell["isCorrect"].astype("boolean").astype(float)
-        rows.append({
-            "subject": subject, "condition": condition, "source": source,
-            "n_trials": int(len(cell)),
-            "accuracy": float(np.nanmean(correct)),
-            "mean_dt_ms": float(np.nanmean(dt)),
-        })
+        rows.append(
+            {
+                "subject": subject,
+                "condition": condition,
+                "source": source,
+                "n_trials": int(len(cell)),
+                "accuracy": float(np.nanmean(correct)),
+                "mean_dt_ms": float(np.nanmean(dt)),
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -78,13 +82,18 @@ def _high_spd_errors(features: pd.DataFrame) -> pd.DataFrame:
         correct = cell["isCorrect"].astype("boolean")
         spd = pd.to_numeric(cell["spd"], errors="coerce")
         errors = correct == False  # noqa: E712 - nullable Boolean comparison
-        rows.append({
-            "subject": subject, "condition": condition,
-            "n_trials": int(len(cell)),
-            "n_errors": int(errors.sum()),
-            "n_errors_spd_above_075": int((errors & (spd > HIGH_SPD)).sum()),
-            "n_correct_spd_above_075": int((~errors & correct.notna() & (spd > HIGH_SPD)).sum()),
-        })
+        rows.append(
+            {
+                "subject": subject,
+                "condition": condition,
+                "n_trials": int(len(cell)),
+                "n_errors": int(errors.sum()),
+                "n_errors_spd_above_075": int((errors & (spd > HIGH_SPD)).sum()),
+                "n_correct_spd_above_075": int(
+                    (~errors & correct.notna() & (spd > HIGH_SPD)).sum()
+                ),
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -95,8 +104,11 @@ def main() -> None:
     parser.add_argument("out_dir")
     parser.add_argument("--replicates", type=int, default=10)
     parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS))
-    parser.add_argument("--urgency-only", action="store_true",
-                        help="write only the urgency time courses and their Fast - Slow tests")
+    parser.add_argument(
+        "--urgency-only",
+        action="store_true",
+        help="write only the urgency time courses and their Fast - Slow tests",
+    )
     args = parser.parse_args()
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -109,13 +121,22 @@ def main() -> None:
         ignore_index=True,
     )
     course.to_csv(out / "urgency_time_course.tsv", sep="\t", index=False)
-    urgency_time_course_statistics(course).to_csv(out / "urgency_time_course_stats.tsv", sep="\t", index=False)
+    urgency_time_course_statistics(course).to_csv(
+        out / "urgency_time_course_stats.tsv", sep="\t", index=False
+    )
     if args.urgency_only:
         commit = runtime_provenance()["git_commit"] or ""
-        (out / "urgency_provenance.json").write_text(json.dumps({
-            "fits": str(args.fits), "commit": commit,
-            "outputs": ["urgency_time_course.tsv", "urgency_time_course_stats.tsv"],
-        }, indent=2) + "\n")
+        (out / "urgency_provenance.json").write_text(
+            json.dumps(
+                {
+                    "fits": str(args.fits),
+                    "commit": commit,
+                    "outputs": ["urgency_time_course.tsv", "urgency_time_course_stats.tsv"],
+                },
+                indent=2,
+            )
+            + "\n"
+        )
         return
 
     criterion = [criterion_scale_comparison(features).assign(source="observed")]
@@ -123,27 +144,42 @@ def main() -> None:
     kernel = [reverse_correlation(features).assign(source="observed")]
     summary = [_summary(features, "observed")]
     for model in args.models:
-        simulated = simulated_trial_features(
-            features, fits, model, replicates=args.replicates
-        )
+        simulated = simulated_trial_features(features, fits, model, replicates=args.replicates)
         criterion.append(criterion_scale_comparison(simulated).assign(source=model))
         profile.append(criterion_time_profile(simulated).assign(source=model))
         kernel.append(reverse_correlation(simulated).assign(source=model))
         summary.append(_summary(simulated, model))
         print(f"{model}: {len(simulated)} simulated decisions", flush=True)
 
-    pd.concat(criterion, ignore_index=True).to_csv(out / "predictive_criterion.tsv", sep="\t", index=False)
-    pd.concat(profile, ignore_index=True).to_csv(out / "predictive_criterion_profile.tsv", sep="\t", index=False)
-    pd.concat(kernel, ignore_index=True).to_csv(out / "predictive_kernel.tsv", sep="\t", index=False)
-    pd.concat(summary, ignore_index=True).to_csv(out / "predictive_summary.tsv", sep="\t", index=False)
+    pd.concat(criterion, ignore_index=True).to_csv(
+        out / "predictive_criterion.tsv", sep="\t", index=False
+    )
+    pd.concat(profile, ignore_index=True).to_csv(
+        out / "predictive_criterion_profile.tsv", sep="\t", index=False
+    )
+    pd.concat(kernel, ignore_index=True).to_csv(
+        out / "predictive_kernel.tsv", sep="\t", index=False
+    )
+    pd.concat(summary, ignore_index=True).to_csv(
+        out / "predictive_summary.tsv", sep="\t", index=False
+    )
     _high_spd_errors(features).to_csv(out / "high_spd_errors.tsv", sep="\t", index=False)
 
     commit = runtime_provenance()["git_commit"] or ""
-    (out / "provenance.json").write_text(json.dumps({
-        "features": str(args.features), "fits": str(args.fits),
-        "replicates": args.replicates, "models": args.models, "commit": commit,
-        "high_spd": HIGH_SPD,
-    }, indent=2) + "\n")
+    (out / "provenance.json").write_text(
+        json.dumps(
+            {
+                "features": str(args.features),
+                "fits": str(args.fits),
+                "replicates": args.replicates,
+                "models": args.models,
+                "commit": commit,
+                "high_spd": HIGH_SPD,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
 
 
 if __name__ == "__main__":

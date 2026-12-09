@@ -27,9 +27,7 @@ class ProjectConfig:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "data_root", Path(self.data_root).expanduser())
-        object.__setattr__(
-            self, "behavior_ignore_files", tuple(self.behavior_ignore_files)
-        )
+        object.__setattr__(self, "behavior_ignore_files", tuple(self.behavior_ignore_files))
         object.__setattr__(
             self,
             "subject_exclusions",

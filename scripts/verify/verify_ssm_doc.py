@@ -31,8 +31,9 @@ def rel(p):
 
 # --- in-sample delta BIC ----------------------------------------------------
 c = table("ssmcomparisonstats")
-insample = c.loc[(c["condition"] == "all") & (c["criterion"] == "bic")
-                 & c["model"].notna()].set_index("model")
+insample = c.loc[
+    (c["condition"] == "all") & (c["criterion"] == "bic") & c["model"].notna()
+].set_index("model")
 for model, delta, t_stat, p, favouring in (
     ("urgency_free_tau", -252.9, -7.97, 5.3e-9, 30),
     ("urgency", -239.6, -7.99, 5.0e-9, 30),
@@ -52,8 +53,7 @@ for model, delta, t_stat, p, favouring in (
 # Every number quoted for the urgency parameter contrasts, including the
 # equivalence bounds on the nulls.
 urgency = c.loc[
-    (c["analysis"] == "ssm_urgency_condition_contrast")
-    & (c["model"] == "urgency")
+    (c["analysis"] == "ssm_urgency_condition_contrast") & (c["model"] == "urgency")
 ].set_index("parameter")
 for parameter, delta, p_value, bound in (
     ("drift_scale", +0.0290, 1.5e-5, 0.0385),
@@ -64,8 +64,12 @@ for parameter, delta, p_value, bound in (
     urow = urgency.loc[parameter]
     check(f"{parameter} delta", urow["mean_difference"], delta, 5e-4 if abs(delta) > 1e-3 else 5e-6)
     check(f"{parameter} p", urow["p"], p_value, rel(p_value))
-    check(f"{parameter} equivalence bound", urow["equivalence_bound"], bound,
-          5e-4 if bound > 0.01 else 5e-6)
+    check(
+        f"{parameter} equivalence bound",
+        urow["equivalence_bound"],
+        bound,
+        5e-4 if bound > 0.01 else 5e-6,
+    )
 check("urgency_scale t", urgency.loc["urgency_scale", "t"], -2.27, 5e-3)
 # The paired interval must be registered, not rebuilt by the figure.
 check("urgency_scale ci low", urgency.loc["urgency_scale", "ci95_low"], -0.1830, 5e-4)
@@ -81,7 +85,13 @@ check("urgency_scale pinned slow", ua.loc["slow", "urgency_scale_near_upper"], 9
 pooled = ba.loc[ba["condition"] == "all"].set_index("model")["nondecision_s_near_lower"]
 check("nondecision at floor (min)", pooled.min(), 27, 0)
 check("nondecision at floor (max)", pooled.max(), 32, 0)
-for model in ("urgency", "urgency_free_tau", "urgency_variability", "additive_urgency", "collapsing"):
+for model in (
+    "urgency",
+    "urgency_free_tau",
+    "urgency_variability",
+    "additive_urgency",
+    "collapsing",
+):
     check(f"{model} nondecision at floor", pooled[model], 32, 0)
 
 # --- held-out ---------------------------------------------------------------
@@ -113,11 +123,25 @@ def pair(first, second):
     fwd = hp.loc[(hp["model_a"] == first) & (hp["model_b"] == second)]
     if len(fwd):
         r = fwd.iloc[0]
-        return (r["mean"], r["ci95_low"], r["ci95_high"], r["t"], r["p"], r["cohens_dz"],
-                r["n_subjects_favoring_model_a"])
+        return (
+            r["mean"],
+            r["ci95_low"],
+            r["ci95_high"],
+            r["t"],
+            r["p"],
+            r["cohens_dz"],
+            r["n_subjects_favoring_model_a"],
+        )
     r = hp.loc[(hp["model_a"] == second) & (hp["model_b"] == first)].iloc[0]
-    return (-r["mean"], -r["ci95_high"], -r["ci95_low"], -r["t"], r["p"], -r["cohens_dz"],
-            r["n_subjects_favoring_model_b"])
+    return (
+        -r["mean"],
+        -r["ci95_high"],
+        -r["ci95_low"],
+        -r["t"],
+        r["p"],
+        -r["cohens_dz"],
+        r["n_subjects_favoring_model_b"],
+    )
 
 
 for (first, second), quoted in {
@@ -131,7 +155,9 @@ for (first, second), quoted in {
 }.items():
     got = pair(first, second)
     for name, q, g, tol in zip(
-        ("mean", "lo", "hi", "t", "p", "dz", "favouring"), quoted, got,
+        ("mean", "lo", "hi", "t", "p", "dz", "favouring"),
+        quoted,
+        got,
         (5e-4, 5e-4, 5e-4, 5e-3, rel(quoted[4]), 5e-3, 0),
     ):
         if name in ("mean", "lo", "hi") and abs(q) < 0.001:
@@ -146,8 +172,12 @@ check(
 
 # --- per-subject ranges -----------------------------------------------------
 ho = table("ssmheldout")
-w = ho.loc[ho["condition"] == "all"].groupby(["subject", "model"])[
-    "heldout_log_likelihood_per_trial"].mean().unstack()
+w = (
+    ho.loc[ho["condition"] == "all"]
+    .groupby(["subject", "model"])["heldout_log_likelihood_per_trial"]
+    .mean()
+    .unstack()
+)
 d = w["urgency"] - w["collapsing"]
 check("urgency - collapsing min", d.min(), -0.182, 5e-4)
 check("urgency - collapsing max", d.max(), 0.202, 5e-4)
@@ -155,7 +185,10 @@ check("urgency absolute min", w["urgency"].min(), -1.288, 5e-4)
 check("urgency absolute max", w["urgency"].max(), -0.194, 5e-4)
 counts = []
 for reference, candidates in (
-    ("ddm", ("urgency", "urgency_free_tau", "urgency_variability", "additive_urgency", "collapsing")),
+    (
+        "ddm",
+        ("urgency", "urgency_free_tau", "urgency_variability", "additive_urgency", "collapsing"),
+    ),
     ("collapsing", ("urgency", "urgency_free_tau", "urgency_variability", "additive_urgency")),
 ):
     for model in candidates:
@@ -168,8 +201,11 @@ check("favouring vs ddm/collapsing max", max(counts), 31, 0)
 
 # --- log-odds models --------------------------------------------------------
 cs = table("ssmcomparisonstats")
-cs = cs.loc[(cs["analysis"] == "ssm_mechanistic_model_comparison") & (cs["condition"] == "all")
-            & (cs["criterion"] == "bic")].set_index("model")
+cs = cs.loc[
+    (cs["analysis"] == "ssm_mechanistic_model_comparison")
+    & (cs["condition"] == "all")
+    & (cs["criterion"] == "bic")
+].set_index("model")
 hs = table("ssmheldoutstats")
 hs = hs.loc[hs["condition"] == "all"].set_index("model")
 for model, dbic, t_bic, favour_bic, dll, low, high, favour_ll in (
@@ -186,13 +222,18 @@ for model, dbic, t_bic, favour_bic, dll, low, high, favour_ll in (
     check(f"{model} heldout", hs.loc[model, "mean"], dll, 5e-4)
     check(f"{model} heldout ci low", hs.loc[model, "ci95_low"], low, 5e-4)
     check(f"{model} heldout ci high", hs.loc[model, "ci95_high"], high, 5e-4)
-    check(f"{model} heldout favouring", hs.loc[model, "n_subjects_favoring_candidate"], favour_ll, 0)
+    check(
+        f"{model} heldout favouring", hs.loc[model, "n_subjects_favoring_candidate"], favour_ll, 0
+    )
 pairs = table("ssmheldoutpairwise")
 pairs = pairs.loc[pairs["condition"] == "all"].set_index(["model_a", "model_b"])
 for base, difference, p_value, favour in (
-    ("urgency", 0.034, 6.9e-8, 32), ("urgency_free_tau", 0.047, 1.6e-8, 32),
-    ("additive_urgency", 0.039, 7.7e-8, 32), ("collapsing", 0.009, 0.053, 20),
-    ("ddm", -0.014, 0.052, 14), ("filtered_fixed", -0.024, 0.024, 12),
+    ("urgency", 0.034, 6.9e-8, 32),
+    ("urgency_free_tau", 0.047, 1.6e-8, 32),
+    ("additive_urgency", 0.039, 7.7e-8, 32),
+    ("collapsing", 0.009, 0.053, 20),
+    ("ddm", -0.014, 0.052, 14),
+    ("filtered_fixed", -0.024, 0.024, 12),
 ):
     row = pairs.loc[(base, base + "_logodds")]
     check(f"{base} lead - log odds", row["mean"], difference, 5e-4)
@@ -202,14 +243,28 @@ check("held-out pairs", len(pairs), 91, 0)
 
 # --- model recovery ---------------------------------------------------------
 m = table("ssmmodelrecoverystats")
-diag = m.loc[m["true_model"] == m["selected_model"]].set_index(
-    ["truth_subset", "criterion", "true_model"]).sort_index()
+diag = (
+    m.loc[m["true_model"] == m["selected_model"]]
+    .set_index(["truth_subset", "criterion", "true_model"])
+    .sort_index()
+)
 assert len(diag.loc[("all", "bic")]) == len(MECHANISTIC_MODELS)
-expected_bic = {"collapsing": 12, "filtered_fixed": 12, "ddm_logodds": 12,
-                "ddm": 11, "urgency": 11, "collapsing_logodds": 11, "filtered_fixed_logodds": 11,
-                "urgency_logodds": 8, "additive_urgency_logodds": 8,
-                "additive_urgency": 5, "urgency_free_tau": 4, "urgency_free_tau_logodds": 3,
-                "ddm_variability": 0, "urgency_variability": 0}
+expected_bic = {
+    "collapsing": 12,
+    "filtered_fixed": 12,
+    "ddm_logodds": 12,
+    "ddm": 11,
+    "urgency": 11,
+    "collapsing_logodds": 11,
+    "filtered_fixed_logodds": 11,
+    "urgency_logodds": 8,
+    "additive_urgency_logodds": 8,
+    "additive_urgency": 5,
+    "urgency_free_tau": 4,
+    "urgency_free_tau_logodds": 3,
+    "ddm_variability": 0,
+    "urgency_variability": 0,
+}
 expected_aic = {"ddm_variability": 1, "urgency_variability": 0}
 for model, n in expected_bic.items():
     row = diag.loc[("all", "bic", model)]
@@ -219,7 +274,9 @@ for model, n in expected_aic.items():
     check(f"aic recovery {model}", row["selection_rate"] * row["n_repetitions"], n, 1e-9)
 check("bic correct cases", sum(expected_bic.values()), 108, 0)
 aic_diag = diag.loc[("all", "aic")]
-check("aic correct cases", (aic_diag["selection_rate"] * aic_diag["n_repetitions"]).sum(), 104, 1e-9)
+check(
+    "aic correct cases", (aic_diag["selection_rate"] * aic_diag["n_repetitions"]).sum(), 104, 1e-9
+)
 five = ["ddm", "collapsing", "filtered_fixed", "urgency", "additive_urgency"]
 check("main five recovered", sum(expected_bic[name] for name in five), 51, 0)
 for model, n in (("ddm_variability", 2), ("urgency_variability", 7)):
@@ -227,12 +284,17 @@ for model, n in (("ddm_variability", 2), ("urgency_variability", 7)):
     check(f"{model} non-nested truths", row["n_repetitions"], n, 0)
     check(f"{model} non-nested recovered", row["selection_rate"], 0.0, 0)
 mm = m.loc[(m["truth_subset"] == "all") & (m["criterion"] == "bic")].set_index(
-    ["true_model", "selected_model"])
+    ["true_model", "selected_model"]
+)
 for (true, selected), n in {
-    ("ddm_variability", "ddm"): 12, ("urgency_variability", "urgency"): 8,
-    ("urgency_variability", "additive_urgency"): 2, ("urgency_variability", "urgency_logodds"): 2,
-    ("urgency_free_tau", "urgency"): 3, ("urgency_free_tau", "additive_urgency"): 2,
-    ("additive_urgency", "urgency"): 2, ("additive_urgency", "additive_urgency_logodds"): 5,
+    ("ddm_variability", "ddm"): 12,
+    ("urgency_variability", "urgency"): 8,
+    ("urgency_variability", "additive_urgency"): 2,
+    ("urgency_variability", "urgency_logodds"): 2,
+    ("urgency_free_tau", "urgency"): 3,
+    ("urgency_free_tau", "additive_urgency"): 2,
+    ("additive_urgency", "urgency"): 2,
+    ("additive_urgency", "additive_urgency_logodds"): 5,
 }.items():
     row = mm.loc[(true, selected)]
     check(f"{true} -> {selected}", row["selection_rate"] * row["n_repetitions"], n, 1e-9)
@@ -272,7 +334,9 @@ for key, r in (
     (("ddm_logodds", "nondecision_s"), 0.999),
 ):
     check(f"recovery {key} r", pr.loc[key, "correlation"], r, 5e-3)
-nd = pr.xs("nondecision_s", level="parameter")["correlation"].drop(["filtered_fixed", "ddm_logodds"])
+nd = pr.xs("nondecision_s", level="parameter")["correlation"].drop(
+    ["filtered_fixed", "ddm_logodds"]
+)
 check("nondecision r min", nd.min(), -0.49, 5e-3)
 check("nondecision r max", nd.max(), 0.50, 5e-3)
 check("recovery cases per correlation", pr["n_recovery_cases"].min(), 12, 0)
@@ -305,8 +369,14 @@ for configuration, rows in summary.groupby("configuration"):
     rows = rows.set_index("model")["mean"]
     if rows.idxmin() != "urgency_free_tau":
         failures.append(f"{configuration}: best mean deltaBIC is {rows.idxmin()}")
-    if not max(rows[m] for m in ("urgency", "urgency_free_tau", "urgency_variability",
-                                 "additive_urgency")) < rows["collapsing"] < 0:
+    if (
+        not max(
+            rows[m]
+            for m in ("urgency", "urgency_free_tau", "urgency_variability", "additive_urgency")
+        )
+        < rows["collapsing"]
+        < 0
+    ):
         failures.append(f"{configuration}: urgency > collapsing > ddm ordering broken")
 free = summary.loc[summary["model"] == "urgency_free_tau", "mean"]
 check("free_tau deltaBIC least negative", free.max(), -252.5, 0.05)
@@ -321,19 +391,26 @@ for model, dbic, favouring in (
     ("collapsing", -193.8, 31),
 ):
     check(f"ndt below zero {model} deltaBIC", nd_summary.loc[model, "mean"], dbic, 0.05)
-    check(f"ndt below zero {model} favouring", nd_summary.loc[model, "n_subjects_favoring_candidate"], favouring, 0)
+    check(
+        f"ndt below zero {model} favouring",
+        nd_summary.loc[model, "n_subjects_favoring_candidate"],
+        favouring,
+        0,
+    )
 
 nd_robust = table("ssmrobustness")
-nd_robust = nd_robust.loc[(nd_robust["condition"] == "all")
-                          & (nd_robust["configuration"] == "nondecision_below_zero")]
+nd_robust = nd_robust.loc[
+    (nd_robust["condition"] == "all") & (nd_robust["configuration"] == "nondecision_below_zero")
+]
 medians = nd_robust.groupby("model")["nondecision_s"].median()
 check("ndt below zero median max", medians.max(), -0.07, 5e-3)
-check("ndt below zero median min (other 13)", medians.drop("urgency_variability").min(), -0.12, 5e-3)
+check(
+    "ndt below zero median min (other 13)", medians.drop("urgency_variability").min(), -0.12, 5e-3
+)
 check("ndt below zero median urgency_variability", medians["urgency_variability"], -0.16, 5e-3)
 
 contrast = rb.loc[
-    (rb["analysis"] == "ssm_robustness_parameter_contrast")
-    & (rb["parameter"] == "urgency_scale")
+    (rb["analysis"] == "ssm_robustness_parameter_contrast") & (rb["parameter"] == "urgency_scale")
 ].set_index("configuration")
 assert set(contrast.index) == set(ROBUSTNESS_CONFIGURATIONS), (
     sorted(set(contrast.index)),
@@ -344,9 +421,9 @@ check("expanded_bounds urgency_scale contrast", row["mean_difference"], -0.182, 
 check("expanded_bounds urgency_scale t", row["t"], -2.63, 5e-3)
 check("expanded_bounds urgency_scale p", row["p"], 0.0131, 5e-4)
 check("expanded_bounds censored", row["n_cells_near_upper_bound"], 0, 0)
-assert (
-    abs(row["mean_difference"]) == contrast["mean_difference"].abs().max()
-), "the uncensored refit is no longer the largest contrast"
+assert abs(row["mean_difference"]) == contrast["mean_difference"].abs().max(), (
+    "the uncensored refit is no longer the largest contrast"
+)
 
 # --- absolute fit -----------------------------------------------------------
 dc = table("ssmdistributioncheckstats")

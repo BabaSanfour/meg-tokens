@@ -89,19 +89,32 @@ def compute_band_geometry(
             cv_rows = []
             for s_idx, (x, lbl) in enumerate(trials):
                 seed = seed_base + const.GEOMETRY_SUBJECT_SEED_STRIDE * s_idx
-                eq_rows.append(dr.trajectory_equal_n_separation_speed(
-                    x[..., slc], lbl, times, smooth_sigma=sigma_s,
-                    n_draws=config.equalize_draws, random_state=seed,
-                )[("A", "B")])
-                cv_rows.append(dr.trajectory_cv_separation_speed(
-                    x[..., slc], lbl, times, smooth_sigma=sigma_s,
-                    n_splits=const.GEOMETRY_CV_SPLIT_HALVES,
-                    random_state=seed + const.GEOMETRY_CV_SEED_OFFSET,
-                )[("A", "B")])
+                eq_rows.append(
+                    dr.trajectory_equal_n_separation_speed(
+                        x[..., slc],
+                        lbl,
+                        times,
+                        smooth_sigma=sigma_s,
+                        n_draws=config.equalize_draws,
+                        random_state=seed,
+                    )[("A", "B")]
+                )
+                cv_rows.append(
+                    dr.trajectory_cv_separation_speed(
+                        x[..., slc],
+                        lbl,
+                        times,
+                        smooth_sigma=sigma_s,
+                        n_splits=const.GEOMETRY_CV_SPLIT_HALVES,
+                        random_state=seed + const.GEOMETRY_CV_SEED_OFFSET,
+                    )[("A", "B")]
+                )
             centroid = np.stack([r["separation"] for r in eq_rows])
             summary = dr.trajectory_curve_summary(centroid, times)
             pm[pair_name] = {
-                "n_a": n_a, "n_b": n_b, "n_matched": np.minimum(n_a, n_b),
+                "n_a": n_a,
+                "n_b": n_b,
+                "n_matched": np.minimum(n_a, n_b),
                 "equal_n_speed_a": np.stack([r["speed_a"] for r in eq_rows]),
                 "equal_n_speed_b": np.stack([r["speed_b"] for r in eq_rows]),
                 "centroid_separation": centroid,
@@ -113,10 +126,14 @@ def compute_band_geometry(
         pair_metrics[space_name] = pm
 
     return {
-        "subjects": list(subjects), "groups": list(group_names),
-        "times": times, "speed_times": times[:-1],
-        "spaces": [name for name, _ in spaces], "sigma_tag": sigma_tags[0][0],
-        "condition_metrics": condition_metrics, "pair_metrics": pair_metrics,
+        "subjects": list(subjects),
+        "groups": list(group_names),
+        "times": times,
+        "speed_times": times[:-1],
+        "spaces": [name for name, _ in spaces],
+        "sigma_tag": sigma_tags[0][0],
+        "condition_metrics": condition_metrics,
+        "pair_metrics": pair_metrics,
     }
 
 

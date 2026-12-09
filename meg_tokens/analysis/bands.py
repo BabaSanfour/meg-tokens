@@ -37,14 +37,19 @@ def bands_above(values: np.ndarray, edges: np.ndarray, line: float) -> list[tupl
     return [(float(edges[a]), float(edges[b])) for a, b in zip(starts, stops, strict=True)]
 
 
-def band_at(found: list[tuple[float, float]], band: tuple[float, float]) -> tuple[float, float] | None:
+def band_at(
+    found: list[tuple[float, float]], band: tuple[float, float]
+) -> tuple[float, float] | None:
     """The range of ``found`` holding ``band``'s centre, or ``None``."""
     centre = (band[0] + band[1]) / 2
     return next(((lo, hi) for lo, hi in found if lo <= centre < hi), None)
 
 
 def resampled_bands(
-    shares: np.ndarray, edges: np.ndarray, bands: Mapping[str, tuple[float, float]], resamples: np.ndarray,
+    shares: np.ndarray,
+    edges: np.ndarray,
+    bands: Mapping[str, tuple[float, float]],
+    resamples: np.ndarray,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """Resample subjects with replacement (``resamples``: resamples x subjects).
 

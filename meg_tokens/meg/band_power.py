@@ -67,15 +67,20 @@ def invalid_samples(raw: mne.io.BaseRaw, half: int) -> np.ndarray:
     """Samples of the recording within ``half`` samples of its ends or of a flux jump."""
     invalid = np.zeros(raw.n_times, dtype=bool)
     invalid[:half] = True
-    invalid[raw.n_times - half:] = True
+    invalid[raw.n_times - half :] = True
     annotations = raw.annotations
     near = np.isin(annotations.description, INVALID_NEAR)
     if near.any():
-        onsets = raw.time_as_index(annotations.onset[near], use_rounding=True, origin=annotations.orig_time)
-        ends = raw.time_as_index(annotations.onset[near] + annotations.duration[near], use_rounding=True,
-                                 origin=annotations.orig_time)
+        onsets = raw.time_as_index(
+            annotations.onset[near], use_rounding=True, origin=annotations.orig_time
+        )
+        ends = raw.time_as_index(
+            annotations.onset[near] + annotations.duration[near],
+            use_rounding=True,
+            origin=annotations.orig_time,
+        )
         for onset, end in zip(onsets, ends):
-            invalid[max(onset - half, 0): min(end + half + 1, raw.n_times)] = True
+            invalid[max(onset - half, 0) : min(end + half + 1, raw.n_times)] = True
     return invalid
 
 
@@ -123,7 +128,10 @@ def hcp_labels(subject: str, subjects_dir: str | Path) -> list[mne.Label]:
     ``subjects_dir`` the first time.
     """
     all_labels = mne.read_labels_from_annot(
-        FSAVERAGE_SPACE, PARCELLATION, subjects_dir=subjects_dir, verbose=False,
+        FSAVERAGE_SPACE,
+        PARCELLATION,
+        subjects_dir=subjects_dir,
+        verbose=False,
     )
     labels = [label for label in all_labels if not label.name.startswith("???")]
     return mne.morph_labels(labels, subject, FSAVERAGE_SPACE, subjects_dir, verbose=False)
@@ -132,7 +140,11 @@ def hcp_labels(subject: str, subjects_dir: str | Path) -> list[mne.Label]:
 def _fsaverage_source_space(subjects_dir: str | Path) -> mne.SourceSpaces:
     """The ``fsaverage`` ``oct6`` cortical source space."""
     return mne.setup_source_space(
-        FSAVERAGE_SPACE, SPACING, subjects_dir=subjects_dir, add_dist=False, verbose=False,
+        FSAVERAGE_SPACE,
+        SPACING,
+        subjects_dir=subjects_dir,
+        add_dist=False,
+        verbose=False,
     )
 
 
@@ -227,7 +239,10 @@ def matrix_power(
 
 
 def validated_epoch_samples(
-    events: np.ndarray, first_samp: int, offsets: np.ndarray, n_times: int,
+    events: np.ndarray,
+    first_samp: int,
+    offsets: np.ndarray,
+    n_times: int,
 ) -> np.ndarray:
     """Epoch sample indices ``(n_epochs, n_offsets)`` verified to lie within ``[0, n_times)``."""
     samples = events[:, 0, None] - first_samp + offsets
@@ -252,7 +267,9 @@ RESPONSE_LOWPASS = 40.0
 
 
 def remove_event_responses(
-    raw: mne.io.BaseRaw, events_at: Callable[[float, int], tuple], n_folds: int | None = None,
+    raw: mne.io.BaseRaw,
+    events_at: Callable[[float, int], tuple],
+    n_folds: int | None = None,
     window: tuple[float, float] = RESPONSE_WINDOW,
 ) -> tuple[mne.io.BaseRaw, list[dict[str, mne.Evoked]]]:
     """The magnetometers with every event's response taken out, and the responses.
@@ -291,24 +308,35 @@ def remove_event_responses(
     for fold in folds:
         fitted = np.ones(len(fit_events), bool) if fold is None else fit_trials % n_folds != fold
         here = np.ones(len(events), bool) if fold is None else trials % n_folds == fold
-        ids = {name: code for name, code in fit_ids.items() if np.any(fit_events[fitted, 2] == code)}
-        fold_covariates = {
-            name: values[fitted] for name, values in fit_covariates.items()
-        } or None
-        responses.append(mne.stats.linear_regression_raw(
-            fit, fit_events[fitted], ids, tmin=window[0], tmax=window[1],
-            covariates=fold_covariates, decim=decim,
-        ))
-        scales = {name: (events[:, 2] == event_id[name]).astype(float) for name in ids if name in event_id}
+        ids = {
+            name: code for name, code in fit_ids.items() if np.any(fit_events[fitted, 2] == code)
+        }
+        fold_covariates = {name: values[fitted] for name, values in fit_covariates.items()} or None
+        responses.append(
+            mne.stats.linear_regression_raw(
+                fit,
+                fit_events[fitted],
+                ids,
+                tmin=window[0],
+                tmax=window[1],
+                covariates=fold_covariates,
+                decim=decim,
+            )
+        )
+        scales = {
+            name: (events[:, 2] == event_id[name]).astype(float) for name in ids if name in event_id
+        }
         scales |= {name: values for name, values in covariates.items() if name in responses[-1]}
         for name, scale in scales.items():
             used = here & (scale != 0)
             onsets = events[used, 0] - cleaned.first_samp
             values = scale[used]
-            kernel = mne.filter.resample(responses[-1][name].data, up=decim, method="polyphase", verbose=False)[:, :lags.size]
+            kernel = mne.filter.resample(
+                responses[-1][name].data, up=decim, method="polyphase", verbose=False
+            )[:, : lags.size]
             for j, lag in enumerate(lags):
                 where = onsets + lag
                 inside = (where >= 0) & (where < cleaned.n_times)
-                predicted[:, where[inside]] += kernel[:, j:j + 1] * values[inside]
+                predicted[:, where[inside]] += kernel[:, j : j + 1] * values[inside]
     cleaned._data -= predicted
     return cleaned, responses

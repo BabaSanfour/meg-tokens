@@ -42,11 +42,13 @@ def test_an_optional_input_joins_without_adding_or_removing_a_subject():
     profile = individual_profile(_subject_summary(), neural_metrics=neural)
     assert profile["alpha_power"].tolist() == [1.0, 2.0, 3.0, 4.0]
 
-    lapses = pd.DataFrame({
-        "subject": SUBJECTS[:2],
-        "condition": ["all"] * 2,
-        "lapse_rate": [0.1, 0.2],
-    })
+    lapses = pd.DataFrame(
+        {
+            "subject": SUBJECTS[:2],
+            "condition": ["all"] * 2,
+            "lapse_rate": [0.1, 0.2],
+        }
+    )
 
     profile = individual_profile(_subject_summary(), lapses=lapses)
 

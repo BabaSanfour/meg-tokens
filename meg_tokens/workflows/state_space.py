@@ -31,11 +31,17 @@ from meg_tokens.meg.sources import VOLUME_LABELS
 
 
 def _band_power_path(
-    meg_layout: DerivativeLayout, config: StateSpaceConfig, subject: str, lock: str,
+    meg_layout: DerivativeLayout,
+    config: StateSpaceConfig,
+    subject: str,
+    lock: str,
 ) -> Path:
     path = meg_layout.band_power(
-        subject=subject, stream=config.stream, lock=lock,
-        space=const.PARCELLATION, variant=config.source_variant,
+        subject=subject,
+        stream=config.stream,
+        lock=lock,
+        space=const.PARCELLATION,
+        variant=config.source_variant,
     )
     return require_file(path, purpose=f"{subject} {config.stream} {lock} band power")
 
@@ -64,8 +70,13 @@ def _write_h5(path: Path, datasets: Mapping[str, Any], attrs: Mapping[str, Any])
 
 
 def _load_band_container(
-    power_ds: h5py.Dataset, band_idx: int, cortex_mask: np.ndarray, trials: pd.DataFrame, *,
-    measure: str | None = None, baseline_ref: np.ndarray | None = None,
+    power_ds: h5py.Dataset,
+    band_idx: int,
+    cortex_mask: np.ndarray,
+    trials: pd.DataFrame,
+    *,
+    measure: str | None = None,
+    baseline_ref: np.ndarray | None = None,
     time_mask: np.ndarray | None = None,
 ) -> tuple[DataContainer, np.ndarray | None]:
     """Read one cortical band into a ``DataContainer`` and normalize."""
@@ -96,7 +107,11 @@ def _load_band_container(
 
 
 def _subject_run_baselines(
-    subject: str, *, config: StateSpaceConfig, band_idx: Sequence[int], cortex_mask: np.ndarray,
+    subject: str,
+    *,
+    config: StateSpaceConfig,
+    band_idx: Sequence[int],
+    cortex_mask: np.ndarray,
 ) -> tuple[pd.Series, np.ndarray]:
     """Compute per-run pre-go linear baseline via ``DataContainer``."""
     meg_layout = DerivativeLayout(config.bids_root, task=config.task)
@@ -113,19 +128,32 @@ def _subject_run_baselines(
         by_run = [pair for pair in pairs for _ in range(int(span.sum()))]
         for b_pos, file_b in enumerate(band_idx):
             dc, _ = _load_band_container(
-                go_h["power"], file_b, cortex_mask, go_trials, time_mask=span,
+                go_h["power"],
+                file_b,
+                cortex_mask,
+                go_trials,
+                time_mask=span,
             )
             agg = dc.stack(("obs", "time"), new_dim="obs").aggregate(
-                by=by_run, stats="mean", min_count=1, on_insufficient="collect",
+                by=by_run,
+                stats="mean",
+                min_count=1,
+                on_insufficient="collect",
             )
             b_run[:, b_pos] = agg.data.reindex(obs=obs_index).to_numpy()
     return run_counts, b_run
 
 
 def _subject_lock_means(
-    subject: str, lock: str, *, config: StateSpaceConfig, band_idx: Sequence[int],
-    cortex_mask: np.ndarray, bands: Sequence[str] | None = None,
-    lock_times: np.ndarray | None = None, fit_crop: np.ndarray | None = None,
+    subject: str,
+    lock: str,
+    *,
+    config: StateSpaceConfig,
+    band_idx: Sequence[int],
+    cortex_mask: np.ndarray,
+    bands: Sequence[str] | None = None,
+    lock_times: np.ndarray | None = None,
+    fit_crop: np.ndarray | None = None,
     baseline_refs: Mapping[str, Any] | None = None,
     basis: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]] | None = None,
 ) -> dict[str, Any]:
@@ -163,7 +191,8 @@ def _subject_lock_means(
     }
     run_keys = (
         list(zip(trials["condition"], trials["run"], strict=True))
-        if config.measure == "db_run" else None
+        if config.measure == "db_run"
+        else None
     )
     baseline_ref = None if baseline_refs is None else baseline_refs[subject]
     fit_band_means: list[np.ndarray] = []
@@ -183,32 +212,47 @@ def _subject_lock_means(
             tids = np.array(trials["trial_id"].astype(str).tolist(), dtype="S")
             chunk_t = min(tids.size, const.STATE_SPACE_TRIAL_BLOCK)
             st_ds = dst.create_dataset(
-                "scores", shape=(len(band_idx), tids.size, lock_times.size, k_single),
-                dtype="float32", chunks=(1, chunk_t, lock_times.size, k_single),
+                "scores",
+                shape=(len(band_idx), tids.size, lock_times.size, k_single),
+                dtype="float32",
+                chunks=(1, chunk_t, lock_times.size, k_single),
             )
             dst.create_dataset("bands", data=np.array(bands, dtype="S"))
             dst.create_dataset("times", data=lock_times)
             dst.create_dataset("trial_id", data=tids)
-            dst.attrs.update({
-                "subject": subject, "lock": lock, "stream": config.stream,
-                "n_components": k_single,
-            })
+            dst.attrs.update(
+                {
+                    "subject": subject,
+                    "lock": lock,
+                    "stream": config.stream,
+                    "n_components": k_single,
+                }
+            )
         for b_pos, file_b in enumerate(band_idx):
             if run_keys is not None:
                 base_b = np.stack([baseline_ref[rk][b_pos] for rk in run_keys])
             else:
                 base_b = None if baseline_ref is None else baseline_ref[b_pos]
             band_dc, center_b = _load_band_container(
-                src["power"], file_b, cortex_mask, trials,
-                measure=config.measure, baseline_ref=base_b,
+                src["power"],
+                file_b,
+                cortex_mask,
+                trials,
+                measure=config.measure,
+                baseline_ref=base_b,
             )
             if center_b is not None:
                 log10_centers.append(center_b)
             split_means = {
-                p: np.stack([
-                    band_dc.data.isel(obs=rows).mean("obs").transpose("time", "space").to_numpy()
-                    for rows in groups.values()
-                ])
+                p: np.stack(
+                    [
+                        band_dc.data.isel(obs=rows)
+                        .mean("obs")
+                        .transpose("time", "space")
+                        .to_numpy()
+                        for rows in groups.values()
+                    ]
+                )
                 for p, groups in splits.items()
             }
             if basis is None:
@@ -220,21 +264,25 @@ def _subject_lock_means(
             del band_dc
             st_ds[b_pos] = project_basis(trials_kept, comp[:k_single], mean)
             del trials_kept
-            scores_by_band.append({
-                p: project_basis(means[..., keep], comp, mean)
-                for p, means in split_means.items()
-            })
+            scores_by_band.append(
+                {p: project_basis(means[..., keep], comp, mean) for p, means in split_means.items()}
+            )
             fit_g_by_band.append(split_means["fit"][..., keep])
 
     if basis is None:
         return {
-            "subject": subject, "group_names": list(splits["fit"]),
-            "means": np.stack(fit_band_means, axis=0), "counts": split_counts["fit"],
+            "subject": subject,
+            "group_names": list(splits["fit"]),
+            "means": np.stack(fit_band_means, axis=0),
+            "counts": split_counts["fit"],
             "log10_centers": np.stack(log10_centers, axis=0) if log10_centers else None,
         }
     return {
-        "subject": subject, "st_path": st_path, "q_dt": q_dt,
-        "fit_g": fit_g_by_band, "scores": scores_by_band,
+        "subject": subject,
+        "st_path": st_path,
+        "q_dt": q_dt,
+        "fit_g": fit_g_by_band,
+        "scores": scores_by_band,
         "split_names": {p: list(groups) for p, groups in splits.items()},
         "split_counts": split_counts,
     }
@@ -244,9 +292,13 @@ def _fit_band_worker(clean_means: np.ndarray, *, config: StateSpaceConfig) -> di
     """Run grand-average PCA fit and LOO / split-half replication for one band."""
     summary = fit_pca(clean_means, n_components=config.n_components)
     loo_res, sh_res = pca_replication(
-        clean_means, summary["components"], top_k=config.top_k,
-        loo_median_min=config.loo_median_min, loo_min_min=config.loo_min_min,
-        n_splits=config.split_half_n, seed=config.split_half_seed,
+        clean_means,
+        summary["components"],
+        top_k=config.top_k,
+        loo_median_min=config.loo_median_min,
+        loo_min_min=config.loo_min_min,
+        n_splits=config.split_half_n,
+        seed=config.split_half_seed,
         split_half_median_min=config.split_half_median_min,
         split_half_q05_min=config.split_half_q05_min,
     )
@@ -254,8 +306,12 @@ def _fit_band_worker(clean_means: np.ndarray, *, config: StateSpaceConfig) -> di
 
 
 def fit_state_space_basis(
-    config: StateSpaceConfig, meg_layout: DerivativeLayout, run_layout: StateSpaceLayout,
-    subjects: list[str], *, workers: int,
+    config: StateSpaceConfig,
+    meg_layout: DerivativeLayout,
+    run_layout: StateSpaceLayout,
+    subjects: list[str],
+    *,
+    workers: int,
 ) -> tuple[list[Path], dict[str, Any], dict[str, Any]]:
     """Load fit-lock group means, fit grand-average PCA and replication, write basis files."""
     bands = list(config.bands)
@@ -274,7 +330,10 @@ def fit_state_space_basis(
     rb_results: list[tuple[pd.Series, np.ndarray]] = []
     if config.measure == "db_run":
         rb_worker = partial(
-            _subject_run_baselines, config=config, band_idx=band_idx, cortex_mask=cortex_mask,
+            _subject_run_baselines,
+            config=config,
+            band_idx=band_idx,
+            cortex_mask=cortex_mask,
         )
         rb_results = run_task_batch(subjects, rb_worker, workers)
         baseline_refs = {
@@ -283,8 +342,13 @@ def fit_state_space_basis(
         }
 
     fit_worker = partial(
-        _subject_lock_means, lock=config.fit_lock, config=config, band_idx=band_idx,
-        cortex_mask=cortex_mask, fit_crop=fit_crop, baseline_refs=baseline_refs,
+        _subject_lock_means,
+        lock=config.fit_lock,
+        config=config,
+        band_idx=band_idx,
+        cortex_mask=cortex_mask,
+        fit_crop=fit_crop,
+        baseline_refs=baseline_refs,
     )
     fit_results = run_task_batch(subjects, fit_worker, workers)
     if config.measure == "log10":
@@ -315,7 +379,9 @@ def fit_state_space_basis(
     del fit_means_all
 
     fit_band_res = run_task_batch(
-        clean_band_means, partial(_fit_band_worker, config=config), workers,
+        clean_band_means,
+        partial(_fit_band_worker, config=config),
+        workers,
     )
     del clean_band_means
 
@@ -337,8 +403,10 @@ def fit_state_space_basis(
             "b_run_linear": np.concatenate([b for _, b in rb_results], axis=0),
         }
         rb_attrs = {
-            "stream": config.stream, "source_method": config.source_method,
-            "space": const.PARCELLATION, "baseline_window_s": list(const.DB_RUN_BASELINE_S),
+            "stream": config.stream,
+            "source_method": config.source_method,
+            "space": const.PARCELLATION,
+            "baseline_window_s": list(const.DB_RUN_BASELINE_S),
             "min_trials_flag": int(const.RUN_BASELINE_MIN_TRIALS),
         }
         outputs.append(_write_h5(run_layout.pca_run_baselines(), rb_datasets, rb_attrs))
@@ -350,46 +418,59 @@ def fit_state_space_basis(
         sh_res = res["split_half"]
         kept_sources = cortex_sources[keep]
         dropped_sources = cortex_sources[~keep]
-        outputs.append(_write_h5(
-            run_layout.pca_band(band=band),
-            {
-                **summary, "fit_counts": fit_counts_all,
-                "subjects": np.array(subjects, dtype="S"),
-                "fit_groups": np.array(fit_group_names, dtype="S"),
-                "sources": np.array(kept_sources, dtype="S"),
-                "dropped_sources": np.array(dropped_sources, dtype="S"),
-                "fit_times": fit_times,
-            },
-            {
-                "band": band, "stream": config.stream, "source_method": config.source_method,
-                "fit_lock": config.fit_lock, "measure": config.measure, "projection": "centred",
-                "n_regions": int(kept_sources.size),
-                "n_components": int(summary["components"].shape[0]),
-            },
-        ))
-        outputs.append(_write_h5(
-            run_layout.pca_replication(band=band),
-            {"loo": loo_res, "split_half": sh_res},
-            {"band": band},
-        ))
+        outputs.append(
+            _write_h5(
+                run_layout.pca_band(band=band),
+                {
+                    **summary,
+                    "fit_counts": fit_counts_all,
+                    "subjects": np.array(subjects, dtype="S"),
+                    "fit_groups": np.array(fit_group_names, dtype="S"),
+                    "sources": np.array(kept_sources, dtype="S"),
+                    "dropped_sources": np.array(dropped_sources, dtype="S"),
+                    "fit_times": fit_times,
+                },
+                {
+                    "band": band,
+                    "stream": config.stream,
+                    "source_method": config.source_method,
+                    "fit_lock": config.fit_lock,
+                    "measure": config.measure,
+                    "projection": "centred",
+                    "n_regions": int(kept_sources.size),
+                    "n_components": int(summary["components"].shape[0]),
+                },
+            )
+        )
+        outputs.append(
+            _write_h5(
+                run_layout.pca_replication(band=band),
+                {"loo": loo_res, "split_half": sh_res},
+                {"band": band},
+            )
+        )
         n_top = loo_res["passed"].size
-        summary_frames.append(pd.DataFrame({
-            "band": band,
-            "component": np.arange(1, n_top + 1),
-            "n_regions": kept_sources.size,
-            "n_components_stored": summary["components"].shape[0],
-            "evr": summary["explained_variance_ratio"][:n_top],
-            "participation_ratio": summary["participation_ratio"],
-            "loo_median_abs_cos": loo_res["median_abs_cos"],
-            "loo_min_abs_cos": loo_res["min_abs_cos"],
-            "loo_n_rank_changed": (loo_res["rank_shifts"] != 0).sum(axis=0),
-            "loo_pass": loo_res["passed"],
-            "split_half_median_abs_cos": sh_res["median_abs_cos"],
-            "split_half_q05_abs_cos": sh_res["q05_abs_cos"],
-            "split_half_min_abs_cos": sh_res["min_abs_cos"],
-            "split_half_pass": sh_res["passed"],
-            "named": loo_res["passed"] & sh_res["passed"],
-        }))
+        summary_frames.append(
+            pd.DataFrame(
+                {
+                    "band": band,
+                    "component": np.arange(1, n_top + 1),
+                    "n_regions": kept_sources.size,
+                    "n_components_stored": summary["components"].shape[0],
+                    "evr": summary["explained_variance_ratio"][:n_top],
+                    "participation_ratio": summary["participation_ratio"],
+                    "loo_median_abs_cos": loo_res["median_abs_cos"],
+                    "loo_min_abs_cos": loo_res["min_abs_cos"],
+                    "loo_n_rank_changed": (loo_res["rank_shifts"] != 0).sum(axis=0),
+                    "loo_pass": loo_res["passed"],
+                    "split_half_median_abs_cos": sh_res["median_abs_cos"],
+                    "split_half_q05_abs_cos": sh_res["q05_abs_cos"],
+                    "split_half_min_abs_cos": sh_res["min_abs_cos"],
+                    "split_half_pass": sh_res["passed"],
+                    "named": loo_res["passed"] & sh_res["passed"],
+                }
+            )
+        )
     summary_path = run_layout.pca_summary()
     pd.concat(summary_frames, ignore_index=True).to_csv(summary_path, sep="\t", index=False)
     outputs.append(summary_path)
@@ -409,17 +490,29 @@ def fit_state_space_basis(
         "n_runs_below_min_trials": n_runs_below_min_trials,
     }
     basis_info = {
-        "bands": bands, "band_idx": band_idx, "cortex_mask": cortex_mask,
-        "fit_full_times": fit_full_times, "baseline_refs": baseline_refs, "basis": basis,
+        "bands": bands,
+        "band_idx": band_idx,
+        "cortex_mask": cortex_mask,
+        "fit_full_times": fit_full_times,
+        "baseline_refs": baseline_refs,
+        "basis": basis,
     }
     return outputs, health, basis_info
 
 
 def project_state_space_locks(
-    config: StateSpaceConfig, meg_layout: DerivativeLayout, run_layout: StateSpaceLayout,
-    subjects: list[str], *, bands: list[str], band_idx: list[int], cortex_mask: np.ndarray,
-    fit_full_times: np.ndarray, baseline_refs: dict[str, Any],
-    basis: list[tuple[np.ndarray, np.ndarray, np.ndarray]], workers: int,
+    config: StateSpaceConfig,
+    meg_layout: DerivativeLayout,
+    run_layout: StateSpaceLayout,
+    subjects: list[str],
+    *,
+    bands: list[str],
+    band_idx: list[int],
+    cortex_mask: np.ndarray,
+    fit_full_times: np.ndarray,
+    baseline_refs: dict[str, Any],
+    basis: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
+    workers: int,
 ) -> tuple[list[Path], list[str]]:
     """Project all locks and splits onto the fitted PCA basis and write scores."""
     project_locks = list(dict.fromkeys([*config.project_locks, config.fit_lock]))
@@ -432,9 +525,15 @@ def project_state_space_locks(
             with h5py.File(path, "r") as handle:
                 lock_times = handle["times"][:]
         lock_worker = partial(
-            _subject_lock_means, lock=lock, config=config, band_idx=band_idx,
-            cortex_mask=cortex_mask, bands=bands, lock_times=lock_times,
-            baseline_refs=baseline_refs, basis=basis,
+            _subject_lock_means,
+            lock=lock,
+            config=config,
+            band_idx=band_idx,
+            cortex_mask=cortex_mask,
+            bands=bands,
+            lock_times=lock_times,
+            baseline_refs=baseline_refs,
+            basis=basis,
         )
         results = run_task_batch(subjects, lock_worker, workers)
         outputs.extend(r["st_path"] for r in results)
@@ -444,7 +543,8 @@ def project_state_space_locks(
         }
         q_dt_arr = (
             np.asarray([r["q_dt"] for r in results], dtype=np.float64)
-            if lock in const.QUINTILE_LOCKS else None
+            if lock in const.QUINTILE_LOCKS
+            else None
         )
         for b_pos, (band, (_, comp, mean)) in enumerate(zip(bands, basis, strict=True)):
             ga_lock = np.nanmean(np.stack([r["fit_g"][b_pos] for r in results]), axis=0)
@@ -469,7 +569,10 @@ def project_state_space_locks(
 
 
 def fit_state_space_pca(
-    config: StateSpaceConfig, *, config_path: str | Path | None = None, n_jobs: int = 1,
+    config: StateSpaceConfig,
+    *,
+    config_path: str | Path | None = None,
+    n_jobs: int = 1,
 ) -> WorkflowResult:
     """Step 2: fit shared PCA basis, project all locks and splits, run replication."""
     t0 = time.perf_counter()
@@ -480,22 +583,40 @@ def fit_state_space_pca(
     run_layout = StateSpaceLayout(config.output_root)
     subjects = resolve_subjects(config.bids_root, config.subjects)
     basis_outputs, health, basis_info = fit_state_space_basis(
-        config, meg_layout, run_layout, subjects, workers=workers,
+        config,
+        meg_layout,
+        run_layout,
+        subjects,
+        workers=workers,
     )
     proj_outputs, project_locks = project_state_space_locks(
-        config, meg_layout, run_layout, subjects, **basis_info, workers=workers,
+        config,
+        meg_layout,
+        run_layout,
+        subjects,
+        **basis_info,
+        workers=workers,
     )
     prov = write_step_provenance(
-        run_layout, step="pca", config=config, config_path=config_path,
-        elapsed_s=time.perf_counter() - t0, started_utc=started_utc, env_at_start=env_at_start,
+        run_layout,
+        step="pca",
+        config=config,
+        config_path=config_path,
+        elapsed_s=time.perf_counter() - t0,
+        started_utc=started_utc,
+        env_at_start=env_at_start,
         health={
-            "n_subjects": len(subjects), "bands": basis_info["bands"],
-            "project_locks": project_locks, **health,
+            "n_subjects": len(subjects),
+            "bands": basis_info["bands"],
+            "project_locks": project_locks,
+            **health,
         },
     )
     outputs = [*basis_outputs, *proj_outputs, prov]
     return WorkflowResult(
-        stage="state_space_pca", outputs=tuple(outputs), settings=config.to_dict(),
+        stage="state_space_pca",
+        outputs=tuple(outputs),
+        settings=config.to_dict(),
     )
 
 

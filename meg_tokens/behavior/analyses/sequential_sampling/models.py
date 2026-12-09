@@ -101,12 +101,19 @@ MODEL_PARAMETERS: Final[dict[str, tuple[str, ...]]] = {
         "nondecision_s",
     ),
     "ddm_variability": (
-        "drift_scale", "bound", "nondecision_s", "start_fraction",
+        "drift_scale",
+        "bound",
+        "nondecision_s",
+        "start_fraction",
         "nondecision_spread_s",
     ),
     "urgency_variability": (
-        "drift_scale", "urgency_scale", "urgency_onset_s", "nondecision_s",
-        "start_fraction", "nondecision_spread_s",
+        "drift_scale",
+        "urgency_scale",
+        "urgency_onset_s",
+        "nondecision_s",
+        "start_fraction",
+        "nondecision_spread_s",
     ),
 }
 MODEL_PARAMETERS.update({model: MODEL_PARAMETERS[base] for model, base in LOGODDS_BASE.items()})
@@ -116,31 +123,35 @@ def base_model(model: str) -> str:
     """The model whose drift and threshold ``model`` uses (itself for a base model)."""
     model = LOGODDS_BASE.get(model, model)
     return VARIABILITY_BASE.get(model, model)
-PARAMETER_RANGES: Final[Mapping[str, tuple[float, float]]] = MappingProxyType({
-    "drift_scale": (0.0, 5.0),
-    "bound": (0.1, 5.0),
-    "urgency_scale": (0.01, 2.0),
-    "urgency_onset_s": (0.0, 2.0),
-    "collapse_rate": (0.0, 5.0),
-    "additive_scale": (0.0, 2.0),
-    # leak_gain = drift_scale / tau in the filter form, so 25 matches the
-    # drift_scale limit of 5 at the published 200 ms.
-    "leak_gain": (0.0, 25.0),
-    # 20 ms (two solver steps) to 10 s (longer than any trial,
-    # where the filter acts as an integrator).
-    "filter_tau_s": (0.02, 10.0),
-    # Wide enough for the integrator to buy all the dead time it wants. Decision
-    # times already have each subject's motor baseline subtracted, so 1 s is far
-    # beyond anything plausible -- but the integrator fits this task by absorbing
-    # the urgency it cannot express into non-decision time, and capping that
-    # would hand the comparison to the urgency model by construction.
-    "nondecision_s": (0.0, 1.0),
-    # Starting point uniform over +/- this fraction of the initial threshold.
-    "start_fraction": (0.0, 0.9),
-    # Extra delay uniform over [nondecision_s, nondecision_s + this width], so
-    # the delay never goes below nondecision_s.
-    "nondecision_spread_s": (0.0, 0.3),
-})
+
+
+PARAMETER_RANGES: Final[Mapping[str, tuple[float, float]]] = MappingProxyType(
+    {
+        "drift_scale": (0.0, 5.0),
+        "bound": (0.1, 5.0),
+        "urgency_scale": (0.01, 2.0),
+        "urgency_onset_s": (0.0, 2.0),
+        "collapse_rate": (0.0, 5.0),
+        "additive_scale": (0.0, 2.0),
+        # leak_gain = drift_scale / tau in the filter form, so 25 matches the
+        # drift_scale limit of 5 at the published 200 ms.
+        "leak_gain": (0.0, 25.0),
+        # 20 ms (two solver steps) to 10 s (longer than any trial,
+        # where the filter acts as an integrator).
+        "filter_tau_s": (0.02, 10.0),
+        # Wide enough for the integrator to buy all the dead time it wants. Decision
+        # times already have each subject's motor baseline subtracted, so 1 s is far
+        # beyond anything plausible -- but the integrator fits this task by absorbing
+        # the urgency it cannot express into non-decision time, and capping that
+        # would hand the comparison to the urgency model by construction.
+        "nondecision_s": (0.0, 1.0),
+        # Starting point uniform over +/- this fraction of the initial threshold.
+        "start_fraction": (0.0, 0.9),
+        # Extra delay uniform over [nondecision_s, nondecision_s + this width], so
+        # the delay never goes below nondecision_s.
+        "nondecision_spread_s": (0.0, 0.3),
+    }
+)
 
 # Lowest value of the additive-urgency threshold bound - additive_scale * t,
 # which keeps it positive once urgency alone would reach the threshold.
@@ -152,13 +163,15 @@ ADDITIVE_BOUND_FLOOR: Final[float] = 0.01
 # 0) and urgency_free_tau to an integrator under the urgency threshold
 # (filter_tau_s at its upper limit, longer than any trial). An estimate there
 # is a nested special case rather than an arbitrary optimizer limit.
-NESTED_LIMITS: Final[Mapping[str, str]] = MappingProxyType({
-    "collapse_rate": "lower",
-    "additive_scale": "lower",
-    "start_fraction": "lower",
-    "nondecision_spread_s": "lower",
-    "filter_tau_s": "upper",
-})
+NESTED_LIMITS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "collapse_rate": "lower",
+        "additive_scale": "lower",
+        "start_fraction": "lower",
+        "nondecision_spread_s": "lower",
+        "filter_tau_s": "upper",
+    }
+)
 # An estimate within this fraction of its range from a limit is at the limit.
 LIMIT_TOLERANCE: Final[float] = 0.01
 

@@ -88,9 +88,7 @@ CONDITION_KEYS: Final[dict[str, str]] = {
     SLOW_CONDITION: "slow",
     RT_CONDITION: "rt",
 }
-CONDITION_BY_KEY: Final[dict[str, str]] = {
-    key: label for label, key in CONDITION_KEYS.items()
-}
+CONDITION_BY_KEY: Final[dict[str, str]] = {key: label for label, key in CONDITION_KEYS.items()}
 TASK_CONDITION_KEYS: Final[tuple[str, ...]] = tuple(
     CONDITION_KEYS[cond] for cond in TASK_CONDITIONS
 )
@@ -101,9 +99,7 @@ TRIAL_CLASSES: Final[tuple[str, ...]] = tuple(CLASS_NAMES.values())
 
 SIDE_NAMES: Final[dict[int, str]] = {1: "right", 2: "left"}
 SIDE_LABELS: Final[tuple[str, ...]] = tuple(SIDE_NAMES.values())
-SIDE_CODE_BY_LABEL: Final[dict[str, int]] = {
-    label: code for code, label in SIDE_NAMES.items()
-}
+SIDE_CODE_BY_LABEL: Final[dict[str, int]] = {label: code for code, label in SIDE_NAMES.items()}
 
 ELIGIBLE_QUERY: Final[str] = "primary_analysis_eligible == True"
 
@@ -126,8 +122,7 @@ TWELVE_CONDITION_QUERIES: Final[dict[str, str]] = {
 
 FIT_GROUP_QUERIES: Final[dict[str, str]] = {
     f"{CONDITION_KEYS[sp]}-{sd}": (
-        f"{ELIGIBLE_QUERY} and condition == '{sp}' "
-        f"and choice_side == {SIDE_CODE_BY_LABEL[sd]}"
+        f"{ELIGIBLE_QUERY} and condition == '{sp}' and choice_side == {SIDE_CODE_BY_LABEL[sd]}"
     )
     for sp in TASK_CONDITIONS
     for sd in SIDE_LABELS
@@ -192,9 +187,7 @@ GEOMETRY_CV_SPLIT_HALVES: Final[int] = 20
 GEOMETRY_PAIR_SEED_STRIDE: Final[int] = 1009
 GEOMETRY_SUBJECT_SEED_STRIDE: Final[int] = 37
 GEOMETRY_CV_SEED_OFFSET: Final[int] = 10_000_000
-GEOMETRY_PAIR_SPECS: Final[
-    tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]
-] = (
+GEOMETRY_PAIR_SPECS: Final[tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]] = (
     ("fast-right_vs_slow-right", ("fast-right",), ("slow-right",)),
     ("fast-left_vs_slow-left", ("fast-left",), ("slow-left",)),
     ("fast-right_vs_fast-left", ("fast-right",), ("fast-left",)),

@@ -6,12 +6,14 @@ from meg_tokens.core.constants import TWELVE_CONDITION_QUERIES, TWELVE_CONDITION
 
 
 def test_twelve_condition_queries_select_epochs_by_speed_class_side_and_eligibility():
-    metadata = pd.DataFrame({
-        "condition": ["Fast", "Fast", "Slow", "Slow", "Fast", "Fast"],
-        "trial_class_name": ["easy", "misleading", "ambiguous", "unclassified", "easy", "easy"],
-        "choice_side": [1.0, 2.0, 1.0, 2.0, 2.0, 1.0],
-        "primary_analysis_eligible": [True, True, True, True, True, False],
-    })
+    metadata = pd.DataFrame(
+        {
+            "condition": ["Fast", "Fast", "Slow", "Slow", "Fast", "Fast"],
+            "trial_class_name": ["easy", "misleading", "ambiguous", "unclassified", "easy", "easy"],
+            "choice_side": [1.0, 2.0, 1.0, 2.0, 2.0, 1.0],
+            "primary_analysis_eligible": [True, True, True, True, True, False],
+        }
+    )
     info = mne.create_info(["M1"], 100.0, "mag")
     epochs = mne.EpochsArray(np.zeros((6, 1, 5)), info, metadata=metadata, verbose=False)
     selected = {k: epochs[q].selection.tolist() for k, q in TWELVE_CONDITION_QUERIES.items()}

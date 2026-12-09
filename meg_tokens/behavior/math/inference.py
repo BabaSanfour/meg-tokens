@@ -52,10 +52,7 @@ def paired_subject_statistics(
         if not len(values):
             return np.nan, np.nan
         mean = float(np.mean(values))
-        sem = (
-            float(np.std(values, ddof=1) / np.sqrt(len(values)))
-            if len(values) > 1 else np.nan
-        )
+        sem = float(np.std(values, ddof=1) / np.sqrt(len(values))) if len(values) > 1 else np.nan
         return mean, sem
 
     mean_a, sem_a = mean_sem(values_a)
@@ -143,11 +140,7 @@ def one_sample_statistics(values: Sequence[float]) -> dict[str, float]:
         "t": t_stat,
         "p": p_value,
         "df": float(n_subjects - 1),
-        "cohens_dz": (
-            mean / standard_deviation
-            if standard_deviation > 0
-            else float("nan")
-        ),
+        "cohens_dz": (mean / standard_deviation if standard_deviation > 0 else float("nan")),
     }
 
 
@@ -176,14 +169,10 @@ def _effect_component(data: np.ndarray, kept_axes: tuple[int, ...]) -> np.ndarra
     for size in range(len(kept_axes) + 1):
         for subset in combinations(kept_axes, size):
             averaged = data.mean(
-                axis=tuple(
-                    axis for axis in range(data.ndim) if axis not in subset
-                ),
+                axis=tuple(axis for axis in range(data.ndim) if axis not in subset),
                 keepdims=True,
             )
-            component = component + (
-                (-1) ** (len(kept_axes) - size)
-            ) * averaged
+            component = component + ((-1) ** (len(kept_axes) - size)) * averaged
     return np.broadcast_to(component, data.shape)
 
 
@@ -207,9 +196,7 @@ def repeated_measures_anova(
     complete = matrix[np.all(np.isfinite(matrix), axis=1)]
     n_subjects = complete.shape[0]
     if n_subjects < 2:
-        raise ValueError(
-            "A repeated-measures ANOVA needs at least two complete subjects"
-        )
+        raise ValueError("A repeated-measures ANOVA needs at least two complete subjects")
 
     n_factors = len(levels)
     data = complete.reshape((n_subjects, *levels))
@@ -217,18 +204,12 @@ def repeated_measures_anova(
     for size in range(1, n_factors + 1):
         for effect in combinations(range(n_factors), size):
             factor_axes = tuple(axis + 1 for axis in effect)
-            ss_effect = float(
-                np.sum(_effect_component(data, factor_axes) ** 2)
-            )
+            ss_effect = float(np.sum(_effect_component(data, factor_axes) ** 2))
             error_component = _effect_component(data, (0, *factor_axes))
-            ss_error = float(np.sum(error_component ** 2))
-            df_effect = float(
-                np.prod([levels[axis] - 1 for axis in effect])
-            )
+            ss_error = float(np.sum(error_component**2))
+            df_effect = float(np.prod([levels[axis] - 1 for axis in effect]))
             df_error = df_effect * (n_subjects - 1)
-            mean_square_error = (
-                ss_error / df_error if df_error > 0 else float("nan")
-            )
+            mean_square_error = ss_error / df_error if df_error > 0 else float("nan")
             f_statistic = (
                 (ss_effect / df_effect) / mean_square_error
                 if df_effect > 0 and mean_square_error > 0
@@ -243,16 +224,8 @@ def repeated_measures_anova(
                 gg_epsilon = 1.0
                 p_gg = p_value
             elif df_effect > 1:
-                other_axes = tuple(
-                    axis
-                    for axis in range(1, data.ndim)
-                    if axis not in factor_axes
-                )
-                reduced = (
-                    error_component.mean(axis=other_axes)
-                    if other_axes
-                    else error_component
-                )
+                other_axes = tuple(axis for axis in range(1, data.ndim) if axis not in factor_axes)
+                reduced = error_component.mean(axis=other_axes) if other_axes else error_component
                 m = reduced.reshape(n_subjects, -1)
                 gram = m.T @ m
                 tr = float(np.trace(gram))
@@ -284,9 +257,7 @@ def repeated_measures_anova(
                 p_gg = float("nan")
             rows.append(
                 {
-                    "effect": "x".join(
-                        f"factor{axis + 1}" for axis in effect
-                    ),
+                    "effect": "x".join(f"factor{axis + 1}" for axis in effect),
                     "factors": tuple(effect),
                     "n_subjects": n_subjects,
                     "df_effect": df_effect,
@@ -336,8 +307,11 @@ def departure_from_linearity(
     df_effect = n_points - 2
     df_error = n_subjects - df_effect
     omnibus = {
-        "n_subjects": float(n_subjects), "df_effect": float(df_effect),
-        "df_error": float(df_error), "T2": float("nan"), "F": float("nan"),
+        "n_subjects": float(n_subjects),
+        "df_effect": float(df_effect),
+        "df_error": float(df_error),
+        "T2": float("nan"),
+        "F": float("nan"),
         "p": float("nan"),
     }
     if df_error >= 1:
@@ -347,7 +321,8 @@ def departure_from_linearity(
         t2 = float(n_subjects * mean @ np.linalg.solve(covariance, mean))
         f_value = t2 * df_error / (df_effect * (n_subjects - 1))
         omnibus.update(
-            T2=t2, F=float(f_value),
+            T2=t2,
+            F=float(f_value),
             p=float(stats.f.sf(f_value, df_effect, df_error)),
         )
     return {"omnibus": omnibus, "curvature": one_sample_statistics(curvature)}

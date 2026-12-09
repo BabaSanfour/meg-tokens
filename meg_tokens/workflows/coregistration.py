@@ -74,10 +74,21 @@ def qc_table(layout: DerivativeLayout) -> pd.DataFrame:
             {
                 key: metadata[key]
                 for key in (
-                    "subject", "condition", "run", "fs_subject", "template_anatomy",
-                    "mri_fiducials", "reference_session", "session_drift_max_mm",
-                    "fiducial_residual_max_mm", "dig_mri_median_mm", "dig_mri_mean_mm",
-                    "dig_mri_p95_mm", "dig_mri_max_mm", "points_used", "points_omitted",
+                    "subject",
+                    "condition",
+                    "run",
+                    "fs_subject",
+                    "template_anatomy",
+                    "mri_fiducials",
+                    "reference_session",
+                    "session_drift_max_mm",
+                    "fiducial_residual_max_mm",
+                    "dig_mri_median_mm",
+                    "dig_mri_mean_mm",
+                    "dig_mri_p95_mm",
+                    "dig_mri_max_mm",
+                    "points_used",
+                    "points_omitted",
                     "flagged",
                 )
             }

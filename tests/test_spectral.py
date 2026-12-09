@@ -73,8 +73,13 @@ def _write_epochs(layout, subject, condition, lock, times, n_epochs, *, seed=0, 
 
 def _welch_psd(path, *, n_fft, n_overlap):
     return mne.read_epochs(path, preload=True, verbose=False).compute_psd(
-        method="welch", fmin=C.SPECTRAL_FMIN_HZ, fmax=C.SPECTRAL_FMAX_HZ,
-        n_fft=n_fft, n_overlap=n_overlap, picks="mag", verbose=False,
+        method="welch",
+        fmin=C.SPECTRAL_FMIN_HZ,
+        fmax=C.SPECTRAL_FMAX_HZ,
+        n_fft=n_fft,
+        n_overlap=n_overlap,
+        picks="mag",
+        verbose=False,
     )
 
 
@@ -139,17 +144,21 @@ def test_band_choice_finds_the_cohorts_bands_and_draws_them(tmp_path):
     freqs = np.arange(C.SPECTRAL_FMIN_HZ, C.SPECTRAL_FMAX_HZ + 0.01, 0.5)
     rng = np.random.default_rng(0)
     subjects = ["H01", "H02", "H03", "H04"]
-    base = 1 - np.log10(freqs) + 0.25 * np.exp(-(freqs - 6) ** 2)
-    base += 0.2 * np.exp(-(freqs - 20) ** 2 / 10)
+    base = 1 - np.log10(freqs) + 0.25 * np.exp(-((freqs - 6) ** 2))
+    base += 0.2 * np.exp(-((freqs - 20) ** 2) / 10)
     for sub in subjects:
-        logged = np.array([
-            base + 0.5 * np.exp(-(freqs - 10 - rng.normal()) ** 2 / 3)
-            + 0.02 * rng.normal(size=freqs.size) for _ in range(12)
-        ])
+        logged = np.array(
+            [
+                base
+                + 0.5 * np.exp(-((freqs - 10 - rng.normal()) ** 2) / 3)
+                + 0.02 * rng.normal(size=freqs.size)
+                for _ in range(12)
+            ]
+        )
         path = layout.sensor_spectra(subject=sub, stream=C.DEFAULT_STREAM, lock=C.DEFAULT_FIT_LOCK)
         path.parent.mkdir(parents=True, exist_ok=True)
         with h5py.File(path, "w") as handle:
-            handle["psd"] = 10 ** logged
+            handle["psd"] = 10**logged
             handle["freqs"] = freqs
 
     kw = dict(settings=BandChoiceConfig(), min_r2=0.85)
@@ -183,6 +192,8 @@ def test_band_choice_finds_the_cohorts_bands_and_draws_them(tmp_path):
 
     drawn = render_band_choice(project, streams=[C.DEFAULT_STREAM], **kw)
     assert sorted(p.name for p in drawn.outputs) == [
-        f"{stem}_bands.pdf", f"{stem}_bands.png", f"{stem}_specparam.pdf",
+        f"{stem}_bands.pdf",
+        f"{stem}_bands.png",
+        f"{stem}_specparam.pdf",
     ]
     assert all(p.is_file() and p.parent.name == "fig" for p in drawn.outputs)

@@ -131,9 +131,7 @@ def design_evidence(
     return {
         "sp_design_early": float(profile[2]),
         "sum_log_lr_design_early": early_odds,
-        "token_lead_at_decision": int(
-            evidence_after_tokens(lead, n_tokens_at_decision, prior=0.0)
-        ),
+        "token_lead_at_decision": int(evidence_after_tokens(lead, n_tokens_at_decision, prior=0.0)),
         "sum_log_lr_at_decision": odds,
         "sum_log_lr_saturated": bool(saturated),
     }
@@ -174,9 +172,7 @@ def build_trial_features(
                 choice_side = int(trial.nChoiceMade)
                 motor_baseline = side_baselines.get(choice_side, pooled_baseline)
                 dt = (
-                    float(raw_rt_value) - motor_baseline
-                    if is_task and has_choice
-                    else float("nan")
+                    float(raw_rt_value) - motor_baseline if is_task and has_choice else float("nan")
                 )
 
                 decision_token_index = pd.NA
@@ -188,11 +184,7 @@ def build_trial_features(
                 log_rows = int(trial.token_log_rows)
                 trial_class = int(trial.sTrialClass)
                 correct_side = int(trial.nCorrectChoice)
-                tokens_seen = (
-                    int(decision_token_index)
-                    if pd.notna(decision_token_index)
-                    else 0
-                )
+                tokens_seen = int(decision_token_index) if pd.notna(decision_token_index) else 0
                 spd = (
                     design_spd_at_decision(
                         trial.sTokenDirs,
@@ -202,72 +194,64 @@ def build_trial_features(
                     if is_task and has_choice
                     else float("nan")
                 )
-                rows.append({
-                    "trial_id": (
-                        f"sub-{subject}_task-{DEFAULT_TASK}_run-{run}_desc-"
-                        f"{cond_key}_trial-{run_trial_index:03d}"
-                    ),
-                    "subject": subject,
-                    "condition": condition,
-                    "run": run,
-                    "block_index": run,
-                    "run_trial_index": run_trial_index,
-                    "started_trial_index": (
-                        started_index if is_started else pd.NA
-                    ),
-                    "nTrialIndex": int(trial.nTrialIndex),
-                    "initial_time_ms": int(trial.nInitialTime),
-                    "source_file": trial.source_file,
-                    "trial_class": trial_class,
-                    "trial_class_name": CLASS_NAMES.get(
-                        trial_class,
-                        "unclassified",
-                    ),
-                    "sTrialClassRaw": trial.sTrialClassRaw,
-                    "trial_class_source": trial.trial_class_source,
-                    "trial_class_rule": trial.trial_class_rule,
-                    "nChoiceMade": choice_side,
-                    "nCorrectChoice": correct_side,
-                    "choice_side": choice_side if has_choice else pd.NA,
-                    "correct_side": (
-                        correct_side if correct_side in (1, 2) else pd.NA
-                    ),
-                    "isCorrect": trial.isCorrect,
-                    "nOutcome": outcome,
-                    "outcome_label": OUTCOME_LABELS.get(outcome, "completed"),
-                    "motor_baseline_ms": motor_baseline,
-                    "rawRT": raw_rt_value,
-                    "dt_ms": dt,
-                    "spd": spd,
-                    "spd_log_odds": (
-                        log_posterior_odds(spd)[0]
-                        if pd.notna(spd)
-                        else float("nan")
-                    ),
-                    "evidence_at_decision": (
-                        spd - 0.5 if pd.notna(spd) else float("nan")
-                    ),
-                    "decision_token_index": decision_token_index,
-                    "token_directions": trial.sTokenDirs,
-                    **design_evidence(
-                        trial.sTokenDirs,
-                        target=correct_side,
-                        n_tokens_at_decision=tokens_seen if has_choice else 0,
-                    ),
-                    "token_log_rows": log_rows,
-                    "token_log_short": trial.token_log_short,
-                    "is_started": is_started,
-                    "has_choice": has_choice,
-                    "is_no_response": is_started and not has_choice,
-                    "dt_anticipation": bool(pd.notna(dt) and dt < 0),
-                    "spd_available": bool(pd.notna(spd)),
-                    "design_time_alignment_valid": bool(
-                        is_task and has_choice and log_rows in (14, 15)
-                    ),
-                    "primary_analysis_eligible": bool(
-                        is_task and is_started and has_choice
-                    ),
-                })
+                rows.append(
+                    {
+                        "trial_id": (
+                            f"sub-{subject}_task-{DEFAULT_TASK}_run-{run}_desc-"
+                            f"{cond_key}_trial-{run_trial_index:03d}"
+                        ),
+                        "subject": subject,
+                        "condition": condition,
+                        "run": run,
+                        "block_index": run,
+                        "run_trial_index": run_trial_index,
+                        "started_trial_index": (started_index if is_started else pd.NA),
+                        "nTrialIndex": int(trial.nTrialIndex),
+                        "initial_time_ms": int(trial.nInitialTime),
+                        "source_file": trial.source_file,
+                        "trial_class": trial_class,
+                        "trial_class_name": CLASS_NAMES.get(
+                            trial_class,
+                            "unclassified",
+                        ),
+                        "sTrialClassRaw": trial.sTrialClassRaw,
+                        "trial_class_source": trial.trial_class_source,
+                        "trial_class_rule": trial.trial_class_rule,
+                        "nChoiceMade": choice_side,
+                        "nCorrectChoice": correct_side,
+                        "choice_side": choice_side if has_choice else pd.NA,
+                        "correct_side": (correct_side if correct_side in (1, 2) else pd.NA),
+                        "isCorrect": trial.isCorrect,
+                        "nOutcome": outcome,
+                        "outcome_label": OUTCOME_LABELS.get(outcome, "completed"),
+                        "motor_baseline_ms": motor_baseline,
+                        "rawRT": raw_rt_value,
+                        "dt_ms": dt,
+                        "spd": spd,
+                        "spd_log_odds": (
+                            log_posterior_odds(spd)[0] if pd.notna(spd) else float("nan")
+                        ),
+                        "evidence_at_decision": (spd - 0.5 if pd.notna(spd) else float("nan")),
+                        "decision_token_index": decision_token_index,
+                        "token_directions": trial.sTokenDirs,
+                        **design_evidence(
+                            trial.sTokenDirs,
+                            target=correct_side,
+                            n_tokens_at_decision=tokens_seen if has_choice else 0,
+                        ),
+                        "token_log_rows": log_rows,
+                        "token_log_short": trial.token_log_short,
+                        "is_started": is_started,
+                        "has_choice": has_choice,
+                        "is_no_response": is_started and not has_choice,
+                        "dt_anticipation": bool(pd.notna(dt) and dt < 0),
+                        "spd_available": bool(pd.notna(spd)),
+                        "design_time_alignment_valid": bool(
+                            is_task and has_choice and log_rows in (14, 15)
+                        ),
+                        "primary_analysis_eligible": bool(is_task and is_started and has_choice),
+                    }
+                )
     features = pd.DataFrame(rows)
     validate_trial_features(features)
     return features

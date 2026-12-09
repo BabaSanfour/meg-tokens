@@ -50,8 +50,7 @@ def build_quintile_groups(
         for i in range(1, n_quantiles + 1)
     ]
     groups = {
-        name: np.asarray(by_bin.groups.get((cond, i), ()), dtype=int)
-        for cond, i, name in keys
+        name: np.asarray(by_bin.groups.get((cond, i), ()), dtype=int) for cond, i, name in keys
     }
     mean_dt = {name: float(means.get((cond, i), np.nan)) for cond, i, name in keys}
     return groups, mean_dt
@@ -81,14 +80,30 @@ def source_time_courses(
     single = evoked.copy()
     single.nave = 1
     estimate = mne.minimum_norm.apply_inverse(
-        single, inv, LAMBDA2, METHOD, pick_ori="vector", prepared=True, verbose=False,
+        single,
+        inv,
+        LAMBDA2,
+        METHOD,
+        pick_ori="vector",
+        prepared=True,
+        verbose=False,
     )
     normal = estimate.surface().project("normal", src[:2])[0]
     regions = mne.extract_label_time_course(
-        normal, labels, src[:2], mode="mean_flip", allow_empty=True, verbose=False,
+        normal,
+        labels,
+        src[:2],
+        mode="mean_flip",
+        allow_empty=True,
+        verbose=False,
     )
     regions[[len(label.restrict(src[:2]).vertices) == 0 for label in labels]] = np.nan
     structures = mne.extract_label_time_course(
-        estimate.volume(), deep, src[2:], mode="mean", mri_resolution=False, verbose=False,
+        estimate.volume(),
+        deep,
+        src[2:],
+        mode="mean",
+        mri_resolution=False,
+        verbose=False,
     )
     return regions, structures, morph.apply(normal).data

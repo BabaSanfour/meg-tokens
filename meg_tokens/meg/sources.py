@@ -35,10 +35,23 @@ BEM_ICO = 4
 SPACING = "oct6"
 # Deep structures of the mixed source space, from FreeSurfer's aseg, on a 5 mm grid.
 VOLUME_LABELS = (
-    "Left-Accumbens-area", "Left-Pallidum", "Left-Caudate", "Left-Putamen", "Left-Amygdala",
-    "Left-Hippocampus", "Left-Thalamus-Proper", "Left-Cerebellum-Cortex", "Brain-Stem",
-    "Right-Accumbens-area", "Right-Pallidum", "Right-Caudate", "Right-Putamen", "Right-Amygdala",
-    "Right-Hippocampus", "Right-Thalamus-Proper", "Right-Cerebellum-Cortex",
+    "Left-Accumbens-area",
+    "Left-Pallidum",
+    "Left-Caudate",
+    "Left-Putamen",
+    "Left-Amygdala",
+    "Left-Hippocampus",
+    "Left-Thalamus-Proper",
+    "Left-Cerebellum-Cortex",
+    "Brain-Stem",
+    "Right-Accumbens-area",
+    "Right-Pallidum",
+    "Right-Caudate",
+    "Right-Putamen",
+    "Right-Amygdala",
+    "Right-Hippocampus",
+    "Right-Thalamus-Proper",
+    "Right-Cerebellum-Cortex",
 )
 VOLUME_SPACING_MM = 5.0
 MINDIST_MM = 5.0
@@ -122,9 +135,13 @@ def band_noise_covariances(
         band_raw = band_passed(raw, band)
         valid = valid_sample_mask(raw, band)
         if not valid.any():
-            raise ValueError(f"empty-room recording has no valid samples left after trimming {band} filter edges")
+            raise ValueError(
+                f"empty-room recording has no valid samples left after trimming {band} filter edges"
+            )
         kept = mne.io.RawArray(band_raw.get_data()[:, valid], band_raw.info.copy(), verbose=False)
-        covariances[band] = mne.compute_raw_covariance(kept, picks="mag", method=BAND_COVARIANCE_METHOD, verbose=False)
+        covariances[band] = mne.compute_raw_covariance(
+            kept, picks="mag", method=BAND_COVARIANCE_METHOD, verbose=False
+        )
         records[band] = {
             "band": band,
             "method": BAND_COVARIANCE_METHOD,
@@ -146,14 +163,31 @@ def head_model(
     form one volume source space (``single_volume=True``, ``add_interpolator=False``).
     """
     model = mne.make_bem_model(
-        subject, ico=BEM_ICO, conductivity=BEM_CONDUCTIVITY, subjects_dir=subjects_dir, verbose=False,
+        subject,
+        ico=BEM_ICO,
+        conductivity=BEM_CONDUCTIVITY,
+        subjects_dir=subjects_dir,
+        verbose=False,
     )
     bem = mne.make_bem_solution(model, verbose=False)
-    record = {"conductivity": list(BEM_CONDUCTIVITY), "ico": BEM_ICO, "n_layers": len(BEM_CONDUCTIVITY)}
-    src = mne.setup_source_space(subject, spacing=SPACING, add_dist=False, subjects_dir=subjects_dir, verbose=False)
+    record = {
+        "conductivity": list(BEM_CONDUCTIVITY),
+        "ico": BEM_ICO,
+        "n_layers": len(BEM_CONDUCTIVITY),
+    }
+    src = mne.setup_source_space(
+        subject, spacing=SPACING, add_dist=False, subjects_dir=subjects_dir, verbose=False
+    )
     src += mne.setup_volume_source_space(
-        subject, pos=VOLUME_SPACING_MM, mri="aseg.mgz", bem=bem, volume_label=list(VOLUME_LABELS),
-        subjects_dir=subjects_dir, single_volume=True, add_interpolator=False, verbose=False,
+        subject,
+        pos=VOLUME_SPACING_MM,
+        mri="aseg.mgz",
+        bem=bem,
+        volume_label=list(VOLUME_LABELS),
+        subjects_dir=subjects_dir,
+        single_volume=True,
+        add_interpolator=False,
+        verbose=False,
     )
     return bem, src, record
 
@@ -178,16 +212,27 @@ def deep_structures(
     subject = volume["subject_his_id"]
     aseg = aseg_path(subject, subjects_dir)
     marker = mne.VolSourceEstimate(
-        np.eye(int(volume["nuse"]), dtype=np.float64), [volume["vertno"]], 0.0, 1.0, subject,
+        np.eye(int(volume["nuse"]), dtype=np.float64),
+        [volume["vertno"]],
+        0.0,
+        1.0,
+        subject,
     )
     weights = mne.extract_label_time_course(
-        marker, (str(aseg), list(VOLUME_LABELS)), vol_src, mode="mean",
-        mri_resolution=False, allow_empty="ignore", verbose=False,
+        marker,
+        (str(aseg), list(VOLUME_LABELS)),
+        vol_src,
+        mode="mean",
+        mri_resolution=False,
+        allow_empty="ignore",
+        verbose=False,
     )
     return {name: np.flatnonzero(weights[index] > 0) for index, name in enumerate(VOLUME_LABELS)}
 
 
-def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: int) -> tuple[np.ndarray, dict]:
+def cleaning_operator(
+    cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: int
+) -> tuple[np.ndarray, dict]:
     """The linear map the stream applied to the magnetometers, estimated from its own output.
 
     DSS, ICA and the tonic stages subtract components through their own
@@ -210,7 +255,7 @@ def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: i
     varying = scale > 0
     scaled_regressors = regressors[varying] / scale[varying, np.newaxis]
     coefficients, *_ = np.linalg.lstsq(scaled_regressors.T, output.T, rcond=None)
-    residual = np.sum((output - coefficients.T @ scaled_regressors) ** 2) / np.sum(output ** 2)
+    residual = np.sum((output - coefficients.T @ scaled_regressors) ** 2) / np.sum(output**2)
     # A regressor without variance takes no part in the fit, and a zero column in the map.
     full = np.zeros((len(names), regressors.shape[0]))
     full[:, varying] = coefficients.T / scale[varying]
@@ -235,11 +280,17 @@ def cleaned_forward(info: mne.Info, fwd: mne.Forward, operator: np.ndarray) -> m
     Both arrays must therefore hold ``M G`` in the free Cartesian basis.
     """
     if fwd.get("sol_grad") is not None:
-        raise ValueError("cleaned_forward does not support forwards with gradient matrices (sol_grad)")
+        raise ValueError(
+            "cleaned_forward does not support forwards with gradient matrices (sol_grad)"
+        )
     if fwd["surf_ori"] or fwd["source_ori"] != FIFF.FIFFV_MNE_FREE_ORI:
-        raise ValueError("cleaned_forward requires a free-orientation Cartesian forward (surf_ori=False)")
+        raise ValueError(
+            "cleaned_forward requires a free-orientation Cartesian forward (surf_ori=False)"
+        )
     if not np.array_equal(fwd["sol"]["data"], fwd["_orig_sol"]):
-        raise ValueError("fwd['sol']['data'] and fwd['_orig_sol'] must match before applying the cleaning map")
+        raise ValueError(
+            "fwd['sol']['data'] and fwd['_orig_sol'] must match before applying the cleaning map"
+        )
     names = magnetometer_names(info)
     fwd = fwd.copy()
     rows = [fwd["sol"]["row_names"].index(name) for name in names]
@@ -272,8 +323,13 @@ def inverse(
     dimensions the stream kept.
     """
     return mne.minimum_norm.make_inverse_operator(
-        info, cleaned_forward(info, fwd, operator), cleaned_noise(info, cov, operator),
-        loose=LOOSE, depth=DEPTH, rank={"mag": rank}, verbose=False,
+        info,
+        cleaned_forward(info, fwd, operator),
+        cleaned_noise(info, cov, operator),
+        loose=LOOSE,
+        depth=DEPTH,
+        rank={"mag": rank},
+        verbose=False,
     )
 
 
@@ -293,9 +349,16 @@ def beamformer(
     ``reduce_rank=True`` and ``unit-noise-gain-invariant`` normalisation.
     """
     return mne.beamformer.make_lcmv(
-        info, cleaned_forward(info, fwd, operator), data_cov, reg=BEAMFORMER_REG,
-        noise_cov=cleaned_noise(info, cov, operator), pick_ori="max-power", reduce_rank=True,
-        weight_norm="unit-noise-gain-invariant", rank={"mag": rank}, verbose=False,
+        info,
+        cleaned_forward(info, fwd, operator),
+        data_cov,
+        reg=BEAMFORMER_REG,
+        noise_cov=cleaned_noise(info, cov, operator),
+        pick_ori="max-power",
+        reduce_rank=True,
+        weight_norm="unit-noise-gain-invariant",
+        rank={"mag": rank},
+        verbose=False,
     )
 
 
@@ -328,7 +391,12 @@ def inverse_matrix(
     names = list(inv["eigen_fields"]["col_names"])
     ev_id = _identity(info, names)
     stc_id = mne.minimum_norm.apply_inverse(
-        ev_id, inv, LAMBDA2, METHOD, pick_ori="vector", verbose=False,
+        ev_id,
+        inv,
+        LAMBDA2,
+        METHOD,
+        pick_ori="vector",
+        verbose=False,
     )
     src = inv["src"]
     k_cortex = stc_id.surface().project("normal", src[:2])[0].data
@@ -376,7 +444,9 @@ def resolution_matrix(
     is_inverse = isinstance(estimator, mne.minimum_norm.InverseOperator)
     if not is_inverse:
         good_noise_ch = [
-            name for name in estimator["noise_cov"]["names"] if name not in estimator["noise_cov"]["bads"]
+            name
+            for name in estimator["noise_cov"]["names"]
+            if name not in estimator["noise_cov"]["bads"]
         ]
         if list(estimator["ch_names"]) != good_noise_ch:
             raise ValueError(
@@ -384,11 +454,19 @@ def resolution_matrix(
                 "required by mne.beamformer.make_lcmv_resolution_matrix"
             )
     fwd_surf = mne.convert_forward_solution(
-        cleaned_forward(info, fwd, operator), surf_ori=True, force_fixed=False, copy=True, verbose=False,
+        cleaned_forward(info, fwd, operator),
+        surf_ori=True,
+        force_fixed=False,
+        copy=True,
+        verbose=False,
     )
     if is_inverse:
         resmat = mne.minimum_norm.make_inverse_resolution_matrix(
-            fwd_surf, estimator, method=METHOD, lambda2=LAMBDA2, verbose=False,
+            fwd_surf,
+            estimator,
+            method=METHOD,
+            lambda2=LAMBDA2,
+            verbose=False,
         )
         src = estimator["src"]
     else:
@@ -436,7 +514,12 @@ def leakage_from_resolution(
     for start in range(0, n_cortex, GHOST_CHUNK):
         chunk_idx = list(range(start, min(start + GHOST_CHUNK, n_cortex)))
         psf_c = mne.minimum_norm.get_point_spread(
-            resmat, src, chunk_idx, mode=None, vector=False, verbose=False,
+            resmat,
+            src,
+            chunk_idx,
+            mode=None,
+            vector=False,
+            verbose=False,
         )
         peaks_c = np.abs(psf_c.data[:, 2::3]).argmax(axis=0)
         hit = region[peaks_c]
@@ -459,9 +542,14 @@ def leakage_from_resolution(
             continue
         idx = (n_cortex + where).tolist()
         ctf = mne.minimum_norm.get_cross_talk(
-            resmat, src, idx, mode=None, vector=False, verbose=False,
+            resmat,
+            src,
+            idx,
+            mode=None,
+            vector=False,
+            verbose=False,
         )
-        energy = (ctf.data ** 2).sum(axis=1)
+        energy = (ctf.data**2).sum(axis=1)
         total = float(energy.sum())
         own_e = float(energy[region == index].sum())
         cortex_e = float(energy[:n_cortex].sum())
@@ -469,7 +557,12 @@ def leakage_from_resolution(
         other_e = float(total - own_e - cortex_e - unassigned_e)
 
         psf = mne.minimum_norm.get_point_spread(
-            resmat, src, idx, mode=None, vector=False, verbose=False,
+            resmat,
+            src,
+            idx,
+            mode=None,
+            vector=False,
+            verbose=False,
         )
         peaks = np.abs(psf.data).argmax(axis=0)
         record[name] = {

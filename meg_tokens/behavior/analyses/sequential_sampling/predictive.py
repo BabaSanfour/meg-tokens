@@ -138,9 +138,9 @@ def simulated_trial_features(
             sample = solver.solve(conditions={"lead_path": path}).sample(
                 n_draws, seed=int(rng.integers(2**31))
             )
-            draws: list[tuple[float, bool] | None] = [(float(t), True) for t in sample.choice_upper] + [
-                (float(t), False) for t in sample.choice_lower
-            ]
+            draws: list[tuple[float, bool] | None] = [
+                (float(t), True) for t in sample.choice_upper
+            ] + [(float(t), False) for t in sample.choice_lower]
             # Draws that never reached a threshold leave a gap; keeping them as
             # placeholders before the shuffle spreads the gaps over all trials
             # and replicates sharing this path, not over the last ones.
@@ -177,9 +177,7 @@ def simulated_trial_features(
         design = pd.DataFrame(
             [
                 design_evidence(directions, target=int(target), n_tokens_at_decision=k)
-                for directions, target, k in zip(
-                    simulated["token_directions"], correct_side, seen
-                )
+                for directions, target, k in zip(simulated["token_directions"], correct_side, seen)
             ],
             index=simulated.index,
         )
@@ -223,15 +221,17 @@ def urgency_time_course(
             onset = float(fit.urgency_onset_s)
             condition = str(fit.condition)
             for time in times:
-                rows.append({
-                    "subject": fit.subject,
-                    "condition": condition,
-                    "model": model,
-                    "time_s": float(time),
-                    # The solver floors t + t0 at one token step
-                    # (models.urgency_bound), so the urgency it used is this.
-                    "urgency": max(float(time) + onset, TOKEN_INTERVAL_S) / scale,
-                })
+                rows.append(
+                    {
+                        "subject": fit.subject,
+                        "condition": condition,
+                        "model": model,
+                        "time_s": float(time),
+                        # The solver floors t + t0 at one token step
+                        # (models.urgency_bound), so the urgency it used is this.
+                        "urgency": max(float(time) + onset, TOKEN_INTERVAL_S) / scale,
+                    }
+                )
     return pd.DataFrame(rows)
 
 
@@ -256,19 +256,20 @@ def urgency_time_course_statistics(
     """
     rows = []
     for model, model_rows in course.groupby("model", sort=True):
-        wide = model_rows.pivot_table(index=["subject", "time_s"], columns="condition", values="urgency")
+        wide = model_rows.pivot_table(
+            index=["subject", "time_s"], columns="condition", values="urgency"
+        )
         for time in times_s:
-            at = (
-                wide.xs(round(float(time), 3), level="time_s")[list(TASK_CONDITION_KEYS)]
-                .dropna()
+            at = wide.xs(round(float(time), 3), level="time_s")[list(TASK_CONDITION_KEYS)].dropna()
+            rows.append(
+                {
+                    "analysis": "urgency_condition_time_contrast",
+                    "model": model,
+                    "time_s": float(time),
+                    "test": "paired_fast_minus_slow",
+                    **paired_subject_statistics(at["fast"], at["slow"]),
+                }
             )
-            rows.append({
-                "analysis": "urgency_condition_time_contrast",
-                "model": model,
-                "time_s": float(time),
-                "test": "paired_fast_minus_slow",
-                **paired_subject_statistics(at["fast"], at["slow"]),
-            })
     return pd.DataFrame(rows)
 
 
@@ -278,9 +279,7 @@ def running_success_probability(
     times_s: Sequence[float] | np.ndarray,
 ) -> np.ndarray:
     """Running 15-token success probability of ``target`` on the model clock ``times_s``."""
-    profile = success_probability_profile(
-        parse_token_directions(directions), target=target
-    )
+    profile = success_probability_profile(parse_token_directions(directions), target=target)
     n_tokens = len(profile)
     return np.array(
         [
@@ -336,9 +335,9 @@ def trial_urgency_trajectories(
         values = {name: float(fit[name]) for name in MODEL_PARAMETERS[model]}
         solver = build_model(model, values, settings=settings)
         solver_times = np.asarray(solver.t_domain(), dtype=np.float64)
-        u_course = urgency_time_course(
-            fit_rows, model=model, times_s=solver_times
-        )["urgency"].to_numpy(dtype=np.float64)
+        u_course = urgency_time_course(fit_rows, model=model, times_s=solver_times)[
+            "urgency"
+        ].to_numpy(dtype=np.float64)
         delay = values["nondecision_s"]
 
         path_cache: dict[tuple[int, ...], np.ndarray] = {}

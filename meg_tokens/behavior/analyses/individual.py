@@ -112,9 +112,7 @@ def _merge_condition_value(
     require_columns(table, ["subject", "condition", source_column])
     selected = table.loc[table["condition"] == condition, ["subject", source_column]]
     if selected["subject"].duplicated().any():
-        raise ValueError(
-            f"multiple {condition!r} rows per subject for {source_column!r}"
-        )
+        raise ValueError(f"multiple {condition!r} rows per subject for {source_column!r}")
     selected = selected.rename(columns={source_column: target_column})
     return profile.merge(selected, on="subject", how="left")
 

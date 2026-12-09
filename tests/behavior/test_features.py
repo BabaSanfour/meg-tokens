@@ -6,8 +6,14 @@ import pandas as pd
 import pytest
 
 from meg_tokens.behavior.features import (
-    build_trial_features, chosen_frame_token_lead, decision_token_count, design_evidence,
-    error_lead_counts, error_lead_favoured_unchosen, evidence_side_at_decision, side_label,
+    build_trial_features,
+    chosen_frame_token_lead,
+    decision_token_count,
+    design_evidence,
+    error_lead_counts,
+    error_lead_favoured_unchosen,
+    evidence_side_at_decision,
+    side_label,
 )
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 
@@ -130,5 +136,7 @@ def test_decision_side_and_error_lead_helpers():
     unchosen = error_lead_favoured_unchosen(err_ok, err_lead)
     assert unchosen.tolist() == [False, True, False, False, False, False]
     assert error_lead_counts(err_ok, err_lead) == {
-        "n_errors_lead_unchosen": 1, "n_errors_lead_tied": 1, "n_errors_lead_chosen": 1,
+        "n_errors_lead_unchosen": 1,
+        "n_errors_lead_tied": 1,
+        "n_errors_lead_chosen": 1,
     }

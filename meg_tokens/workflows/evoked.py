@@ -61,7 +61,9 @@ def evoked_subject(
         times = None
         for run, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream):
             inv_path = require_file(
-                sources_layout.inverse(subject=run.subject, run=run.run, condition=run.condition, stream=stream),
+                sources_layout.inverse(
+                    subject=run.subject, run=run.run, condition=run.condition, stream=stream
+                ),
                 purpose=f"{run.subject} {run.condition} {run.run} {stream} inverse; run `meg source` first",
             )
             epochs = mne.read_epochs(path, preload=True, verbose=False)
@@ -72,7 +74,9 @@ def evoked_subject(
                 labels = hcp_labels(anatomy, project.subjects_dir)
                 deep = (str(aseg_path(anatomy, project.subjects_dir)), list(VOLUME_LABELS))
                 morph = fsaverage_morph(inv["src"], project.subjects_dir)
-            prepared = mne.minimum_norm.prepare_inverse_operator(inv, 1, LAMBDA2, METHOD, verbose=False)
+            prepared = mne.minimum_norm.prepare_inverse_operator(
+                inv, 1, LAMBDA2, METHOD, verbose=False
+            )
             times = epochs.times
             averages = []
             for name, query in TWELVE_CONDITION_QUERIES.items():
@@ -84,11 +88,18 @@ def evoked_subject(
                 average.comment = name
                 averages.append(average)
                 courses = source_time_courses(average, prepared, labels, deep, morph)
-                totals[name] = [n * course + (totals[name][k] if name in totals else 0) for k, course in enumerate(courses)]
+                totals[name] = [
+                    n * course + (totals[name][k] if name in totals else 0)
+                    for k, course in enumerate(courses)
+                ]
                 counts[name] += n
             if averages:
                 sensor_path = destination.evoked_sensors(
-                    subject=run.subject, run=run.run, condition=run.condition, stream=stream, lock=lock,
+                    subject=run.subject,
+                    run=run.run,
+                    condition=run.condition,
+                    stream=stream,
+                    lock=lock,
                 )
                 sensor_path.parent.mkdir(parents=True, exist_ok=True)
                 mne.write_evokeds(sensor_path, averages, overwrite=True, verbose=False)
@@ -98,9 +109,7 @@ def evoked_subject(
 
         n_cond = len(TWELVE_CONDITIONS)
         regions = np.full((n_cond, len(labels), times.size), np.nan, dtype=np.float32)
-        structures = np.full(
-            (n_cond, len(VOLUME_LABELS), 3, times.size), np.nan, dtype=np.float32
-        )
+        structures = np.full((n_cond, len(VOLUME_LABELS), 3, times.size), np.nan, dtype=np.float32)
         fsaverage = np.full(
             (n_cond, morph.morph_mat.shape[0], times.size), np.nan, dtype=np.float32
         )
@@ -111,8 +120,14 @@ def evoked_subject(
                 fsaverage[index] = totals[name][2] / counts[name]
         n_trials = np.array([counts[name] for name in TWELVE_CONDITIONS])
         attrs = {
-            "subject": subject, "stream": stream, "lock": lock, "method": METHOD, "lambda2": LAMBDA2,
-            "nave": 1, "filter": f"{HIGH_PASS:g}-{LOW_PASS:g} Hz as cleaned", "baseline": "none",
+            "subject": subject,
+            "stream": stream,
+            "lock": lock,
+            "method": METHOD,
+            "lambda2": LAMBDA2,
+            "nave": 1,
+            "filter": f"{HIGH_PASS:g}-{LOW_PASS:g} Hz as cleaned",
+            "baseline": "none",
             **runtime_provenance(packages=("mne",), hdf5=True),
         }
         path = destination.evoked(subject=subject, stream=stream, lock=lock, space=PARCELLATION)
@@ -127,8 +142,13 @@ def evoked_subject(
             handle.create_dataset("deep_sources", data=np.array(VOLUME_LABELS, dtype="S"))
             handle.create_dataset("deep_axes", data=np.array(["x", "y", "z"], dtype="S"))
             handle.create_dataset("times", data=times)
-            handle.attrs.update({**attrs, "orientation": "cortex normal, mean_flip; deep x, y, z (head), mean",
-                                 "parcellation": PARCELLATION})
+            handle.attrs.update(
+                {
+                    **attrs,
+                    "orientation": "cortex normal, mean_flip; deep x, y, z (head), mean",
+                    "parcellation": PARCELLATION,
+                }
+            )
         fsaverage_path = destination.evoked(
             subject=subject, stream=stream, lock=lock, space=FSAVERAGE_SPACE
         )
@@ -140,18 +160,26 @@ def evoked_subject(
             handle.create_dataset("vertices_lh", data=morph.vertices_to[0])
             handle.create_dataset("vertices_rh", data=morph.vertices_to[1])
             handle.create_dataset("times", data=times)
-            handle.attrs.update({
-                **attrs,
-                "orientation": "cortex normal",
-                "space": f"{FSAVERAGE_SPACE} oct6",
-            })
-        save_sidecar(path, {
-            **runtime_provenance(packages=("mne",)),
-            "subject": subject, "stream": stream, "lock": lock, "analysis_window_s": list(WINDOWS[lock]),
-            "regions": "cortex normal component, mean_flip per HCP-MMP1 region",
-            "deep": "mean of each of x, y, z (head coordinates) per aseg structure",
-            "n_trials": {name: counts[name] for name in TWELVE_CONDITIONS},
-        })
+            handle.attrs.update(
+                {
+                    **attrs,
+                    "orientation": "cortex normal",
+                    "space": f"{FSAVERAGE_SPACE} oct6",
+                }
+            )
+        save_sidecar(
+            path,
+            {
+                **runtime_provenance(packages=("mne",)),
+                "subject": subject,
+                "stream": stream,
+                "lock": lock,
+                "analysis_window_s": list(WINDOWS[lock]),
+                "regions": "cortex normal component, mean_flip per HCP-MMP1 region",
+                "deep": "mean of each of x, y, z (head coordinates) per aseg structure",
+                "n_trials": {name: counts[name] for name in TWELVE_CONDITIONS},
+            },
+        )
         outputs.extend([path, fsaverage_path])
     return WorkflowResult(
         stage="evoked",

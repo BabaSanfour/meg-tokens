@@ -15,14 +15,14 @@ def _session(**overrides) -> pd.DataFrame:
         "condition": ["RT"] * 2 + ["Fast"] * 4 + ["Slow"] * 4,
         "run": [1] * 2 + [2] * 4 + [3] * 4,
         "run_trial_index": [1, 2] + [1, 2, 3, 4] * 2,
-        "rawRT": [340.0, 360.0] + [1250.0, 1450.0, 1350.0, 1300.0]
+        "rawRT": [340.0, 360.0]
+        + [1250.0, 1450.0, 1350.0, 1300.0]
         + [1650.0, 1850.0, 1750.0, 1700.0],
         "dt_ms": [float("nan")] * 2
         + [900.0, 1100.0, 1000.0, 950.0]
         + [1300.0, 1500.0, 1400.0, 1350.0],
         "trial_class": [0, 0] + [1, 2, 3, 1] * 2,
-        "trial_class_name": ["unclassified"] * 2
-        + ["easy", "ambiguous", "misleading", "easy"] * 2,
+        "trial_class_name": ["unclassified"] * 2 + ["easy", "ambiguous", "misleading", "easy"] * 2,
         "isCorrect": [True, True] + [True, True, False, True] * 2,
         "spd": [float("nan")] * 2 + [0.9, 0.7, 0.6, 0.8] * 2,
         "primary_analysis_eligible": [False] * 2 + [True] * 8,

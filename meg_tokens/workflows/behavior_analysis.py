@@ -56,9 +56,7 @@ def analyze_behavior(
         ]
         motor_baselines[subject] = calculate_motor_baseline(rt_runs)
         motor_baselines_by_side[subject] = calculate_motor_baseline_by_side(rt_runs)
-    trial_features = build_trial_features(
-        by_subject, motor_baselines, motor_baselines_by_side
-    )
+    trial_features = build_trial_features(by_subject, motor_baselines, motor_baselines_by_side)
 
     provenance = runtime_provenance()
     subject_summary = summarize_behavior(trial_features)
@@ -76,9 +74,7 @@ def analyze_behavior(
                 "decision time (tTime vs press minus simple RT)"
             ),
             "input_files": [
-                str(path)
-                for subject in sorted(source_paths)
-                for path in source_paths[subject]
+                str(path) for subject in sorted(source_paths) for path in source_paths[subject]
             ],
             **provenance,
         },

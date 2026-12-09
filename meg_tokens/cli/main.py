@@ -37,7 +37,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meg-tokens")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
-        "--config", required=True, help="Project or state-space TOML configuration.",
+        "--config",
+        required=True,
+        help="Project or state-space TOML configuration.",
     )
     domains = parser.add_subparsers(dest="domain", required=True)
 
@@ -136,9 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
         "ssm-robustness-aggregate",
         help="Validate and merge subject-by-configuration robustness outputs.",
     )
-    behavior_commands.add_parser(
-        "subjects", help="Print the Stage 2b subject list, one per line."
-    )
+    behavior_commands.add_parser("subjects", help="Print the Stage 2b subject list, one per line.")
 
     # --- meg (frozen preprocessing and source reconstruction) ----------------
     meg = domains.add_parser("meg", help="MEG preprocessing, epoching, and source reconstruction.")
@@ -210,15 +210,26 @@ def build_parser() -> argparse.ArgumentParser:
     band_power.add_argument("--stream", choices=STREAMS, required=True)
     band_power.add_argument("--band", help="single band (theta, alpha, beta, gamma or highgamma)")
     band_power.add_argument(
-        "--locks", nargs="+", choices=EPOCH_LOCKS, help="default: enter, go, decision, feedback",
+        "--locks",
+        nargs="+",
+        choices=EPOCH_LOCKS,
+        help="default: enter, go, decision, feedback",
     )
-    band_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering (default: 1)")
-    band_power.add_argument("--induced", action="store_true",
-                            help="take every task event's response out first and write the second copy")
     band_power.add_argument(
-        "--source-root", help="read inverse operators from this root (default: bids_root)",
+        "--n-jobs", type=int, default=1, help="cores for filtering (default: 1)"
     )
-    band_power.add_argument("--output-root", help="write the region part under this root instead of the BIDS root")
+    band_power.add_argument(
+        "--induced",
+        action="store_true",
+        help="take every task event's response out first and write the second copy",
+    )
+    band_power.add_argument(
+        "--source-root",
+        help="read inverse operators from this root (default: bids_root)",
+    )
+    band_power.add_argument(
+        "--output-root", help="write the region part under this root instead of the BIDS root"
+    )
     band_power.add_argument(
         "--fsaverage-root",
         help="also write every trial's power on fsaverage under this root (about 24 TB for the cohort); "
@@ -243,7 +254,10 @@ def build_parser() -> argparse.ArgumentParser:
     beamformer_power.add_argument("--n-jobs", type=int, default=1)
     beamformer_power.add_argument("--overwrite", action="store_true")
     beamformer_power.add_argument(
-        "--locks", nargs="+", choices=EPOCH_LOCKS, help="default: enter, go, decision, feedback",
+        "--locks",
+        nargs="+",
+        choices=EPOCH_LOCKS,
+        help="default: enter, go, decision, feedback",
     )
 
     leakage = meg_commands.add_parser(
@@ -255,7 +269,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     leakage.add_argument("--subjects", nargs=1)
     leakage.add_argument(
-        "--summary", help="directory of leakage_*.json files to summarise into --out",
+        "--summary",
+        help="directory of leakage_*.json files to summarise into --out",
     )
     leakage.add_argument("--out", required=True)
     leakage.add_argument(
@@ -278,7 +293,9 @@ def build_parser() -> argparse.ArgumentParser:
         "band-power-means-fsaverage", help="Subject mean fsaverage band power per condition."
     )
     band_power_means_fsaverage.add_argument("--subjects", nargs="+", required=True)
-    band_power_means_fsaverage.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
+    band_power_means_fsaverage.add_argument(
+        "--streams", nargs="+", choices=STREAMS, default=list(STREAMS)
+    )
     band_power_means_fsaverage.add_argument("--bands", nargs="+")
     band_power_means_fsaverage.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS)
     band_power_means_fsaverage.add_argument("--fsaverage-root", required=True)
@@ -354,11 +371,13 @@ def build_parser() -> argparse.ArgumentParser:
     band_choice_report.add_argument("--subjects", nargs="+")
     band_choice_report.add_argument("--output-root")
 
-    checks_report = report_commands.add_parser(
-        "checks", help="Render the report's MEG QC figures."
+    checks_report = report_commands.add_parser("checks", help="Render the report's MEG QC figures.")
+    checks_report.add_argument(
+        "--figures",
+        nargs="+",
+        default=["all"],
+        choices=["all", "linenoise", "sensorspectra", "artifactlocked"],
     )
-    checks_report.add_argument("--figures", nargs="+", default=["all"],
-                               choices=["all", "linenoise", "sensorspectra", "artifactlocked"])
     checks_report.add_argument("--output-root")
 
     coreg_report = report_commands.add_parser(
@@ -590,13 +609,18 @@ def _meg_source(project: ProjectConfig, args: argparse.Namespace) -> object:
 
     if args.run is None:
         return source_operator_subjects(
-            project, subjects=args.subjects, streams=args.streams, output_root=args.output_root,
+            project,
+            subjects=args.subjects,
+            streams=args.streams,
+            output_root=args.output_root,
         )
     if len(args.subjects) != 1:
         raise SystemExit("--run narrows to a single recording, so it needs exactly one --subjects.")
     return source_operators(
-        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
-        streams=args.streams, output_root=args.output_root,
+        project,
+        RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
+        streams=args.streams,
+        output_root=args.output_root,
     )
 
 
@@ -607,10 +631,16 @@ def _meg_band_power(project: ProjectConfig, args: argparse.Namespace) -> object:
         raise SystemExit(f"--band must be among {', '.join(BANDS)}; got {args.band}")
     bands = [args.band] if args.band else list(BANDS)
     return band_power_run(
-        project, RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
-        stream=args.stream, bands=bands, locks=args.locks or EPOCH_LOCKS,
-        fsaverage_root=args.fsaverage_root or None, source_root=args.source_root,
-        output_root=args.output_root, n_jobs=args.n_jobs, induced=args.induced,
+        project,
+        RunSpec(subject=args.subjects[0], run=args.run, condition=args.condition),
+        stream=args.stream,
+        bands=bands,
+        locks=args.locks or EPOCH_LOCKS,
+        fsaverage_root=args.fsaverage_root or None,
+        source_root=args.source_root,
+        output_root=args.output_root,
+        n_jobs=args.n_jobs,
+        induced=args.induced,
     )
 
 
@@ -656,8 +686,7 @@ def _meg_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.checks import cleaning_checks
 
     return [
-        cleaning_checks(project, subject, output_root=args.output_root)
-        for subject in args.subjects
+        cleaning_checks(project, subject, output_root=args.output_root) for subject in args.subjects
     ]
 
 
@@ -669,8 +698,13 @@ def _meg_band_power_means_fsaverage(project: ProjectConfig, args: argparse.Names
         raise SystemExit(f"--bands must be among {', '.join(BANDS)}, got {unknown}")
     return [
         band_power_means_fsaverage(
-            project, subject, stream=stream, band=band, locks=args.locks or EPOCH_LOCKS,
-            fsaverage_root=args.fsaverage_root, output_root=args.output_root,
+            project,
+            subject,
+            stream=stream,
+            band=band,
+            locks=args.locks or EPOCH_LOCKS,
+            fsaverage_root=args.fsaverage_root,
+            output_root=args.output_root,
             induced=args.induced,
         )
         for subject in args.subjects
@@ -703,8 +737,14 @@ def _meg_erp(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.evoked import evoked_subject
 
     return [
-        evoked_subject(project, subject, stream=stream, locks=args.locks or EPOCH_LOCKS,
-                       source_root=args.source_root, output_root=args.output_root)
+        evoked_subject(
+            project,
+            subject,
+            stream=stream,
+            locks=args.locks or EPOCH_LOCKS,
+            source_root=args.source_root,
+            output_root=args.output_root,
+        )
         for subject in args.subjects
         for stream in args.streams
     ]
@@ -715,8 +755,13 @@ def _meg_band_power_means(project: ProjectConfig, args: argparse.Namespace) -> o
 
     return [
         band_power_means(
-            project, subject, stream=stream, locks=args.locks or EPOCH_LOCKS, induced=args.induced,
-            variant=args.variant, output_root=args.output_root,
+            project,
+            subject,
+            stream=stream,
+            locks=args.locks or EPOCH_LOCKS,
+            induced=args.induced,
+            variant=args.variant,
+            output_root=args.output_root,
         )
         for subject in args.subjects
         for stream in args.streams
@@ -728,8 +773,13 @@ def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> o
 
     return [
         band_power_merge(
-            project, subject, stream=stream, locks=args.locks or EPOCH_LOCKS, induced=args.induced,
-            variant=args.variant, output_root=args.output_root,
+            project,
+            subject,
+            stream=stream,
+            locks=args.locks or EPOCH_LOCKS,
+            induced=args.induced,
+            variant=args.variant,
+            output_root=args.output_root,
         )
         for subject in args.subjects
         for stream in args.streams
@@ -773,9 +823,7 @@ def _report_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
 def _report_coreg(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.reports.coregistration import render_coregistration_qc
 
-    return render_coregistration_qc(
-        project, subjects=args.subjects, output_root=args.output_root
-    )
+    return render_coregistration_qc(project, subjects=args.subjects, output_root=args.output_root)
 
 
 _HANDLERS: dict[tuple[str, str], Handler] = {

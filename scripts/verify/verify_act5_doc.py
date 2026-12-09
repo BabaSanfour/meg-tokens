@@ -20,9 +20,7 @@ def check(name: str, derivative: float, doc: float, tol: float) -> None:
         failures.append(f"{name}: derivative {derivative} vs doc {doc}")
 
 
-profile = pd.read_csv(
-    root / "sub-group_task-tokens_desc-individualprofile_beh.tsv", sep="\t"
-)
+profile = pd.read_csv(root / "sub-group_task-tokens_desc-individualprofile_beh.tsv", sep="\t")
 correlations = pd.read_csv(
     root / "sub-group_task-tokens_desc-individualcorrelations_beh.tsv", sep="\t"
 )
@@ -48,28 +46,24 @@ check("n subjects", len(profile), 32, 0)
 # The sign counts behind "the two slope measures disagree on sign".
 check(
     "log-odds slope positive",
-    (profile["criterion_slope_log_odds_per_second"] > 0).sum(), 31, 0,
+    (profile["criterion_slope_log_odds_per_second"] > 0).sum(),
+    31,
+    0,
 )
 check(
     "criterion slope positive",
-    (profile["criterion_slope_sum_log_lr_per_second"] > 0).sum(), 10, 0,
+    (profile["criterion_slope_sum_log_lr_per_second"] > 0).sum(),
+    10,
+    0,
 )
-check(
-    "SAT adjustment positive", (profile["sat_adjustment_ms"] > 0).sum(), 28, 0
-)
+check("SAT adjustment positive", (profile["sat_adjustment_ms"] > 0).sum(), 28, 0)
 
 
 # --- the correlation table ---------------------------------------------------
 def pair(measure_a: str, measure_b: str):
     rows = correlations.loc[
-        (
-            (correlations["measure_a"] == measure_a)
-            & (correlations["measure_b"] == measure_b)
-        )
-        | (
-            (correlations["measure_a"] == measure_b)
-            & (correlations["measure_b"] == measure_a)
-        )
+        ((correlations["measure_a"] == measure_a) & (correlations["measure_b"] == measure_b))
+        | ((correlations["measure_a"] == measure_b) & (correlations["measure_b"] == measure_a))
     ]
     assert len(rows) == 1, (measure_a, measure_b, len(rows))
     return rows.iloc[0]
@@ -82,19 +76,15 @@ check("correlation n subjects", correlations["n_subjects"].min(), 32, 0)
 # measure_a, measure_b -> (r, p, rho)
 quoted = {
     ("mean_dt_ms", "accuracy_log_odds_per_unit"): (-0.814, 1.5e-8, -0.842),
-    ("mean_dt_ms", "criterion_slope_sum_log_lr_per_second"): (
-        -0.601, 2.7e-4, -0.633
-    ),
+    ("mean_dt_ms", "criterion_slope_sum_log_lr_per_second"): (-0.601, 2.7e-4, -0.633),
     ("criterion_slope_log_odds_per_second", "criterion_slope_sum_log_lr_per_second"): (
-        0.558, 9.1e-4, 0.469
+        0.558,
+        9.1e-4,
+        0.469,
     ),
     ("mean_dt_ms", "percent_correct"): (0.460, 0.0080, 0.435),
-    ("percent_correct", "criterion_slope_sum_log_lr_per_second"): (
-        -0.405, 0.021, -0.329
-    ),
-    ("criterion_slope_sum_log_lr_per_second", "accuracy_log_odds_per_unit"): (
-        0.398, 0.024, 0.452
-    ),
+    ("percent_correct", "criterion_slope_sum_log_lr_per_second"): (-0.405, 0.021, -0.329),
+    ("criterion_slope_sum_log_lr_per_second", "accuracy_log_odds_per_unit"): (0.398, 0.024, 0.452),
 }
 for (measure_a, measure_b), (r, p, rho) in quoted.items():
     row = pair(measure_a, measure_b)
@@ -133,30 +123,42 @@ if not (sat["pearson_p"] >= 0.115).all():
     failures.append("a SAT-adjustment pair fell below the quoted p floor")
 check(
     "SAT adjustment vs mean DT r",
-    pair("sat_adjustment_ms", "mean_dt_ms")["pearson_r"], -0.200, 5e-4,
+    pair("sat_adjustment_ms", "mean_dt_ms")["pearson_r"],
+    -0.200,
+    5e-4,
 )
 check(
     "SAT adjustment vs mean DT p",
-    pair("sat_adjustment_ms", "mean_dt_ms")["pearson_p"], 0.273, 5e-4,
+    pair("sat_adjustment_ms", "mean_dt_ms")["pearson_p"],
+    0.273,
+    5e-4,
 )
 check(
     "SAT adjustment vs lapse rate r",
-    pair("sat_adjustment_ms", "lapse_rate")["pearson_r"], 0.282, 5e-4,
+    pair("sat_adjustment_ms", "lapse_rate")["pearson_r"],
+    0.282,
+    5e-4,
 )
 
 # --- the strongest non-significant pairs -------------------------------------
 check(
     "accuracy x lapse r",
-    pair("percent_correct", "lapse_rate")["pearson_r"], -0.258, 5e-4,
+    pair("percent_correct", "lapse_rate")["pearson_r"],
+    -0.258,
+    5e-4,
 )
 check(
     "accuracy x lapse p",
-    pair("percent_correct", "lapse_rate")["pearson_p"], 0.15, 5e-3,
+    pair("percent_correct", "lapse_rate")["pearson_p"],
+    0.15,
+    5e-3,
 )
 not_significant = correlations[correlations["pearson_p"] >= 0.05]
 check(
     "largest non-significant |r|",
-    not_significant["pearson_r"].abs().max(), 0.282, 5e-4,
+    not_significant["pearson_r"].abs().max(),
+    0.282,
+    5e-4,
 )
 
 # --- Pearson and Spearman mostly agree ---------------------------------------

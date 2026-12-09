@@ -83,14 +83,17 @@ def preprocess_run(
     for stream in STREAMS:
         cleaned, artifact, stream_record = run_stream(trunk, events, stream)
         paths = save_stream(
-            cleaned, artifact, stream_record, trunk_record,
+            cleaned,
+            artifact,
+            stream_record,
+            trunk_record,
             DerivativeLayout(project.bids_root, task=project.task),
-            run.subject, run.condition, run.run,
+            run.subject,
+            run.condition,
+            run.run,
         )
         outputs.extend(paths.values())
-        ranks[stream] = (
-            trunk_record["n_meg_channels"] - stream_record["n_dimensions_removed"]
-        )
+        ranks[stream] = trunk_record["n_meg_channels"] - stream_record["n_dimensions_removed"]
         del cleaned, artifact
 
     return WorkflowResult(
@@ -136,8 +139,12 @@ def _cut_epochs(project: ProjectConfig, subject: str, settings: EpochingConfig):
             raw = mne.io.read_raw_fif(raw_path, preload=True, verbose=False)
             for lock in settings.locks:
                 record = {
-                    "subject": run.subject, "condition": condition_key(run.condition),
-                    "run": str(run.run), "stream": stream, "n_trials": len(trials), **alignment,
+                    "subject": run.subject,
+                    "condition": condition_key(run.condition),
+                    "run": str(run.run),
+                    "stream": stream,
+                    "n_trials": len(trials),
+                    **alignment,
                 }
                 yield run, stream, lock, epoch(raw, go, metadata, lock), record
             del raw
@@ -166,15 +173,21 @@ def epoch_amplitude_subjects(
             table.insert(0, "condition", condition_key(run.condition))
             tables[stream].append(table)
         for stream, parts in tables.items():
-            outputs.append(save_table(
-                layout.epoch_amplitudes(subject=subject, stream=stream),
-                pd.concat(parts, ignore_index=True),
-                metadata={"subject": subject, "stream": stream, "measure": AMPLITUDE_MEASURE},
-            ))
+            outputs.append(
+                save_table(
+                    layout.epoch_amplitudes(subject=subject, stream=stream),
+                    pd.concat(parts, ignore_index=True),
+                    metadata={"subject": subject, "stream": stream, "measure": AMPLITUDE_MEASURE},
+                )
+            )
     return WorkflowResult(
         stage="meg_epoch_amplitudes",
         outputs=tuple(outputs),
-        settings={"subjects": list(subjects), "locks": list(settings.locks), "streams": list(settings.streams)},
+        settings={
+            "subjects": list(subjects),
+            "locks": list(settings.locks),
+            "streams": list(settings.streams),
+        },
     )
 
 
@@ -195,28 +208,36 @@ def epoch_thresholds(
     for stream in settings.streams:
         paths = [layout.epoch_amplitudes(subject=subject, stream=stream) for subject in selected]
         pooled = pd.concat([load_table(path) for path in paths], ignore_index=True)
-        sensors = [
-            column for column in pooled.columns if column not in AMPLITUDE_ID_COLUMNS
-        ]
+        sensors = [column for column in pooled.columns if column not in AMPLITUDE_ID_COLUMNS]
         rows = []
         for lock in settings.locks:
             this = pooled.loc[pooled["lock"] == lock, sensors]
             if this.empty:
                 raise ValueError(f"no {lock} epochs in the {stream} amplitude tables")
             rows.append({"lock": lock, **outlier_thresholds(this).to_dict()})
-        outputs.append(save_table(
-            layout.epoch_thresholds(stream=stream),
-            pd.DataFrame(rows),
-            metadata={
-                "stream": stream, "subjects": selected, "outlier_sd": OUTLIER_SD,
-                "measure": AMPLITUDE_MEASURE,
-                "n_epochs": {lock: int((pooled["lock"] == lock).sum()) for lock in settings.locks},
-            },
-        ))
+        outputs.append(
+            save_table(
+                layout.epoch_thresholds(stream=stream),
+                pd.DataFrame(rows),
+                metadata={
+                    "stream": stream,
+                    "subjects": selected,
+                    "outlier_sd": OUTLIER_SD,
+                    "measure": AMPLITUDE_MEASURE,
+                    "n_epochs": {
+                        lock: int((pooled["lock"] == lock).sum()) for lock in settings.locks
+                    },
+                },
+            )
+        )
     return WorkflowResult(
         stage="meg_epoch_thresholds",
         outputs=tuple(outputs),
-        settings={"subjects": selected, "locks": list(settings.locks), "streams": list(settings.streams)},
+        settings={
+            "subjects": selected,
+            "locks": list(settings.locks),
+            "streams": list(settings.streams),
+        },
     )
 
 
@@ -242,7 +263,11 @@ def epoch_subjects(
     for subject in subjects:
         for run, stream, lock, epochs, record in _cut_epochs(project, subject, settings):
             path = destination.epochs(
-                subject=run.subject, run=run.run, condition=run.condition, alignment=lock, stream=stream,
+                subject=run.subject,
+                run=run.run,
+                condition=run.condition,
+                alignment=lock,
+                stream=stream,
             )
             cleaned = drop_outliers(epochs, thresholds[stream].loc[lock])
             outputs.append(save_epochs(cleaned, path, record))

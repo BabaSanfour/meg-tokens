@@ -101,7 +101,9 @@ def band_power_run(
 
     kept = {}
     for lock in locks:
-        path = layout.epochs(subject=run.subject, run=run.run, condition=run.condition, alignment=lock, stream=stream)
+        path = layout.epochs(
+            subject=run.subject, run=run.run, condition=run.condition, alignment=lock, stream=stream
+        )
         if path.is_file():
             epochs = mne.read_epochs(path, preload=False, verbose=False)
             if len(epochs):
@@ -126,7 +128,8 @@ def band_power_run(
         src = inv["src"]
         names, kernel, n_cortex, n_vol = inverse_matrix(raw.info, inv)
         extra_attrs = {
-            "method": METHOD, "lambda2": LAMBDA2,
+            "method": METHOD,
+            "lambda2": LAMBDA2,
             "event_responses": "taken out" if variant == POWER_VARIANT_INDUCED else "kept",
             "precision": "float64",
         }
@@ -150,24 +153,37 @@ def band_power_run(
     for band in bands:
         signal_data = analytic(raw, band, n_jobs=n_jobs).get_data(picks=names)
         invalid = invalid_samples(raw, half_length(sfreq, band))
-        region_power = matrix_power(kernel, signal_data, avg_matrix, n_vol=n_vol, chunk=chunk, dtype=dtype)
+        region_power = matrix_power(
+            kernel, signal_data, avg_matrix, n_vol=n_vol, chunk=chunk, dtype=dtype
+        )
         if morph is None:
             del signal_data
         region_power[counts == 0] = np.nan
         region_power[:, invalid] = np.nan
 
-        region_out = destination.band_power_part(**entities, band=band, space=PARCELLATION, variant=variant)
+        region_out = destination.band_power_part(
+            **entities, band=band, space=PARCELLATION, variant=variant
+        )
         region_out.parent.mkdir(parents=True, exist_ok=True)
         fsavg_out = None
         if morph is not None:
             fsavg_out = DerivativeLayout(fsaverage_root, task=project.task).band_power_part(
-                **entities, band=band, space=FSAVERAGE_SPACE, variant=variant,
+                **entities,
+                band=band,
+                space=FSAVERAGE_SPACE,
+                variant=variant,
             )
             fsavg_out.parent.mkdir(parents=True, exist_ok=True)
 
         record = {
-            "subject": run.subject, "run": run.run, "condition": run.condition, "stream": stream, "band": band,
-            "parcellation": PARCELLATION, "sfreq": sfreq, **extra_attrs,
+            "subject": run.subject,
+            "run": run.run,
+            "condition": run.condition,
+            "stream": stream,
+            "band": band,
+            "parcellation": PARCELLATION,
+            "sfreq": sfreq,
+            **extra_attrs,
             **runtime_provenance(packages=("mne",), hdf5=True),
         }
         handles = {"regions": h5py.File(region_out, "w")}
@@ -181,11 +197,14 @@ def band_power_run(
 
             for lock, epochs in kept.items():
                 offsets = window(sfreq, lock)
-                samples = validated_epoch_samples(epochs.events, raw.first_samp, offsets, raw.n_times)
+                samples = validated_epoch_samples(
+                    epochs.events, raw.first_samp, offsets, raw.n_times
+                )
                 handles["regions"].create_dataset(
                     f"{lock}/power",
                     data=region_power[:, samples].transpose(1, 0, 2).astype(np.float32, copy=False),
-                    dtype="float32", chunks=(1, min(widths["regions"], 512), offsets.size),
+                    dtype="float32",
+                    chunks=(1, min(widths["regions"], 512), offsets.size),
                 )
                 handles["regions"].create_dataset(f"{lock}/times", data=offsets / sfreq)
                 if morph is not None:
@@ -213,7 +232,9 @@ def band_power_run(
                             .transpose(1, 0, 2)
                         )
                         fs_ds[batch_start:batch_end] = np.where(
-                            bad[batch_start:batch_end, None, :], np.nan, morphed,
+                            bad[batch_start:batch_end, None, :],
+                            np.nan,
+                            morphed,
                         ).astype(np.float32, copy=False)
         finally:
             for handle in handles.values():
@@ -228,8 +249,12 @@ def band_power_run(
     return WorkflowResult(
         stage="band_power_run",
         outputs=tuple(outputs),
-        settings={"run": f"{run.subject} {run.condition} {run.run}", "stream": stream,
-                  "bands": list(bands), "locks": list(kept)},
+        settings={
+            "run": f"{run.subject} {run.condition} {run.run}",
+            "stream": stream,
+            "bands": list(bands),
+            "locks": list(kept),
+        },
     )
 
 
@@ -261,17 +286,30 @@ def band_power_merge(
             run: mne.read_epochs(path, preload=False, verbose=False)
             for run, path in epoched_meg_runs(layout, subject, alignment=lock, stream=stream)
         }
-        trials = pd.concat([
-            ep.metadata.assign(subject=run.subject, condition=run.condition, run=run.run, epoch=ep.selection)
-            for run, ep in epochs.items()
-        ], ignore_index=True)
+        trials = pd.concat(
+            [
+                ep.metadata.assign(
+                    subject=run.subject, condition=run.condition, run=run.run, epoch=ep.selection
+                )
+                for run, ep in epochs.items()
+            ],
+            ignore_index=True,
+        )
         parts = {
             (run, band): require_file(
-                destination.band_power_part(subject=subject, run=run.run, condition=run.condition, stream=stream,
-                                            band=band, space=PARCELLATION, variant=variant),
+                destination.band_power_part(
+                    subject=subject,
+                    run=run.run,
+                    condition=run.condition,
+                    stream=stream,
+                    band=band,
+                    space=PARCELLATION,
+                    variant=variant,
+                ),
                 purpose=f"{subject} {run.condition} {run.run} {stream} {band} band power; run `meg band-power` first",
             )
-            for run in epochs for band in BANDS
+            for run in epochs
+            for band in BANDS
         }
         merged_parts.update(parts.values())
         with h5py.File(next(iter(parts.values())), "r") as first:
@@ -281,42 +319,65 @@ def band_power_merge(
             sfreq = float(first.attrs["sfreq"])
             method = str(first.attrs["method"])
 
-        path = destination.band_power(subject=subject, stream=stream, lock=lock, space=PARCELLATION, variant=variant)
+        path = destination.band_power(
+            subject=subject, stream=stream, lock=lock, space=PARCELLATION, variant=variant
+        )
         with h5py.File(path, "w") as handle:
             power = handle.create_dataset(
-                "power", shape=(len(trials), len(BANDS), counts.size, times.size), dtype="float32",
+                "power",
+                shape=(len(trials), len(BANDS), counts.size, times.size),
+                dtype="float32",
                 chunks=(1, 1, counts.size, times.size),
             )
             start = 0
             for run, ep in epochs.items():
                 for band_index, band in enumerate(BANDS):
                     with h5py.File(parts[run, band], "r") as part:
-                        power[start:start + len(ep), band_index] = part[f"{lock}/power"][:]
+                        power[start : start + len(ep), band_index] = part[f"{lock}/power"][:]
                 start += len(ep)
             handle.create_dataset("times", data=times)
             handle.create_dataset("bands", data=np.array(list(BANDS), dtype="S"))
             handle.create_dataset("band_edges_hz", data=np.array(list(BANDS.values())))
             handle.create_dataset("sources", data=sources)
             handle.create_dataset("n_sources", data=counts)
-            handle.attrs.update({
-                "subject": subject, "stream": stream, "lock": lock, "method": method,
-                "lambda2": LAMBDA2 if method == METHOD else np.nan,
-                "parcellation": PARCELLATION, "sfreq": sfreq, "power": "linear |z|^2",
-                **runtime_provenance(packages=("mne",), hdf5=True),
-            })
-        save_sidecar(path, {
-            **runtime_provenance(packages=("mne",)),
-            "subject": subject, "stream": stream, "lock": lock, "space": PARCELLATION,
-            "analysis_window_s": list(WINDOWS[lock]), "method": method,
-            "lambda2": LAMBDA2 if method == METHOD else None,
-            "orientation": (
-                {"cortex": "normal", "deep": "sum of x, y, z power"} if method == METHOD
-                else {"cortex": "max-power", "deep": "max-power"}
-            ),
-            "bands_hz": BANDS, "transitions_hz": TRANSITIONS, "invalid_near": list(INVALID_NEAR),
-            "n_trials": int(len(trials)),
-            "empty_sources": [name.decode() for name, count in zip(sources, counts) if count == 0],
-        })
+            handle.attrs.update(
+                {
+                    "subject": subject,
+                    "stream": stream,
+                    "lock": lock,
+                    "method": method,
+                    "lambda2": LAMBDA2 if method == METHOD else np.nan,
+                    "parcellation": PARCELLATION,
+                    "sfreq": sfreq,
+                    "power": "linear |z|^2",
+                    **runtime_provenance(packages=("mne",), hdf5=True),
+                }
+            )
+        save_sidecar(
+            path,
+            {
+                **runtime_provenance(packages=("mne",)),
+                "subject": subject,
+                "stream": stream,
+                "lock": lock,
+                "space": PARCELLATION,
+                "analysis_window_s": list(WINDOWS[lock]),
+                "method": method,
+                "lambda2": LAMBDA2 if method == METHOD else None,
+                "orientation": (
+                    {"cortex": "normal", "deep": "sum of x, y, z power"}
+                    if method == METHOD
+                    else {"cortex": "max-power", "deep": "max-power"}
+                ),
+                "bands_hz": BANDS,
+                "transitions_hz": TRANSITIONS,
+                "invalid_near": list(INVALID_NEAR),
+                "n_trials": int(len(trials)),
+                "empty_sources": [
+                    name.decode() for name, count in zip(sources, counts) if count == 0
+                ],
+            },
+        )
         outputs.append(path)
         table = destination.band_power_trials(subject=subject, stream=stream, lock=lock)
         if variant is None or not table.is_file():
@@ -408,15 +469,19 @@ def band_power_means(
         power = source["power"]
         times = source["times"][:]
         span = (times >= GO_BASELINE_WINDOW_S[0]) & (times <= GO_BASELINE_WINDOW_S[1])
-        go_baseline = np.concatenate([
-            np.nanmean(power[start:start + POWER_MEANS_TRIAL_BLOCK][..., span], axis=-1)
-            for start in range(0, power.shape[0], POWER_MEANS_TRIAL_BLOCK)
-        ])
+        go_baseline = np.concatenate(
+            [
+                np.nanmean(power[start : start + POWER_MEANS_TRIAL_BLOCK][..., span], axis=-1)
+                for start in range(0, power.shape[0], POWER_MEANS_TRIAL_BLOCK)
+            ]
+        )
     go_keys = _trial_keys(go_trials)
     outputs = []
     for lock in locks:
         power_path = require_file(
-            destination.band_power(subject=subject, stream=stream, lock=lock, space=PARCELLATION, variant=variant),
+            destination.band_power(
+                subject=subject, stream=stream, lock=lock, space=PARCELLATION, variant=variant
+            ),
             purpose=f"{subject} {stream} {lock} band power; run `meg band-power-merge` first",
         )
         trials_path = destination.band_power_trials(subject=subject, stream=stream, lock=lock)
@@ -448,13 +513,15 @@ def band_power_means(
             total = np.zeros(shape[:-1])
             count = np.zeros(shape[:-1])
             for start in range(0, power.shape[0], POWER_MEANS_TRIAL_BLOCK):
-                logged = np.log10(power[start:start + POWER_MEANS_TRIAL_BLOCK])
+                logged = np.log10(power[start : start + POWER_MEANS_TRIAL_BLOCK])
                 total += np.nansum(logged, axis=(0, -1))
                 count += np.isfinite(logged).sum(axis=(0, -1))
             meta_keys = ("times", "bands", "band_edges_hz", "sources", "n_sources")
             meta = {key: source[key][:] for key in meta_keys}
 
-        path = destination.band_power_means(subject=subject, stream=stream, lock=lock, variant=variant)
+        path = destination.band_power_means(
+            subject=subject, stream=stream, lock=lock, variant=variant
+        )
         with h5py.File(path, "w") as handle:
             condition_sizes = [groups[name].size for name in TWELVE_CONDITIONS]
             quantile_sizes = [indices.size for indices in quantiles.values()]
@@ -472,10 +539,15 @@ def band_power_means(
             handle.create_dataset("quantile_dt_ms", data=np.array(list(quantile_dt.values())))
             for key, value in meta.items():
                 handle.create_dataset(key, data=value)
-            handle.attrs.update({
-                "subject": subject, "stream": stream, "lock": lock,
-                **_MEANS_ATTRS, **runtime_provenance(packages=("mne",), hdf5=True),
-            })
+            handle.attrs.update(
+                {
+                    "subject": subject,
+                    "stream": stream,
+                    "lock": lock,
+                    **_MEANS_ATTRS,
+                    **runtime_provenance(packages=("mne",), hdf5=True),
+                }
+            )
         outputs.append(path)
     return WorkflowResult(
         stage="band_power_means",
@@ -513,7 +585,9 @@ def band_power_means_fsaverage(
     vertices = fsaverage_vertices(Path(project.subjects_dir))
     variant = variant or (POWER_VARIANT_INDUCED if induced else None)
     tables = {
-        lock: pd.read_csv(layout.band_power_trials(subject=subject, stream=stream, lock=lock), sep="\t")
+        lock: pd.read_csv(
+            layout.band_power_trials(subject=subject, stream=stream, lock=lock), sep="\t"
+        )
         for lock in dict.fromkeys((BASELINE_LOCK, *locks))
     }
 
@@ -529,20 +603,25 @@ def band_power_means_fsaverage(
                 space=FSAVERAGE_SPACE,
                 variant=variant,
             )
-            yield require_file(
-                part_path,
-                purpose=f"{subject} {condition} {run} {stream} {band} fsaverage band power",
-            ), np.sort(rows)
+            yield (
+                require_file(
+                    part_path,
+                    purpose=f"{subject} {condition} {run} {stream} {band} fsaverage band power",
+                ),
+                np.sort(rows),
+            )
 
     def blocks(path: Path, lock: str, rows: np.ndarray) -> Iterator[tuple[np.ndarray, np.ndarray]]:
         with h5py.File(path, "r") as part:
             power = part[f"{lock}/power"]
             if power.shape[0] != rows.size:
-                raise ValueError(f"{path.name} holds {power.shape[0]} {lock} trials, its trial table {rows.size}")
+                raise ValueError(
+                    f"{path.name} holds {power.shape[0]} {lock} trials, its trial table {rows.size}"
+                )
             for start in range(0, rows.size, FSAVERAGE_PART_BLOCK):
                 yield (
-                    rows[start:start + FSAVERAGE_PART_BLOCK],
-                    power[start:start + FSAVERAGE_PART_BLOCK],
+                    rows[start : start + FSAVERAGE_PART_BLOCK],
+                    power[start : start + FSAVERAGE_PART_BLOCK],
                 )
 
     go = tables[BASELINE_LOCK]
@@ -578,7 +657,11 @@ def band_power_means_fsaverage(
             for p, members in partitions.items()
             for m in POWER_MEANS_MEASURES
         }
-        counts = {(p, k): np.zeros((len(members), *shape), np.int16) for p, members in partitions.items() for k in ("n", "n_db")}
+        counts = {
+            (p, k): np.zeros((len(members), *shape), np.int16)
+            for p, members in partitions.items()
+            for k in ("n", "n_db")
+        }
         centre_sum = np.zeros(shape[0])
         centre_n = np.zeros(shape[0])
         for path, rows in runs(trials):
@@ -609,7 +692,8 @@ def band_power_means_fsaverage(
                 np.divide(sums[prefix, measure], n, out=target, where=n > 0)
                 means[f"{prefix}_{measure}"] = target
         out_counts = {
-            f"{prefix}_n": np.array([rows.size for rows in members]) for prefix, members in partitions.items()
+            f"{prefix}_n": np.array([rows.size for rows in members])
+            for prefix, members in partitions.items()
         } | {
             f"{prefix}_n_db": np.array([int((position[rows] >= 0).sum()) for rows in members])
             for prefix, members in partitions.items()
@@ -625,19 +709,27 @@ def band_power_means_fsaverage(
         path.parent.mkdir(parents=True, exist_ok=True)
         with h5py.File(path, "w") as handle:
             for key, value in {
-                **means, **out_counts,
+                **means,
+                **out_counts,
                 "log10_center": centre_sum / centre_n,
-                "vertices_lh": vertices[0], "vertices_rh": vertices[1],
+                "vertices_lh": vertices[0],
+                "vertices_rh": vertices[1],
             }.items():
                 handle.create_dataset(key, data=value)
             handle.create_dataset("conditions", data=np.array(list(TWELVE_CONDITIONS), dtype="S"))
             handle.create_dataset("quantiles", data=np.array(list(quantiles), dtype="S"))
             handle.create_dataset("quantile_dt_ms", data=np.array(list(quantile_dt.values())))
             handle.create_dataset("times", data=times)
-            handle.attrs.update({
-                "subject": subject, "stream": stream, "lock": lock, "band": band,
-                **_MEANS_ATTRS, **runtime_provenance(packages=("mne",), hdf5=True),
-            })
+            handle.attrs.update(
+                {
+                    "subject": subject,
+                    "stream": stream,
+                    "lock": lock,
+                    "band": band,
+                    **_MEANS_ATTRS,
+                    **runtime_provenance(packages=("mne",), hdf5=True),
+                }
+            )
         outputs.append(path)
     return WorkflowResult(
         stage="band_power_means_fsaverage",

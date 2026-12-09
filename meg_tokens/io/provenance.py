@@ -83,11 +83,7 @@ def write_step_provenance(
         if src.is_file() and src.resolve() != dst.resolve():
             shutil.copy2(src, dst)
 
-    git = {
-        key: env_at_start[key]
-        for key in ("git_commit", "git_dirty")
-        if key in env_at_start
-    }
+    git = {key: env_at_start[key] for key in ("git_commit", "git_dirty") if key in env_at_start}
     payload = {
         "step": step,
         "started_utc": started_utc,

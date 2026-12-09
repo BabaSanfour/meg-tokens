@@ -10,10 +10,24 @@ import pandas as pd
 
 
 TRIAL_COLUMNS = [
-    "nTrialIndex", "sTrialClass", "sTrialClassRaw", "trial_class_source",
-    "trial_class_rule", "sp_design_correct", "nInitialTime", "nChoiceMade",
-    "nCorrectChoice", "tGO", "tExitCenter", "tEnterTarget", "tTrialEnd",
-    "sTokenDirs", "nTokenDir", "tTime", "token_log_rows", "token_log_short",
+    "nTrialIndex",
+    "sTrialClass",
+    "sTrialClassRaw",
+    "trial_class_source",
+    "trial_class_rule",
+    "sp_design_correct",
+    "nInitialTime",
+    "nChoiceMade",
+    "nCorrectChoice",
+    "tGO",
+    "tExitCenter",
+    "tEnterTarget",
+    "tTrialEnd",
+    "sTokenDirs",
+    "nTokenDir",
+    "tTime",
+    "token_log_rows",
+    "token_log_short",
     "nOutcome",
 ]
 
@@ -23,9 +37,7 @@ CLASSIFICATION_COLUMNS: Final[tuple[str, ...]] = (
     "trial_class_rule",
 )
 
-RAW_TRIAL_COLUMNS = [
-    column for column in TRIAL_COLUMNS if column not in CLASSIFICATION_COLUMNS
-]
+RAW_TRIAL_COLUMNS = [column for column in TRIAL_COLUMNS if column not in CLASSIFICATION_COLUMNS]
 
 OUTCOME_NEVER_STARTED: Final[int] = 7003
 
@@ -36,18 +48,49 @@ SEQUENCE_COLUMNS: Final[dict[str, type]] = {
 }
 
 TRIAL_FEATURE_COLUMNS = [
-    "trial_id", "subject", "condition", "run", "block_index",
-    "run_trial_index", "started_trial_index", "nTrialIndex",
-    "initial_time_ms", "source_file", "trial_class", "trial_class_name",
-    "sTrialClassRaw", "trial_class_source", "trial_class_rule",
-    "nChoiceMade", "nCorrectChoice", "choice_side", "correct_side",
-    "isCorrect", "nOutcome", "outcome_label", "motor_baseline_ms",
-    "rawRT", "dt_ms", "spd", "spd_log_odds", "evidence_at_decision",
-    "decision_token_index", "token_directions", "sp_design_early",
-    "sum_log_lr_design_early", "token_lead_at_decision",
-    "sum_log_lr_at_decision", "sum_log_lr_saturated", "token_log_rows",
-    "token_log_short", "is_started", "has_choice", "is_no_response",
-    "dt_anticipation", "spd_available", "design_time_alignment_valid",
+    "trial_id",
+    "subject",
+    "condition",
+    "run",
+    "block_index",
+    "run_trial_index",
+    "started_trial_index",
+    "nTrialIndex",
+    "initial_time_ms",
+    "source_file",
+    "trial_class",
+    "trial_class_name",
+    "sTrialClassRaw",
+    "trial_class_source",
+    "trial_class_rule",
+    "nChoiceMade",
+    "nCorrectChoice",
+    "choice_side",
+    "correct_side",
+    "isCorrect",
+    "nOutcome",
+    "outcome_label",
+    "motor_baseline_ms",
+    "rawRT",
+    "dt_ms",
+    "spd",
+    "spd_log_odds",
+    "evidence_at_decision",
+    "decision_token_index",
+    "token_directions",
+    "sp_design_early",
+    "sum_log_lr_design_early",
+    "token_lead_at_decision",
+    "sum_log_lr_at_decision",
+    "sum_log_lr_saturated",
+    "token_log_rows",
+    "token_log_short",
+    "is_started",
+    "has_choice",
+    "is_no_response",
+    "dt_anticipation",
+    "spd_available",
+    "design_time_alignment_valid",
     "primary_analysis_eligible",
 ]
 
@@ -75,9 +118,7 @@ def validate_boolean_values(
 ) -> None:
     """Validate a series of canonical booleans without accepting numeric stand-ins."""
     for value in values:
-        if value is pd.NA or value is None or (
-            isinstance(value, float) and pd.isna(value)
-        ):
+        if value is pd.NA or value is None or (isinstance(value, float) and pd.isna(value)):
             if optional:
                 continue
             raise ValueError(f"{field} must be boolean")
@@ -111,9 +152,7 @@ def _parse_sequence_cell(
     try:
         return [item_type(item) for item in parsed]
     except (TypeError, ValueError) as error:
-        raise ValueError(
-            f"{field} must contain only {item_type.__name__} values"
-        ) from error
+        raise ValueError(f"{field} must contain only {item_type.__name__} values") from error
 
 
 def _parse_boolean_cell(
@@ -180,9 +219,7 @@ def validate_behavior_table(table: pd.DataFrame, *, require_classification: bool
             ):
                 continue
             if not isinstance(value, (list, tuple)):
-                raise ValueError(
-                    f"{field} must contain a sequence at row {row_index}"
-                )
+                raise ValueError(f"{field} must contain a sequence at row {row_index}")
 
     validate_boolean_values(table["token_log_short"], field="token_log_short")
     if "isCorrect" in table.columns:
@@ -196,9 +233,7 @@ def validate_behavior_table(table: pd.DataFrame, *, require_classification: bool
         try:
             parse_token_directions(value)
         except ValueError as error:
-            raise ValueError(
-                f"Invalid sTokenDirs at row {row_index}: {error}"
-            ) from error
+            raise ValueError(f"Invalid sTokenDirs at row {row_index}: {error}") from error
 
     runtime_columns = ["nTokenDir", "tTime", "token_log_rows", "token_log_short"]
     for row in table[runtime_columns].itertuples(index=True):
@@ -210,13 +245,11 @@ def validate_behavior_table(table: pd.DataFrame, *, require_classification: bool
         }
         if len(set(lengths.values())) != 1:
             raise ValueError(
-                "Runtime token fields must have equal lengths at row "
-                f"{row.Index}: {lengths}"
+                f"Runtime token fields must have equal lengths at row {row.Index}: {lengths}"
             )
         if bool(row.token_log_short) != (n_rows == 14):
             raise ValueError(
-                "token_log_short must be true exactly for 14-row logs "
-                f"at row {row.Index}"
+                f"token_log_short must be true exactly for 14-row logs at row {row.Index}"
             )
 
     if not table.empty:
@@ -226,19 +259,15 @@ def validate_behavior_table(table: pd.DataFrame, *, require_classification: bool
         expected_index = list(range(actual_index[0], actual_index[0] + len(table)))
         if actual_index != expected_index:
             raise ValueError(
-                "nTrialIndex must be a gap-free consecutive sequence "
-                f"(got {actual_index})"
+                f"nTrialIndex must be a gap-free consecutive sequence (got {actual_index})"
             )
 
     never_started = table["nOutcome"] == OUTCOME_NEVER_STARTED
-    invalid_never_started = never_started & (
-        (table["tGO"] != 0) | (table["nChoiceMade"] != 0)
-    )
+    invalid_never_started = never_started & ((table["tGO"] != 0) | (table["nChoiceMade"] != 0))
     if invalid_never_started.any():
         rows = table.loc[invalid_never_started, "nTrialIndex"].tolist()
         raise ValueError(
-            "OUTCOME_NEVER_STARTED trials must have tGO == 0 and "
-            f"nChoiceMade == 0 (trials: {rows})"
+            f"OUTCOME_NEVER_STARTED trials must have tGO == 0 and nChoiceMade == 0 (trials: {rows})"
         )
 
     chosen = table["nChoiceMade"] > 0
@@ -254,13 +283,9 @@ def validate_behavior_table(table: pd.DataFrame, *, require_classification: bool
 
 def validate_trial_features(table: pd.DataFrame) -> None:
     """Validate required columns, booleans, token directions, and MEG join keys."""
-    missing = [
-        column for column in TRIAL_FEATURE_COLUMNS if column not in table.columns
-    ]
+    missing = [column for column in TRIAL_FEATURE_COLUMNS if column not in table.columns]
     if missing:
-        raise ValueError(
-            f"Trial-feature table is missing required columns: {missing}"
-        )
+        raise ValueError(f"Trial-feature table is missing required columns: {missing}")
     validate_boolean_values(
         table["isCorrect"],
         field="isCorrect",
@@ -286,9 +311,7 @@ def validate_trial_features(table: pd.DataFrame) -> None:
         try:
             parse_token_directions(value)
         except ValueError as error:
-            raise ValueError(
-                f"Invalid token_directions at row {row_index}: {error}"
-            ) from error
+            raise ValueError(f"Invalid token_directions at row {row_index}: {error}") from error
     join_key = ["subject", "condition", "run", "run_trial_index"]
     duplicated = table.duplicated(join_key, keep=False)
     if duplicated.any():

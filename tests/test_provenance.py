@@ -58,8 +58,14 @@ def test_write_step_provenance_records_git_and_versions(tmp_path, monkeypatch):
     cfg = StateSpaceConfig(bids_root=bids, behavior_root=bids, output_root=out_root)
     env = runtime_provenance(packages=STATE_SPACE_PACKAGES)
     path = write_step_provenance(
-        StateSpaceLayout(out_root), step="pca", config=cfg, config_path=None, elapsed_s=1.25,
-        health={"n_subjects": 2}, started_utc="2026-12-08T00:00:00+00:00", env_at_start=env,
+        StateSpaceLayout(out_root),
+        step="pca",
+        config=cfg,
+        config_path=None,
+        elapsed_s=1.25,
+        health={"n_subjects": 2},
+        started_utc="2026-12-08T00:00:00+00:00",
+        env_at_start=env,
     )
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload["step"] == "pca"

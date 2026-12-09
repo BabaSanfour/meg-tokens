@@ -31,8 +31,7 @@ def _ordered_task_runs(features: pd.DataFrame) -> pd.DataFrame:
     )
     validate_boolean_values(features["is_started"], field="is_started")
     trials = features.loc[
-        features["condition"].isin(TASK_CONDITIONS)
-        & features["is_started"].astype("boolean")
+        features["condition"].isin(TASK_CONDITIONS) & features["is_started"].astype("boolean")
     ].copy()
     trials["is_correct"] = trials["isCorrect"].astype("boolean")
     dt = pd.to_numeric(trials["dt_ms"], errors="coerce")
@@ -98,9 +97,7 @@ def robust_post_error_slowing(features: pd.DataFrame) -> pd.DataFrame:
             # The subject's own typical trial in this selection, which is what
             # makes the pre/post split interpretable as two separate effects.
             baseline_dt = subject_trials.loc[selection, "dt"]
-            baseline = (
-                float(baseline_dt.mean()) if baseline_dt.notna().any() else float("nan")
-            )
+            baseline = float(baseline_dt.mean()) if baseline_dt.notna().any() else float("nan")
             rows.append(
                 {
                     "subject": subject,
@@ -109,11 +106,11 @@ def robust_post_error_slowing(features: pd.DataFrame) -> pd.DataFrame:
                     "mean_baseline_dt_ms": baseline,
                     "pre_error_minus_baseline_ms": (
                         float(paired["previous_dt"].mean() - baseline)
-                        if len(paired) else float("nan")
+                        if len(paired)
+                        else float("nan")
                     ),
                     "post_error_minus_baseline_ms": (
-                        float(paired["next_dt"].mean() - baseline)
-                        if len(paired) else float("nan")
+                        float(paired["next_dt"].mean() - baseline) if len(paired) else float("nan")
                     ),
                     "robust_pes_ms": (
                         float(np.mean(differences)) if differences.size else float("nan")
@@ -191,8 +188,7 @@ def post_error_statistics(subject_table: pd.DataFrame) -> pd.DataFrame:
                 # A measure that does not vary has no correlation to report.
                 "pearson_r": (
                     float(robust.corr(classical))
-                    if complete.sum() > 2
-                    and robust.nunique() > 1 and classical.nunique() > 1
+                    if complete.sum() > 2 and robust.nunique() > 1 and classical.nunique() > 1
                     else float("nan")
                 ),
                 "robust_positive": int((robust > 0).sum()),
@@ -217,22 +213,16 @@ def choice_history(features: pd.DataFrame) -> pd.DataFrame:
             selected = (
                 subject_trials
                 if name == "all"
-                else subject_trials.loc[
-                    subject_trials["condition"] == CONDITION_BY_KEY[name]
-                ]
+                else subject_trials.loc[subject_trials["condition"] == CONDITION_BY_KEY[name]]
             )
-            linked = selected.loc[
-                selected["previous_side"].notna() & selected["side"].notna()
-            ]
+            linked = selected.loc[selected["previous_side"].notna() & selected["side"].notna()]
             if linked.empty:
                 continue
             repeated = (linked["side"] == linked["previous_side"]).astype(float)
             after_correct = linked["previous_is_correct"] == True  # noqa: E712
             after_error = linked["previous_is_correct"] == False  # noqa: E712
             side_now = np.where(linked["side"].to_numpy(dtype=float) == 1, 1.0, -1.0)
-            side_previous = np.where(
-                linked["previous_side"].to_numpy(dtype=float) == 1, 1.0, -1.0
-            )
+            side_previous = np.where(linked["previous_side"].to_numpy(dtype=float) == 1, 1.0, -1.0)
             autocorrelation = (
                 float(np.corrcoef(side_now, side_previous)[0, 1])
                 if side_now.size > 2 and np.std(side_now) > 0 and np.std(side_previous) > 0

@@ -111,11 +111,7 @@ def condition_class_statistics(cells: pd.DataFrame) -> pd.DataFrame:
         )
         if measure == "log_mean_dt_ms":
             wide = np.log(wide.where(wide > 0))
-        ordered = [
-            (name, code)
-            for name in TASK_CONDITION_KEYS
-            for code in CLASS_NAMES
-        ]
+        ordered = [(name, code) for name in TASK_CONDITION_KEYS for code in CLASS_NAMES]
         missing = [column for column in ordered if column not in wide.columns]
         if missing:
             continue
@@ -164,9 +160,7 @@ def choice_side_summary(features: pd.DataFrame) -> pd.DataFrame:
             dt_values = finite_values(side_trials["dt_ms"])
             accuracy_values = correct.loc[side_trials.index].dropna().astype(float)
             row[f"proportion_{side_name}_choices"] = float(side_selection.mean())
-            row[f"proportion_{side_name}_correct_side"] = float(
-                (correct_sides == side).mean()
-            )
+            row[f"proportion_{side_name}_correct_side"] = float((correct_sides == side).mean())
             row[f"mean_{side_name}_dt_ms"] = (
                 float(np.mean(dt_values)) if dt_values.size else float("nan")
             )
@@ -279,9 +273,7 @@ def condition_class_contrasts(cells: pd.DataFrame) -> pd.DataFrame:
     Slow-minus-Fast accuracy per class, pooled pairwise class accuracy
     differences, and pooled per-class accuracy against chance (0.5).
     """
-    require_columns(
-        cells, ["subject", "condition", "trial_class_name", "mean_dt_ms", "accuracy"]
-    )
+    require_columns(cells, ["subject", "condition", "trial_class_name", "mean_dt_ms", "accuracy"])
     fast_key, slow_key = TASK_CONDITION_KEYS
     rows: list[dict] = []
     dt_wide = cells.pivot_table(
@@ -400,9 +392,7 @@ def within_block_decile_profile(features: pd.DataFrame) -> pd.DataFrame:
     trials = trials.assign(block_position=session_block_order(trials))
     trials["dt_ms"] = pd.to_numeric(trials["dt_ms"], errors="coerce")
     trials = trials.loc[np.isfinite(trials["dt_ms"])].copy()
-    trials["decile"] = trials.groupby(["subject", "block_position"])[
-        "run_trial_index"
-    ].transform(
+    trials["decile"] = trials.groupby(["subject", "block_position"])["run_trial_index"].transform(
         lambda values: pd.qcut(
             values.rank(method="first"), DECILE_COUNT, labels=False, duplicates="drop"
         )
@@ -429,9 +419,7 @@ def within_block_decile_profile(features: pd.DataFrame) -> pd.DataFrame:
                     "dt_ms": float(cell["dt_ms"].mean()),
                     "dt_class_adjusted_ms": float(cell["dt_class_adjusted_ms"].mean()),
                     **{
-                        f"proportion_{class_name}": float(
-                            (classes == class_name).mean()
-                        )
+                        f"proportion_{class_name}": float((classes == class_name).mean())
                         for class_name in TRIAL_CLASSES
                     },
                 }
@@ -453,11 +441,7 @@ def condition_order_effects(features: pd.DataFrame) -> pd.DataFrame:
         means = {
             name: (
                 float(
-                    np.mean(
-                        finite_values(
-                            subject_trials.loc[subject_condition == name, "dt_ms"]
-                        )
-                    )
+                    np.mean(finite_values(subject_trials.loc[subject_condition == name, "dt_ms"]))
                 )
                 if (subject_condition == name).any()
                 else float("nan")
@@ -524,12 +508,13 @@ def condition_order_statistics(order_table: pd.DataFrame) -> pd.DataFrame:
         # is the case a bound is most wanted for.
         standard_error = float(
             np.sqrt(
-                np.var(values_a, ddof=1) / values_a.size
-                + np.var(values_b, ddof=1) / values_b.size
+                np.var(values_a, ddof=1) / values_a.size + np.var(values_b, ddof=1) / values_b.size
             )
         )
         low, high = confidence_interval(
-            difference, standard_error, float(getattr(result, "df", np.nan)),
+            difference,
+            standard_error,
+            float(getattr(result, "df", np.nan)),
             coverage=0.90,
         )
         rows.append(
@@ -576,8 +561,7 @@ def lapse_summary(features: pd.DataFrame) -> pd.DataFrame:
     """Summarize no-choice lapses among started task trials per subject and condition."""
     lapses = lapse_trials(features)
     started = features.loc[
-        features["condition"].isin(TASK_CONDITIONS)
-        & features["is_started"].astype(bool)
+        features["condition"].isin(TASK_CONDITIONS) & features["is_started"].astype(bool)
     ]
     rows = []
     for subject, subject_started in started.groupby("subject", sort=True):
@@ -594,9 +578,7 @@ def lapse_summary(features: pd.DataFrame) -> pd.DataFrame:
             in_condition = (
                 subject_lapses
                 if name == "all"
-                else subject_lapses.loc[
-                    subject_lapses["condition"] == CONDITION_BY_KEY[name]
-                ]
+                else subject_lapses.loc[subject_lapses["condition"] == CONDITION_BY_KEY[name]]
             )
             outcomes = pd.to_numeric(in_condition["nOutcome"], errors="coerce")
             row = {
@@ -608,9 +590,7 @@ def lapse_summary(features: pd.DataFrame) -> pd.DataFrame:
             }
             for code in LAPSE_OUTCOMES:
                 row[f"n_outcome_{code}_{OUTCOME_LABELS[code]}"] = int((outcomes == code).sum())
-            row["n_lapse_other_outcomes"] = int(
-                (~outcomes.isin(LAPSE_OUTCOMES)).sum()
-            )
+            row["n_lapse_other_outcomes"] = int((~outcomes.isin(LAPSE_OUTCOMES)).sum())
             rows.append(row)
     return pd.DataFrame(rows)
 
@@ -634,9 +614,7 @@ def extreme_decision_times(
             continue
         median = float(np.median(values))
         mad = float(median_abs_deviation(values)) * MAD_TO_SD
-        robust_z = (
-            (values - median) / mad if mad > 0 else np.zeros_like(values)
-        )
+        robust_z = (values - median) / mad if mad > 0 else np.zeros_like(values)
         is_extreme = np.abs(robust_z) > mad_threshold
         counts.append(
             {

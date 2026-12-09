@@ -93,15 +93,17 @@ def _trial_tables_subject_worker(
             handle.attrs.update({"subject": subject, "lock": lock, "stream": config.stream})
 
         outputs.extend([tsv_out, h5_out])
-        summary_rows.append({
-            "subject": subject,
-            "lock": lock,
-            **audit,
-            "n_model_times": int(latents["times_s"].size),
-            "urgency_post_commit_nans": int(
-                np.isnan(latents[f"{URGENCY_MODEL}_filtered_evidence_correct"]).sum()
-            ),
-        })
+        summary_rows.append(
+            {
+                "subject": subject,
+                "lock": lock,
+                **audit,
+                "n_model_times": int(latents["times_s"].size),
+                "urgency_post_commit_nans": int(
+                    np.isnan(latents[f"{URGENCY_MODEL}_filtered_evidence_correct"]).sum()
+                ),
+            }
+        )
     return outputs, summary_rows
 
 

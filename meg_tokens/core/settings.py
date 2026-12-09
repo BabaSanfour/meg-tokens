@@ -32,7 +32,9 @@ class EpochingConfig:
         for name, values, allowed in specs:
             unknown = sorted(set(values) - set(allowed))
             if unknown or not values:
-                raise ValueError(f"{name}s must be a non-empty subset of {list(allowed)}, got {list(values)}")
+                raise ValueError(
+                    f"{name}s must be a non-empty subset of {list(allowed)}, got {list(values)}"
+                )
 
 
 @dataclass(frozen=True)
@@ -150,9 +152,7 @@ class StateSpaceConfig:
         )
         for label, win in turn_windows:
             if not win[0] + 2 * self.turn_margin_s < win[1]:
-                raise ValueError(
-                    f"{label} {win} too narrow for turn_margin_s={self.turn_margin_s}"
-                )
+                raise ValueError(f"{label} {win} too narrow for turn_margin_s={self.turn_margin_s}")
         if self.turn_step_ms <= 0:
             raise ValueError("turn_step_ms must be positive")
 

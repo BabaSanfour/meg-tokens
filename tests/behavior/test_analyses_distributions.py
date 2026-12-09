@@ -26,14 +26,20 @@ def _distribution_session(subject="H01", shift=0.0):
         run=[1] * 6 + [2] * 6,
         run_trial_index=list(range(1, 7)) * 2,
         trial_class=classes,
-        trial_class_name=[
-            {1: "easy", 2: "ambiguous", 3: "misleading"}[code] for code in classes
-        ],
+        trial_class_name=[{1: "easy", 2: "ambiguous", 3: "misleading"}[code] for code in classes],
         dt_ms=[
-            800.0 + shift, 900.0 + shift, 1200.0 + shift, 1300.0 + shift,
-            1100.0 + shift, 1200.0 + shift,
-            1000.0 + shift, 1100.0 + shift, 1400.0 + shift, 1500.0 + shift,
-            1300.0 + shift, 1400.0 + shift,
+            800.0 + shift,
+            900.0 + shift,
+            1200.0 + shift,
+            1300.0 + shift,
+            1100.0 + shift,
+            1200.0 + shift,
+            1000.0 + shift,
+            1100.0 + shift,
+            1400.0 + shift,
+            1500.0 + shift,
+            1300.0 + shift,
+            1400.0 + shift,
         ],
     )
 

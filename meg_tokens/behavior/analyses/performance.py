@@ -57,8 +57,7 @@ def analyze_trial_classes(features: pd.DataFrame) -> dict:
         **values,
         "counts": {name: len(data) for name, data in values.items()},
         "means": {
-            name: float(np.mean(data)) if len(data) else np.nan
-            for name, data in values.items()
+            name: float(np.mean(data)) if len(data) else np.nan for name, data in values.items()
         },
     }
 
@@ -77,9 +76,7 @@ def compare_correct_error(
     trials = task_trials(features)
     if condition is not None:
         if condition not in TASK_CONDITIONS:
-            raise ValueError(
-                f"condition must be one of {sorted(TASK_CONDITIONS)}"
-            )
+            raise ValueError(f"condition must be one of {sorted(TASK_CONDITIONS)}")
         trials = trials.loc[trials["condition"] == condition]
     validate_boolean_values(trials["isCorrect"], field="isCorrect", optional=True)
     dt = pd.to_numeric(trials["dt_ms"], errors="coerce")
@@ -95,9 +92,7 @@ def compare_correct_error(
         "n_error": len(error),
         "mean_correct": float(correct.mean()) if len(correct) else np.nan,
         "mean_error": float(error.mean()) if len(error) else np.nan,
-        "percent_correct": (
-            float(len(correct)) / n_responses * 100 if n_responses else np.nan
-        ),
+        "percent_correct": (float(len(correct)) / n_responses * 100 if n_responses else np.nan),
     }
 
 
@@ -132,9 +127,7 @@ def analyze_post_error_slowing(features: pd.DataFrame) -> dict:
     return {
         "n_post_correct": len(post_correct),
         "n_post_error": len(post_error),
-        "mean_post_correct": (
-            float(np.mean(post_correct)) if post_correct else np.nan
-        ),
+        "mean_post_correct": (float(np.mean(post_correct)) if post_correct else np.nan),
         "mean_post_error": float(np.mean(post_error)) if post_error else np.nan,
     }
 
@@ -171,26 +164,30 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
         },
     ]
     for first, second in class_pairs:
-        contrasts.append({
-            "analysis": "decision_time",
-            "contrast": f"{first}_vs_{second}",
-            "view": "primary",
-            "unit": "ms",
-            "label_a": first.capitalize(),
-            "label_b": second.capitalize(),
-            "column_a": f"mean_{first}_dt_ms",
-            "column_b": f"mean_{second}_dt_ms",
-        })
-        contrasts.append({
-            "analysis": "spd",
-            "contrast": f"{first}_vs_{second}",
-            "view": "primary",
-            "unit": "probability",
-            "label_a": first.capitalize(),
-            "label_b": second.capitalize(),
-            "column_a": f"mean_{first}_spd",
-            "column_b": f"mean_{second}_spd",
-        })
+        contrasts.append(
+            {
+                "analysis": "decision_time",
+                "contrast": f"{first}_vs_{second}",
+                "view": "primary",
+                "unit": "ms",
+                "label_a": first.capitalize(),
+                "label_b": second.capitalize(),
+                "column_a": f"mean_{first}_dt_ms",
+                "column_b": f"mean_{second}_dt_ms",
+            }
+        )
+        contrasts.append(
+            {
+                "analysis": "spd",
+                "contrast": f"{first}_vs_{second}",
+                "view": "primary",
+                "unit": "probability",
+                "label_a": first.capitalize(),
+                "label_b": second.capitalize(),
+                "column_a": f"mean_{first}_spd",
+                "column_b": f"mean_{second}_spd",
+            }
+        )
 
     require_columns(
         summary,
@@ -210,8 +207,13 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
         low, high = confidence_interval(
             statistics["mean"], statistics["sem"], statistics["df"], coverage=0.90
         )
-        rows.append({
-            **contrast, **result,
-            "ci_low": low, "ci_high": high, "coverage": 0.90,
-        })
+        rows.append(
+            {
+                **contrast,
+                **result,
+                "ci_low": low,
+                "ci_high": high,
+                "coverage": 0.90,
+            }
+        )
     return pd.DataFrame(rows)

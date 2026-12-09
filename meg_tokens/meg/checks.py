@@ -22,8 +22,24 @@ SPECTRUM_RANGE = (1.0, 150.0)
 SPECTRUM_SEGMENT_S = 2.0
 LOCKED_WINDOW = (-0.5, 0.8)
 # The two lowest occipital rows and the two lower midline sensors, where tonic neck muscle shows.
-RIM = ("MLO41", "MLO42", "MLO43", "MLO44", "MRO41", "MRO42", "MRO43", "MRO44",
-       "MLO51", "MLO52", "MLO53", "MRO51", "MRO52", "MRO53", "MZO02", "MZO03")
+RIM = (
+    "MLO41",
+    "MLO42",
+    "MLO43",
+    "MLO44",
+    "MRO41",
+    "MRO42",
+    "MRO43",
+    "MRO44",
+    "MLO51",
+    "MLO52",
+    "MLO53",
+    "MRO51",
+    "MRO52",
+    "MRO53",
+    "MZO02",
+    "MZO03",
+)
 # Tonic neck muscle criterion on stored trunk spectra (40-100 Hz rim minus median sensor):
 # the nine sit at 5.60-14.67 dB (H01 lowest at 5.60 dB) and the next subject (H31) at 4.30 dB.
 TONIC_MUSCLE_BAND = (40.0, 100.0)
@@ -49,14 +65,22 @@ def line_noise(raw: mne.io.BaseRaw) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     sfreq = raw.info["sfreq"]
     versions = {
         "raw": raw,
-        "zapline": ZapLine(sfreq=sfreq, line_freq=LINE_FREQ, n_harmonics=LINE_HARMONICS).fit_transform(raw.copy()),
-        "notch": raw.copy().notch_filter(LINE_FREQ * np.arange(1, LINE_HARMONICS + 1), picks="mag", verbose=False),
+        "zapline": ZapLine(
+            sfreq=sfreq, line_freq=LINE_FREQ, n_harmonics=LINE_HARMONICS
+        ).fit_transform(raw.copy()),
+        "notch": raw.copy().notch_filter(
+            LINE_FREQ * np.arange(1, LINE_HARMONICS + 1), picks="mag", verbose=False
+        ),
     }
     spectra, freqs = {}, None
     for label, version in versions.items():
         spectrum = version.compute_psd(
-            method="welch", picks="mag", fmin=LINE_RANGE[0], fmax=LINE_RANGE[1],
-            n_fft=int(LINE_SEGMENT_S * sfreq), verbose=False,
+            method="welch",
+            picks="mag",
+            fmin=LINE_RANGE[0],
+            fmax=LINE_RANGE[1],
+            n_fft=int(LINE_SEGMENT_S * sfreq),
+            verbose=False,
         )
         spectra[label], freqs = spectrum.get_data(), spectrum.freqs
     return freqs, spectra
@@ -74,13 +98,26 @@ def line_noise_qa(freqs: np.ndarray, spectra: dict[str, np.ndarray]) -> dict[str
         after = spectra[version]
         for harmonic in range(1, LINE_HARMONICS + 1):
             line = LINE_FREQ * harmonic
-            record[f"qa_{version}_peak_attenuation_db_{line:.0f}"] = float(np.median(
-                peak_attenuation_db(freqs, raw, after, line, bandwidth=0.5)))
-            record[f"qa_{version}_surround_ratio_{line:.0f}"] = float(np.median(
-                noise_surround_ratio(freqs, after, line, peak_bw=0.5, surround_bw=2.0)))
-        record[f"qa_{version}_distortion_db"] = float(np.median(below_noise_distortion_db(
-            freqs, raw, after, exclude_freq=LINE_FREQ, exclude_bw=1.0, fmin=LINE_RANGE[0], fmax=LINE_RANGE[1],
-            n_harmonics=LINE_HARMONICS - 1)))
+            record[f"qa_{version}_peak_attenuation_db_{line:.0f}"] = float(
+                np.median(peak_attenuation_db(freqs, raw, after, line, bandwidth=0.5))
+            )
+            record[f"qa_{version}_surround_ratio_{line:.0f}"] = float(
+                np.median(noise_surround_ratio(freqs, after, line, peak_bw=0.5, surround_bw=2.0))
+            )
+        record[f"qa_{version}_distortion_db"] = float(
+            np.median(
+                below_noise_distortion_db(
+                    freqs,
+                    raw,
+                    after,
+                    exclude_freq=LINE_FREQ,
+                    exclude_bw=1.0,
+                    fmin=LINE_RANGE[0],
+                    fmax=LINE_RANGE[1],
+                    n_harmonics=LINE_HARMONICS - 1,
+                )
+            )
+        )
     return record
 
 
@@ -89,10 +126,15 @@ def clean_spectra(versions: dict[str, mne.io.BaseRaw]) -> tuple[np.ndarray, dict
     grid: the versions must share their rate."""
     spectra, freqs = {}, None
     for label, version in versions.items():
-        spectrum = version.compute_psd(method="welch", picks="mag",
-                                       fmin=SPECTRUM_RANGE[0], fmax=SPECTRUM_RANGE[1],
-                                       n_fft=int(SPECTRUM_SEGMENT_S * version.info["sfreq"]),
-                                       reject_by_annotation=True, verbose=False)
+        spectrum = version.compute_psd(
+            method="welch",
+            picks="mag",
+            fmin=SPECTRUM_RANGE[0],
+            fmax=SPECTRUM_RANGE[1],
+            n_fft=int(SPECTRUM_SEGMENT_S * version.info["sfreq"]),
+            reject_by_annotation=True,
+            verbose=False,
+        )
         if freqs is not None and not np.array_equal(freqs, spectrum.freqs):
             raise ValueError(f"{label}: frequencies differ from the other versions'")
         spectra[label], freqs = spectrum.get_data(), spectrum.freqs
@@ -102,11 +144,14 @@ def clean_spectra(versions: dict[str, mne.io.BaseRaw]) -> tuple[np.ndarray, dict
 def random_times(n_times: int, sfreq: float, count: int, seed: int) -> np.ndarray:
     """``count`` distinct samples at which a whole locked window fits, sorted."""
     first, last = int(-LOCKED_WINDOW[0] * sfreq), n_times - int(LOCKED_WINDOW[1] * sfreq)
-    return np.sort(np.random.default_rng(seed).choice(np.arange(first, last), size=count, replace=False))
+    return np.sort(
+        np.random.default_rng(seed).choice(np.arange(first, last), size=count, replace=False)
+    )
 
 
 def artifact_locked(
-    versions: dict[str, mne.io.BaseRaw], events: dict[str, np.ndarray],
+    versions: dict[str, mne.io.BaseRaw],
+    events: dict[str, np.ndarray],
 ) -> tuple[np.ndarray, dict[str, np.ndarray], dict[str, int]]:
     """The root mean square over magnetometers of each version's average locked to each event kind (samples
     from the recording's start); windows touching a BAD mark of that version are dropped. Returns the times,
@@ -121,10 +166,23 @@ def artifact_locked(
             kept[f"{kind}/{label}"] = 0
             if not samples.size:
                 continue
-            array = np.column_stack([samples + version.first_samp, np.zeros_like(samples), np.ones_like(samples)])
-            epochs = mne.Epochs(version, array, tmin=LOCKED_WINDOW[0], tmax=LOCKED_WINDOW[1], baseline=None,
-                                picks="mag", reject_by_annotation=True, preload=True, verbose=False)
+            array = np.column_stack(
+                [samples + version.first_samp, np.zeros_like(samples), np.ones_like(samples)]
+            )
+            epochs = mne.Epochs(
+                version,
+                array,
+                tmin=LOCKED_WINDOW[0],
+                tmax=LOCKED_WINDOW[1],
+                baseline=None,
+                picks="mag",
+                reject_by_annotation=True,
+                preload=True,
+                verbose=False,
+            )
             kept[f"{kind}/{label}"] = len(epochs)
             if len(epochs):
-                courses[f"{kind}/{label}"] = np.sqrt((epochs.get_data().mean(axis=0) ** 2).mean(axis=0))
+                courses[f"{kind}/{label}"] = np.sqrt(
+                    (epochs.get_data().mean(axis=0) ** 2).mean(axis=0)
+                )
     return times, courses, kept

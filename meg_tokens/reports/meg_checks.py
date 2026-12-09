@@ -28,7 +28,9 @@ VERSION_COLORS = {"raw": style.INK_MUTED, "trunk": style.INK_SECONDARY, **style.
 VERSION_LABELS = {"raw": "raw", "trunk": "no cleaning", **style.STREAM_LABELS}
 
 
-def _band(ax, x: np.ndarray, values: np.ndarray, color: str, *, n_boot: int = 2000, seed: int = 0, **kw) -> None:
+def _band(
+    ax, x: np.ndarray, values: np.ndarray, color: str, *, n_boot: int = 2000, seed: int = 0, **kw
+) -> None:
     """Median subject and bootstrap 95 % CI of the median over rows (subjects)."""
     arr = np.asarray(values, dtype=float)
     if len(arr) == 0:
@@ -50,8 +52,11 @@ def _db(log10_power: np.ndarray) -> np.ndarray:
 def plot_line_noise(cleaning: dict[str, np.ndarray]) -> Figure:
     """Median magnetometer around 60 and 120 Hz: raw, ZapLine, and MNE's default notch."""
     freqs = cleaning["line_freqs"]
-    versions = {"raw": (style.INK_MUTED, "-", "raw"), "notch": (style.INK_SECONDARY, (0, (3, 2)), "MNE notch"),
-                "zapline": (style.INK, "-", "ZapLine")}
+    versions = {
+        "raw": (style.INK_MUTED, "-", "raw"),
+        "notch": (style.INK_SECONDARY, (0, (3, 2)), "MNE notch"),
+        "zapline": (style.INK, "-", "ZapLine"),
+    }
     with style.apply_publication_style():
         fig, axes = style.figure_grid(1, 2, panel_height_in=2.6)
         for ax, centre in zip(axes.flat, (60.0, 120.0)):
@@ -79,8 +84,14 @@ def plot_sensor_spectra(cleaning: dict[str, np.ndarray]) -> Figure:
         for col, place in enumerate(("median", "rim")):
             ax = axes[0, col]
             for version in ("raw", "trunk", *STREAMS):
-                _band(ax, freqs, _db(cleaning[f"{version}_{place}"]), VERSION_COLORS[version],
-                      ls=(0, (3, 2)) if version == "raw" else "-", label=VERSION_LABELS[version])
+                _band(
+                    ax,
+                    freqs,
+                    _db(cleaning[f"{version}_{place}"]),
+                    VERSION_COLORS[version],
+                    ls=(0, (3, 2)) if version == "raw" else "-",
+                    label=VERSION_LABELS[version],
+                )
             ax.set_xscale("log")
             title = "median magnetometer" if place == "median" else "occipital rim (16 sensors)"
             ax.set_title(title)
@@ -97,13 +108,23 @@ def plot_sensor_spectra(cleaning: dict[str, np.ndarray]) -> Figure:
                 for group, ls, label in groups:
                     if not group.any():
                         continue
-                    ax.plot(freqs, np.median(change[group], axis=0), color=style.STREAM_COLORS[stream], ls=ls,
-                            label=f"{style.STREAM_LABELS[stream]}, {label}")
+                    ax.plot(
+                        freqs,
+                        np.median(change[group], axis=0),
+                        color=style.STREAM_COLORS[stream],
+                        ls=ls,
+                        label=f"{style.STREAM_LABELS[stream]}, {label}",
+                    )
             ax.set_xscale("log")
             ax.set_ylabel("stream − no cleaning (dB)")
             ax.set_xlabel("frequency (Hz)")
         axes[0, 1].legend(loc="upper right", frameon=False)
-        fig.legend(*axes[1, 0].get_legend_handles_labels(), loc="outside lower center", ncol=2, frameon=False)
+        fig.legend(
+            *axes[1, 0].get_legend_handles_labels(),
+            loc="outside lower center",
+            ncol=2,
+            frameon=False,
+        )
         style.panel_label(axes[0, 0], "A", offset_points=(-44.0, 12.0))
         style.panel_label(axes[1, 0], "B", offset_points=(-44.0, 12.0))
     return fig
@@ -112,19 +133,34 @@ def plot_sensor_spectra(cleaning: dict[str, np.ndarray]) -> Figure:
 def plot_artifact_locked(cleaning: dict[str, np.ndarray]) -> Figure:
     """Averages locked to each artifact over count-matched random-time averages, per stream."""
     times = cleaning["locked_times"]
-    titles = {"ecg": "heartbeat", "blink": "blinks", "saccade_positive": "saccades, +hEOG",
-              "saccade_negative": "saccades, −hEOG"}
+    titles = {
+        "ecg": "heartbeat",
+        "blink": "blinks",
+        "saccade_positive": "saccades, +hEOG",
+        "saccade_negative": "saccades, −hEOG",
+    }
     with style.apply_publication_style():
         fig, axes = style.figure_grid(2, 2, panel_height_in=2.3)
         for ax, (kind, title) in zip(axes.flat, titles.items()):
             ax.axhline(0, color=style.INK_MUTED, lw=0.8, zorder=0)
             ax.axvline(0, color=style.INK_MUTED, lw=0.6, ls=":", zorder=0)
             for version in ("trunk", *STREAMS):
-                _band(ax, times, cleaning[f"locked_{kind}_{version}"], VERSION_COLORS[version], label=VERSION_LABELS[version])
+                _band(
+                    ax,
+                    times,
+                    cleaning[f"locked_{kind}_{version}"],
+                    VERSION_COLORS[version],
+                    label=VERSION_LABELS[version],
+                )
             ax.set_title(title)
             ax.set_xlabel("time from event (s)")
             ax.set_ylabel("over random times (dB)")
-        fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncol=3, frameon=False)
+        fig.legend(
+            *axes[0, 0].get_legend_handles_labels(),
+            loc="outside lower center",
+            ncol=3,
+            frameon=False,
+        )
     return fig
 
 
@@ -136,7 +172,10 @@ FIGURES: dict[str, tuple[str, Callable]] = {
 
 
 def render_checks(
-    project: ProjectConfig, *, figures: Sequence[str] = tuple(FIGURES), output_root: Optional[str | Path] = None,
+    project: ProjectConfig,
+    *,
+    figures: Sequence[str] = tuple(FIGURES),
+    output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """Render the report's MEG figures under ``sub-group/fig`` beside behavioural figures."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
@@ -145,8 +184,10 @@ def render_checks(
     loaded = {}
     for view in figures:
         check, plot = FIGURES[view]
-        source = require_file(layout.checks(subject="group", check=check, extension=".h5"),
-                              purpose=f"the cohort's {check} checks; run `analyze checks` first")
+        source = require_file(
+            layout.checks(subject="group", check=check, extension=".h5"),
+            purpose=f"the cohort's {check} checks; run `analyze checks` first",
+        )
         if check not in loaded:
             with h5py.File(source, "r") as handle:
                 loaded[check] = {name: handle[name][:] for name in handle}
@@ -158,8 +199,17 @@ def render_checks(
             figure.savefig(target, dpi=style.SAVEFIG_DPI)
             written.append(target)
         plt.close(figure)
-        save_sidecar(written[0], {"stage": "checks_report", "figure": view, "source": str(source),
-                                  "formats": list(FIGURE_FORMATS), "dpi": style.SAVEFIG_DPI})
+        save_sidecar(
+            written[0],
+            {
+                "stage": "checks_report",
+                "figure": view,
+                "source": str(source),
+                "formats": list(FIGURE_FORMATS),
+                "dpi": style.SAVEFIG_DPI,
+            },
+        )
         outputs.extend(written)
-    return WorkflowResult(stage="checks_report", outputs=tuple(outputs),
-                          settings={"figures": list(figures)})
+    return WorkflowResult(
+        stage="checks_report", outputs=tuple(outputs), settings={"figures": list(figures)}
+    )

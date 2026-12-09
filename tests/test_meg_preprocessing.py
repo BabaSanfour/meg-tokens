@@ -14,9 +14,7 @@ from meg_tokens.meg.preprocessing import (
 
 
 def _bumps(times, centres, width, amplitudes):
-    return sum(
-        a * np.exp(-0.5 * ((times - c) / width) ** 2) for c, a in zip(centres, amplitudes)
-    )
+    return sum(a * np.exp(-0.5 * ((times - c) / width) ** 2) for c, a in zip(centres, amplitudes))
 
 
 def test_saccades_are_split_by_the_direction_of_the_deflection():
@@ -63,7 +61,8 @@ def test_a_flux_jump_is_repaired_and_a_large_slow_swing_is_left_alone():
     stepped[0, after] += 3.6e-10
     stepped[1, after] -= 8e-12
     raw = mne.io.RawArray(
-        stepped.copy(), mne.create_info(["MLT11", "MLT12", "MRT41"], sfreq, "mag"),
+        stepped.copy(),
+        mne.create_info(["MLT11", "MLT12", "MRT41"], sfreq, "mag"),
         verbose=False,
     )
     annotations, jumps = repair_flux_jumps(raw)
@@ -122,7 +121,9 @@ def _recording_with_head_coils(moving):
     coils = 0.07 + 1e-6 * rng.standard_normal((9, n_times))
     if moving:
         drift = np.cumsum(rng.standard_normal((3, n_times)), axis=1)
-        drift = 1e-3 * (drift - drift.mean(axis=1, keepdims=True)) / drift.std(axis=1, keepdims=True)
+        drift = (
+            1e-3 * (drift - drift.mean(axis=1, keepdims=True)) / drift.std(axis=1, keepdims=True)
+        )
         coils += np.repeat(drift, 3, axis=0) * (1 + 0.2 * np.sin(times))
     gain = 1e-9 * rng.standard_normal((20, 9))
     data = brain + (gain @ (coils - coils.mean(axis=1, keepdims=True)) if moving else 0)

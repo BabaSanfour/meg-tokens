@@ -48,9 +48,8 @@ EXPECTED_ANALYSES = {
     "withinblockdecile",
 }
 
-def test_characterization_writes_only_expected_tables_and_no_ssm_derivatives(
-    tmp_path, monkeypatch
-):
+
+def test_characterization_writes_only_expected_tables_and_no_ssm_derivatives(tmp_path, monkeypatch):
     """Characterization produces the 30 behavioral analysis tables, writes no
     ``ssm*`` tables, and carries Greenhouse--Geisser columns in ANOVA stats."""
     project = ProjectConfig(data_root=tmp_path)

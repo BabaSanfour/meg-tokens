@@ -42,7 +42,9 @@ def test_zapline_leaves_the_line_near_the_floor_where_a_notch_cuts_a_hole():
     data = 1e-13 * rng.normal(size=(12, times.size)) + 1e-14 * rng.normal(size=(12, 1)) * line
     freqs, spectra = line_noise(_raw(data, sfreq))
     at, floor = np.argmin(np.abs(freqs - 60)), (np.abs(freqs - 60) > 1) & (np.abs(freqs - 60) < 4)
-    level = {k: 10 * np.log10(np.median(v[:, at]) / np.median(v[:, floor])) for k, v in spectra.items()}
+    level = {
+        k: 10 * np.log10(np.median(v[:, at]) / np.median(v[:, floor])) for k, v in spectra.items()
+    }
     assert level["raw"] > 10  # the line stands well above the floor, as in the recordings
     assert abs(level["zapline"]) < 3  # ZapLine takes it to the floor
     assert level["notch"] < -10  # the notch takes the floor with it
@@ -52,7 +54,7 @@ def test_clean_spectra_leave_out_what_the_marks_cover():
     sfreq, rng = 600.0, np.random.default_rng(1)
     clean = 1e-13 * rng.normal(size=(3, int(40 * sfreq)))
     burst = clean.copy()
-    burst[:, int(10 * sfreq):int(14 * sfreq)] += 1e-10 * rng.normal(size=(3, int(4 * sfreq)))
+    burst[:, int(10 * sfreq) : int(14 * sfreq)] += 1e-10 * rng.normal(size=(3, int(4 * sfreq)))
     marked = _raw(burst, sfreq)
     marked.set_annotations(mne.Annotations(10.0, 4.0, "BAD_muscle"))
     freqs, spectra = clean_spectra({"clean": _raw(clean, sfreq), "marked": marked})
@@ -70,10 +72,11 @@ def test_an_average_locked_to_an_artifact_stands_above_one_locked_to_random_time
     data = 1e-13 * rng.normal(size=(4, int(120 * sfreq)))
     events = np.arange(int(2 * sfreq), data.shape[1] - int(2 * sfreq), int(1.0 * sfreq))
     for sample in events:
-        data[:, sample:sample + 30] += 2e-12 * np.hanning(30)
+        data[:, sample : sample + 30] += 2e-12 * np.hanning(30)
     raw = _raw(data, sfreq)
     times, courses, kept = artifact_locked(
-        {"trunk": raw}, {"beat": events, "random": random_times(raw.n_times, sfreq, events.size, 0)},
+        {"trunk": raw},
+        {"beat": events, "random": random_times(raw.n_times, sfreq, events.size, 0)},
     )
     assert kept == {"beat/trunk": events.size, "random/trunk": events.size}
     peak = np.argmin(np.abs(times - 0.025))
@@ -117,19 +120,23 @@ def test_locked_times_are_the_window_even_when_no_epoch_survives():
     sfreq = 600.0
     raw = _marked(np.zeros((2, int(20 * sfreq))), sfreq, 0.0)
     raw.set_annotations(mne.Annotations(0.0, 20.0, "BAD_muscle"))
-    times, courses, kept = artifact_locked({"trunk": raw}, {"ecg": np.array([], int), "random": np.array([6000])})
+    times, courses, kept = artifact_locked(
+        {"trunk": raw}, {"ecg": np.array([], int), "random": np.array([6000])}
+    )
     assert times[0] == LOCKED_WINDOW[0] and np.isclose(times[-1], LOCKED_WINDOW[1])
     assert courses == {} and kept == {"ecg/trunk": 0, "random/trunk": 0}
 
 
-def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_marks(tmp_path, monkeypatch):
+def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_marks(
+    tmp_path, monkeypatch
+):
     h5py = pytest.importorskip("h5py")
     from meg_tokens.core import ProjectConfig
     from meg_tokens.workflows import checks as workflow
 
     sfreq, rng = 600.0, np.random.default_rng(6)
     data = 1e-13 * rng.normal(size=(3, int(60 * sfreq)))
-    data[:, int(30 * sfreq):int(34 * sfreq)] *= 1e3  # a burst only the ICA stream marked
+    data[:, int(30 * sfreq) : int(34 * sfreq)] *= 1e3  # a burst only the ICA stream marked
     files = {}
     for stream, onset in (("dss", 10.0), ("ica", 30.0)):
         for kind, values in (("cleaned", data), ("artifact", np.zeros_like(data))):
@@ -137,22 +144,36 @@ def test_cleaning_checks_compare_every_version_over_the_union_of_the_streams_mar
             files.setdefault(stream, {})[kind] = tmp_path / f"{stream}_{kind}_raw.fif"
             raw.save(files[stream][kind], verbose=False)
     beats = np.arange(int(2 * sfreq), int(55 * sfreq), int(1.0 * sfreq))
-    monkeypatch.setattr(workflow, "raw_meg_sessions", lambda *a, **k: [(SimpleNamespace(condition="Fast", run=1), None)])
-    monkeypatch.setattr(workflow, "raw_meg_path", lambda *a, **k: SimpleNamespace(fpath=tmp_path / "staged.ds"))
+    monkeypatch.setattr(
+        workflow,
+        "raw_meg_sessions",
+        lambda *a, **k: [(SimpleNamespace(condition="Fast", run=1), None)],
+    )
+    monkeypatch.setattr(
+        workflow, "raw_meg_path", lambda *a, **k: SimpleNamespace(fpath=tmp_path / "staged.ds")
+    )
     monkeypatch.setattr(workflow, "read_staged_raw", lambda path: (_raw(data.copy(), sfreq), 3))
-    monkeypatch.setattr(workflow, "line_noise", lambda raw: (np.arange(2.0), {k: np.ones((3, 2)) for k in ("raw", "zapline", "notch")}))
+    monkeypatch.setattr(
+        workflow,
+        "line_noise",
+        lambda raw: (np.arange(2.0), {k: np.ones((3, 2)) for k in ("raw", "zapline", "notch")}),
+    )
     monkeypatch.setattr(workflow, "line_noise_qa", lambda freqs, spectra: {})
-    monkeypatch.setattr(workflow, "stream_paths", lambda layout, subject, condition, run, stream: files[stream])
+    monkeypatch.setattr(
+        workflow, "stream_paths", lambda layout, subject, condition, run, stream: files[stream]
+    )
     monkeypatch.setattr(workflow, "artifact_events", lambda raw: {"ecg": beats})
 
     result = workflow.cleaning_checks(ProjectConfig(data_root=tmp_path), "H01")
 
-    path, = result.outputs
+    (path,) = result.outputs
     assert not path.with_name(path.name + ".partial").exists()
     with h5py.File(path, "r") as handle:
         group = handle["Fast1"]
         for version in ("trunk", "dss", "ica"):
-            np.testing.assert_allclose(group[f"spectrum_{version}"][:], group["spectrum_raw"][:], rtol=1e-5)
+            np.testing.assert_allclose(
+                group[f"spectrum_{version}"][:], group["spectrum_raw"][:], rtol=1e-5
+            )
             assert group.attrs[f"kept_ecg_{version}"] == group.attrs["kept_ecg_trunk"] < beats.size
         assert group.attrs["kept_random_dss"] == group.attrs["kept_random_ica"]
 
@@ -164,7 +185,9 @@ def test_the_cohort_summary_survives_a_kind_no_subject_has(cohort_checks):
 
     checks_group(project, subjects=["H05", "H06"])
 
-    sidecar = _strict_json(sidecar_path(layout.checks(subject="group", check="cleaning", extension=".h5")))
+    sidecar = _strict_json(
+        sidecar_path(layout.checks(subject="group", check="cleaning", extension=".h5"))
+    )
     numbers = sidecar["numbers"]
     assert sidecar["tonic_muscle_subjects"] == []
     assert "line" not in numbers
@@ -183,7 +206,10 @@ def test_line_noise_qa_reports_a_removed_peak_as_attenuation_and_leaves_other_fr
         raw[:, np.abs(freqs - line) < 0.15] = 100.0
     clean = np.ones_like(raw)
     record = line_noise_qa(freqs, {"raw": raw, "zapline": clean, "notch": clean})
-    assert record["qa_zapline_peak_attenuation_db_60"] > 19 and record["qa_zapline_distortion_db"] < 1e-9
+    assert (
+        record["qa_zapline_peak_attenuation_db_60"] > 19
+        and record["qa_zapline_distortion_db"] < 1e-9
+    )
 
 
 def test_checks_group_summarizes_line_qa_across_subjects_and_skips_missing_subjects(cohort_checks):
@@ -215,7 +241,9 @@ def test_checks_group_summarizes_line_qa_across_subjects_and_skips_missing_subje
 
     checks_group(project, subjects=["H05", "H06", "H07"])
 
-    sidecar = _strict_json(sidecar_path(layout.checks(subject="group", check="cleaning", extension=".h5")))
+    sidecar = _strict_json(
+        sidecar_path(layout.checks(subject="group", check="cleaning", extension=".h5"))
+    )
     line_qa = sidecar["numbers"]["line_qa"]
     assert line_qa["qa_zapline_peak_attenuation_db_60"] == {"median": 23.0, "n_subjects": 2}
     assert line_qa["qa_zapline_distortion_db"] == {"median": 0.035, "n_subjects": 2}

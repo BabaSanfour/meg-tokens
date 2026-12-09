@@ -40,7 +40,7 @@ def invocations(script: Path) -> list[list[str]]:
         line = line.strip()
         if line.startswith("echo") or not (match := CLI_MARKER.search(line)):
             continue
-        command = line[match.start():].split("|")[0].split(")")[0].strip()
+        command = line[match.start() :].split("|")[0].split(")")[0].strip()
         # Optional argument arrays ("${OPTIONS[@]}" or ${EXTRA[@]+"${EXTRA[@]}"})
         # may be empty: drop them.
         command = re.sub(

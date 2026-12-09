@@ -37,9 +37,16 @@ from meg_tokens.core.entities import condition_key
 
 #: Every recording the Tokens protocol acquires per subject, in protocol order.
 RAW_MEG_RUNS = (
-    ("Fast", 1), ("Fast", 2), ("Fast", 3), ("Fast", 4),
-    ("RT", 1), ("RT", 2),
-    ("Slow", 1), ("Slow", 2), ("Slow", 3), ("Slow", 4),
+    ("Fast", 1),
+    ("Fast", 2),
+    ("Fast", 3),
+    ("Fast", 4),
+    ("RT", 1),
+    ("RT", 2),
+    ("Slow", 1),
+    ("Slow", 2),
+    ("Slow", 3),
+    ("Slow", 4),
 )
 
 
@@ -103,8 +110,11 @@ def task_meg_sessions(
 def headshape_path(bids_root: str | Path, subject: str) -> Path:
     """Where Stage 0 stages a subject's head shape."""
     return BIDSPath(
-        subject=subject, suffix="headshape", extension=".eeg",
-        datatype="meg", root=Path(bids_root),
+        subject=subject,
+        suffix="headshape",
+        extension=".eeg",
+        datatype="meg",
+        root=Path(bids_root),
     ).fpath
 
 
@@ -166,9 +176,7 @@ def epoched_meg_runs(
             continue
         sidecar = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
         if sidecar["n_epochs"]:
-            runs.append(
-                (RunSpec(subject=subject, run=str(run), condition=condition), path)
-            )
+            runs.append((RunSpec(subject=subject, run=str(run), condition=condition), path))
     return runs
 
 
@@ -204,8 +212,11 @@ def nearest_emptyroom(bids_root: str | Path, subject: str) -> tuple[Path, float]
     candidates = []
     for session in sessions:
         session_scans = BIDSPath(
-            subject=EMPTYROOM_SUBJECT, session=session,
-            suffix="scans", extension=".tsv", root=root,
+            subject=EMPTYROOM_SUBJECT,
+            session=session,
+            suffix="scans",
+            extension=".tsv",
+            root=root,
         ).fpath
         if session_scans.is_file():
             for filename, acquired in _acquisitions(session_scans).items():

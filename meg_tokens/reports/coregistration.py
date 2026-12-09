@@ -62,13 +62,25 @@ def plot_coregistration_qc(
         for index, ((horizontal, vertical), name, xlabel, ylabel) in enumerate(_VIEWS):
             ax = axes[0, index]
             ax.scatter(
-                scalp_mm[:, horizontal], scalp_mm[:, vertical],
-                s=0.6, c="0.85", linewidths=0, rasterized=True, zorder=1,
+                scalp_mm[:, horizontal],
+                scalp_mm[:, vertical],
+                s=0.6,
+                c="0.85",
+                linewidths=0,
+                rasterized=True,
+                zorder=1,
             )
             scatter = ax.scatter(
-                points_mri_mm[:, horizontal], points_mri_mm[:, vertical],
-                s=1.6, c=distances_mm, cmap="viridis", vmin=0, vmax=10.0,
-                linewidths=0, rasterized=True, zorder=2,
+                points_mri_mm[:, horizontal],
+                points_mri_mm[:, vertical],
+                s=1.6,
+                c=distances_mm,
+                cmap="viridis",
+                vmin=0,
+                vmax=10.0,
+                linewidths=0,
+                rasterized=True,
+                zorder=2,
             )
             ax.set_aspect("equal")
             ax.set_title(name)

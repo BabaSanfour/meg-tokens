@@ -42,8 +42,14 @@ SHARES = ("own", "cortex", "other_deep", "unassigned_volume", "found", "found_in
 
 
 def recording(
-    project: ProjectConfig, run: RunSpec, stream: str, *, bands: Sequence[str], pooled: dict[str, mne.Covariance],
-    per_run: bool = False, source_root: Optional[str | Path] = None,
+    project: ProjectConfig,
+    run: RunSpec,
+    stream: str,
+    *,
+    bands: Sequence[str],
+    pooled: dict[str, mne.Covariance],
+    per_run: bool = False,
+    source_root: Optional[str | Path] = None,
 ) -> dict:
     """One run and stream: sLORETA leakage and band LCMV leakage per band."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
@@ -66,7 +72,11 @@ def recording(
 
     record = {
         **runtime_provenance(packages=("mne",)),
-        "subject": run.subject, "condition": run.condition, "run": run.run, "stream": stream, "rank": rank,
+        "subject": run.subject,
+        "condition": run.condition,
+        "run": run.run,
+        "stream": stream,
+        "rank": rank,
         "n_cortex": int(fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"]),
         "unassigned_volume_sources": int((~assigned).sum()),
         "empty_structures": [name for name, where in structures.items() if where.size == 0],
@@ -74,10 +84,13 @@ def recording(
         "lcmv": {},
     }
     for band in bands:
-        noise = mne.read_cov(require_file(
-            sources_layout.band_noise_cov(subject=run.subject, band=band),
-            purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first",
-        ), verbose=False)
+        noise = mne.read_cov(
+            require_file(
+                sources_layout.band_noise_cov(subject=run.subject, band=band),
+                purpose=f"{run.subject} {band} noise covariance; run `meg source-models` first",
+            ),
+            verbose=False,
+        )
         covariances = {"pooled": pooled[band]}
         if per_run:
             covariances["per_run"] = empirical_band_covariance(raw, band, n_jobs=1)[0]
@@ -89,8 +102,13 @@ def recording(
 
 
 def subject(
-    project: ProjectConfig, subject_id: str, out: Path, *, streams: Sequence[str] = STREAMS,
-    bands: Sequence[str] = ("beta",), per_run: bool = False,
+    project: ProjectConfig,
+    subject_id: str,
+    out: Path,
+    *,
+    streams: Sequence[str] = STREAMS,
+    bands: Sequence[str] = ("beta",),
+    per_run: bool = False,
     source_root: Optional[str | Path] = None,
 ) -> list[Path]:
     """Every Fast and Slow run of one participant, both streams; a file already written is kept."""
@@ -98,12 +116,22 @@ def subject(
     runs = [run for run, _ in task_meg_sessions(project.bids_root, subject_id, task=project.task)]
     written = []
     for stream in streams:
-        targets = {run: out / f"leakage_{run.subject}_{run.condition}{run.run}_{stream}.json" for run in runs}
+        targets = {
+            run: out / f"leakage_{run.subject}_{run.condition}{run.run}_{stream}.json"
+            for run in runs
+        }
         todo = [run for run, target in targets.items() if not target.exists()]
         pooled = pooled_covariances(project, runs, stream, bands) if todo else {}
         for run in todo:
-            record = recording(project, run, stream, bands=bands, pooled=pooled, per_run=per_run,
-                               source_root=source_root)
+            record = recording(
+                project,
+                run,
+                stream,
+                bands=bands,
+                pooled=pooled,
+                per_run=per_run,
+                source_root=source_root,
+            )
             save_sidecar(targets[run], record)
             print("wrote", targets[run], flush=True)
         written.extend(targets.values())
@@ -116,7 +144,10 @@ def summary(directory: Path) -> dict:
     Methods cover sLORETA and LCMV per band and covariance; ``n_records`` counts
     the files of each stream.
     """
-    records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path(directory).glob("leakage_*.json"))]
+    records = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted(Path(directory).glob("leakage_*.json"))
+    ]
     if not records:
         raise FileNotFoundError(f"no leakage_*.json in {directory}")
     collected: dict[str, dict[str, dict[str, list[float]]]] = {}
@@ -140,8 +171,13 @@ def summary(directory: Path) -> dict:
             stream: sum(r["stream"] == stream for r in records) for stream in streams_seen
         },
         "medians": {
-            key: {name: {part: (round(float(np.median(v)), 4) if v else None) for part, v in parts.items()}
-                  for name, parts in by_structure.items()}
+            key: {
+                name: {
+                    part: (round(float(np.median(v)), 4) if v else None)
+                    for part, v in parts.items()
+                }
+                for name, parts in by_structure.items()
+            }
             for key, by_structure in collected.items()
         },
     }
