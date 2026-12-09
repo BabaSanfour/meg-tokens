@@ -36,24 +36,28 @@ def test_resampling_subjects_gives_each_band_its_edges_or_none():
     np.testing.assert_allclose(found["high"], [[2.0, 3.0], [np.nan, np.nan]])
 
 
+def _write_epochs(layout, subject, condition, alignment, times, n_epochs, *, seed=0, sidecar_n=None):
+    info = mne.create_info(["MLC11", "MLC12", "MRC11"], 600.0, "mag")
+    data = np.random.default_rng(seed).normal(size=(max(n_epochs, 1), 3, times.size)) * 1e-13 + 1e-12 * np.sin(2 * np.pi * 10 * times)
+    epochs = mne.EpochsArray(data, info, tmin=times[0], verbose=False)
+    if n_epochs == 0:
+        epochs.drop([0], reason="EMPTY")
+    path = layout.epochs(subject=subject, run="1", condition=condition, alignment=alignment, stream="dss")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    epochs.save(path, verbose=False)
+    path.with_suffix(".json").write_text(json.dumps({"n_epochs": n_epochs if sidecar_n is None else sidecar_n}))
+    return path
+
+
 def test_sensor_spectra_average_every_kept_epoch_of_the_subjects_runs(tmp_path):
     from meg_tokens.workflows.spectral import sensor_spectra
 
     project = ProjectConfig(data_root=tmp_path)
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    info = mne.create_info(["MLC11", "MLC12", "MRC11"], 600.0, "mag")
-    rng = np.random.default_rng(0)
     times = np.arange(-900, 1201) / 600.0  # the press lock's -1.5 to +2.0 s
-    counts = {"Fast": 3, "Slow": 5}
-    for condition, n in counts.items():
-        data = rng.normal(size=(n, 3, times.size)) * 1e-13 + 1e-12 * np.sin(2 * np.pi * 10 * times)
-        path = layout.epochs(subject="H01", run="1", condition=condition, alignment="enter", stream="dss")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        mne.EpochsArray(data, info, tmin=times[0], verbose=False).save(path, verbose=False)
-        path.with_suffix(".json").write_text(json.dumps({"n_epochs": n}))
-
+    for condition, n in (("Fast", 3), ("Slow", 5)):
+        _write_epochs(layout, "H01", condition, "enter", times, n)
     result = sensor_spectra(project, "H01", stream="dss")
-
     with h5py.File(result.outputs[0], "r") as handle:
         freqs, psd = handle["freqs"][:], handle["psd"][:]
         assert int(handle["n_epochs"][()]) == 8
@@ -68,82 +72,37 @@ def test_sensor_spectra_caps_n_fft_to_short_go_lock_epochs(tmp_path):
 
     project = ProjectConfig(data_root=tmp_path)
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    sfreq = 600.0
-    info = mne.create_info(["MLC11", "MLC12", "MRC11"], sfreq, "mag")
-    rng = np.random.default_rng(1)
-    times = np.arange(-300, 601) / sfreq  # go lock (-0.5 to +1.0 s): 901 < SPECTRAL_N_FFT (1200)
+    times = np.arange(-300, 601) / 600.0  # go lock: 901 < SPECTRAL_N_FFT (1200)
     assert times.size < SPECTRAL_N_FFT
-
-    data = rng.normal(size=(4, 3, times.size)) * 1e-13 + 1e-12 * np.sin(2 * np.pi * 10.0 * times)
-    epochs = mne.EpochsArray(data, info, tmin=times[0], verbose=False)
-    path = layout.epochs(subject="H01", run="1", condition="Fast", alignment="go", stream="dss")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    epochs.save(path, verbose=False)
-    path.with_suffix(".json").write_text(json.dumps({"n_epochs": 4}))
-
+    path = _write_epochs(layout, "H01", "Fast", "go", times, 4, seed=1)
     expected = mne.read_epochs(path, preload=True, verbose=False).compute_psd(
-        method="welch", fmin=SPECTRAL_FMIN, fmax=SPECTRAL_FMAX,
-        n_fft=times.size, n_overlap=0, picks="mag", verbose=False,
-    )
+        method="welch", fmin=SPECTRAL_FMIN, fmax=SPECTRAL_FMAX, n_fft=times.size, n_overlap=0, picks="mag", verbose=False)
     result = sensor_spectra(project, "H01", stream="dss", lock="go")
-
     assert result.outputs[0].name == "sub-H01_task-tokens_proc-dss_desc-go_psd.h5"
     with h5py.File(result.outputs[0], "r") as handle:
-        freqs, psd = handle["freqs"][:], handle["psd"][:]
-        assert int(handle["n_epochs"][()]) == 4
-    assert np.isclose(freqs[1] - freqs[0], sfreq / times.size, rtol=1e-12)
+        freqs, psd, n_ep = handle["freqs"][:], handle["psd"][:], int(handle["n_epochs"][()])
+    assert n_ep == 4 and np.isclose(freqs[1] - freqs[0], 600.0 / times.size, rtol=1e-12)
     np.testing.assert_allclose(freqs, expected.freqs, rtol=1e-12)
     np.testing.assert_allclose(psd, expected.get_data().mean(axis=0), rtol=1e-12)
 
 
 def test_sensor_spectra_skips_empty_epoch_file(tmp_path):
-    from meg_tokens.workflows.spectral import (
-        SPECTRAL_FMAX,
-        SPECTRAL_FMIN,
-        SPECTRAL_N_FFT,
-        SPECTRAL_N_OVERLAP,
-        sensor_spectra,
-    )
+    from meg_tokens.workflows.spectral import SPECTRAL_FMAX, SPECTRAL_FMIN, SPECTRAL_N_FFT, SPECTRAL_N_OVERLAP, sensor_spectra
 
     project = ProjectConfig(data_root=tmp_path)
     layout = DerivativeLayout(project.bids_root, task=project.task)
-    sfreq = 600.0
-    info = mne.create_info(["MLC11", "MLC12", "MRC11"], sfreq, "mag")
-    times = np.arange(-900, 1201) / sfreq
-
-    empty = mne.EpochsArray(np.zeros((1, 3, times.size)), info, tmin=times[0], verbose=False)
-    empty.drop([0], reason="EMPTY")
-    empty_path = layout.epochs(subject="H01", run="1", condition="Fast", alignment="enter", stream="dss")
-    empty_path.parent.mkdir(parents=True, exist_ok=True)
-    empty.save(empty_path, verbose=False)
-    # Non-zero sidecar ensures epoched_meg_runs yields the file so sensor_spectra handles 0 epochs itself.
-    empty_path.with_suffix(".json").write_text(json.dumps({"n_epochs": 1}))
-
-    rng = np.random.default_rng(2)
-    data = rng.normal(size=(4, 3, times.size)) * 1e-13 + 1e-12 * np.sin(2 * np.pi * 10.0 * times)
-    valid = mne.EpochsArray(data, info, tmin=times[0], verbose=False)
-    slow_path = layout.epochs(subject="H01", run="1", condition="Slow", alignment="enter", stream="dss")
-    valid.save(slow_path, verbose=False)
-    slow_path.with_suffix(".json").write_text(json.dumps({"n_epochs": 4}))
-
+    times = np.arange(-900, 1201) / 600.0
+    _write_epochs(layout, "H01", "Fast", "enter", times, 0, sidecar_n=1)
+    slow_path = _write_epochs(layout, "H01", "Slow", "enter", times, 4, seed=2)
     expected = mne.read_epochs(slow_path, preload=True, verbose=False).compute_psd(
-        method="welch", fmin=SPECTRAL_FMIN, fmax=SPECTRAL_FMAX,
-        n_fft=SPECTRAL_N_FFT, n_overlap=SPECTRAL_N_OVERLAP, picks="mag", verbose=False,
-    )
+        method="welch", fmin=SPECTRAL_FMIN, fmax=SPECTRAL_FMAX, n_fft=SPECTRAL_N_FFT, n_overlap=SPECTRAL_N_OVERLAP, picks="mag", verbose=False)
     result = sensor_spectra(project, "H01", stream="dss", lock="enter")
-
     with h5py.File(result.outputs[0], "r") as handle:
         assert int(handle["n_epochs"][()]) == 4
         np.testing.assert_allclose(handle["psd"][:], expected.get_data().mean(axis=0), rtol=1e-12)
     sidecar = json.loads(result.outputs[0].with_suffix(".json").read_text())
-    assert sidecar["n_runs"] == 1 and sidecar["n_epochs"] == 4
-    assert sidecar["inputs"] == [str(slow_path)]
-
-    # A subject with only empty epoch files raises FileNotFoundError rather than crashing in compute_psd.
-    h02_empty = layout.epochs(subject="H02", run="1", condition="Fast", alignment="enter", stream="dss")
-    h02_empty.parent.mkdir(parents=True, exist_ok=True)
-    empty.save(h02_empty, verbose=False)
-    h02_empty.with_suffix(".json").write_text(json.dumps({"n_epochs": 1}))
+    assert sidecar["n_runs"] == 1 and sidecar["n_epochs"] == 4 and sidecar["inputs"] == [str(slow_path)]
+    _write_epochs(layout, "H02", "Fast", "enter", times, 0, sidecar_n=1)
     with pytest.raises(FileNotFoundError, match="no kept enter epochs"):
         sensor_spectra(project, "H02", stream="dss", lock="enter")
 

@@ -6,14 +6,8 @@ import pandas as pd
 import pytest
 
 from meg_tokens.behavior.features import (
-    build_trial_features,
-    chosen_frame_token_lead,
-    decision_token_count,
-    design_evidence,
-    error_lead_counts,
-    error_lead_favoured_unchosen,
-    evidence_side_at_decision,
-    side_label,
+    build_trial_features, chosen_frame_token_lead, decision_token_count, design_evidence,
+    error_lead_counts, error_lead_favoured_unchosen, evidence_side_at_decision, side_label,
 )
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 
@@ -105,54 +99,31 @@ def test_spd_is_15_token_success_probability_of_chosen_target():
     assert other["spd"] == pytest.approx(794 / 4096)
 
 
-def test_chosen_frame_token_lead_and_evidence_side_at_decision():
-    lead = pd.Series([3.0, 2.0, 0.0, -2.0, float("nan")])
-    correct = pd.Series([True, False, False, False, True], dtype="boolean")
-    target = pd.Series([1, 1, 2, 1, 1])
-
-    chosen = chosen_frame_token_lead(lead, correct)
-    assert chosen.iloc[:4].tolist() == pytest.approx([3.0, -2.0, 0.0, 2.0])
-    assert pd.isna(chosen.iloc[4])
-
-    side = evidence_side_at_decision(lead, target)
-    assert side.tolist() == ["right", "right", "tie", "left", ""]
-
-
 def test_design_evidence_returns_exact_early_and_decision_values():
-    seq = "111" + "2" * 12
-    # 3-0 after 3 jumps, 12 left: target 1 needs 5 -> 3302/4096; target 2 -> 794/4096.
+    seq = "111" + "2" * 12  # 3-0 after 3 jumps, 12 left: 3302/4096 vs 794/4096
     ev1 = design_evidence(seq, target=1, n_tokens_at_decision=3)
     assert ev1["sp_design_early"] == pytest.approx(3302 / 4096)
     assert ev1["sum_log_lr_design_early"] == pytest.approx(math.log(3302 / 794))
-    assert ev1["token_lead_at_decision"] == 3
+    assert ev1["token_lead_at_decision"] == 3 and ev1["sum_log_lr_saturated"] is False
     assert ev1["sum_log_lr_at_decision"] == pytest.approx(math.log(3302 / 794))
-    assert ev1["sum_log_lr_saturated"] is False
-
     ev2 = design_evidence(seq, target=2, n_tokens_at_decision=3)
-    assert ev2["sp_design_early"] == pytest.approx(794 / 4096)
-    assert ev2["token_lead_at_decision"] == -3
+    assert ev2["sp_design_early"] == pytest.approx(794 / 4096) and ev2["token_lead_at_decision"] == -3
     assert ev2["sum_log_lr_at_decision"] == pytest.approx(-math.log(3302 / 794))
-
     blank = design_evidence(seq, target=0, n_tokens_at_decision=3)
-    assert pd.isna(blank["sp_design_early"])
-    assert pd.isna(blank["token_lead_at_decision"])
+    assert pd.isna(blank["sp_design_early"]) and pd.isna(blank["token_lead_at_decision"])
 
 
-def test_side_label_maps_numeric_codes_to_names():
-    codes = pd.Series([1, 2, 0, float("nan"), 1.0])
-    assert side_label(codes).tolist() == ["right", "left", "", "", "right"]
+def test_decision_side_and_error_lead_helpers():
+    assert side_label(pd.Series([1, 2, 0, float("nan"), 1.0])).tolist() == ["right", "left", "", "", "right"]
+    lead = pd.Series([3.0, 2.0, 0.0, -2.0, float("nan")])
+    correct = pd.Series([True, False, False, False, True], dtype="boolean")
+    chosen = chosen_frame_token_lead(lead, correct)
+    assert chosen.iloc[:4].tolist() == pytest.approx([3.0, -2.0, 0.0, 2.0]) and pd.isna(chosen.iloc[4])
+    assert evidence_side_at_decision(lead, pd.Series([1, 1, 2, 1, 1])).tolist() == ["right", "right", "tie", "left", ""]
 
-
-def test_error_lead_favoured_unchosen_and_counts():
-    is_correct = pd.Series([True, False, False, False, False, pd.NA], dtype="boolean")
-    # Chosen-frame lead: positive favours chosen target, negative favours unchosen target.
-    lead_chosen = pd.Series([3.0, -2.0, 0.0, 2.0, float("nan"), -1.0])
-
-    assert error_lead_favoured_unchosen(is_correct, lead_chosen).tolist() == [
-        False, True, False, False, False, False,
-    ]
-    assert error_lead_counts(is_correct, lead_chosen) == {
-        "n_errors_lead_unchosen": 1,
-        "n_errors_lead_tied": 1,
-        "n_errors_lead_chosen": 1,
+    err_ok = pd.Series([True, False, False, False, False, pd.NA], dtype="boolean")
+    err_lead = pd.Series([3.0, -2.0, 0.0, 2.0, float("nan"), -1.0])
+    assert error_lead_favoured_unchosen(err_ok, err_lead).tolist() == [False, True, False, False, False, False]
+    assert error_lead_counts(err_ok, err_lead) == {
+        "n_errors_lead_unchosen": 1, "n_errors_lead_tied": 1, "n_errors_lead_chosen": 1,
     }
