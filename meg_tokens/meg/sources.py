@@ -12,7 +12,7 @@ by whichever analysis needs it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 import subprocess
 
@@ -213,6 +213,21 @@ def deep_structures(
         mri_resolution=False, allow_empty="ignore", verbose=False,
     )
     return {name: np.flatnonzero(weights[index] > 0) for index, name in enumerate(VOLUME_LABELS)}
+
+
+def volume_structure_map(
+    n_vol: int,
+    structures: Mapping[str, np.ndarray],
+    *,
+    names: Sequence[str] | None = None,
+    unassigned: int = -1,
+) -> np.ndarray:
+    """Map each volume source index ``0..n_vol-1`` to its structure index or ``unassigned``."""
+    mapping = np.full(int(n_vol), int(unassigned), dtype=int)
+    order = tuple(structures) if names is None else tuple(names)
+    for index, name in enumerate(order):
+        mapping[structures[name]] = index
+    return mapping
 
 
 def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: int) -> tuple[np.ndarray, dict]:
@@ -447,12 +462,12 @@ def leakage_from_resolution(
     fractions (never 0).
     """
     n_cortex = int(src[0]["nuse"] + src[1]["nuse"])
-    n_sources = int(sum(space["nuse"] for space in src))
+    n_vol = int(sum(space["nuse"] for space in src)) - n_cortex
     # Region map: -1 = cortex, 0..len(structures)-1 = named deep structure, -2 = unassigned volume.
-    region = np.full(n_sources, -2, dtype=int)
-    region[:n_cortex] = -1
-    for index, where in enumerate(structures.values()):
-        region[n_cortex + where] = index
+    region = np.concatenate([
+        np.full(n_cortex, -1, dtype=int),
+        volume_structure_map(n_vol, structures, unassigned=-2),
+    ])
     unassigned_mask = region == -2
 
     # Chunked cortical point-spread peak count (ghosts) using only normal columns (2::3).

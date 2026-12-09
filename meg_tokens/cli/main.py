@@ -394,18 +394,50 @@ def build_parser() -> argparse.ArgumentParser:
 
     deep_validation = meg_commands.add_parser(
         "deep-validation",
-        help="Deep-source validation (osc, gmap, ctrl, aggregate, closed-loop, v5-controls, check-blind, aggregate-blind).",
+        help=(
+            "Deep-source validation (osc, gmap, ctrl, aggregate, "
+            "closed-loop, buried-cortex, aggregate-closed-loop)."
+        ),
     )
     deep_validation.add_argument(
         "mode",
-        choices=("osc", "gmap", "ctrl", "aggregate", "closed-loop", "v5-controls", "check-blind", "aggregate-blind"),
+        choices=(
+            "osc",
+            "gmap",
+            "ctrl",
+            "aggregate",
+            "closed-loop",
+            "buried-cortex",
+            "aggregate-closed-loop",
+        ),
         help="Validation stage to run.",
     )
     deep_validation.add_argument("--subject", help="Single subject ID.")
     deep_validation.add_argument("--stream", choices=STREAMS, help="Cleaning stream.")
     deep_validation.add_argument("--band", choices=tuple(BANDS), help="Frequency band.")
-    deep_validation.add_argument("--out-dir", dest="out_dir", help="Output directory for validation files.")
-    deep_validation.add_argument("--cp4-dir", dest="cp4_dir", help="Optional read-only directory to reuse osc/*.json snr_rec.")
+    deep_validation.add_argument(
+        "--bands",
+        nargs="+",
+        choices=tuple(BANDS),
+        help="One or more frequency bands for aggregate-closed-loop.",
+    )
+    deep_validation.add_argument(
+        "--out-dir",
+        dest="out_dir",
+        help="Output directory for validation files.",
+    )
+    deep_validation.add_argument(
+        "--osc-dir",
+        dest="osc_dir",
+        help="Optional read-only directory to reuse osc/*.json snr_rec.",
+    )
+    deep_validation.add_argument(
+        "--n-jobs",
+        dest="n_jobs",
+        type=int,
+        default=1,
+        help="Worker processes (-1 uses all CPUs).",
+    )
 
     features = domains.add_parser("features", help="Neural feature extraction.")
     feature_commands = features.add_subparsers(dest="feature_command", required=True)
@@ -1058,10 +1090,9 @@ def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> o
 
 def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.deep_closed_loop import (
-        aggregate_closed_loop_and_v5,
-        check_blind_outputs,
+        aggregate_closed_loop,
+        run_buried_cortex_controls,
         run_closed_loop_subject_band,
-        run_v5_buried_cortex_controls,
     )
     from meg_tokens.workflows.deep_validation import (
         aggregate_and_decide,
@@ -1074,36 +1105,80 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
     if not args.out_dir:
         raise ValueError(f"Mode '{mode}' requires: --out-dir.")
     if mode == "aggregate":
-        return aggregate_and_decide(args.out_dir, args.out_dir)
-    if mode == "check-blind":
-        if not args.band:
-            raise ValueError("Mode 'check-blind' requires: --band.")
-        return [f"{k}: {v}" for k, v in check_blind_outputs(args.out_dir, band=args.band).items()]
-    if mode == "aggregate-blind":
-        if not args.band:
-            raise ValueError("Mode 'aggregate-blind' requires: --band.")
-        return aggregate_closed_loop_and_v5(args.out_dir, band=args.band)
+        return aggregate_and_decide(
+            args.out_dir,
+            args.out_dir,
+            bids_root=project.bids_root,
+        )
+    if mode == "aggregate-closed-loop":
+        selected_bands = args.bands or ([args.band] if args.band else None)
+        if not selected_bands:
+            raise ValueError("Mode 'aggregate-closed-loop' requires: --band or --bands.")
+        return aggregate_closed_loop(
+            args.out_dir,
+            bands=selected_bands,
+            osc_dir=args.osc_dir,
+            bids_root=project.bids_root,
+        )
 
     sub = normalize_subject_id(args.subject) if args.subject else None
     missing = [
-        f for f, ok in (("--subject", sub), ("--stream", args.stream), ("--band", mode == "gmap" or args.band)) if not ok
+        flag
+        for flag, ok in (
+            ("--subject", sub),
+            ("--stream", args.stream),
+            ("--band", mode == "gmap" or args.band),
+        )
+        if not ok
     ]
     if missing:
         raise ValueError(f"Mode '{mode}' requires: {', '.join(missing)}.")
 
     if mode == "closed-loop":
         return run_closed_loop_subject_band(
-            project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir, cp4_dir=args.cp4_dir,
+            project,
+            subject=sub,
+            stream=args.stream,
+            band=args.band,
+            out_dir=args.out_dir,
+            osc_dir=args.osc_dir,
+            n_jobs=args.n_jobs,
         )
-    if mode == "v5-controls":
-        return run_v5_buried_cortex_controls(
-            project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir, cp4_dir=args.cp4_dir,
+    if mode == "buried-cortex":
+        return run_buried_cortex_controls(
+            project,
+            subject=sub,
+            stream=args.stream,
+            band=args.band,
+            out_dir=args.out_dir,
+            osc_dir=args.osc_dir,
+            n_jobs=args.n_jobs,
         )
     if mode == "osc":
-        return run_oscillatory_subject_band(project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir)
+        return run_oscillatory_subject_band(
+            project,
+            subject=sub,
+            stream=args.stream,
+            band=args.band,
+            out_dir=args.out_dir,
+            n_jobs=args.n_jobs,
+        )
     if mode == "gmap":
-        return run_gamma_map_subject(project, subject=sub, stream=args.stream, out_dir=args.out_dir)
-    return run_omitted_and_nearest_controls(project, subject=sub, stream=args.stream, band=args.band, out_dir=args.out_dir)
+        return run_gamma_map_subject(
+            project,
+            subject=sub,
+            stream=args.stream,
+            out_dir=args.out_dir,
+            n_jobs=args.n_jobs,
+        )
+    return run_omitted_and_nearest_controls(
+        project,
+        subject=sub,
+        stream=args.stream,
+        band=args.band,
+        out_dir=args.out_dir,
+        n_jobs=args.n_jobs,
+    )
 
 
 def _features_power(project: ProjectConfig, args: argparse.Namespace) -> object:
