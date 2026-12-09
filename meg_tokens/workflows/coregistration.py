@@ -31,6 +31,7 @@ from meg_tokens.core import (
     ProjectConfig,
     WorkflowResult,
 )
+from meg_tokens.core.constants import FSAVERAGE_SPACE
 from meg_tokens.io import (
     DerivativeLayout,
     ensure_dir,
@@ -55,7 +56,6 @@ from meg_tokens.meg.meg_bids import (
 COARSE_ITERATIONS = 6
 FINE_ITERATIONS = 20
 OMIT_DISTANCE = 0.005
-TEMPLATE_SUBJECT = "fsaverage"
 MAX_MEDIAN_DISTANCE_MM = 4.0
 MAX_LANDMARK_RESIDUAL_MM = 8.0
 
@@ -135,7 +135,7 @@ def coregister_subjects(
         if not own_anatomy:
             sized = coregister(
                 infos[reference],
-                TEMPLATE_SUBJECT,
+                FSAVERAGE_SPACE,
                 subjects_dir,
                 headshape=headshape,
                 coarse_iterations=COARSE_ITERATIONS,
@@ -144,7 +144,7 @@ def coregister_subjects(
                 scale_mode="3-axis",
             )
             mne.scale_mri(
-                TEMPLATE_SUBJECT,
+                FSAVERAGE_SPACE,
                 subject,
                 sized.scale,
                 subjects_dir=subjects_dir,
@@ -156,7 +156,7 @@ def coregister_subjects(
             # scale_mri faithfully rescales every source space it finds in the
             # template's bem/, and fsaverage ships several large prebuilt ones -- 1.2 of
             # the 1.5 GB a scaled anatomy would otherwise occupy. This project uses none
-            # of them: source reconstruction builds its own source space and stores it as a derivative.
+            # of them: source reconstruction builds its own source space as a derivative.
             for source_space in (subjects_dir / subject / "bem").glob("*-src.fif"):
                 source_space.unlink()
 

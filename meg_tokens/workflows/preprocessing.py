@@ -40,6 +40,9 @@ from meg_tokens.meg.preprocessing import (
     save_stream,
 )
 
+AMPLITUDE_MEASURE = "log10 peak-to-peak (T), analysis window"
+AMPLITUDE_ID_COLUMNS = ("condition", "run", "lock", "trial")
+
 
 def preprocess_run(
     project: ProjectConfig,
@@ -80,7 +83,8 @@ def preprocess_run(
         cleaned, artifact, stream_record = run_stream(trunk, events, stream)
         paths = save_stream(
             cleaned, artifact, stream_record, trunk_record,
-            DerivativeLayout(project.bids_root), run.subject, run.condition, run.run,
+            DerivativeLayout(project.bids_root, task=project.task),
+            run.subject, run.condition, run.run,
         )
         outputs.extend(paths.values())
         ranks[stream] = (
@@ -164,12 +168,16 @@ def epoch_amplitude_subjects(
             outputs.append(save_table(
                 layout.epoch_amplitudes(subject=subject, stream=stream),
                 pd.concat(parts, ignore_index=True),
-                metadata={"subject": subject, "stream": stream, "measure": "log10 peak-to-peak (T), analysis window"},
+                metadata={"subject": subject, "stream": stream, "measure": AMPLITUDE_MEASURE},
             ))
     return WorkflowResult(
         stage="meg_epoch_amplitudes",
         outputs=tuple(outputs),
-        settings={"subjects": list(subjects), "locks": list(settings.locks), "streams": list(settings.streams)},
+        settings={
+            "subjects": list(subjects),
+            "locks": list(settings.locks),
+            "streams": list(settings.streams),
+        },
     )
 
 
@@ -190,7 +198,9 @@ def epoch_thresholds(
     for stream in settings.streams:
         paths = [layout.epoch_amplitudes(subject=subject, stream=stream) for subject in selected]
         pooled = pd.concat([load_table(path) for path in paths], ignore_index=True)
-        sensors = [column for column in pooled.columns if column not in ("condition", "run", "lock", "trial")]
+        sensors = [
+            column for column in pooled.columns if column not in AMPLITUDE_ID_COLUMNS
+        ]
         rows = []
         for lock in settings.locks:
             this = pooled.loc[pooled["lock"] == lock, sensors]
@@ -201,15 +211,23 @@ def epoch_thresholds(
             layout.epoch_thresholds(stream=stream),
             pd.DataFrame(rows),
             metadata={
-                "stream": stream, "subjects": selected, "outlier_sd": OUTLIER_SD,
-                "measure": "log10 peak-to-peak (T), analysis window",
-                "n_epochs": {lock: int((pooled["lock"] == lock).sum()) for lock in settings.locks},
+                "stream": stream,
+                "subjects": selected,
+                "outlier_sd": OUTLIER_SD,
+                "measure": AMPLITUDE_MEASURE,
+                "n_epochs": {
+                    lock: int((pooled["lock"] == lock).sum()) for lock in settings.locks
+                },
             },
         ))
     return WorkflowResult(
         stage="meg_epoch_thresholds",
         outputs=tuple(outputs),
-        settings={"subjects": selected, "locks": list(settings.locks), "streams": list(settings.streams)},
+        settings={
+            "subjects": selected,
+            "locks": list(settings.locks),
+            "streams": list(settings.streams),
+        },
     )
 
 
@@ -235,9 +253,14 @@ def epoch_subjects(
     for subject in subjects:
         for run, stream, lock, epochs, record in _cut_epochs(project, subject, settings):
             path = destination.epochs(
-                subject=run.subject, run=run.run, condition=run.condition, alignment=lock, stream=stream,
+                subject=run.subject,
+                run=run.run,
+                condition=run.condition,
+                alignment=lock,
+                stream=stream,
             )
-            outputs.append(save_epochs(drop_outliers(epochs, thresholds[stream].loc[lock]), path, record))
+            cleaned = drop_outliers(epochs, thresholds[stream].loc[lock])
+            outputs.append(save_epochs(cleaned, path, record))
 
     return WorkflowResult(
         stage="meg_epoching",

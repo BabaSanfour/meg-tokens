@@ -26,13 +26,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Sequence
 
 import mne
-from mne_bids import BIDSPath, write_raw_bids
+from mne_bids import BIDSPath, get_entity_vals, write_raw_bids
 
 if TYPE_CHECKING:
     from meg_tokens.io import DerivativeLayout
 
 from meg_tokens.core import RunSpec
-from meg_tokens.core.constants import DEFAULT_TASK, TASK_CONDITION_LABELS
+from meg_tokens.core.constants import DEFAULT_TASK, EMPTYROOM_SUBJECT, TASK_CONDITION_LABELS
 
 #: Every recording the Tokens protocol acquires per subject, in protocol order.
 RAW_MEG_RUNS = (
@@ -100,21 +100,18 @@ def task_meg_sessions(
 
 def headshape_path(bids_root: str | Path, subject: str) -> Path:
     """Where Stage 0 stages a subject's head shape."""
-    return Path(bids_root) / f"sub-{subject}" / "meg" / f"sub-{subject}_headshape.eeg"
+    return BIDSPath(
+        subject=subject, suffix="headshape", extension=".eeg",
+        datatype="meg", root=Path(bids_root),
+    ).fpath
 
 
 def staged_subjects(bids_root: str | Path) -> list[str]:
-    """Every subject with a staged MEG tree, in order.
-
-    ``sub-emptyroom`` is session-nested (``sub-emptyroom/ses-<date>/meg``), so
-    requiring a subject-level ``meg/`` already excludes it.
-    """
+    """Every staged subject under ``bids_root`` (excluding empty-room), sorted."""
     root = Path(bids_root)
-    return sorted(
-        path.name.removeprefix("sub-")
-        for path in root.glob("sub-*")
-        if path.is_dir() and (path / "meg").is_dir()
-    )
+    if not root.is_dir():
+        return []
+    return list(get_entity_vals(root, "subject", ignore_subjects=EMPTYROOM_SUBJECT))
 
 
 def resolve_subjects(
@@ -161,7 +158,10 @@ def epoched_meg_runs(
             alignment=alignment,
             stream=stream,
         )
-        if path.is_file() and json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))["n_epochs"]:
+        if not path.is_file():
+            continue
+        sidecar = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        if sidecar["n_epochs"]:
             runs.append(
                 (RunSpec(subject=subject, run=str(run), condition=condition), path)
             )
@@ -187,17 +187,27 @@ def nearest_emptyroom(bids_root: str | Path, subject: str) -> tuple[Path, float]
     and sensors, a day later.
     """
     root = Path(bids_root)
-    scans = root / f"sub-{subject}" / f"sub-{subject}_scans.tsv"
+    scans = BIDSPath(subject=subject, suffix="scans", extension=".tsv", root=root).fpath
     if not scans.is_file():
         raise FileNotFoundError(f"No {scans.name} for {subject} under {root}")
     start = min(_acquisitions(scans).values())
-    candidates = [
-        (abs(acquired - start), session / filename)
-        for session in sorted((root / "sub-emptyroom").glob("ses-*"))
-        for filename, acquired in _acquisitions(session / f"sub-emptyroom_{session.name}_scans.tsv").items()
-    ]
+    emptyroom_root = root / f"sub-{EMPTYROOM_SUBJECT}"
+    sessions = (
+        get_entity_vals(emptyroom_root, "session", ignore_subjects=None)
+        if emptyroom_root.is_dir()
+        else []
+    )
+    candidates = []
+    for session in sessions:
+        session_scans = BIDSPath(
+            subject=EMPTYROOM_SUBJECT, session=session,
+            suffix="scans", extension=".tsv", root=root,
+        ).fpath
+        if session_scans.is_file():
+            for filename, acquired in _acquisitions(session_scans).items():
+                candidates.append((abs(acquired - start), session_scans.parent / filename))
     if not candidates:
-        raise FileNotFoundError(f"No staged empty room under {root / 'sub-emptyroom'}")
+        raise FileNotFoundError(f"No staged empty room under {emptyroom_root}")
     distance, path = min(candidates)
     return path, distance.total_seconds() / 3600
 
@@ -225,7 +235,7 @@ def write_meg_bids(
     condition: str,
     run: int | str,
     bids_root: str | Path,
-    task: str = "tokens",
+    task: str = DEFAULT_TASK,
     empty_room_bids_path: Optional[BIDSPath] = None,
 ) -> BIDSPath:
     """Copy one matched raw session into the BIDS-MEG raw layer.
@@ -314,7 +324,7 @@ def write_emptyroom_bids(
     reached through :func:`nearest_emptyroom`.
     """
     bids_path = BIDSPath(
-        subject="emptyroom",
+        subject=EMPTYROOM_SUBJECT,
         session=date,
         task="noise",
         datatype="meg",
