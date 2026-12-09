@@ -411,7 +411,7 @@ def synth_deep_mixed():
         layout=None, subjects_dir=Path("."), operator=M, rank=rank, fwd_path=Path("fwd.fif"),
         inv_path=Path("inv.fif"), fwd=fwd, inv=inv, fwd_clean=fwd_clean, fwd_mag=fwd_clean,
         fwd_ctx_mag=fwd_ctx_mag, inv_names=inv_names, mag_names=list(info.ch_names), k_inv=k_inv,
-        n_cortex=n_cortex, n_vol=n_vol, sim_info=info, anatomy="synth", labels=labels,
+        n_cortex=n_cortex, n_vol=n_vol, raw_info=info, sim_info=info, anatomy="synth", labels=labels,
         structures=structures, avg_mat=avg_mat, er_clean=er_clean, band_noise_cov=cov_broad, snr_rec=1.8,
     )
     return SimpleNamespace(
