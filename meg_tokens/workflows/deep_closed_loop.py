@@ -14,6 +14,7 @@ import mne
 import numpy as np
 
 from meg_tokens.core import STREAMS, ProjectConfig, WorkflowResult
+from meg_tokens.io.atomic import write_hdf5_tree
 from meg_tokens.meg.band_power import half_length
 from meg_tokens.meg.sources import VOLUME_LABELS, provenance_metadata
 from meg_tokens.workflows.deep_validation import (
@@ -21,6 +22,7 @@ from meg_tokens.workflows.deep_validation import (
     BENCHMARK_MOMENT_NAM,
     DEFAULT_N_NULL_BLOCKS,
     OSC_METHODS,
+    SIM_BLOCK_SEC,
     SubjectRun1Assets,
     child_rng,
     cortical_task_weights,
@@ -36,7 +38,6 @@ from meg_tokens.workflows.deep_validation import (
     select_deep_dipole,
     simulate_burst_raw,
     simulate_cortical_null_raw,
-    write_hdf5_tree,
 )
 
 DEFAULT_CLOSED_LOOP_SEED: int = 20261207
@@ -62,15 +63,12 @@ V5_INSULA_CODES: tuple[str, ...] = ("AVI", "AAIC", "MI")
 V5_OPERCULAR_LID_CODES: tuple[str, ...] = ("FOP4", "FOP5", "FOP2", "FOP3", "FOP1", "43", "OP4", "44", "45", "47l")
 V5_MEDIAL_ROI_CODES: tuple[str, ...] = ("8BM", "SCEF", "24dv", "p24pr")
 V5_MEDIAL_NEIGHBOUR_CODES: tuple[str, ...] = ("6ma", "24dd", "a24pr", "p32pr")
-V5_MEDIAL_ALL_CODES: tuple[str, ...] = V5_MEDIAL_ROI_CODES + V5_MEDIAL_NEIGHBOUR_CODES
 
 
 def phase_randomised_emptyroom(er_clean: np.ndarray, n_sim: int, rng: np.random.Generator) -> np.ndarray:
     """Phase-randomised empty-room surrogate preserving amplitude spectra and channel covariance."""
     data = np.asarray(er_clean, dtype=np.float64)
     n_er = int(data.shape[1])
-    if n_er < int(n_sim):
-        raise ValueError(f"Empty-room recording ({n_er} samples) shorter than 64 s block ({n_sim}).")
     spec = np.fft.rfft(data, axis=1)
     stop = (n_er + 1) // 2
     spec[:, 1:stop] *= np.exp(1j * rng.uniform(0.0, 2.0 * np.pi, size=stop - 1))
@@ -164,33 +162,32 @@ def run_closed_loop_subject_band(
     stream: str,
     band: str,
     out_dir: str | Path,
-    seed: int = DEFAULT_CLOSED_LOOP_SEED,
     cp4_dir: str | Path | None = None,
 ) -> WorkflowResult:
     """Run blind closed-loop validation (V1-V4) for one ``(subject, stream, band)``."""
     run_assets = load_band_assets(project, subject, stream, band, cp4_dir=cp4_dir)
     w_base, w_targ = cortical_task_weights(run_assets.layout, subject, stream, band)
     sfreq = float(run_assets.sim_info["sfreq"])
-    n_sim = int(round(64.0 * sfreq))
+    n_sim = int(round(SIM_BLOCK_SEC * sfreq))
     onsets, base_len, targ_len = make_trial_grid(sfreq, n_sim, half_length(sfreq, band))
 
     null_scale_obs = np.empty(DEFAULT_N_NULL_BLOCKS, dtype=np.float64)
     null_results: list[dict[str, Any]] = []
     y_null_0: np.ndarray | None = None
     for b in range(DEFAULT_N_NULL_BLOCKS):
-        er_obs = phase_randomised_emptyroom(run_assets.er_clean, n_sim, child_rng(seed, subject, stream, band, "er_surrogate", "cl_null", b, "obs"))
+        er_obs = phase_randomised_emptyroom(run_assets.er_clean, n_sim, child_rng(DEFAULT_CLOSED_LOOP_SEED, subject, stream, band, "er_surrogate", "cl_null", b, "obs"))
         raw_b, scale_b = simulate_cortical_null_raw(
             run_assets.sim_info, run_assets.fwd_ctx_mag, run_assets.labels, w_base, w_targ,
             er_obs, float(run_assets.snr_rec), band, onsets, base_len, targ_len,
-            child_rng(seed, subject, stream, band, "cl_null_obs", b),
+            child_rng(DEFAULT_CLOSED_LOOP_SEED, subject, stream, band, "cl_null_obs", b),
         )
         null_scale_obs[b] = float(scale_b)
         if b == 0:
             y_null_0 = raw_b.get_data()[:, :n_sim].copy()
         null_results.append(run_closed_loop_recording(
             raw_b, run_assets, band=band, onsets=onsets, base_len=base_len, targ_len=targ_len,
-            leak_er_rngs=[child_rng(seed, subject, stream, band, "er_surrogate", "cl_null", b, "leak", r) for r in range(DEFAULT_R_LEAK)],
-            leak_rngs=[child_rng(seed, subject, stream, band, "cl_null_leak", b, r) for r in range(DEFAULT_R_LEAK)],
+            leak_er_rngs=[child_rng(DEFAULT_CLOSED_LOOP_SEED, subject, stream, band, "er_surrogate", "cl_null", b, "leak", r) for r in range(DEFAULT_R_LEAK)],
+            leak_rngs=[child_rng(DEFAULT_CLOSED_LOOP_SEED, subject, stream, band, "cl_null_leak", b, r) for r in range(DEFAULT_R_LEAK)],
         ))
         del raw_b
 
@@ -200,26 +197,26 @@ def run_closed_loop_subject_band(
         for member_name in MERGED_DEEP_UNITS.get(unit_name, (unit_name,)):
             site_tag = unit_name if member_name == unit_name else f"cl_inj_{unit_name}_{member_name}"
             vert_in_vol, pos_head_m = select_deep_dipole(run_assets.fwd, run_assets.structures, member_name)
-            ori_unit = random_unit_vector(child_rng(seed, subject, stream, band, "cl_inj_ori", site_tag))
+            ori_unit = random_unit_vector(child_rng(DEFAULT_CLOSED_LOOP_SEED, subject, stream, band, "cl_inj_ori", site_tag))
             for moment_nam in CLOSED_LOOP_MOMENTS_NAM:
                 raw_deep = simulate_burst_raw(
                     run_assets.sim_info, run_assets.fwd_mag, vert_in_vol, float(moment_nam), band,
                     n_sim, onsets, base_len, targ_len,
-                    child_rng(seed, subject, stream, band, "cl_inj_wave", site_tag, float(moment_nam)), ori_unit=ori_unit,
+                    child_rng(DEFAULT_CLOSED_LOOP_SEED, subject, stream, band, "cl_inj_wave", site_tag, float(moment_nam)), ori_unit=ori_unit,
                 )
                 raw_inj = mne.io.RawArray(y_null_0 + raw_deep.get_data()[:, :n_sim], run_assets.sim_info.copy(), verbose=False)
                 del raw_deep
                 inj_results.append(run_closed_loop_recording(
                     raw_inj, run_assets, band=band, onsets=onsets, base_len=base_len, targ_len=targ_len,
-                    leak_er_rngs=[child_rng(seed, subject, stream, band, "er_surrogate", "cl_inj", site_tag, float(moment_nam), r) for r in range(DEFAULT_R_LEAK)],
-                    leak_rngs=[child_rng(seed, subject, stream, band, "cl_inj_leak", site_tag, float(moment_nam), r) for r in range(DEFAULT_R_LEAK)],
+                    leak_er_rngs=[child_rng(DEFAULT_CLOSED_LOOP_SEED, subject, stream, band, "er_surrogate", "cl_inj", site_tag, float(moment_nam), r) for r in range(DEFAULT_R_LEAK)],
+                    leak_rngs=[child_rng(DEFAULT_CLOSED_LOOP_SEED, subject, stream, band, "cl_inj_leak", site_tag, float(moment_nam), r) for r in range(DEFAULT_R_LEAK)],
                 ))
                 inj_meta.append((unit_name, member_name, float(moment_nam), int(vert_in_vol), pos_head_m, ori_unit))
                 del raw_inj
 
     h5_path = Path(out_dir) / "closed_loop" / f"sub-{subject}_proc-{stream}_band-{band}_closedloop.h5"
     attrs: dict[str, Any] = {
-        "subject": subject, "stream": stream, "band": band, "seed": int(seed),
+        "subject": subject, "stream": stream, "band": band, "seed": int(DEFAULT_CLOSED_LOOP_SEED),
         "snr_rec": float(run_assets.snr_rec),
         "lcmv_imag_ratio_max": float(max(r["lcmv_imag_ratio_max"] for r in (*null_results, *inj_results))),
         **provenance_metadata(hdf5=True),
@@ -255,20 +252,24 @@ def run_closed_loop_subject_band(
 def resolve_v5_parcels(labels: Sequence[mne.Label]) -> dict[str, Any]:
     """Resolve exact HCP-MMP1 parcel names and indices for V5 buried/medial controls."""
     idx_of = {lbl.name: i for i, lbl in enumerate(labels)}
+
     def _hcp(code: str, hemi: str) -> str:
         return f"{'L' if hemi == 'lh' else 'R'}_{code}_ROI-{hemi}"
 
-    groups = {
-        "insula": [_hcp(c, h) for c in V5_INSULA_CODES for h in ("lh", "rh")],
-        "opercular_lid": [_hcp(c, h) for h in ("lh", "rh") for c in V5_OPERCULAR_LID_CODES],
-        "medial_roi": [_hcp(c, h) for c in V5_MEDIAL_ROI_CODES for h in ("lh", "rh")],
-        "medial_neighbour": [_hcp(c, h) for c in V5_MEDIAL_NEIGHBOUR_CODES for h in ("lh", "rh")],
-    }
-    groups["medial_all"] = groups["medial_roi"] + groups["medial_neighbour"]
+    def _idx(names: list[str]) -> np.ndarray:
+        return np.asarray([idx_of[n] for n in names], dtype=np.int32)
+
+    insula_names = [_hcp(c, h) for c in V5_INSULA_CODES for h in ("lh", "rh")]
+    opercular_names = [_hcp(c, h) for h in ("lh", "rh") for c in V5_OPERCULAR_LID_CODES]
+    medial_roi_names = [_hcp(c, h) for c in V5_MEDIAL_ROI_CODES for h in ("lh", "rh")]
+    medial_all_names = medial_roi_names + [_hcp(c, h) for c in V5_MEDIAL_NEIGHBOUR_CODES for h in ("lh", "rh")]
     return {
-        k: v
-        for key, names in groups.items()
-        for k, v in ((f"{key}_names", names), (f"{key}_idx", np.asarray([idx_of[n] for n in names], dtype=np.int32)))
+        "insula_names": insula_names,
+        "insula_idx": _idx(insula_names),
+        "opercular_lid_idx": _idx(opercular_names),
+        "medial_roi_idx": _idx(medial_roi_names),
+        "medial_all_names": medial_all_names,
+        "medial_all_idx": _idx(medial_all_names),
     }
 
 
@@ -289,7 +290,6 @@ def run_v5_buried_cortex_controls(
     stream: str,
     band: str,
     out_dir: str | Path,
-    seed: int = DEFAULT_CLOSED_LOOP_SEED,
     cp4_dir: str | Path | None = None,
 ) -> WorkflowResult:
     """Run blind V5 buried (insula and operculum: 10/20/40 nAm) and medial (pre-SMA, mid-cingulate: 20 nAm) controls."""
@@ -323,11 +323,11 @@ def run_v5_buried_cortex_controls(
     medial_pos = np.stack([p for _, p in med_pairs], axis=0)
     d_hemi_mm = 1000.0 * np.linalg.norm(medial_pos[0::2] - medial_pos[1::2], axis=1)
 
-    n_sim = int(round(64.0 * float(run_assets.sim_info["sfreq"])))
+    n_sim = int(round(SIM_BLOCK_SEC * float(run_assets.sim_info["sfreq"])))
     null_res = run_null_blocks(
-        run_assets, subject=subject, stream=stream, band=band, seed=seed,
+        run_assets, subject=subject, stream=stream, band=band, seed=DEFAULT_CLOSED_LOOP_SEED,
         er_segment_fn=lambda b: phase_randomised_emptyroom(
-            run_assets.er_clean, n_sim, child_rng(seed, subject, stream, band, "er_surrogate", "v5_null", b),
+            run_assets.er_clean, n_sim, child_rng(DEFAULT_CLOSED_LOOP_SEED, subject, stream, band, "er_surrogate", "v5_null", b),
         ),
     )
     onsets, base_len, targ_len = null_res["onsets"], null_res["base_len"], null_res["targ_len"]
@@ -360,7 +360,7 @@ def run_v5_buried_cortex_controls(
     for kind, tag, _inj_pidx, targ_pidx, v_global, pos_m, q_nam in schedule:
         raw_vert = simulate_burst_raw(
             run_assets.sim_info, run_assets.fwd_ctx_mag, int(v_global), q_nam, band,
-            n_sim, onsets, base_len, targ_len, child_rng(seed, subject, stream, band, "v5", kind, tag, q_nam),
+            n_sim, onsets, base_len, targ_len, child_rng(DEFAULT_CLOSED_LOOP_SEED, subject, stream, band, "v5", kind, tag, q_nam),
         )
         rec_inj, y_vert_band = inject_and_reconstruct(run_assets, y_null_0, raw_vert, band, onsets, base_len, targ_len)
         imag_max = max(imag_max, float(rec_inj["lcmv"]["imag_ratio"]))
@@ -388,7 +388,7 @@ def run_v5_buried_cortex_controls(
     }
     h5_path = Path(out_dir) / "v5_controls" / f"sub-{subject}_proc-{stream}_band-{band}_v5controls.h5"
     attrs: dict[str, Any] = {
-        "subject": subject, "stream": stream, "band": band, "seed": int(seed),
+        "subject": subject, "stream": stream, "band": band, "seed": int(DEFAULT_CLOSED_LOOP_SEED),
         "snr_rec": float(run_assets.snr_rec), "lcmv_imag_ratio_max": float(imag_max),
         **provenance_metadata(hdf5=True),
     }
