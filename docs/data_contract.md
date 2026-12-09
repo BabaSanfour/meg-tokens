@@ -301,22 +301,27 @@ spectra).
 Configured by one TOML file (`config/state_space.toml.template`; default
 `output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`).
 Paths are built by `StateSpaceLayout` (`meg_tokens/io/layout.py`). When
-`subjects` is omitted from the TOML file, Steps 1–3 discover participants via
-`meg_bids.staged_subjects`, which delegates to
-`mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom")`
-(returning all 32 staged participants `H01`–`H32` on `fir`), and stop with a
-missing-file error if a staged participant lacks band power. Each step copies
-the TOML file to `config.toml` and writes `<step>_provenance.json`
-(`trial_tables`, `pca`, `geometry`) recording git and package provenance through
-`meg_tokens/io/provenance.py` (`coco_pipe.utils.get_environment_info`), timings,
-resolved settings, and run-health counts.
+`subjects` is omitted from the TOML file, Steps 1–3 discover participants with
+staged MEG via `meg_bids.staged_subjects`, which delegates to
+`mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom",`
+`ignore_datatypes=("beh", "anat"))` (requiring `mne-bids>=0.21` and returning
+all 32 staged participants `H01`–`H32` on `fir`). Every discovered participant
+must have staged MEG under `BIDS/sub-*/meg/` (behavior- or anatomy-only
+participant folders are excluded), and Steps 1–3 stop with a missing-file error
+if a discovered participant lacks band power. Each step copies the TOML file to
+`config.toml` and writes `<step>_provenance.json` (`trial_tables`, `pca`,
+`geometry`) recording git and package provenance (including `mne-bids` and
+`coco-pipe`) through `meg_tokens/io/provenance.py`
+(`coco_pipe.utils.get_environment_info`), timings, resolved settings, and
+run-health counts.
 
-Condition, 12-class, and error groups are defined as MNE-style query strings in
-`meg_tokens/core/constants.py` (`CONDITION_GROUP_QUERIES`,
-`TWELVE_CONDITION_QUERIES`, `ERROR_EVIDENCE_SIDE_QUERIES`,
-`ERROR_CHOSEN_SIDE_QUERIES`), each including
-`primary_analysis_eligible == True`. Steps 2–3 select groups with `trials.query`
-or `DataContainer.select`; decision-time quintiles are built by
+Fit, 12-class, and error groups are defined as MNE-style query strings in
+`meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4 speed ×
+choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
+`ERROR_EVIDENCE_SIDE_QUERIES`, and `ERROR_CHOSEN_SIDE_QUERIES`), each including
+`primary_analysis_eligible == True` and using the trial-table condition spelling
+(`Fast`/`Slow`). Steps 2–3 select groups with `trials.query` or
+`DataContainer.select`; decision-time quintiles are built by
 `build_quintile_groups` using `pd.qcut`.
 
 ```text
@@ -330,10 +335,8 @@ or `DataContainer.select`; decision-time quintiles are built by
 <output_root>/pca/single_trials/sub-H01_lock-enter_scores.h5
 <output_root>/pca/summary.tsv
 <output_root>/pca/run_baselines.h5
-<output_root>/pca/run_baseline_counts.tsv
 <output_root>/geometry/band-beta_geometry.h5
 <output_root>/geometry/summary.tsv
-<output_root>/geometry/dropped_trials.tsv
 ```
 
 - **Step 1 (`state-space trial-tables`).** Joins each participant's per-lock
@@ -349,51 +352,56 @@ or `DataContainer.select`; decision-time quintiles are built by
   `model_time_at_lock_zero_s`, `{model}_filtered_evidence_{correct,chosen}`,
   `{model}_urgency`, `{model}_decision_variable_{correct,chosen}`,
   `{model}_commit_index`, and `success_probability_{correct,chosen}`).
-- **Step 2 (`state-space pca`).** Uses one per-participant loader and projector
-  (`_subject_lock_means`) across `fit_state_space_basis` and
-  `project_state_space_locks` without a temporary disk cache. Each band of
-  HCP-MMP1 cortical single-trial power (excluding the 17 deep structures and any
-  region without finite values) is read in one HDF5 slice into a `coco-pipe`
-  `DataContainer` with the Step 1 trial-table columns as coordinates (raising if
-  trial counts differ). Under `db_run` (default), run baselines are aggregated
-  directly by `(condition, run)` over the pre-go −0.5 to −0.2 s window via
-  `DataContainer.aggregate` (persisted in `run_baselines.h5` and
-  `run_baseline_counts.tsv`), and power is converted to decibels relative to
-  each run's baseline; `log10` provides a sensitivity variant centred per region
-  without run baselines. One grand-average PCA per band (`n_components = 20`,
-  `covariance_eigh` solver) is fitted on the press-locked fit window (−1.25 to
-  +1.2 s), and each band is projected onto the fitted basis in one
-  `project_basis` call. `band-<band>_pca.h5` holds `components` (20 × regions),
-  `mean`, `explained_variance_ratio`, `explained_variance`,
-  `participation_ratio`, `fit_counts`, `subjects`, `fit_groups`, `sources`,
-  `dropped_sources`, `fit_times`, and `projections/<lock>/` (`fit_scores`,
-  `class12_scores`, `err_ev_scores`, `err_ch_scores`, `quintile_scores` on `go`
-  and `enter`, group counts, and per-component `projected_variance_ratio`).
+- **Step 2 (`state-space pca`).** Under `db_run` (default),
+  `_subject_run_baselines` runs once per participant before fitting, aggregating
+  linear pre-go (−0.5 to −0.2 s) baseline power by `(condition, run)`
+  (`condition` values `Fast`/`Slow`) via `DataContainer.aggregate` and writing
+  `run_baselines.h5` (linear baselines and trial counts; provenance records
+  `n_runs_total` and `n_runs_below_min_trials`). `log10`
+  provides a sensitivity variant centred per region without run baselines. Each
+  band of HCP-MMP1 cortical single-trial power (excluding the 17 deep structures
+  and any region without finite values) is read in one HDF5 slice into a
+  `coco-pipe` `DataContainer` that cleans non-finite values once on load and
+  checks the trial count against Step 1's trial table. Split means are
+  aggregated directly in xarray (`float64`), and one grand-average PCA per band
+  (`n_components = 20`, `covariance_eigh` solver) fits the 4 groups in
+  `FIT_GROUP_QUERIES` over `fit_window_s` (−1.25 to +1.2 s). `band-<band>_pca.h5`
+  holds `components` (20 × regions), `mean`, `explained_variance_ratio`,
+  `explained_variance`, `participation_ratio`, `fit_counts`, `subjects`,
+  `fit_groups`, `sources`, `dropped_sources`, `fit_times`, and
+  `projections/<lock>/` (`fit_scores`, `class12_scores`, `err_ev_scores`,
+  `err_ch_scores`, `quintile_scores` on `go` and `enter`, stored in `float64`,
+  plus group counts and per-component `projected_variance_ratio`).
   `band-<band>_replication.h5` holds leave-one-participant-out (`loo`) and
-  split-half (`split_half`) stability outputs with each split half matched to
-  the full-fit components via `coco-pipe` `match_components`, so row `i` refers
+  reference-matched split-half (`split_half`, `split_half_n >= 1`, default 200;
+  refits keep 20 components) stability outputs evaluated on the leading `top_k`
+  (default 4) components via `coco-pipe` `match_components`, so row `i` refers
   to the same full-fit component in both stability analyses.
-  `single_trials/*_scores.h5` stores centred 20-component single-trial scores
-  (`bands × trials × times × 20`).
+  `single_trials/*_scores.h5` stores centred 20-component
+  single-trial scores in `float32` (`bands × trials × times × 20`).
 - **Step 3 (`state-space geometry`).** Computes per-participant trajectory
-  geometry in `top4` (or `top<k>`) and single-component (`pc1`–`pc4`) spaces via
-  `coco-pipe`. Condition means are read directly from Step 2's
-  `projections/<lock>/fit_scores` (cropped to `fit_window_s` and sliced to the
-  top `k` components), while pairwise metrics read Step 2's single-trial
-  projections (`single_trials/*_scores.h5`) filtered by
-  `CONDITION_GROUP_QUERIES` (`trials.query` / `DataContainer.select`). Condition
-  metrics record Gaussian-smoothed speed time courses and summaries, hinge turn
-  times, and curvature, turning angle, and tortuosity under keys
-  `mean_curvature`, `mean_turning_angle`, and `tortuosity`; trajectories are
+  geometry in `top<k>` (`top_k`, default 4 → `top4`) and single-component
+  (`pc1`–`pc<k>`) spaces via `coco-pipe`. Condition means use every eligible
+  trial at each sample where it has data and are read directly from Step 2's
+  `projections/<lock>/fit_scores` (cropped to `fit_window_s` and sliced to
+  `top_k` components); single-trial measures use trials complete over the fit
+  window and read Step 2's `single_trials/*_scores.h5` filtered by
+  `FIT_GROUP_QUERIES` across all 6 fixed pairs in `GEOMETRY_PAIR_SPECS`.
+  `band-<band>_geometry.h5` writes Step 2's `fit_counts` as `condition_counts`
+  (matching the condition means) and records single-trial NaN exclusions in its
+  own dataset `condition_dropped_nan_counts`, with the per-band dropped-trial
+  total in `geometry_provenance.json`. Gaussian smoothing uses
+  `smooth_sigmas_ms = (25.0, 10.0, 50.0)`, with the first entry (25 ms) as the
+  primary sigma used for curvature (`mean_curvature`), turning angle
+  (`mean_turning_angle`), and tortuosity (`tortuosity`). Trajectories are
   cropped to `turn_window_s` (−1.0 to +0.13 s) and `turn_wide_window_s`
-  (−1.0 to +0.30 s) before smoothing (10, 25, and 50 ms) so post-window feedback
-  activity does not enter the hinge turn-time fit. Pairwise metrics use
-  matched-trial-count (equal-N) draws (`equalize_draws = 50`) plus
-  cross-validated split-half separation and speed (`cv_separation_sq`,
-  `cv_speed_sq_a`, `cv_speed_sq_b`). `geometry/summary.tsv` records NaN counts
-  under `nan_speed`, `nan_turn`, and `nan_centroid_sep` (aggregated in
-  `geometry_provenance.json` as `total_nan_speed`, `total_nan_turn`, and
-  `total_nan_centroid_sep`).
+  (−1.0 to +0.30 s) before smoothing so post-window feedback activity does not
+  enter the hinge turn-time fit. Pairwise metrics use matched-trial-count
+  (equal-N) draws (`equalize_draws = 50`) plus cross-validated split-half
+  separation and speed (`cv_separation_sq`, `cv_speed_sq_a`, `cv_speed_sq_b`).
+  `geometry/summary.tsv` records NaN counts under `nan_speed`, `nan_turn`, and
+  `nan_centroid_sep` (aggregated in `geometry_provenance.json` as
+  `total_nan_speed`, `total_nan_turn`, and `total_nan_centroid_sep`).
 
 ## Stage 0: Raw BIDSification
 

@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from meg_tokens.io import DerivativeLayout
 
 from meg_tokens.core import RunSpec
-from meg_tokens.core.constants import DEFAULT_TASK, EMPTYROOM_SUBJECT, TASK_CONDITION_LABELS
+from meg_tokens.core.constants import DEFAULT_TASK, EMPTYROOM_SUBJECT, TASK_CONDITIONS
 
 #: Every recording the Tokens protocol acquires per subject, in protocol order.
 RAW_MEG_RUNS = (
@@ -91,10 +91,11 @@ def task_meg_sessions(
     task: str = DEFAULT_TASK,
 ) -> list[tuple[RunSpec, Path]]:
     """Every staged Fast or Slow recording for one subject, in protocol order."""
+    task_conditions = {c.capitalize() for c in TASK_CONDITIONS}
     return [
         (run, path)
         for run, path in raw_meg_sessions(bids_root, subject, task=task)
-        if run.condition in TASK_CONDITION_LABELS
+        if run.condition in task_conditions
     ]
 
 
@@ -107,11 +108,13 @@ def headshape_path(bids_root: str | Path, subject: str) -> Path:
 
 
 def staged_subjects(bids_root: str | Path) -> list[str]:
-    """Every staged subject under ``bids_root`` (excluding empty-room), sorted."""
-    root = Path(bids_root)
-    if not root.is_dir():
-        return []
-    return list(get_entity_vals(root, "subject", ignore_subjects=EMPTYROOM_SUBJECT))
+    """Every subject with staged MEG under ``bids_root`` (excluding empty-room), sorted."""
+    return get_entity_vals(
+        Path(bids_root),
+        "subject",
+        ignore_subjects=EMPTYROOM_SUBJECT,
+        ignore_datatypes=("beh", "anat"),
+    )
 
 
 def resolve_subjects(

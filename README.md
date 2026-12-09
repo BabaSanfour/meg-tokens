@@ -249,29 +249,37 @@ alongside a copy of the config and a `<step>_provenance.json` record (git commit
 package versions, timings, and run-health counts). Upstream MEG derivatives
 (`/scratch/hamza97/meg-tokens/BIDS/derivatives`, with fsaverage means under
 `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`) and behavioral
-derivatives are never modified. Omitting `subjects` discovers participants via
+derivatives are never modified. Omitting `subjects` discovers participants with staged MEG via
 `meg_bids.staged_subjects`, which delegates to
-`mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom")`
-(returning all 32 staged participants `H01`–`H32` on `fir`), and stops with a
-missing-file error if a staged participant lacks band power.
+`mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom",`
+`ignore_datatypes=("beh", "anat"))` (requiring `mne-bids>=0.21` and returning
+all 32 staged participants `H01`–`H32` on `fir`), and stops with a missing-file
+error if a discovered participant lacks band power.
 
-Condition, 12-class, and error groups are defined as MNE-style metadata query
-strings in `meg_tokens/core/constants.py` (each including
-`primary_analysis_eligible == True`); Steps 2–3 evaluate them with `trials.query`
-or `DataContainer.select`, and build decision-time quintiles with
-`build_quintile_groups` (`pd.qcut`). Step 2 (`state-space pca`) uses one
-per-participant loader and projector across basis fitting and lock projection
-without a temporary disk cache, reads each band once into a `DataContainer`,
-computes `db_run` baselines directly with `DataContainer.aggregate` by
-`(condition, run)`, and projects each band with one `project_basis` call. Step 3
+Fit, 12-class, and error groups are defined as MNE-style metadata query strings
+in `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4 speed ×
+choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
+`ERROR_EVIDENCE_SIDE_QUERIES`, and `ERROR_CHOSEN_SIDE_QUERIES`, each including
+`primary_analysis_eligible == True` and using `Fast`/`Slow` condition labels).
+Steps 2–3 evaluate them with `trials.query` or `DataContainer.select`, and build
+decision-time quintiles with `build_quintile_groups` (`pd.qcut`). Step 2
+(`state-space pca`) computes pre-go `db_run` linear baselines once per
+participant with `DataContainer.aggregate` by `(condition, run)`, reads each
+band once into a `DataContainer`, aggregates split means directly in xarray
+(`float64`), stores projected split scores (`*_scores`) in `float64` while
+keeping `single_trials` in `float32`, and checks leave-one-participant-out and
+split-half stability on the leading `top_k` (default `4`) components. Step 3
 (`state-space geometry`) reads condition means directly from Step 2's
-`projections/<lock>/fit_scores` and writes curvature, turning angle, and
-tortuosity under `mean_curvature`, `mean_turning_angle`, and `tortuosity`.
+`projections/<lock>/fit_scores`, smooths with
+`smooth_sigmas_ms = (25.0, 10.0, 50.0)` (first value primary), and writes
+curvature, turning angle, and tortuosity under `mean_curvature`,
+`mean_turning_angle`, and `tortuosity`.
 
-### Primary specification (DSS × total sLORETA, 4 groups, `db_run`, 20 PCs, HCP-MMP1 regions)
+### Default specification (DSS × total sLORETA, 4 groups, `db_run`, 20 PCs, HCP-MMP1 regions)
 
-Create `main.toml` with the three paths (all analysis settings default to this
-specification, including `n_components = 20`):
+Create `state_space.toml` with the three paths (all analysis settings default to
+this specification, including `n_components = 20`, `top_k = 4`, and
+`smooth_sigmas_ms = [25.0, 10.0, 50.0]`):
 
 ```toml
 [paths]
@@ -280,26 +288,26 @@ behavior_root = "/scratch/hamza97/meg-tokens/BIDS"
 output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space"
 ```
 
-Run steps 1–3 on the cluster via Slurm (`scripts/state_space.sh` verifies that
-the `meg-tokens` and `coco-pipe` packages installed in the venv match the
-expected clean commits):
+Run steps 1–3 on the cluster via Slurm (`scripts/state_space.sh`, sized to
+`--mem=16G`, verifies that the `meg-tokens` and `coco-pipe` packages installed
+in the venv match the expected clean commits):
 
 ```bash
 mkdir -p logs
 EXPECTED_COMMIT=$(git rev-parse HEAD) COCO_PIPE_EXPECTED_COMMIT=<coco-pipe-sha> \
     sbatch scripts/state_space.sh \
-    /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space/main.toml
+    /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space/state_space.toml
 ```
 
 Or run one step at a time (each command takes the same TOML file):
 
 ```bash
-meg-tokens --config main.toml state-space trial-tables
-meg-tokens --config main.toml state-space pca
-meg-tokens --config main.toml state-space geometry
+meg-tokens --config state_space.toml state-space trial-tables
+meg-tokens --config state_space.toml state-space pca
+meg-tokens --config state_space.toml state-space geometry
 ```
 
-### Example variant (ICA stream with 12 trial classes)
+### Example variant (ICA stream with `log10` power)
 
 Override only the settings that change and point `output_root` to a separate run folder:
 
@@ -307,13 +315,17 @@ Override only the settings that change and point `output_root` to a separate run
 [paths]
 bids_root = "/scratch/hamza97/meg-tokens/BIDS"
 behavior_root = "/scratch/hamza97/meg-tokens/BIDS"
-output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space_ica_12classes"
+output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space_ica_log10"
 
 [data]
 stream = "ica"
 
 [pca]
-condition_set = "12classes"
+measure = "log10"
+top_k = 6
+
+[geometry]
+smooth_sigmas_ms = [10.0, 25.0, 50.0]
 ```
 
 Then submit the same launcher:
@@ -322,5 +334,5 @@ Then submit the same launcher:
 mkdir -p logs
 EXPECTED_COMMIT=$(git rev-parse HEAD) COCO_PIPE_EXPECTED_COMMIT=<coco-pipe-sha> \
     sbatch scripts/state_space.sh \
-    /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space_ica_12classes/ica_12classes.toml
+    /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space_ica_log10/ica_log10.toml
 ```

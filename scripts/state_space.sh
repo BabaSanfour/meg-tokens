@@ -5,10 +5,12 @@
 #   EXPECTED_COMMIT=<meg-sha> COCO_PIPE_EXPECTED_COMMIT=<coco-sha> \
 #     sbatch scripts/state_space.sh <config.toml> [all|trial-tables|pca|geometry]
 
+# Sized for Step 2 (measured peak 8.91 GB; Step 3 peak 7.34 GB).
+
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=state-space
 #SBATCH --cpus-per-task=6
-#SBATCH --mem=64G
+#SBATCH --mem=16G
 #SBATCH --time=02:00:00
 #SBATCH --output=logs/state-space-%j.out
 
@@ -24,27 +26,25 @@ if [ ! -x "${VENV}/bin/python" ]; then
 fi
 COMMIT_SUMMARY="$("${VENV}/bin/python" -B -P - \
     "$EXPECTED_COMMIT" "$COCO_PIPE_EXPECTED_COMMIT" <<'PY'
-from pathlib import Path
-import coco_pipe
 import re
 import sys
 from meg_tokens.io.provenance import runtime_provenance
 meg = runtime_provenance(packages=("coco-pipe",))
+meg_sha = meg.get("git_commit")
+if not meg_sha or meg_sha != sys.argv[1]:
+    raise SystemExit(f"ERROR: meg-tokens commit ({meg_sha}) != EXPECTED_COMMIT ({sys.argv[1]})")
+if meg.get("git_dirty"):
+    raise SystemExit("ERROR: meg-tokens checkout has a dirty git working tree")
 ver = (meg.get("versions") or {}).get("coco-pipe") or ""
-m = re.search(r"\(git ([0-9a-f]{40})\)", ver)
-coco = {"git_commit": m.group(1), "git_dirty": False} if m else runtime_provenance(
-    repo_dir=Path(coco_pipe.__file__).resolve().parents[1]
-)
-for name, var, info, exp in (
-    ("meg-tokens", "EXPECTED_COMMIT", meg, sys.argv[1]),
-    ("coco-pipe", "COCO_PIPE_EXPECTED_COMMIT", coco, sys.argv[2]),
-):
-    got = info.get("git_commit")
-    if not got or got != exp:
-        raise SystemExit(f"ERROR: {name} commit ({got}) != {var} ({exp})")
-    if info.get("git_dirty"):
-        raise SystemExit(f"ERROR: {name} checkout has a dirty git working tree")
-print(f"commit={meg['git_commit']} coco_pipe={coco['git_commit']}")
+match = re.search(r"\(git ([0-9a-f]{40})\)", ver)
+if not match:
+    raise SystemExit(f"ERROR: coco-pipe version lacks a git commit hash: {ver!r}")
+coco_sha = match.group(1)
+if coco_sha != sys.argv[2]:
+    raise SystemExit(
+        f"ERROR: coco-pipe commit ({coco_sha}) != COCO_PIPE_EXPECTED_COMMIT ({sys.argv[2]})"
+    )
+print(f"commit={meg_sha} coco_pipe={coco_sha}")
 PY
 )"
 

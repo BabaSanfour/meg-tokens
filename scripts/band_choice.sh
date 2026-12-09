@@ -7,15 +7,16 @@
 #   sbatch scripts/band_choice.sh tokens.toml               # fixed aperiodic (default)
 #   sbatch scripts/band_choice.sh tokens.toml --aperiodic knee
 #
-# Sized for computing missing sensor spectra across all 32 subjects x 2 streams
-# (~30-60 min, ~2-4 GB peak loading one run at a time). With precomputed
-# `*_psd.h5` spectra already on disk, both streams finish in ~3 min (~0.3 GB).
+# Sized to 14G (~1.5x peak) for computing missing enter-lock sensor spectra across
+# all 32 subjects x 2 streams (measured cohort peak 9.03 GiB on fir). With
+# precomputed `*_psd.h5` spectra already on disk, both streams finish in ~1-3 min
+# (~1.0 GB peak).
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=band-choice
 #SBATCH --partition=cpubase_bycore_b1
 #SBATCH --cpus-per-task=1
-#SBATCH --mem=4000M
+#SBATCH --mem=14G
 #SBATCH --time=02:00:00
 #SBATCH --output=logs/band-choice-%j.out
 

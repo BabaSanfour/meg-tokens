@@ -95,7 +95,7 @@ Thiery, Rainville, Cisek, Jerbi (2022),
 | Inverse | dSPM, λ² = 1, single-trial (code: λ² = 1/9, normal orientation, on the cortex) | operator stored per run and stream; method and λ² chosen where it is applied (sLORETA measured best) |
 | Bands | FOOOF: θ5–8, α9–13, β16–24, γ30–60, hγ60–90 | same |
 | Power | "FIR1 order 3" + Hilbert, 500 ms / 50 ms step (code: FIR of 3 cycles of the low band edge, \|Hilbert\|², no baseline, log or z-score before PCA) | Hilbert, same windowing |
-| PCA | source power, 12 classes, top 20 PCs (code: the grand average over 28 subjects of the 12 condition means, a (12·T) × 8196 matrix, centred; each subject projected uncentred) | grand-average PCA (20 components) via `coco-pipe` on HCP-MMP1 cortical regions (`db_run`, 4 speed × choice-side groups, 12 classes variant), centred projection, 32 subjects |
+| PCA | source power, 12 classes, top 20 PCs (code: the grand average over 28 subjects of the 12 condition means, a (12·T) × 8196 matrix, centred; each subject projected uncentred) | grand-average PCA (20 components) via `coco-pipe` on HCP-MMP1 cortical regions (`db_run`, fitted on the 4 speed × choice-side groups, projecting 4-group, 12-class, error, and quintile splits), centred projection, 32 subjects |
 | Decoding | LDA, LOSO, 1000 permutations (code: one PC per time bin, condition means as samples, 95 permutations) | omitted from the current pipeline |
 
 "code:" marks where the archived scripts behind the paper did otherwise than
@@ -144,9 +144,9 @@ sources found in the subject's own `aseg`.
 
 **Band power → from the continuous runs, raw, at full rate.**
 - Bands θ 5–8, α 9–13, β 16–24, γ 30–60, high γ 60–90 Hz, each a zero-phase
-  FIR with explicit transitions (1 Hz for θ and α, 2 Hz for β, 5 Hz for γ and
-  high γ), so no two bands overlap; MNE's default transitions make γ and high
-  γ share 52–68 Hz.
+  FIR with explicit low/high transitions (`TRANSITIONS`: θ 1/1, α 1/2, β 2/4,
+  γ 4/2, high γ 2/5 Hz), so neighbouring bands meet without overlapping (γ and
+  high γ meet at 59–61 Hz; MNE's default transitions make them share 52–68 Hz).
 - Band-pass and Hilbert on each continuous cleaned run in sensor space
   (`Raw.filter`, `Raw.apply_hilbert`), complex signals mapped through the
   normal-projected inverse matrix (`band_power.matrix_power`), power = \|z\|²,
@@ -238,18 +238,19 @@ through `config/state_space.toml.template` with default
 `output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`) runs
 through `coco-pipe` (pinned in `pyproject.toml`), while this repository handles
 MEG preprocessing, source inversion, band power, and storage. When `subjects` is
-omitted from the TOML file, Steps 1–3 discover participants with
+omitted from the TOML file, Steps 1–3 discover participants with staged MEG via
 `meg_bids.staged_subjects`, which delegates to
-`mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom")`
-(returning all 32 participants `H01`–`H32` on `fir`), and stop with a
-missing-file error if any staged participant lacks band power. Condition,
-12-class, and error groups are defined as MNE-style query strings in
-`meg_tokens/core/constants.py` (`CONDITION_GROUP_QUERIES`,
-`TWELVE_CONDITION_QUERIES`, `ERROR_EVIDENCE_SIDE_QUERIES`,
+`mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom",`
+`ignore_datatypes=("beh", "anat"))` (requiring `mne-bids>=0.21` and returning
+all 32 participants `H01`–`H32` on `fir`), and stop with a missing-file error if
+any discovered participant lacks band power. Fit, 12-class, and error groups are
+defined as MNE-style query strings in `meg_tokens/core/constants.py`
+(`FIT_GROUP_QUERIES` for the 4 speed × choice-side fit groups,
+`TWELVE_CONDITION_QUERIES`, `ERROR_EVIDENCE_SIDE_QUERIES`, and
 `ERROR_CHOSEN_SIDE_QUERIES`), each including
-`primary_analysis_eligible == True`, and evaluated via `trials.query` or
-`DataContainer.select`; decision-time quintiles are formed by
-`build_quintile_groups` using `pd.qcut`.
+`primary_analysis_eligible == True` and using the trial-table condition spelling
+(`Fast`/`Slow`), and evaluated via `trials.query` or `DataContainer.select`;
+decision-time quintiles are formed by `build_quintile_groups` using `pd.qcut`.
 - Step 1 (`state-space trial-tables`) joins each participant's per-lock MEG
   trial table to the behavioral trial features and sequential-sampling model
   predictions, computes post-commitment-masked latent time courses, names the
@@ -259,35 +260,45 @@ missing-file error if any staged participant lacks band power. Condition,
   column to `{model}_filtered_evidence_at_decision` so `decision_variable`
   consistently refers to filtered evidence multiplied by urgency across
   Steps 1–3.
-- Step 2 (`state-space pca`) uses one per-participant loader and projector
-  (`_subject_lock_means`) across `fit_state_space_basis` and
-  `project_state_space_locks` with no temporary disk cache. Each band of
-  single-trial HCP-MMP1 cortical power at 600 Hz (excluding the 17 deep
-  structures and any region without finite values) is read in one HDF5 slice
-  into a `coco-pipe` `DataContainer` carrying the Step 1 trial-table columns as
-  coordinates. Under `db_run`, run baselines are aggregated directly by
-  `(condition, run)` over the pre-go −0.5 to −0.2 s window via
-  `DataContainer.aggregate` (`log10` provides a sensitivity variant centred per
-  region without run baselines). One grand-average PCA per band
-  (`n_components = 20`, `covariance_eigh` solver) is fitted on the press-locked
-  fit window (−1.25 to +1.2 s), and leave-one-participant-out and split-half
-  stability refits match each half's components to the full-fit components with
-  `coco-pipe` `match_components` so row `i` indexes the same full-fit component
-  in both stability analyses. Each band is projected centred onto the
-  20-component basis with one `project_basis` call per band, recording
-  per-component `projected_variance_ratio` on each lock.
-- Step 3 (`state-space geometry`) reads per-participant condition means directly
-  from Step 2's `projections/<lock>/fit_scores` (cropped to `fit_window_s` and
-  sliced to the top `k` components) to compute Gaussian-smoothed trajectory
-  speed, hinge turn time, curvature (`mean_curvature`), turning angle
-  (`mean_turning_angle`), and tortuosity (`tortuosity`) via `coco-pipe`.
-  Pairwise matched-trial-count (equal-N) and cross-validated split-half
-  separation and speed read the Step 2 single-trial projections filtered through
-  `CONDITION_GROUP_QUERIES`. Before Gaussian smoothing (10, 25, and 50 ms) for
-  hinge turn-time fits, trajectories are cropped to the turn window (−1.0 to
-  +0.13 s, and the wide −1.0 to +0.30 s window) so post-window feedback activity
-  cannot leak across the +0.13 s edge. `geometry/summary.tsv` records NaN counts
-  under `nan_speed`, `nan_turn`, and `nan_centroid_sep`.
+- Step 2 (`state-space pca`) computes per-run linear baselines once per
+  participant (`_subject_run_baselines`) when `measure = "db_run"`, aggregating
+  pre-go (−0.5 to −0.2 s) power directly by `(condition, run)` (`Fast`/`Slow`
+  labels) via `DataContainer.aggregate` and persisting linear baselines and
+  trial counts in `run_baselines.h5` (provenance records `n_runs_total` and
+  `n_runs_below_min_trials`; `log10` provides a sensitivity variant centred per
+  region without run baselines). Each band of single-trial HCP-MMP1 cortical
+  power at 600 Hz (excluding the 17 deep structures and any region without
+  finite values) is read in one HDF5 slice into a `coco-pipe` `DataContainer`
+  that cleans non-finite values once on load and verifies the trial count
+  against Step 1's trial table. Split means are aggregated directly in xarray in
+  `float64`, and one grand-average PCA per band (`n_components = 20`,
+  `covariance_eigh` solver) is fitted on the 4 groups in `FIT_GROUP_QUERIES`
+  over `fit_window_s` (−1.25 to +1.2 s). Leave-one-participant-out and
+  reference-matched split-half stability (`split_half_n >= 1`, default 200;
+  refits keep 20 components) match each refit to the full-fit components with
+  `coco-pipe` `match_components` and evaluate the leading `top_k` (default 4)
+  components. Projected split scores (`*_scores`) are stored in `float64` while
+  centred 20-component `single_trials` stay `float32` on disk.
+- Step 3 (`state-space geometry`) applies two trial-selection rules: Condition
+  means use every eligible trial at each sample where it has data; single-trial
+  measures use trials complete over the fit window. Per-participant condition
+  means are read directly from Step 2's `projections/<lock>/fit_scores` (cropped
+  to `fit_window_s` and sliced to `top_k` components) to compute
+  Gaussian-smoothed trajectory speed, hinge turn time, curvature
+  (`mean_curvature`), turning angle (`mean_turning_angle`), and tortuosity
+  (`tortuosity`) via `coco-pipe`, storing Step 2's `fit_counts` as
+  `condition_counts` and recording single-trial NaN exclusions in
+  `condition_dropped_nan_counts` (with the per-band dropped-trial total in
+  provenance). Pairwise matched-trial-count (equal-N) and cross-validated
+  split-half separation and speed evaluate the 6 fixed pairs in
+  `GEOMETRY_PAIR_SPECS` on Step 2 single-trial projections filtered through
+  `FIT_GROUP_QUERIES`. Gaussian smoothing uses
+  `smooth_sigmas_ms = (25.0, 10.0, 50.0)` (first entry primary, used for
+  curvature, turning angle, and tortuosity), cropping trajectories to
+  `turn_window_s` (−1.0 to +0.13 s) and `turn_wide_window_s` (−1.0 to +0.30 s)
+  before smoothing so post-window feedback activity cannot leak across the
+  +0.13 s edge. `geometry/summary.tsv` records NaN counts under `nan_speed`,
+  `nan_turn`, and `nan_centroid_sep`.
 
 **Storage → no single-trial source estimates.** An inverse operator is one
 matrix per run and stream (512 files); each analysis applies it to the data,
@@ -337,7 +348,7 @@ likely what was counted. A PCA inside each of six deep structures found
 Fast/Slow components in the cerebellum, pallidum, caudate and amygdala (the
 discussion adds the thalamus) in β, γ and high γ, as "a shift in power… even
 before the start of the trial". Through a minimum-norm operator those
-structures other than the cerebellum are 86–93% cortex (§4, Source
+structures other than the cerebellum are 85–93% cortex (§4, Source
 reconstruction); the cerebellum lies next to the neck muscles the paper's
 cleaning left in, and a sustained power shift between blocks in the muscle
 bands is what tonic neck tension would give. Any analysis that touches the
@@ -496,8 +507,8 @@ by under 0.1 dB in either group; the nine rise 0.05 dB more than the 23 around
 the decision (−0.25 to +0.5 s; p 0.003 DSS, 0.04 ICA). The residual muscle is
 therefore not time-locked to the trial and does not differ between Fast and
 Slow in the group; a single person's result can still carry it. These epochs
-are the ones the marks keep, before the outlier rule; on the final files every
-figure here is unchanged. On the final epochs Fast minus Slow at 65–100 Hz is
+are the ones the marks keep, before the outlier rule; after outlier rejection
+every figure here is unchanged, with Fast minus Slow at 65–100 Hz at
 +0.18 dB in the nine and +0.04 dB in the 23 (DSS, p 0.44), the rest as above.
 
 Resampling earlier aliases; resampling before ZapLine folds the higher
@@ -521,7 +532,7 @@ is not usable: its threshold is set from the segment's extremes, so it reports
 `find_ecg_events` on `EEG059`, which is stable to within 1.1% across lengths.
 
 **Cohort check.** Both streams were run and measured on all 319 recordings.
-The cardiac, ocular, and spectrum figures come from the final files; the rest
+The cardiac, ocular, and spectrum figures come from the cleaned files; the rest
 (apart from the post-repair flux-jump and bad-channel audits noted below) come
 from the run before flux-jump repair, and the 307 recordings without a jump
 came out identical in every sidecar field after that repair.
@@ -593,15 +604,16 @@ came out identical in every sidecar field after that repair.
 **Evoked response on the occipital rim.** The tonic muscle stages shrink it
 in the nine people with tonic muscle (see Streams). Every Fast and Slow run of
 all 32 people was tested with and without the stage, head movement regressed
-from both, and cut at the final go-locked epochs' events: 40 Hz low-pass, baseline −0.2
-to 0 s, 0–0.5 s analysed, all of a person's trials pooled. Noise is measured
+from both, and cut at the go-locked epochs' events: 40 Hz low-pass, baseline −0.2
+to 0 s, 0–0.5 s analysed, all of a person's trials pooled. Rerunning the
+cleaning reproduces the stored files to 1e-7 in all 256 runs. Noise is measured
 by the ±average (alternate trials sign-flipped), signal as evoked minus noise
 power. Whether what the stage removes is the evoked response is measured along
 the response's own shape: the removed average projected on the kept one, each
 from an independent half of the trials, as a share of the kept one ("along").
 It is measured on the 16 rim sensors and, in the space the analyses use, on
 the occipital regions (lingual, pericalcarine, cuneus, lateral occipital)
-through the stream's final inverse, one kernel for both versions.
+through the stream's inverse, one kernel for both versions.
 
 | Medians | DSS, the nine | DSS, the 23 | ICA, the nine | ICA, the 23 |
 |---|---|---|---|---|
@@ -687,9 +699,9 @@ rule in MNE's sample arithmetic; each lock sits at its behavioral offset; go
 cues fall 2.2 ms after trial start plus `tGO` at the median (8.7 ms at worst),
 so no trial is mispaired; the trigger channel and `events.tsv` agree within half
 a sample; each epoch equals the cleaned recording sample for sample; 299 channels at compensation grade 3, 600 Hz.
-On the final run the thresholds recomputed from the 32 subjects' amplitude
-tables equal the stored ones, and every file's outlier and kept counts equal
-the recomputation.
+Across the stored files, the thresholds recomputed from the 32 subjects'
+amplitude tables equal the stored ones, and every file's outlier and kept counts
+equal the recomputation.
 
 Marks fall evenly on Fast and Slow across the cohort (6.2% against 5.8% of
 go-locked events; Fast higher in 17 of 32 subjects) but not within every
@@ -704,7 +716,7 @@ both streams, four locks, analysis window, 270 magnetometers: an epoch counts
 as an outlier when any sensor's log peak-to-peak lies more than 5 robust SDs
 above that sensor's cohort median (rule fixed beforehand). 1.6–2.0% of kept
 epochs are outliers, and at the median subject none (measured before the
-head-movement regression; the final figures are in the table above).
+head-movement regression; the post-rejection figures are in the table above).
 
 | Subject | Outlier epochs (DSS / ICA) | Where | What |
 |---|---|---|---|
@@ -785,7 +797,7 @@ A peak-to-peak rule against the recording's own median catches at most half of
 the artifact windows (k = 6 times the median over all sensors, nearly all of
 them in H10), against a sensor's own median under a tenth. What remains after
 the regression is abnormal against the cohort, not within its recording,
-hence the outlier rule of the epoch rejection. On the final cleaned recordings,
+hence the outlier rule of the epoch rejection. On the cleaned recordings,
 windows that a region's score flags and the whole array's does not are
 0.07% (DSS) and 0.10% (ICA) of unmarked time, mostly temporal and focal muscle
 just under the whole-array threshold (score 6.0 against 7), and 0.03–0.06% of
@@ -903,31 +915,27 @@ sLORETA through the stored inverse, and band LCMV with filters from the pooled
 band covariance (with `--per-run`, also from each run's own covariance). The
 cerebellum from `aseg` is a volume, not its folded surface, which
 overestimates its net signal (Samuelsson et al., 2020); its magnitudes are
-upper bounds. The choices below were measured on the cortex-only operator; the
-volume adds sources that share the data's rank, and the cortical figures are
-not yet re-measured on the final operator.
+upper bounds.
 
-The table below comes from an earlier run across all 512 inverses in which the
-cleaning map `M` had not yet been applied to MNE's internal `_orig_sol` gain
-copy that `convert_forward_solution` rebuilds from (`cleaned_forward`, below);
-current cross-talk and point-spread tables come from `workflows/leakage.py` on
-the final operators. Earlier-run deep-structure leakage across all 512 inverses
-(median subject over its runs; 1,199–1,777 deep sources per subject, every
-structure present in all 32):
+Cohort deep-structure cross-talk across all 512 inverses (`workflows/leakage.py`,
+median over the 32 participants of each participant's 8-run median; 1,199–1,777
+deep sources per participant, every structure present in all 32,
+`unassigned_volume = 0.0` everywhere):
 
-| Structure (both sides) | own share, DSS / ICA | from the cortex | its sources peaking inside it | peaking in the cortex |
+| Structure (both sides) | sLORETA own, DSS / ICA | sLORETA from cortex | Pooled β LCMV own, DSS / ICA | Pooled β LCMV from cortex |
 |---|---|---|---|---|
-| caudate, putamen, pallidum, accumbens | 0.1–1.1% | 86–93% | 0% | 100% |
-| thalamus | 0.2% | 88–89% | 0% | 100% |
-| amygdala, hippocampus | 0.7–1.0% | 77–80% | 0% | 100% |
-| brainstem | 6.6 / 5.8% | 50–57% | 10 / 7% | 86–88% |
-| cerebellar cortex | 54 / 47% (40–59% across subjects) | 32–38% | 45 / 37% | 55–62% |
+| caudate, putamen, pallidum, accumbens | 0.1–0.9% / 0.1–1.0% | 85–93% | 0.1–0.8% / 0.1–0.8% | 62–85% |
+| thalamus | 0.2% / 0.2% | 88–89% | 0.1–0.2% / 0.2% | 69–75% |
+| amygdala, hippocampus | 0.6–0.8% / 0.7–0.9% | 77–80% | 0.5–0.6% / 0.5–0.7% | 54–62% |
+| brainstem | 5.2% / 5.8% | 55–56% | 4.0% / 4.4% | 46–47% |
+| cerebellar cortex | 49–51% / 47–48% | 36–39% | 44–47% / 47–51% | 27–31% |
 
-No cortical source peaks inside a deep structure: the leak runs from the deep
-structures into the cortex, not the reverse. Through the minimum-norm
-operator the basal ganglia, thalamus, amygdala and hippocampus cannot be told
-from the cortex; the cerebellum is the one deep structure that keeps about
-half of its estimate, and DSS keeps more of it than ICA in all 32.
+Through both minimum-norm and band LCMV operators, the basal ganglia, thalamus,
+amygdala, and hippocampus are dominated by cortical and neighbouring deep
+cross-talk (at most 1.0% own cross-talk energy at the cohort median). The
+cerebellar cortex retains about half of its own cross-talk energy in sLORETA and
+in theta–beta LCMV, falling to 37–41% in gamma LCMV and 29–33% in high-gamma
+LCMV as cortical cross-talk rises to 40–54%.
 
 **The empty room is taken through the trunk's temporal steps.** All 26 empty
 rooms were acquired at grade 0, unfiltered, at 1200 Hz; the cleaned
@@ -971,10 +979,10 @@ leadfield at the median source.
 
 **One-layer inner-skull BEM.** Study 1 records MEG only, so MNE's public one-layer inner-skull model (`mne.make_bem_model(subject, ico=4, conductivity=(0.3,))`, `mne.make_bem_solution`) models the magnetic field directly using each subject's inner skull surface without outer-skull or scalp shells (leadfields correlate 0.9997 with three-layer models, and five FreeSurfer watershed inner-skull surfaces cross the outer skull by 0.9–2.5 mm).
 
-**How each choice was made.** Every alternative was built on all 256 Fast and
-Slow runs, both streams, one factor at a time around a base, in two rounds
-(the second around the winners of the first), and scored per subject (mean
-over runs), paired over the 32:
+**How each choice was made.** Each inverse-modelling choice was evaluated on all
+256 Fast and Slow runs across both streams, varying one factor at a time around
+the selected baseline on the cortical source space and scoring per participant
+(mean over runs, paired across all 32):
 
 - *resolution*, from the resolution matrix against the leadfield the data
   actually carry (`M G`): peak localisation error and spatial spread of the
@@ -1001,37 +1009,18 @@ over runs), paired over the 32:
 | λ² | 1 | 1/9 (the paper's code) narrows the PSF and CTF spread (32 of 32) but loses beta lateralisation (0.054 against 0.072, DSS; better in 1 of 32, ICA 3) | 1/9 |
 | method | sLORETA | against dSPM: no PSF peak error (0 against 13.0 mm, DSS; ICA 19.3), a slightly narrower PSF (39.2 against 39.9 mm), the same CTF and motor lateralisation (within 0.002); eLORETA widens the CTF (16.5 against 14.6 mm, 32 of 32); MNE misplaces PSF peaks by 9 mm; LCMV loses 40% of the beta lateralisation (0.043 against 0.072, better in 0–1 of 32) and spreads widest (46.6 mm) | dSPM, eLORETA, MNE, LCMV |
 
-Method and λ² do not enter the stored operator; the measures above are for the
-stage that applies it. The cleaning-in-the-inverse, orientation and depth
-rows are from the two rounds and were not measured again; their resolution
-and visual comparisons used the measures as the rounds took them. The method
-and λ² rows were measured again across all 508 Fast and Slow recordings and
-streams with a kept epoch, each subject's runs averaged, on an earlier set of
-operators before the current source rebuild, using an inverse-check script no
-longer in the repository. In that run, the PSF and CTF are the magnitude of
-each estimate's three components to cortical sources along their normals
-through the cleaning map `M`, and the visual measure does not separate the
-minimum-norm methods (10–11% of the strongest sources in occipital cortex
-against 8.3% by chance, the regions' share of the cortex's sources; LCMV
-6.5%).
-
-| Earlier operator check / source stage, median subject | DSS | ICA |
-|---|---|---|
-| rank | 246 | 265 |
-| PSF peak error / spread | 0 / 39.2 mm | 0 / 41.3 mm |
-| CTF peak error / spread | 14.6 / 35.7 mm | 15.2 / 38.5 mm |
-| baseline whitening χ² | 1.9 | 4.2 |
-| motor lateralisation, beta / evoked | 0.072 / 0.30 | 0.079 / 0.31 |
-
-Resolution and lateralisation are sLORETA at λ² = 1, from that earlier inverse
-check; rank and whitening come from the source stage. With each stream's
-cleaning modelled, the DSS stream fits the noise model better and, at the
-median, has the narrower PSF and CTF; the ICA stream keeps slightly stronger
-motor lateralisation.
+Method and λ² do not enter the stored operator; the resolution and motor
+measures above guide the stage that applies it (sLORETA at λ² = 1; the visual
+measure puts 10–11% of the strongest sources in occipital cortex for the
+minimum-norm methods against 8.3% by chance, and 6.5% for LCMV). Across the
+stored operators, the median rank is 246 (DSS) and 265 (ICA), and with each
+stream's cleaning modelled in `M`, DSS gives lower baseline whitening χ² and
+narrower PSF and CTF spreads, while ICA retains slightly stronger motor
+lateralisation.
 
 **What each stream does to the sources.** All 256 Fast and Slow runs, three
 versions of each: the trunk (no cleaning; cleaned plus artifact, the same from
-either stream to 1e-7), DSS and ICA, each through its own final inverse, and
+either stream to 1e-7), DSS and ICA, each through its own inverse, and
 again all three through the trunk's inverse so that a difference is the data
 alone. Measured on the 68 cortical regions of the subject's own parcellation
 (sign-flipped mean of each region's sources, unnormalised estimate so that dB
@@ -1084,8 +1073,8 @@ eyes, ICA for muscle bursts and for keeping signal; tonic muscle they remove
 alike.
 
 **The saccadic spike reaches gamma; ICA keeps it, DSS halves it.** All 256
-Fast and Slow runs, each stream and the trunk through the stream's final
-inverse (sLORETA, λ² = 1, normal orientation, the 68 regions of the subject's
+Fast and Slow runs, each stream and the trunk through the stream's inverse
+(sLORETA, λ² = 1, normal orientation, the 68 regions of the subject's
 own parcellation): band-pass, Hilbert envelope, averaged around each
 horizontal saccade (the events the cleaning uses, windows clear of every mark)
 and around 1,000 random times, per subject over its runs. The excess peaks
