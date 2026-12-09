@@ -37,10 +37,11 @@ fly by `beamformer_power`), through the workflow (§4, Source reconstruction).
 
 **Band power — complete, both streams.** Single-trial power from the
 continuous cleaned runs through MNE (§2, Band power): 2,560 parts and 64
-assemblies across every kept epoch (the counts of §4 reproduced exactly). In all
-192 region files the trials equal the trial table and the epochs, no trial is
-all-NaN, no power is negative, and invalid samples are 0.07–0.13 % (at most
-0.44 %, H04 `go`); all 2,560 fsaverage parts hold every lock. Against the matrix route on H01 run 1 (both streams, three locks)
+assemblies across every kept epoch (the counts of §4
+reproduced exactly). In all 192 region files the trials equal the trial table
+and the epochs, no trial is all-NaN, no power is negative, and invalid samples
+are 0.07–0.13 % (at most 0.44 %, H04 `go`); all 2,560 fsaverage parts hold
+every lock. Against the matrix route on H01 run 1 (both streams, three locks)
 the two agree to a median of 1.6e-6, except in the two or three trials
 nearest each end of the run, where they differ by up to 5 % of a source's
 typical power, most in theta: the analytic signal is computed over the whole
@@ -158,9 +159,8 @@ sources found in the subject's own `aseg`.
   sign to cancel and commutes with windowing and morphing; a deep structure's
   is the mean over its sources of the summed power of the three orientations,
   which does not depend on the axes (the same call, with the subject's
-  `aseg`). `fsaverage` power comes from `SourceMorph.apply` on the power. One
-  sign-flipped time course per region is kept for connectivity, which needs
-  phase.
+  `aseg`). `fsaverage` power comes from `SourceMorph.apply` on the power. One sign-flipped time course per region is kept
+  for connectivity, which needs phase.
 - Stored at 600 Hz, linear, unnormalised: the 360 regions and 17 deep
   structures for every trial on scratch; every trial's 8,196 `fsaverage`
   sources (power morphed, never signed time courses) in `/project`, one HDF5
@@ -180,12 +180,11 @@ sources found in the subject's own `aseg`.
   responses out first: the task log gives every token's time, and the 5 Hz
   token stream adds power at 5 and 10 Hz (`pca_replication.md`, PhD hub), while
   after the press Fast and Slow show different streams
-  (`analysis_hypotheses.md` §2.4, PhD hub). MNE's `linear_regression_raw`
-  estimates the go cue's, each token jump's, the press's and the feedback's
-  responses over the whole run, so responses 200 ms apart are told apart, and
-  they are subtracted from the magnetometers before the band-pass. The first
-  copy stays, and every result can be read with and without the regressed
-  responses.
+  (`analysis_hypotheses.md` §2.4, PhD hub). MNE's `linear_regression_raw` estimates the go cue's, each token
+  jump's, the press's and the feedback's responses over the whole run, so
+  responses 200 ms apart are told apart, and they are subtracted from the
+  magnetometers before the band-pass. The first copy stays, and every result
+  can be read with and without the regressed responses.
 
 **Event-related fields → twelve condition averages per subject, signed, in
 regions, deep structures, fsaverage and sensors.** For each subject, stream and
@@ -366,11 +365,11 @@ per-subject and the correction per-session.
 
 Two cleaners run on one shared trunk. Each is followed by the same ASR step
 for muscle bursts, a tonic muscle stage of its own method, so the DSS stream
-contains no ICA, and the same head-movement regression. The streams differ in
-the cleaner and in the tonic muscle stage. Both streams are run on every
-recording and both carry through; they are compared on results, not chosen
-between in advance. Each stream persists its own cleaned recording and its own
-artifact estimate: three MEG files per run per stream output.
+contains no ICA, and the same head-movement regression. The streams differ in the cleaner and in the
+tonic muscle stage. Both streams are run on
+every recording and both carry through; they are compared on results, not
+chosen between in advance. Each stream persists its own cleaned recording and
+its own artifact estimate: three MEG files per run per stream output.
 
 **Shared trunk.**
 
@@ -687,8 +686,7 @@ which changes them: the kept epochs equal an independent recomputation of the
 rule in MNE's sample arithmetic; each lock sits at its behavioral offset; go
 cues fall 2.2 ms after trial start plus `tGO` at the median (8.7 ms at worst),
 so no trial is mispaired; the trigger channel and `events.tsv` agree within half
-a sample; each epoch equals the cleaned recording sample for sample; 299
-channels at compensation grade 3, 600 Hz.
+a sample; each epoch equals the cleaned recording sample for sample; 299 channels at compensation grade 3, 600 Hz.
 On the final run the thresholds recomputed from the 32 subjects' amplitude
 tables equal the stored ones, and every file's outlier and kept counts equal
 the recomputation.
@@ -768,12 +766,11 @@ subject's trials at every sensor and time point.
 | Others: evoked signal over noise | +0.06 to −0.06 dB, half improve | +0.07 to +0.18 dB, 21–25 of 28 improve |
 
 The continuous form removes H18's artifact and leaves everyone else as they
-were; it is the head-movement step of preprocessing (step 7). The trial-wise
-form fixes nothing here: its uniform −0.08 dB is the variance any nine
-regressors absorb from about 470 trials (10 log10(1 − 9/470) = −0.08 dB), which
-also accounts for most of its evoked gain, and it shifts the Fast − Slow maps
-below 8 Hz because head position differs between Fast and Slow runs (1.1 mm at
-the median, 6.2 mm in H30). Neither form reaches H10.
+were; it is the head-movement step of preprocessing (step 7). The trial-wise form fixes nothing here: its uniform −0.08 dB is the
+variance any nine regressors absorb from about 470 trials (10 log10(1 − 9/470)
+= −0.08 dB), which also accounts for most of its evoked gain, and it shifts the
+Fast − Slow maps below 8 Hz because head position differs between Fast and
+Slow runs (1.1 mm at the median, 6.2 mm in H30). Neither form reaches H10.
 
 **Marks that look only at the recording itself do not find what is left.**
 On 1 s windows of all 319 recordings, both streams, after the continuous
@@ -868,11 +865,11 @@ the source-space sidecar records the count per structure.
 deep field with cortical currents almost as well as with the deep source (a
 thalamic pattern at 98.5%; Krishnaswamy et al., 2017), and noise-normalised
 methods add spurious deep peaks, more for sLORETA than for dSPM (Attal and
-Schwartz, 2013). The leakage workflow (`meg_tokens/workflows/leakage.py`)
-therefore records leakage through MNE-Python's resolution functions
-(`make_inverse_resolution_matrix`, `make_lcmv_resolution_matrix`,
-`get_cross_talk`, and `get_point_spread`) under one shared definition for both
-sLORETA and band LCMV (per-run and pooled filters):
+Schwartz, 2013). The leakage workflow (`meg_tokens/workflows/leakage.py`) therefore records leakage through
+MNE-Python's resolution functions (`make_inverse_resolution_matrix`,
+`make_lcmv_resolution_matrix`, `get_cross_talk`, and `get_point_spread`) under
+one shared definition for both sLORETA and band LCMV (per-run and pooled
+filters):
 
 - **Test dipoles (columns):** the cleaned, surface-oriented forward (`M G` with
   `surf_ori=True`) with cortical test dipoles along the surface normal only
@@ -972,13 +969,7 @@ projector onto the exact null space of `M` still misses by `9.6%` (DSS) and
 own null space also differ from `M G` by 34% (DSS) and 14% (ICA) of the
 leadfield at the median source.
 
-**One-layer inner-skull BEM.** Study 1 records MEG only, so MNE's public
-one-layer inner-skull model
-(`mne.make_bem_model(subject, ico=4, conductivity=(0.3,))`,
-`mne.make_bem_solution`) models the magnetic field directly using each subject's
-inner skull surface without outer-skull or scalp shells (leadfields correlate
-0.9997 with three-layer models, and five FreeSurfer watershed inner-skull
-surfaces cross the outer skull by 0.9–2.5 mm).
+**One-layer inner-skull BEM.** Study 1 records MEG only, so MNE's public one-layer inner-skull model (`mne.make_bem_model(subject, ico=4, conductivity=(0.3,))`, `mne.make_bem_solution`) models the magnetic field directly using each subject's inner skull surface without outer-skull or scalp shells (leadfields correlate 0.9997 with three-layer models, and five FreeSurfer watershed inner-skull surfaces cross the outer skull by 0.9–2.5 mm).
 
 **How each choice was made.** Every alternative was built on all 256 Fast and
 Slow runs, both streams, one factor at a time around a base, in two rounds

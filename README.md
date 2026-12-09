@@ -1,7 +1,6 @@
 # MEG Tokens Task Analysis (DDM Project)
 
-Analysis library for decision-making dynamics on the **Tokens Task** with MEG.
-`archive/` iEEG notebooks are out of scope.
+Analysis library for decision-making dynamics on the **Tokens Task** with MEG. `archive/` iEEG notebooks are out of scope.
 
 ## Project Structure
 
@@ -19,14 +18,9 @@ Analysis library for decision-making dynamics on the **Tokens Task** with MEG.
     *   `io/`: BIDS derivative layout (`DerivativeLayout`) and state-space run layout
         (`StateSpaceLayout`).
 *   **`tests/`**: unit tests.
-*   **`docs/`**: [`behavior.md`](docs/behavior.md) (behavioral results, figures and their
-    conventions), [`meg.md`](docs/meg.md) (MEG pipeline specification, deviations from the
-    paper, open decisions, alignment QC and subject exclusion),
-    [`data_contract.md`](docs/data_contract.md) (persisted data and metadata).
+*   **`docs/`**: [`behavior.md`](docs/behavior.md) (behavioral results, figures and their conventions), [`meg.md`](docs/meg.md) (MEG pipeline specification, deviations from the paper, open decisions, alignment QC and subject exclusion), [`data_contract.md`](docs/data_contract.md) (persisted data and metadata).
 *   **`pyproject.toml`**: package metadata/deps.
-*   **`archive/`**: raw scripts copied from the external drives -- `DDM_scripts/`
-    (`scripts_new/` Python/Jupyter + `matlab_scripts/`), `DDM_analysis_scripts/` (Jupyter,
-    from `DDM/scripts/`).
+*   **`archive/`**: raw scripts copied from the external drives -- `DDM_scripts/` (`scripts_new/` Python/Jupyter + `matlab_scripts/`), `DDM_analysis_scripts/` (Jupyter, from `DDM/scripts/`).
 
 Dependencies point down this list and never back up: `core` → `io` → domain
 packages (`behavior`, `meg`, `analysis`, `reports`) → `workflows` → `cli`.

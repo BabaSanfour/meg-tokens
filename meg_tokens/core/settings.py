@@ -32,9 +32,7 @@ class EpochingConfig:
         for name, values, allowed in specs:
             unknown = sorted(set(values) - set(allowed))
             if unknown or not values:
-                raise ValueError(
-                    f"{name}s must be a non-empty subset of {list(allowed)}, got {list(values)}"
-                )
+                raise ValueError(f"{name}s must be a non-empty subset of {list(allowed)}, got {list(values)}")
 
 
 @dataclass(frozen=True)

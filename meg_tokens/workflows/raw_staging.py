@@ -291,9 +291,7 @@ def apply_raw_staging(
         )
         outputs.append(anat_path.fpath)
 
-    staged_subjects = (
-        sorted(set(staged["subject"])) if subject_filter is None else sorted(subject_filter)
-    )
+    staged_subjects = sorted(set(staged["subject"])) if subject_filter is None else sorted(subject_filter)
     for subject in staged_subjects:
         for tdms_path in _matching_tdms_files(project, subject):
             beh_path = write_beh_bids(tdms_path, bids_root=project.bids_root, task=project.task)

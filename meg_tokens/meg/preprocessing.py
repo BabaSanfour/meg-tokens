@@ -351,9 +351,7 @@ def dss_subtract(raw: mne.io.BaseRaw, bias) -> tuple[mne.io.BaseRaw, int]:
     return cleaned, n_removed
 
 
-def clean_dss(
-    raw: mne.io.BaseRaw, events: dict[str, np.ndarray],
-) -> tuple[mne.io.BaseRaw, int, dict]:
+def clean_dss(raw: mne.io.BaseRaw, events: dict[str, np.ndarray]) -> tuple[mne.io.BaseRaw, int, dict]:
     """Cardiac, blinks, then saccades in each direction -- each a DSS bias
     locked to one artifact's events.
 
@@ -457,9 +455,7 @@ def _spectral_slope(sources: np.ndarray, sfreq: float) -> np.ndarray:
     return np.polyfit(np.log10(freqs[fit]), np.log10(power[:, fit]).T, 1)[0]
 
 
-def remove_tonic_muscle_dss(
-    raw: mne.io.BaseRaw, *, copy: bool = False,
-) -> tuple[mne.io.BaseRaw, int, dict]:
+def remove_tonic_muscle_dss(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, int, dict]:
     """DSS biased to 30-140 Hz power, in place.
 
     Components are ordered by the share of their power in the band, on the
@@ -497,9 +493,7 @@ def remove_tonic_muscle_dss(
     return raw, n_removed, {"components": n_removed}
 
 
-def remove_tonic_muscle_ica(
-    raw: mne.io.BaseRaw, *, copy: bool = False,
-) -> tuple[mne.io.BaseRaw, int, dict]:
+def remove_tonic_muscle_ica(raw: mne.io.BaseRaw, *, copy: bool = False) -> tuple[mne.io.BaseRaw, int, dict]:
     """A second ICA, in place, removing every component whose spectrum does
     not fall steeply enough.
 

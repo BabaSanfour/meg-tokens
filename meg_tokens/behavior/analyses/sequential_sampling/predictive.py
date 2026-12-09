@@ -133,9 +133,7 @@ def simulated_trial_features(
             sample = solver.solve(conditions={"lead_path": path}).sample(
                 n_draws, seed=int(rng.integers(2**31))
             )
-            draws: list[tuple[float, bool] | None] = [
-                (float(t), True) for t in sample.choice_upper
-            ] + [
+            draws: list[tuple[float, bool] | None] = [(float(t), True) for t in sample.choice_upper] + [
                 (float(t), False) for t in sample.choice_lower
             ]
             # Draws that never reached a threshold leave a gap; keeping them as
@@ -250,9 +248,7 @@ def urgency_time_course_statistics(
     """
     rows = []
     for model, model_rows in course.groupby("model", sort=True):
-        wide = model_rows.pivot_table(
-            index=["subject", "time_s"], columns="condition", values="urgency",
-        )
+        wide = model_rows.pivot_table(index=["subject", "time_s"], columns="condition", values="urgency")
         for time in times_s:
             at = wide.xs(round(float(time), 3), level="time_s")[list(TASK_CONDITIONS)].dropna()
             rows.append({

@@ -106,9 +106,7 @@ def test_urgency_uses_the_solver_floor_of_one_token_step():
 
 
 def test_fast_minus_slow_urgency_is_tested_at_each_requested_time():
-    from meg_tokens.behavior.analyses.sequential_sampling.predictive import (
-        urgency_time_course_statistics,
-    )
+    from meg_tokens.behavior.analyses.sequential_sampling.predictive import urgency_time_course_statistics
 
     rows = []
     for index in range(5):

@@ -81,11 +81,7 @@ def figure_grid(
     height_ratios: Sequence[float] | None = None,
 ) -> tuple[Figure, np.ndarray]:
     """Create a styled figure and a 2-D ``(n_rows, n_cols)`` array of Axes."""
-    fig_width = (
-        (WIDTH_DOUBLE_IN if width == "double" else WIDTH_SINGLE_IN)
-        if isinstance(width, str)
-        else width
-    )
+    fig_width = (WIDTH_DOUBLE_IN if width == "double" else WIDTH_SINGLE_IN) if isinstance(width, str) else width
     fig, axes = plt.subplots(
         n_rows,
         n_cols,

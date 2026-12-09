@@ -120,9 +120,7 @@ def main():
     )
     parser.add_argument("bids_root", type=Path)
     parser.add_argument("--subjects", nargs="+", help="Default: every staged sub-H* subject.")
-    parser.add_argument(
-        "--verbose", action="store_true", help="Print every run, not just problems.",
-    )
+    parser.add_argument("--verbose", action="store_true", help="Print every run, not just problems.")
     args = parser.parse_args()
 
     subject_dirs = sorted(
@@ -229,9 +227,7 @@ def main():
 
             outcome = simulate_alignment(subject, condition, run, starts, gos, beh)
             if not outcome["ok"]:
-                problems.append(
-                    f"{subject} {condition}{run}: go-alignment fails -- {outcome['error']}"
-                )
+                problems.append(f"{subject} {condition}{run}: go-alignment fails -- {outcome['error']}")
             elif outcome["max_residual_ms"] > MAX_ALIGNMENT_RESIDUAL_MS:
                 max_res = outcome["max_residual_ms"]
                 problems.append(
@@ -248,10 +244,7 @@ def main():
     combined = pd.concat(audits, ignore_index=True)
     never = combined[combined["never_started"]]
     started = combined[~combined["never_started"]]
-    print(
-        f"\n===== {len(subject_dirs)} subject(s), {len(audits)} run(s), "
-        f"{len(combined)} trials ====="
-    )
+    print(f"\n===== {len(subject_dirs)} subject(s), {len(audits)} run(s), {len(combined)} trials =====")
     print(f"OUTCOME_NEVER_STARTED trials:      {len(never)}")
     print(f"  with a Start pulse:              {int(never['has_start'].sum())}/{len(never)}")
     print(f"  with NO go-cue (as assumed):     {int((never['n_go'] == 0).sum())}/{len(never)}")

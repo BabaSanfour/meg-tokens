@@ -122,13 +122,9 @@ def band_noise_covariances(
         band_raw = band_passed(raw, band)
         valid = valid_sample_mask(raw, band)
         if not valid.any():
-            raise ValueError(
-                f"empty-room recording has no valid samples left after trimming {band} filter edges"
-            )
+            raise ValueError(f"empty-room recording has no valid samples left after trimming {band} filter edges")
         kept = mne.io.RawArray(band_raw.get_data()[:, valid], band_raw.info.copy(), verbose=False)
-        covariances[band] = mne.compute_raw_covariance(
-            kept, picks="mag", method=BAND_COVARIANCE_METHOD, verbose=False,
-        )
+        covariances[band] = mne.compute_raw_covariance(kept, picks="mag", method=BAND_COVARIANCE_METHOD, verbose=False)
         records[band] = {
             "band": band,
             "method": BAND_COVARIANCE_METHOD,
@@ -150,21 +146,11 @@ def head_model(
     form one volume source space (``single_volume=True``, ``add_interpolator=False``).
     """
     model = mne.make_bem_model(
-        subject,
-        ico=BEM_ICO,
-        conductivity=BEM_CONDUCTIVITY,
-        subjects_dir=subjects_dir,
-        verbose=False,
+        subject, ico=BEM_ICO, conductivity=BEM_CONDUCTIVITY, subjects_dir=subjects_dir, verbose=False,
     )
     bem = mne.make_bem_solution(model, verbose=False)
-    record = {
-        "conductivity": list(BEM_CONDUCTIVITY),
-        "ico": BEM_ICO,
-        "n_layers": len(BEM_CONDUCTIVITY),
-    }
-    src = mne.setup_source_space(
-        subject, spacing=SPACING, add_dist=False, subjects_dir=subjects_dir, verbose=False,
-    )
+    record = {"conductivity": list(BEM_CONDUCTIVITY), "ico": BEM_ICO, "n_layers": len(BEM_CONDUCTIVITY)}
+    src = mne.setup_source_space(subject, spacing=SPACING, add_dist=False, subjects_dir=subjects_dir, verbose=False)
     src += mne.setup_volume_source_space(
         subject, pos=VOLUME_SPACING_MM, mri="aseg.mgz", bem=bem, volume_label=list(VOLUME_LABELS),
         subjects_dir=subjects_dir, single_volume=True, add_interpolator=False, verbose=False,
@@ -201,9 +187,7 @@ def deep_structures(
     return {name: np.flatnonzero(weights[index] > 0) for index, name in enumerate(VOLUME_LABELS)}
 
 
-def cleaning_operator(
-    cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: int,
-) -> tuple[np.ndarray, dict]:
+def cleaning_operator(cleaned: mne.io.BaseRaw, artifact: mne.io.BaseRaw, rank: int) -> tuple[np.ndarray, dict]:
     """The linear map the stream applied to the magnetometers, estimated from its own output.
 
     DSS, ICA and the tonic stages subtract components through their own
@@ -251,17 +235,11 @@ def cleaned_forward(info: mne.Info, fwd: mne.Forward, operator: np.ndarray) -> m
     Both arrays must therefore hold ``M G`` in the free Cartesian basis.
     """
     if fwd.get("sol_grad") is not None:
-        raise ValueError(
-            "cleaned_forward does not support forwards with gradient matrices (sol_grad)"
-        )
+        raise ValueError("cleaned_forward does not support forwards with gradient matrices (sol_grad)")
     if fwd["surf_ori"] or fwd["source_ori"] != FIFF.FIFFV_MNE_FREE_ORI:
-        raise ValueError(
-            "cleaned_forward requires a free-orientation Cartesian forward (surf_ori=False)"
-        )
+        raise ValueError("cleaned_forward requires a free-orientation Cartesian forward (surf_ori=False)")
     if not np.array_equal(fwd["sol"]["data"], fwd["_orig_sol"]):
-        raise ValueError(
-            "fwd['sol']['data'] and fwd['_orig_sol'] must match before applying the cleaning map"
-        )
+        raise ValueError("fwd['sol']['data'] and fwd['_orig_sol'] must match before applying the cleaning map")
     names = magnetometer_names(info)
     fwd = fwd.copy()
     rows = [fwd["sol"]["row_names"].index(name) for name in names]
@@ -345,8 +323,7 @@ def inverse_matrix(
     """
     if info["projs"] or inv["projs"]:
         raise ValueError(
-            "inverse_matrix expects zero SSP projectors "
-            f"(got info={len(info['projs'])}, inv={len(inv['projs'])})"
+            f"inverse_matrix expects zero SSP projectors (got info={len(info['projs'])}, inv={len(inv['projs'])})"
         )
     names = list(inv["eigen_fields"]["col_names"])
     ev_id = _identity(info, names)
@@ -399,9 +376,7 @@ def resolution_matrix(
     is_inverse = isinstance(estimator, mne.minimum_norm.InverseOperator)
     if not is_inverse:
         good_noise_ch = [
-            name
-            for name in estimator["noise_cov"]["names"]
-            if name not in estimator["noise_cov"]["bads"]
+            name for name in estimator["noise_cov"]["names"] if name not in estimator["noise_cov"]["bads"]
         ]
         if list(estimator["ch_names"]) != good_noise_ch:
             raise ValueError(
@@ -409,11 +384,7 @@ def resolution_matrix(
                 "required by mne.beamformer.make_lcmv_resolution_matrix"
             )
     fwd_surf = mne.convert_forward_solution(
-        cleaned_forward(info, fwd, operator),
-        surf_ori=True,
-        force_fixed=False,
-        copy=True,
-        verbose=False,
+        cleaned_forward(info, fwd, operator), surf_ori=True, force_fixed=False, copy=True, verbose=False,
     )
     if is_inverse:
         resmat = mne.minimum_norm.make_inverse_resolution_matrix(

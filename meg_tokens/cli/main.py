@@ -71,7 +71,8 @@ def build_parser() -> argparse.ArgumentParser:
     behavior_commands = behavior.add_subparsers(dest="behavior_command", required=True)
 
     ingest = behavior_commands.add_parser(
-        "ingest", help="Parse TDMS runs into behavior derivatives.",
+        "ingest",
+        help="Parse TDMS runs into behavior derivatives.",
     )
     ingest.add_argument("--subjects", nargs="+")
     ingest.add_argument("--dry-run", dest="dry_run", action="store_true")
@@ -210,27 +211,17 @@ def build_parser() -> argparse.ArgumentParser:
     band_power.add_argument(
         "--locks", nargs="+", choices=EPOCH_LOCKS, help="default: enter, go, decision, feedback",
     )
-    band_power.add_argument(
-        "--n-jobs", type=int, default=1, help="cores for filtering (default: 1)",
-    )
-    band_power.add_argument(
-        "--induced",
-        action="store_true",
-        help="take every task event's response out first and write the second copy",
-    )
+    band_power.add_argument("--n-jobs", type=int, default=1, help="cores for filtering (default: 1)")
+    band_power.add_argument("--induced", action="store_true",
+                            help="take every task event's response out first and write the second copy")
     band_power.add_argument(
         "--source-root", help="read inverse operators from this root (default: bids_root)",
     )
-    band_power.add_argument(
-        "--output-root",
-        help="write the region part under this root instead of the BIDS root",
-    )
+    band_power.add_argument("--output-root", help="write the region part under this root instead of the BIDS root")
     band_power.add_argument(
         "--fsaverage-root",
-        help=(
-            "also write every trial's power on fsaverage under this root "
-            "(about 24 TB for the cohort); empty for none"
-        ),
+        help="also write every trial's power on fsaverage under this root (about 24 TB for the cohort); "
+        "empty for none",
     )
 
     beamformer_power = meg_commands.add_parser(
@@ -286,9 +277,7 @@ def build_parser() -> argparse.ArgumentParser:
         "band-power-means-fsaverage", help="Subject mean fsaverage band power per condition."
     )
     band_power_means_fsaverage.add_argument("--subjects", nargs="+", required=True)
-    band_power_means_fsaverage.add_argument(
-        "--streams", nargs="+", choices=STREAMS, default=list(STREAMS),
-    )
+    band_power_means_fsaverage.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
     band_power_means_fsaverage.add_argument("--bands", nargs="+")
     band_power_means_fsaverage.add_argument("--locks", nargs="+", choices=EPOCH_LOCKS)
     band_power_means_fsaverage.add_argument("--fsaverage-root", required=True)
@@ -374,7 +363,7 @@ def build_parser() -> argparse.ArgumentParser:
     checks_report.add_argument("--output-root")
 
     coreg_report = report_commands.add_parser(
-        "coreg", help="Rebuild MEG-MRI coregistration QC figures.",
+        "coreg", help="Rebuild MEG-MRI coregistration QC figures."
     )
     coreg_report.add_argument("--subjects", nargs="+")
     coreg_report.add_argument("--output-root")

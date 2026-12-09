@@ -47,15 +47,10 @@ def source_models(
         emptyroom, hours = nearest_emptyroom(project.bids_root, subject)
         er_raw, er_record = preprocess_emptyroom(emptyroom)
         meta = runtime_provenance(packages=("mne",))
-        cov = mne.compute_raw_covariance(
-            er_raw, picks="mag", method=COVARIANCE_METHOD, verbose=False,
-        )
+        cov = mne.compute_raw_covariance(er_raw, picks="mag", method=COVARIANCE_METHOD, verbose=False)
         cov.save(paths["cov"], overwrite=True, verbose=False)
         save_sidecar(paths["cov"], {
-            **meta,
-            **er_record,
-            "method": COVARIANCE_METHOD,
-            "hours_from_recording": round(hours, 1),
+            **meta, **er_record, "method": COVARIANCE_METHOD, "hours_from_recording": round(hours, 1),
         })
         band_covs, band_records = band_noise_covariances(er_raw)
         for band, band_cov in band_covs.items():
@@ -137,9 +132,7 @@ def source_operators(
     recordings = {
         stream: {
             kind: require_file(path, purpose=f"{run_label} {stream} {kind}")
-            for kind, path in stream_paths(
-                layout, run.subject, run.condition, run.run, stream,
-            ).items()
+            for kind, path in stream_paths(layout, run.subject, run.condition, run.run, stream).items()
         }
         for stream in streams
     }

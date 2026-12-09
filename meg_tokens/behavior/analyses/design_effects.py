@@ -443,9 +443,7 @@ def condition_order_effects(features: pd.DataFrame) -> pd.DataFrame:
         ]
         first_condition = str(first_block["condition"].iloc[0]).lower()
         means = {
-            name: float(
-                np.mean(finite_values(subject_trials.loc[subject_condition == name, "dt_ms"]))
-            )
+            name: float(np.mean(finite_values(subject_trials.loc[subject_condition == name, "dt_ms"])))
             if (subject_condition == name).any()
             else float("nan")
             for name in TASK_CONDITIONS

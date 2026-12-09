@@ -17,8 +17,7 @@ from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.core.constants import CLEANING_CHECK_BANDS, STREAMS
 from meg_tokens.io import DerivativeLayout, require_file, save_sidecar
 from meg_tokens.meg.checks import (
-    artifact_locked, clean_spectra, line_noise, line_noise_qa,
-    random_times, rim_index, tonic_muscle_mask,
+    artifact_locked, clean_spectra, line_noise, line_noise_qa, random_times, rim_index, tonic_muscle_mask,
 )
 from meg_tokens.meg.meg_bids import raw_meg_path, raw_meg_sessions, resolve_subjects
 from meg_tokens.meg.preprocessing import (
@@ -36,18 +35,11 @@ LOCKED_PEAK_WINDOW_S = (-0.1, 0.3)
 def _layouts(
     project: ProjectConfig, output_root: Optional[str | Path]
 ) -> tuple[DerivativeLayout, DerivativeLayout]:
-    return (
-        DerivativeLayout(project.bids_root, task=project.task),
-        DerivativeLayout(output_root or project.bids_root, task=project.task),
-    )
+    return (DerivativeLayout(project.bids_root, task=project.task),
+            DerivativeLayout(output_root or project.bids_root, task=project.task))
 
 
-def cleaning_checks(
-    project: ProjectConfig,
-    subject: str,
-    *,
-    output_root: Optional[str | Path] = None,
-) -> WorkflowResult:
+def cleaning_checks(project: ProjectConfig, subject: str, *, output_root: Optional[str | Path] = None) -> WorkflowResult:
     """Line-noise spectra, clean spectra, and artifact-locked averages per staged run.
 
     Every compared version carries the union of both streams' marks (each holds the
@@ -67,33 +59,19 @@ def cleaning_checks(
             run_label = f"{run.condition}{run.run}"
             runs.append(run_label)
             group = handle.create_group(run_label)
-            source = raw_meg_path(
-                project.bids_root, subject, run.condition, run.run, task=project.task
-            ).fpath
-            streams = {
-                stream: stream_paths(layout, subject, run.condition, run.run, stream)
-                for stream in STREAMS
-            }
-            held = [
-                mne.io.read_raw_fif(paths["cleaned"], verbose=False).annotations
-                for paths in streams.values()
-            ]
+            source = raw_meg_path(project.bids_root, subject, run.condition, run.run, task=project.task).fpath
+            streams = {stream: stream_paths(layout, subject, run.condition, run.run, stream) for stream in STREAMS}
+            held = [mne.io.read_raw_fif(paths["cleaned"], verbose=False).annotations for paths in streams.values()]
             marks = sum(held[1:], held[0])
             raw, _ = read_staged_raw(source)
             repair_flux_jumps(raw)
             names = magnetometer_names(raw.info)
             line_freqs, lines = line_noise(raw)
-            raw_freqs, raw_spectrum = clean_spectra(
-                {"raw": raw.set_annotations(marks, verbose=False)}
-            )
+            raw_freqs, raw_spectrum = clean_spectra({"raw": raw.set_annotations(marks, verbose=False)})
             del raw
 
-            cleaned = {
-                stream: mne.io.read_raw_fif(
-                    paths["cleaned"], preload=True, verbose=False
-                ).set_annotations(marks)
-                for stream, paths in streams.items()
-            }
+            cleaned = {stream: mne.io.read_raw_fif(paths["cleaned"], preload=True, verbose=False).set_annotations(marks)
+                       for stream, paths in streams.items()}
             trunk = cleaned[first_stream].copy()
             picks = magnetometer_picks(trunk.info)
             artifacts = {
@@ -113,9 +91,7 @@ def cleaning_checks(
                     f"{subject} {run_label}: raw and cleaned spectra differ in frequency"
                 )
             events = artifact_events(trunk)
-            events["random"] = random_times(
-                trunk.n_times, trunk.info["sfreq"], max(len(events["ecg"]), 1), seed=index
-            )
+            events["random"] = random_times(trunk.n_times, trunk.info["sfreq"], max(len(events["ecg"]), 1), seed=index)
             times, courses, kept = artifact_locked(versions, events)
 
             datasets = {
@@ -131,26 +107,18 @@ def cleaning_checks(
                 dtype = np.float32 if data.ndim > 1 else None
                 group.create_dataset(name, data=np.asarray(data, dtype=dtype))
             group.create_dataset("rim", data=rim_index(names))
-            group.attrs.update({
-                "condition": run.condition,
-                "run": str(run.run),
-                "trunk_mismatch_t": mismatch,
-                **line_noise_qa(line_freqs, lines),
-                **{f"kept_{k.replace('/', '_')}": int(n) for k, n in kept.items()},
-                **{f"events_{kind}": int(len(s)) for kind, s in events.items()},
-            })
+            group.attrs.update({"condition": run.condition, "run": str(run.run), "trunk_mismatch_t": mismatch,
+                                **line_noise_qa(line_freqs, lines),
+                                **{f"kept_{k.replace('/', '_')}": int(n) for k, n in kept.items()},
+                                **{f"events_{kind}": int(len(s)) for kind, s in events.items()}})
             inputs.append(source)
             for paths in streams.values():
                 inputs.extend((paths["cleaned"], paths["artifact"]))
             del cleaned, trunk, versions
     partial.replace(path)
-    save_sidecar(path, {
-        "stage": "cleaning_checks", "subject": subject, "runs": runs,
-        "inputs": [str(p) for p in inputs],
-    })
-    return WorkflowResult(
-        stage="cleaning_checks", outputs=(path,), settings={"subject": subject}
-    )
+    save_sidecar(path, {"stage": "cleaning_checks", "subject": subject, "runs": runs,
+                        "inputs": [str(p) for p in inputs]})
+    return WorkflowResult(stage="cleaning_checks", outputs=(path,), settings={"subject": subject})
 
 
 def _finite(value):
@@ -163,10 +131,7 @@ def _finite(value):
 
 
 def checks_group(
-    project: ProjectConfig,
-    *,
-    subjects: Optional[Sequence[str]] = None,
-    output_root: Optional[str | Path] = None,
+    project: ProjectConfig, *, subjects: Optional[Sequence[str]] = None, output_root: Optional[str | Path] = None,
 ) -> WorkflowResult:
     """Cohort cleaning summaries and report sidecar numbers.
 
@@ -182,10 +147,8 @@ def checks_group(
     n_recordings = 0
 
     for subject in selected:
-        source = require_file(
-            layout.checks(subject=subject, check="cleaning"),
-            purpose=f"{subject} cleaning checks; run `meg checks --check cleaning` first",
-        )
+        source = require_file(layout.checks(subject=subject, check="cleaning"),
+                              purpose=f"{subject} cleaning checks; run `meg checks --check cleaning` first")
         inputs.append(source)
         subject_runs: dict[str, list[np.ndarray]] = {}
         with h5py.File(source, "r") as handle:
@@ -242,10 +205,7 @@ def checks_group(
 
     numbers: dict[str, dict] = {"stream_change_db": {}, "artifact_peak_db": {}}
     numbers["line_qa"] = {
-        key: {
-            "median": round(float(np.median([np.mean(v) for v in per.values()])), 3),
-            "n_subjects": len(per),
-        }
+        key: {"median": round(float(np.median([np.mean(v) for v in per.values()])), 3), "n_subjects": len(per)}
         for key, per in qa.items()
     }
     for place in ("median", "rim"):
@@ -271,11 +231,9 @@ def checks_group(
             numbers["artifact_peak_db"][kind] = None
             continue
         peak = np.flatnonzero(window)[np.nanargmax(curves["trunk"][window])]
-        numbers["artifact_peak_db"][kind] = {
-            "time_s": round(float(times[peak]), 3),
-            **{v: round(float(c[peak]), 1) for v, c in curves.items()},
-            **{f"{v}_max": round(float(np.nanmax(c[window])), 1) for v, c in curves.items()},
-        }
+        numbers["artifact_peak_db"][kind] = {"time_s": round(float(times[peak]), 3),
+                                             **{v: round(float(c[peak]), 1) for v, c in curves.items()},
+                                             **{f"{v}_max": round(float(np.nanmax(c[window])), 1) for v, c in curves.items()}}
     tonic_subjects = [s for s, flag in zip(selected, nine) if flag]
     save_sidecar(cleaning, {
         "stage": "cleaning_checks_group",
@@ -285,6 +243,5 @@ def checks_group(
         "numbers": _finite(numbers),
         "inputs": [str(p) for p in inputs],
     })
-    return WorkflowResult(
-        stage="checks_group", outputs=(cleaning,), settings={"subjects": selected}
-    )
+    return WorkflowResult(stage="checks_group", outputs=(cleaning,),
+                          settings={"subjects": selected})

@@ -186,8 +186,7 @@ class MatchResult:
     match_method: str  # "fingerprint" | "ambiguous" | "found" | "not_found"
     meg_start_pulse_count: Optional[int]
     behavior_trial_count: Optional[int]
-    # "exact" | "within_tolerance" | "mismatch" | "not_applicable" | "not_checked"
-    count_agreement: str
+    count_agreement: str  # "exact" | "within_tolerance" | "mismatch" | "not_applicable" | "not_checked"
     action: str  # "stage" | "review"
     note: str = ""
     # Fingerprint evidence for this row, when a fingerprint was scored:
@@ -550,8 +549,7 @@ def _build_result(
             note,
             "Start-pulse count differs from a documented "
             "KNOWN_TRAILING_TRIAL_MISMATCHES case (see docs/meg.md, "
-            "Trailing-boundary mismatches) -- independently verified as "
-            "boundary-only, staging anyway.",
+            "Trailing-boundary mismatches) -- independently verified as boundary-only, staging anyway.",
         ]))
     return MatchResult(
         subject=run.subject,
@@ -756,9 +754,7 @@ def match_subject_assets(
         _asset_result(
             subject, "anat", discover_anat(subjects_dir, subject),
             date="",
-            missing_note=(
-                f"No FreeSurfer {RAW_T1_RELATIVE_PATH} under subjects_dir ({subjects_dir})."
-            ),
+            missing_note=f"No FreeSurfer {RAW_T1_RELATIVE_PATH} under subjects_dir ({subjects_dir}).",
         ),
     ]
 

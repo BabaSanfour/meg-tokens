@@ -100,17 +100,15 @@ derivatives/sub-H01/meg/sub-H01_task-tokens_run-1_proc-dss_desc-fast-go_epo.json
 Go cues come from the raw BIDS `events.tsv`, paired with the run's started
 trials. The recordings carry no press or feedback trigger, so the other locks
 sit at a behavioral offset from the go cue (`rawRT`, `tTrialEnd - tGO`,
-`dt_ms`); a trial without a response has no `enter` or `decision` epoch. Epochs
-keep the MEG and reference sensors, carry the trial features plus `tGO`,
-`tEnterTarget`, `tTrialEnd`, `go_onset_s` and `lock_onset_s` as metadata, and
-span the lock's analysis window. An epoch whose window touches a `BAD`
-annotation or runs past the recording is dropped and its reason kept in the drop
-log; anything filtered is filtered on the continuous recording, not on the
-epochs. An epoch the marks keep is still dropped, as `OUTLIER`, when any
+`dt_ms`); a trial without a response has no `enter` or `decision` epoch. Epochs keep the MEG and reference sensors, carry the trial features
+plus `tGO`, `tEnterTarget`, `tTrialEnd`, `go_onset_s` and `lock_onset_s` as
+metadata, and span the lock's analysis window. An epoch whose window touches a
+`BAD` annotation or runs past the recording is dropped and its reason kept in
+the drop log; anything filtered is filtered on the continuous recording, not
+on the epochs. An epoch the marks keep is still dropped, as `OUTLIER`, when any
 magnetometer's log peak-to-peak over its analysis window exceeds that sensor's
-cohort threshold for the stream and lock. The sidecar records the window,
-`outlier_sd`, the counts, the go cues reconstructed, trials excluded or
-truncated, and the dropped epochs by reason.
+cohort threshold for the stream and lock. The sidecar records the window, `outlier_sd`, the counts, the go cues
+reconstructed, trials excluded or truncated, and the dropped epochs by reason.
 A file whose rejection kept no epoch (16 of 2,048, all H10's) is still written
 with its sidecar (`n_epochs` 0) as the record of why; MNE reads it back without
 its metadata columns, and `epoched_meg_runs` does not return it.
@@ -644,9 +642,9 @@ shares a path. `behavior ssm-aggregate` pools a subject's whole-subject table,
 or its three condition tables when there is none, checks that every
 condition × model row is present and that the parts carry matching git
 provenance, and is the only writer of the `ssm*` group tables. `behavior
-characterization` neither reads nor writes any `ssm*` table. `behavior subjects`
-prints the subject list the steps agree on. Every model needs the optional
-`pyddm` dependency (`pip install meg-tokens[modeling]`). The code is the package
+characterization` neither reads nor writes any `ssm*` table. `behavior subjects` prints the subject list the
+steps agree on. Every model needs the optional `pyddm` dependency
+(`pip install meg-tokens[modeling]`). The code is the package
 `meg_tokens/behavior/analyses/sequential_sampling/` (`models`, `fitting`,
 `evaluation`, `recovery`).
 
@@ -699,6 +697,6 @@ generations) did not stop at its iteration limit; `start_objectives`,
 model reduces there to a simpler one in the set (`collapse_rate`,
 `additive_scale`, `start_fraction` or `nondecision_spread_s` at 0,
 `filter_tau_s` at its upper limit) and in `boundary_parameters` otherwise;
-`boundary_hit` flags the latter. Neither kind gets a standard error.
-Anticipations (non-positive `dt_ms`) are dropped rather than flagged -- the one
-place in the pipeline a trial is deleted.
+`boundary_hit` flags the latter. Neither kind gets a standard error. Anticipations (non-positive `dt_ms`)
+are dropped rather than flagged -- the one place in the pipeline a trial is
+deleted.

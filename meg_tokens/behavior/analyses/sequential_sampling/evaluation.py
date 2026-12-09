@@ -249,11 +249,7 @@ def heldout_pairwise_model_statistics(
     rows = []
     for model_a, model_b in pairs:
         for condition, group in wide.groupby(level="condition", sort=True):
-            differences = (
-                (group[model_a] - group[model_b])
-                .replace([np.inf, -np.inf], np.nan)
-                .dropna()
-            )
+            differences = (group[model_a] - group[model_b]).replace([np.inf, -np.inf], np.nan).dropna()
             if differences.empty:
                 continue
             contrast = paired_contrast_from_differences(differences)
@@ -347,11 +343,7 @@ def robustness_settings(configuration: str) -> FitSettings:
             ranges[parameter] = (lower, 2.0 * upper)
     if configuration == "nondecision_below_zero":
         ranges["nondecision_s"] = (NONDECISION_FLOOR_S, ranges["nondecision_s"][1])
-    step = (
-        2 * DEFAULT_SETTINGS.solver_step_s
-        if configuration == "solver_20ms"
-        else DEFAULT_SETTINGS.solver_step_s
-    )
+    step = 2 * DEFAULT_SETTINGS.solver_step_s if configuration == "solver_20ms" else DEFAULT_SETTINGS.solver_step_s
     return replace(DEFAULT_SETTINGS, solver_step_s=step, parameter_ranges=ranges)
 
 
@@ -401,15 +393,7 @@ def robustness_statistics(robustness: pd.DataFrame) -> pd.DataFrame:
     """
     require_columns(
         robustness,
-        [
-            "configuration",
-            "subject",
-            "condition",
-            "model",
-            "delta_bic",
-            "converged",
-            "boundary_hit",
-        ],
+        ["configuration", "subject", "condition", "model", "delta_bic", "converged", "boundary_hit"],
     )
     rows = []
     for (configuration, condition, model), group in robustness.groupby(
@@ -520,10 +504,7 @@ def _cell_predictions(
     quantile_rows = []
     class_groups = [
         ("all", frame),
-        *(
-            (name, frame.loc[frame["trial_class"] == name])
-            for name in sorted(frame["trial_class"].unique())
-        ),
+        *((name, frame.loc[frame["trial_class"] == name]) for name in sorted(frame["trial_class"].unique())),
     ]
     for trial_class, group in class_groups:
         weights = group["lead_path"].value_counts() / len(group)

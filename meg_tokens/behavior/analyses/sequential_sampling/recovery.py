@@ -367,9 +367,7 @@ def parameter_recovery_statistics(recovery: pd.DataFrame) -> pd.DataFrame:
     for subset, frame in _subsets(recovery):
         for (true_model, parameter), group in frame.groupby(["true_model", "parameter"], sort=True):
             true = pd.to_numeric(group["true_value"], errors="coerce").to_numpy(dtype=float)
-            estimated = pd.to_numeric(
-                group["estimated_value"], errors="coerce"
-            ).to_numpy(dtype=float)
+            estimated = pd.to_numeric(group["estimated_value"], errors="coerce").to_numpy(dtype=float)
             finite = np.isfinite(true) & np.isfinite(estimated)
             errors = estimated[finite] - true[finite]
             correlation = np.nan
@@ -416,9 +414,7 @@ def model_recovery_confusion(recovery: pd.DataFrame) -> pd.DataFrame:
     if recovery.empty:
         return pd.DataFrame()
     datasets = recovery.drop_duplicates(["repetition", "true_model"])
-    candidates = sorted(
-        set(recovery["fitted_model"]) if "fitted_model" in recovery else MECHANISTIC_MODELS
-    )
+    candidates = sorted(set(recovery["fitted_model"]) if "fitted_model" in recovery else MECHANISTIC_MODELS)
     rows = []
     for subset, frame in _subsets(datasets):
         for criterion, column in (("bic", "selected_model"), ("aic", "selected_model_aic")):

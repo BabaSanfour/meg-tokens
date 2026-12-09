@@ -42,14 +42,8 @@ SHARES = ("own", "cortex", "other_deep", "unassigned_volume", "found", "found_in
 
 
 def recording(
-    project: ProjectConfig,
-    run: RunSpec,
-    stream: str,
-    *,
-    bands: Sequence[str],
-    pooled: dict[str, mne.Covariance],
-    per_run: bool = False,
-    source_root: Optional[str | Path] = None,
+    project: ProjectConfig, run: RunSpec, stream: str, *, bands: Sequence[str], pooled: dict[str, mne.Covariance],
+    per_run: bool = False, source_root: Optional[str | Path] = None,
 ) -> dict:
     """One run and stream: sLORETA leakage and band LCMV leakage per band."""
     layout = DerivativeLayout(project.bids_root, task=project.task)
@@ -72,11 +66,7 @@ def recording(
 
     record = {
         **runtime_provenance(packages=("mne",)),
-        "subject": run.subject,
-        "condition": run.condition,
-        "run": run.run,
-        "stream": stream,
-        "rank": rank,
+        "subject": run.subject, "condition": run.condition, "run": run.run, "stream": stream, "rank": rank,
         "n_cortex": int(fwd["src"][0]["nuse"] + fwd["src"][1]["nuse"]),
         "unassigned_volume_sources": int((~assigned).sum()),
         "empty_structures": [name for name, where in structures.items() if where.size == 0],
@@ -108,10 +98,7 @@ def subject(
     runs = [run for run, _ in task_meg_sessions(project.bids_root, subject_id, task=project.task)]
     written = []
     for stream in streams:
-        targets = {
-            run: out / f"leakage_{run.subject}_{run.condition}{run.run}_{stream}.json"
-            for run in runs
-        }
+        targets = {run: out / f"leakage_{run.subject}_{run.condition}{run.run}_{stream}.json" for run in runs}
         todo = [run for run, target in targets.items() if not target.exists()]
         pooled = pooled_covariances(project, runs, stream, bands) if todo else {}
         for run in todo:
@@ -129,10 +116,7 @@ def summary(directory: Path) -> dict:
     Methods cover sLORETA and LCMV per band and covariance; ``n_records`` counts
     the files of each stream.
     """
-    records = [
-        json.loads(path.read_text(encoding="utf-8"))
-        for path in sorted(Path(directory).glob("leakage_*.json"))
-    ]
+    records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path(directory).glob("leakage_*.json"))]
     if not records:
         raise FileNotFoundError(f"no leakage_*.json in {directory}")
     collected: dict[str, dict[str, dict[str, list[float]]]] = {}
@@ -156,13 +140,8 @@ def summary(directory: Path) -> dict:
             stream: sum(r["stream"] == stream for r in records) for stream in streams_seen
         },
         "medians": {
-            key: {
-                name: {
-                    part: (round(float(np.median(v)), 4) if v else None)
-                    for part, v in parts.items()
-                }
-                for name, parts in by_structure.items()
-            }
+            key: {name: {part: (round(float(np.median(v)), 4) if v else None) for part, v in parts.items()}
+                  for name, parts in by_structure.items()}
             for key, by_structure in collected.items()
         },
     }

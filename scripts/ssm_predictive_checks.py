@@ -109,9 +109,7 @@ def main() -> None:
         ignore_index=True,
     )
     course.to_csv(out / "urgency_time_course.tsv", sep="\t", index=False)
-    urgency_time_course_statistics(course).to_csv(
-        out / "urgency_time_course_stats.tsv", sep="\t", index=False,
-    )
+    urgency_time_course_statistics(course).to_csv(out / "urgency_time_course_stats.tsv", sep="\t", index=False)
     if args.urgency_only:
         commit = runtime_provenance()["git_commit"] or ""
         (out / "urgency_provenance.json").write_text(json.dumps({
@@ -134,18 +132,10 @@ def main() -> None:
         summary.append(_summary(simulated, model))
         print(f"{model}: {len(simulated)} simulated decisions", flush=True)
 
-    pd.concat(criterion, ignore_index=True).to_csv(
-        out / "predictive_criterion.tsv", sep="\t", index=False,
-    )
-    pd.concat(profile, ignore_index=True).to_csv(
-        out / "predictive_criterion_profile.tsv", sep="\t", index=False,
-    )
-    pd.concat(kernel, ignore_index=True).to_csv(
-        out / "predictive_kernel.tsv", sep="\t", index=False,
-    )
-    pd.concat(summary, ignore_index=True).to_csv(
-        out / "predictive_summary.tsv", sep="\t", index=False,
-    )
+    pd.concat(criterion, ignore_index=True).to_csv(out / "predictive_criterion.tsv", sep="\t", index=False)
+    pd.concat(profile, ignore_index=True).to_csv(out / "predictive_criterion_profile.tsv", sep="\t", index=False)
+    pd.concat(kernel, ignore_index=True).to_csv(out / "predictive_kernel.tsv", sep="\t", index=False)
+    pd.concat(summary, ignore_index=True).to_csv(out / "predictive_summary.tsv", sep="\t", index=False)
     _high_spd_errors(features).to_csv(out / "high_spd_errors.tsv", sep="\t", index=False)
 
     commit = runtime_provenance()["git_commit"] or ""

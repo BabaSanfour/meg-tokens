@@ -881,9 +881,7 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
 def test_distribution_check_means_use_only_participants_with_that_outcome():
     """A participant with no error trials in a class has no observed error
     quantile; their predicted quantile must not enter the predicted mean."""
-    from meg_tokens.behavior.analyses.sequential_sampling import (
-        fitted_distribution_check_statistics,
-    )
+    from meg_tokens.behavior.analyses.sequential_sampling import fitted_distribution_check_statistics
 
     rows = [
         {

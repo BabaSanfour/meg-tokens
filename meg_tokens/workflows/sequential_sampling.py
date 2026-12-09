@@ -296,21 +296,13 @@ def _write(
 
     if "recovery" in name:
         stage = "thura2012_recovery"
-        eligibility_scope = (
-            "synthetic simulations on each source cell's eligible trials and token paths"
-        )
+        eligibility_scope = "synthetic simulations on each source cell's eligible trials and token paths"
     elif name.startswith("ssmrobustness"):
         stage = "thura2012_robustness"
-        eligibility_scope = (
-            "canonical primary_analysis_eligible; named robustness configuration "
-            "is stored in the table"
-        )
+        eligibility_scope = "canonical primary_analysis_eligible; named robustness configuration is stored in the table"
     else:
         stage = "thura2012_mechanistic_evaluation"
-        eligibility_scope = (
-            "canonical primary_analysis_eligible; non-positive dt excluded only "
-            "by first-passage scoring"
-        )
+        eligibility_scope = "canonical primary_analysis_eligible; non-positive dt excluded only by first-passage scoring"
     if settings is not None and configuration_settings is not None:
         raise ValueError("pass either settings or configuration_settings, not both")
     settings_meta = (
@@ -596,9 +588,7 @@ def _subject_fit_provenance(
         payload = json.loads(metadata_path.read_text(encoding="utf-8"))
         metadata = payload.get("metadata", {})
     except (AttributeError, OSError, TypeError, ValueError, json.JSONDecodeError) as error:
-        raise ValueError(
-            f"invalid fit provenance sidecar for {subject}: {metadata_path}"
-        ) from error
+        raise ValueError(f"invalid fit provenance sidecar for {subject}: {metadata_path}") from error
     if not isinstance(metadata, Mapping):
         raise ValueError(f"invalid fit provenance sidecar for {subject}: {metadata_path}")
     commit = metadata.get("git_commit")
@@ -686,9 +676,7 @@ def aggregate_mechanistic_fits(project: ProjectConfig) -> WorkflowResult:
             raise ValueError(
                 f"incomplete mechanistic fit for {subject}: expected {len(expected_keys)} rows"
             )
-        _validate_primary_fit_diagnostics(
-            fit_table, subject=subject, required_n_starts=FIT_N_STARTS,
-        )
+        _validate_primary_fit_diagnostics(fit_table, subject=subject, required_n_starts=FIT_N_STARTS)
         fit_paths_by_subject[subject] = fit_paths
         for name in names:
             paths, table = subject_tables(subject, name)

@@ -177,9 +177,7 @@ def mixed_forward(tmp_path, mag_sample):
     n_vol = int(vol_head[0]["nuse"])
     n_ch = len(info.ch_names)
     fwd_mixed = fwd.copy()
-    fwd_mixed["src"] = mne.SourceSpaces(
-        [fwd["src"][0].copy(), fwd["src"][1].copy(), vol_head[0].copy()]
-    )
+    fwd_mixed["src"] = mne.SourceSpaces([fwd["src"][0].copy(), fwd["src"][1].copy(), vol_head[0].copy()])
     fwd_mixed["nsource"] = fwd["nsource"] + n_vol
     fwd_mixed["source_rr"] = np.vstack([fwd["source_rr"], vol_head[0]["rr"][vol_head[0]["vertno"]]])
     fwd_mixed["source_nn"] = np.vstack([fwd["source_nn"], np.tile(np.eye(3), (n_vol, 1))])
@@ -278,9 +276,7 @@ def tonic_recording():
     """Sixty sensors of shaped noise, optionally with a rising-spectrum tonic muscle source."""
     import mne
 
-    def _make(
-        *, with_muscle: bool = True, exponent: float = -1.0, seed: int = 0
-    ) -> mne.io.RawArray:
+    def _make(*, with_muscle: bool = True, exponent: float = -1.0, seed: int = 0) -> mne.io.RawArray:
         rng = np.random.default_rng(seed)
         sfreq = 600.0
         n_times = 36000

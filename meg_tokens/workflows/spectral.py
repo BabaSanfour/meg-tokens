@@ -80,9 +80,7 @@ def sensor_spectra(
             verbose=False,
         )
         if channels is not None and spectrum.ch_names != channels:
-            raise ValueError(
-                f"{path.name}: magnetometers differ from the subject's other runs"
-            )
+            raise ValueError(f"{path.name}: magnetometers differ from the subject's other runs")
         psd = spectrum.get_data()
         freqs = spectrum.freqs
         total = total + psd.sum(axis=0)
@@ -100,24 +98,20 @@ def sensor_spectra(
         handle.create_dataset("channels", data=np.array(channels, dtype="S"))
         handle.create_dataset("n_epochs", data=count)
     assert freqs is not None
-    save_sidecar(
-        path,
-        {
-            "stage": "sensor_spectra",
-            "subject": subject,
-            "stream": stream,
-            "lock": lock,
-            "method": "welch",
-            "fmin_hz": SPECTRAL_FMIN_HZ,
-            "fmax_hz": SPECTRAL_FMAX_HZ,
-            "n_fft": n_fft,
-            "n_overlap": n_overlap,
-            "resolution_hz": float(freqs[1] - freqs[0]),
-            "n_epochs": count,
-            "n_runs": len(inputs),
-            "inputs": [str(p) for p in inputs],
-        },
-    )
+    save_sidecar(path, {
+        "stage": "sensor_spectra",
+        "subject": subject,
+        "stream": stream,
+        "lock": lock,
+        "method": "welch",
+        "fmin_hz": SPECTRAL_FMIN_HZ,
+        "fmax_hz": SPECTRAL_FMAX_HZ,
+        "n_fft": n_fft,
+        "n_overlap": n_overlap,
+        "resolution_hz": float(freqs[1] - freqs[0]),
+        "n_epochs": count,
+        "n_runs": len(inputs), "inputs": [str(p) for p in inputs],
+    })
     return WorkflowResult(
         stage="sensor_spectra",
         outputs=(path,),
@@ -241,20 +235,10 @@ def band_choice(
             ).T
 
     sweep_lines = np.linspace(*BAND_CHOICE_SWEEP_RANGE, BAND_CHOICE_SWEEP_STEPS)
-    model_path = destination.band_choice(
-        stream=stream,
-        lock=settings.lock,
-        aperiodic=settings.aperiodic,
-        suffix="specparam",
-        extension=".json",
-    )
-    path = destination.band_choice(
-        stream=stream,
-        lock=settings.lock,
-        aperiodic=settings.aperiodic,
-        suffix="bands",
-        extension=".h5",
-    )
+    model_path = destination.band_choice(stream=stream, lock=settings.lock, aperiodic=settings.aperiodic,
+                                         suffix="specparam", extension=".json")
+    path = destination.band_choice(stream=stream, lock=settings.lock, aperiodic=settings.aperiodic,
+                                   suffix="bands", extension=".h5")
     path.parent.mkdir(parents=True, exist_ok=True)
     model.save(model_path.name, str(model_path.parent), save_results=True, save_settings=True)
     periodic_interval = np.percentile(

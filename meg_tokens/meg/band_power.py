@@ -71,14 +71,9 @@ def invalid_samples(raw: mne.io.BaseRaw, half: int) -> np.ndarray:
     annotations = raw.annotations
     near = np.isin(annotations.description, INVALID_NEAR)
     if near.any():
-        onsets = raw.time_as_index(
-            annotations.onset[near], use_rounding=True, origin=annotations.orig_time,
-        )
-        ends = raw.time_as_index(
-            annotations.onset[near] + annotations.duration[near],
-            use_rounding=True,
-            origin=annotations.orig_time,
-        )
+        onsets = raw.time_as_index(annotations.onset[near], use_rounding=True, origin=annotations.orig_time)
+        ends = raw.time_as_index(annotations.onset[near] + annotations.duration[near], use_rounding=True,
+                                 origin=annotations.orig_time)
         for onset, end in zip(onsets, ends):
             invalid[max(onset - half, 0): min(end + half + 1, raw.n_times)] = True
     return invalid
@@ -251,8 +246,7 @@ def fsaverage_vertices(subjects_dir: str | Path) -> list[np.ndarray]:
 
 # The span of each event's response the regression estimates, seconds from the event.
 RESPONSE_WINDOW = (-0.2, 0.8)
-# The rate the responses are fitted at, and the low-pass before it:
-# evoked responses carry little above 40 Hz.
+# The rate the responses are fitted at, and the low-pass before it: evoked responses carry little above 40 Hz.
 RESPONSE_SFREQ = 100.0
 RESPONSE_LOWPASS = 40.0
 
@@ -297,11 +291,7 @@ def remove_event_responses(
     for fold in folds:
         fitted = np.ones(len(fit_events), bool) if fold is None else fit_trials % n_folds != fold
         here = np.ones(len(events), bool) if fold is None else trials % n_folds == fold
-        ids = {
-            name: code
-            for name, code in fit_ids.items()
-            if np.any(fit_events[fitted, 2] == code)
-        }
+        ids = {name: code for name, code in fit_ids.items() if np.any(fit_events[fitted, 2] == code)}
         fold_covariates = {
             name: values[fitted] for name, values in fit_covariates.items()
         } or None
@@ -309,19 +299,13 @@ def remove_event_responses(
             fit, fit_events[fitted], ids, tmin=window[0], tmax=window[1],
             covariates=fold_covariates, decim=decim,
         ))
-        scales = {
-            name: (events[:, 2] == event_id[name]).astype(float)
-            for name in ids
-            if name in event_id
-        }
+        scales = {name: (events[:, 2] == event_id[name]).astype(float) for name in ids if name in event_id}
         scales |= {name: values for name, values in covariates.items() if name in responses[-1]}
         for name, scale in scales.items():
             used = here & (scale != 0)
             onsets = events[used, 0] - cleaned.first_samp
             values = scale[used]
-            kernel = mne.filter.resample(
-                responses[-1][name].data, up=decim, method="polyphase", verbose=False,
-            )[:, :lags.size]
+            kernel = mne.filter.resample(responses[-1][name].data, up=decim, method="polyphase", verbose=False)[:, :lags.size]
             for j, lag in enumerate(lags):
                 where = onsets + lag
                 inside = (where >= 0) & (where < cleaned.n_times)

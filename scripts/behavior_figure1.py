@@ -156,10 +156,7 @@ def letter(ax, text: str, top_ax=None) -> None:
     anchor = top_ax if top_ax is not None else ax
     x0 = ax.get_position().x0
     y1 = anchor.get_position().y1
-    ax.figure.text(
-        x0 - 0.06, y1 + 0.022, text.lower(),
-        fontsize=7, fontweight="bold", va="bottom", ha="left",
-    )
+    ax.figure.text(x0 - 0.06, y1 + 0.022, text.lower(), fontsize=7, fontweight="bold", va="bottom", ha="left")
 
 
 def legend_row(fig: Figure, blocks, y: float = 0.012, x: float = 0.09) -> float:
@@ -199,9 +196,7 @@ class BehaviorTableSet:
         return self._cache[key]
 
     def analysis(self, name: str) -> pd.DataFrame:
-        return self._load(
-            name, self.layout.behavior_analysis(name), lambda p: pd.read_csv(p, sep="\t"),
-        )
+        return self._load(name, self.layout.behavior_analysis(name), lambda p: pd.read_csv(p, sep="\t"))
 
     def trial_features(self) -> pd.DataFrame:
         def read(path: Path) -> pd.DataFrame:
@@ -214,9 +209,7 @@ class BehaviorTableSet:
         return self._load("__trialfeatures__", self.layout.behavior_trial_features(), read)
 
     def summary(self) -> pd.DataFrame:
-        return self._load(
-            "__summary__", self.layout.behavior_summary(), lambda p: pd.read_csv(p, sep="\t"),
-        )
+        return self._load("__summary__", self.layout.behavior_summary(), lambda p: pd.read_csv(p, sep="\t"))
 
 
 def significance_marker(p: float | None) -> str:
@@ -257,20 +250,13 @@ CLASS_EXAMPLES = {
 }
 FEEDBACK = {"correct": "#3a9a3a", "incorrect": "#c62828"}
 STATE_CONTRASTS = {0.387: "ambiguous_vs_misleading", 0.613: "ambiguous_vs_easy"}
-GRID_RULES = (
-    ("ddm", "urgency"),
-    ("collapsing", "urgency_free_tau"),
-    ("filtered_fixed", "additive_urgency"),
-)
+GRID_RULES = (("ddm", "urgency"), ("collapsing", "urgency_free_tau"), ("filtered_fixed", "additive_urgency"))
 
 
 def bracket(ax, x0: float, x1: float, y: float, p: float, tick: float) -> None:
     """Significance bracket from x0 to x1 at height y (data units)."""
     ax.plot([x0, x0, x1, x1], [y - tick, y, y, y - tick], color=INK, lw=0.6, clip_on=False)
-    ax.text(
-        (x0 + x1) / 2, y + 0.2 * tick, significance_marker(p),
-        ha="center", va="bottom", fontsize=6.5,
-    )
+    ax.text((x0 + x1) / 2, y + 0.2 * tick, significance_marker(p), ha="center", va="bottom", fontsize=6.5)
 
 
 def _draw_display(ax, cx: float, cy: float, n_left: int, n_right: int, seed: int,
@@ -304,10 +290,7 @@ def task_panel(ax) -> None:
         right = sum(EXAMPLE[:k])
         _draw_display(ax, 0.0, -2.55 * i, k - right, right, seed=3 + i)
         ax.text(-3.8, -2.55 * i, label, ha="right", va="center", fontsize=6, color=GREY)
-    ax.text(
-        0.0, -6.75, "Right target chosen",
-        ha="center", va="center", fontsize=6.5, style="italic",
-    )
+    ax.text(0.0, -6.75, "Right target chosen", ha="center", va="center", fontsize=6.5, style="italic")
     right = sum(EXAMPLE[:PRESS_TOKENS])
     left = PRESS_TOKENS - right
     for cx, label, n_left, n_right, key in ((-3.85, "Correct", left + 4, right + 4, "correct"),
@@ -337,10 +320,7 @@ def example_profile_panel(ax) -> None:
                 where="post", color=COND[name], lw=1.2)
     ax.text(PRESS_S + 0.02, 1.05, "Fast", color=COND["fast"], ha="right", va="bottom", fontsize=6.5,
             fontweight="bold")
-    ax.text(
-        2.75, 1.05, "Slow", color=COND["slow"],
-        ha="center", va="bottom", fontsize=6.5, fontweight="bold",
-    )
+    ax.text(2.75, 1.05, "Slow", color=COND["slow"], ha="center", va="bottom", fontsize=6.5, fontweight="bold")
     seen = int(np.floor(commit / TOKEN_INTERVAL_S + WINDOW_TOL_S))
     sp = chance(seen)
     ax.plot([0, commit], [sp, sp], color=GREY, lw=0.7, ls=(0, (3, 2)))
@@ -351,10 +331,7 @@ def example_profile_panel(ax) -> None:
     ax.annotate("", xy=(commit, 0.2), xytext=(0.0, 0.2),
                 arrowprops={"arrowstyle": "<|-|>", "color": GREY, "lw": 0.7, "mutation_scale": 5})
     ax.text(commit / 2, 0.24, "decision time", ha="center", va="bottom", fontsize=5.5, color=GREY)
-    ax.text(
-        (commit + PRESS_S) / 2, 0.06, "simple\nRT",
-        ha="center", va="bottom", fontsize=5.5, color=GREY,
-    )
+    ax.text((commit + PRESS_S) / 2, 0.06, "simple\nRT", ha="center", va="bottom", fontsize=5.5, color=GREY)
     ax.axhline(0.5, color=LIGHT, lw=0.6, zorder=0)
     ax.set_xlim(0, 3.2)
     ax.set_xticks([0, 1, 2, 3])
@@ -373,27 +350,13 @@ def class_overlay_panel(axes_top, ax) -> None:
         ax_top.set_ylim(-1.15, 1.15)
         ax_top.set_aspect("equal", adjustable="datalim")
         ax_top.axis("off")
-        _draw_display(
-            ax_top, 0.0, 0.0, 5 - right, right,
-            seed=11 + i, rings={"right": (1.6, INK)}, dot=3.0,
-        )
-        ax_top.set_title(
-            CLASS_NAME[name], color=CLASS[name],
-            loc="center", fontsize=6, fontweight="bold", pad=2,
-        )
+        _draw_display(ax_top, 0.0, 0.0, 5 - right, right, seed=11 + i, rings={"right": (1.6, INK)}, dot=3.0)
+        ax_top.set_title(CLASS_NAME[name], color=CLASS[name], loc="center", fontsize=6, fontweight="bold", pad=2)
         correct = np.concatenate([[0], np.cumsum([s > 0 for s in seq])])
-        chance = [
-            success_probability(int(c), k - int(c), TOTAL_TOKENS - k)
-            for k, c in enumerate(correct)
-        ]
+        chance = [success_probability(int(c), k - int(c), TOTAL_TOKENS - k) for k, c in enumerate(correct)]
         times = np.arange(len(chance)) * TOKEN_INTERVAL_S
-        ax.step(
-            np.append(times, times[-1] + TOKEN_INTERVAL_S),
-            np.append(chance, chance[-1]),
-            where="post",
-            color=CLASS[name],
-            lw=1.2,
-        )
+        ax.step(np.append(times, times[-1] + TOKEN_INTERVAL_S), np.append(chance, chance[-1]), where="post",
+                color=CLASS[name], lw=1.2)
     ax.axhline(0.5, color=LIGHT, lw=0.6, zorder=0)
     ax.set_xlim(0, 2.6)
     ax.set_xticks([0, 1, 2])
@@ -413,9 +376,7 @@ def spd_panel(ax, tables: BehaviorTableSet) -> None:
             confidence_interval(m, s, n - 1)
             for m, s, n in zip(mean, rows["sem_subject_proportion"], rows["n_subjects"])
         ])
-        ax.fill_between(
-            x, bounds[:, 0], bounds[:, 1], color=CLASS[name], alpha=0.18, lw=0, step="post",
-        )
+        ax.fill_between(x, bounds[:, 0], bounds[:, 1], color=CLASS[name], alpha=0.18, lw=0, step="post")
         ax.step(x, mean, where="post", color=CLASS[name], lw=1.3)
     ax.set_xlim(0.2, 1.0)
     ax.set_xticks([0.4, 0.6, 0.8, 1.0])
@@ -431,15 +392,8 @@ def class_condition_bars(ax, tables: BehaviorTableSet, measure: str, ylabel: str
     scale = 1.0 / MS_PER_S if measure == "mean_dt_ms" else 1.0
     tops = np.zeros(3)
     for offset, condition in ((-0.2, "fast"), (0.2, "slow")):
-        stats = [
-            _ci(
-                scale * cells.loc[
-                    (cells["condition"] == condition) & (cells["trial_class_name"] == name),
-                    measure,
-                ]
-            )
-            for name in CLASS
-        ]
+        stats = [_ci(scale * cells.loc[(cells["condition"] == condition) & (cells["trial_class_name"] == name),
+                                       measure]) for name in CLASS]
         x = np.arange(3) + offset
         mean = np.array([m for m, _ in stats])
         half = np.array([h for _, h in stats])
@@ -449,9 +403,7 @@ def class_condition_bars(ax, tables: BehaviorTableSet, measure: str, ylabel: str
     term, tick, gap = (("additive_difference_ms", 0.06, 0.1) if measure == "mean_dt_ms"
                        else ("accuracy_slow_minus_fast", 0.03, 0.05))
     tests = tables.analysis("conditionclasscontrasts")
-    tests = tests.loc[
-        (tests["term"] == term) & (tests["measure"] == measure)
-    ].set_index("trial_class_name")
+    tests = tests.loc[(tests["term"] == term) & (tests["measure"] == measure)].set_index("trial_class_name")
     for j, name in enumerate(CLASS):
         bracket(ax, j - 0.2, j + 0.2, tops[j] + gap, float(tests.loc[name, "p"]), tick)
     if measure == "mean_dt_ms":
@@ -480,10 +432,7 @@ def early_state_panel(ax, tables: BehaviorTableSet, measure: str, ylabel: str) -
         levels = sorted(float(level) for level in counts[counts == n_subjects].index)
         if not levels:
             continue
-        stats = [
-            _ci(scale * rows.loc[rows["sp_design_early"] == level, measure])
-            for level in levels
-        ]
+        stats = [_ci(scale * rows.loc[rows["sp_design_early"] == level, measure]) for level in levels]
         x = np.array(levels, dtype=float) + offsets[name]
         mean = np.array([m for m, _ in stats])
         half = np.array([h for _, h in stats])
@@ -491,17 +440,12 @@ def early_state_panel(ax, tables: BehaviorTableSet, measure: str, ylabel: str) -
             tops[round(float(level), 3)] = max(tops.get(round(float(level), 3), -np.inf), top)
         if len(x) > 1:
             ax.plot(x, mean, color=CLASS[name], lw=0.9, alpha=0.6)
-        ax.errorbar(
-            x, mean, yerr=half, fmt="o", color=CLASS[name], ms=3.5, capsize=0, elinewidth=0.9,
-        )
+        ax.errorbar(x, mean, yerr=half, fmt="o", color=CLASS[name], ms=3.5, capsize=0, elinewidth=0.9)
     tests = tables.analysis("continuousevidencestats")
     tests = tests.loc[(tests["term"] == "class_contrast_at_level") & (tests["measure"] == measure)]
     span = 0.06 * (1.05 if measure == "accuracy" else 1.2)
     for level, contrast in STATE_CONTRASTS.items():
-        row = tests.loc[
-            (tests["trial_class_name"] == contrast)
-            & (tests["sp_design_early"].round(3) == level)
-        ]
+        row = tests.loc[(tests["trial_class_name"] == contrast) & (tests["sp_design_early"].round(3) == level)]
         if len(row) and level in tops:
             marker = significance_marker(float(row["p"].iloc[0]))
             ax.text(level, tops[level] + span, marker, ha="center", va="bottom", fontsize=7)
@@ -533,9 +477,7 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame) -> None:
     lead_after = np.concatenate([[0], np.cumsum([1 if s else -1 for s in EXAMPLE])])
     evidence = lead_after[jump].astype(float)
     log_odds_after = np.array([
-        log_posterior_odds(
-            success_probability(sum(EXAMPLE[:k]), k - sum(EXAMPLE[:k]), TOTAL_TOKENS - k)
-        )[0]
+        log_posterior_odds(success_probability(sum(EXAMPLE[:k]), k - sum(EXAMPLE[:k]), TOTAL_TOKENS - k))[0]
         for k in range(TOTAL_TOKENS + 1)
     ])
     log_odds = log_odds_after[jump]
@@ -548,14 +490,8 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame) -> None:
     ax_inputs.set_xticks([0, 1, 2])
     ax_inputs.tick_params(labelbottom=False)
     for y, label, colour in ((0.68, "Token lead", INK), (0.28, "Log odds of winning", GREY)):
-        ax_inputs.plot(
-            [1.12, 1.28], [y, y],
-            color=colour, lw=1.1, transform=ax_inputs.transAxes, clip_on=False,
-        )
-        ax_inputs.text(
-            1.33, y, label,
-            transform=ax_inputs.transAxes, fontsize=6, color=colour, va="center", ha="left",
-        )
+        ax_inputs.plot([1.12, 1.28], [y, y], color=colour, lw=1.1, transform=ax_inputs.transAxes, clip_on=False)
+        ax_inputs.text(1.33, y, label, transform=ax_inputs.transAxes, fontsize=6, color=colour, va="center", ha="left")
 
     converged_all = fits.loc[fits["condition"].eq("all") & fits["converged"].astype(bool)]
     medians = converged_all.groupby("model").median(numeric_only=True)
@@ -573,10 +509,8 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame) -> None:
     p = medians.loc["ddm"]
     curves = {"ddm": (integrate(lambda i, x: p.drift_scale * evidence[i]) / p.bound, flat)}
     p = medians.loc["collapsing"]
-    curves["collapsing"] = (
-        integrate(lambda i, x: p.drift_scale * evidence[i]) / p.bound,
-        1.0 / (1.0 + p.collapse_rate * time),
-    )
+    curves["collapsing"] = (integrate(lambda i, x: p.drift_scale * evidence[i]) / p.bound,
+                            1.0 / (1.0 + p.collapse_rate * time))
     p = medians.loc["filtered_fixed"]
     curves["filtered_fixed"] = (filtered(p) / p.bound, flat)
     p = medians.loc["urgency"]
@@ -603,10 +537,7 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame) -> None:
             ax.set_ylim(0, 1.3)
             ax.set_yticks([0, 1])
             ax.set_xticks([0, 1, 2])
-            ax.text(
-                0.0, 1.05, RULE_NAME[name],
-                transform=ax.transAxes, fontsize=6, color=RULE_COLOR[name], va="bottom",
-            )
+            ax.text(0.0, 1.05, RULE_NAME[name], transform=ax.transAxes, fontsize=6, color=RULE_COLOR[name], va="bottom")
             if c:
                 ax.tick_params(labelleft=False)
             if r < len(GRID_RULES) - 1:
@@ -614,23 +545,17 @@ def rules_grid_panel(ax_inputs, axes, fits: pd.DataFrame) -> None:
     fig = ax_inputs.figure
     top_box = axes[0][0].get_position()
     bottom_box = axes[-1][0].get_position()
-    fig.text(
-        top_box.x0 - 0.04, (top_box.y1 + bottom_box.y0) / 2, "Decision variable",
-        rotation=90, ha="center", va="center", fontsize=7,
-    )
+    fig.text(top_box.x0 - 0.04, (top_box.y1 + bottom_box.y0) / 2, "Decision variable", rotation=90,
+             ha="center", va="center", fontsize=7)
     right_box = axes[-1][1].get_position()
-    fig.text(
-        (bottom_box.x0 + right_box.x1) / 2, bottom_box.y0 - 0.032, "Time (s)",
-        ha="center", va="top", fontsize=7,
-    )
+    fig.text((bottom_box.x0 + right_box.x1) / 2, bottom_box.y0 - 0.032, "Time (s)", ha="center",
+             va="top", fontsize=7)
 
 
 def heldout_panel(ax, tables: BehaviorTableSet) -> None:
     """Held-out log-likelihood per trial against the token-lead DDM, both evidence signals."""
     heldout = tables.analysis("ssmheldoutstats")
-    versus = heldout.loc[
-        (heldout["condition"] == "all") & (heldout["criterion"] == HELDOUT_SCORE)
-    ].set_index("model")
+    versus = heldout.loc[(heldout["condition"] == "all") & (heldout["criterion"] == HELDOUT_SCORE)].set_index("model")
     for row, rule in enumerate(RULES):
         for dy, suffix, filled in ((-0.14, "", True), (0.14, LOGODDS_SUFFIX, False)):
             model = rule + suffix
@@ -678,19 +603,14 @@ def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float]) ->
         stats = subset.groupby("time_s")["urgency"].apply(lambda v: _ci(v.to_numpy()))
         mean = pd.Series([m for m, _ in stats], index=stats.index)
         half = np.array([h for _, h in stats])
-        ax.fill_between(
-            mean.index, mean - half, mean + half, color=COND[condition], alpha=0.2, lw=0,
-        )
+        ax.fill_between(mean.index, mean - half, mean + half, color=COND[condition], alpha=0.2, lw=0)
         ax.plot(mean.index, mean.to_numpy(), color=COND[condition], lw=1.6)
         for t in tests:
             near = mean.index[np.argmin(np.abs(mean.index - t))]
             tops[t] = max(tops.get(t, 0.0), float(mean.loc[near]))
     for t, p in tests.items():
-        ax.text(
-            t, tops[t] + 0.3, significance_marker(p),
-            ha="center", va="bottom", fontsize=6.5, zorder=6,
-            bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.6},
-        )
+        ax.text(t, tops[t] + 0.3, significance_marker(p), ha="center", va="bottom", fontsize=6.5, zorder=6,
+                bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.6})
     ax.set_xlim(-0.12, 3)
     ax.set_xticks([0, 1, 2, 3])
     ax.set_ylim(0, 3.5)
@@ -705,9 +625,7 @@ def build_figure1(tables: BehaviorTableSet, predictive: Path) -> Figure:
     fits = tables.analysis("ssmcomparison")
     with paper_style():
         fig = Figure(figsize=(NATURE_WIDTH_IN, NATURE_MAX_HEIGHT_IN))
-        grid = fig.add_gridspec(
-            3, 3, hspace=0.42, wspace=0.42, left=0.075, right=0.99, top=0.955, bottom=0.125,
-        )
+        grid = fig.add_gridspec(3, 3, hspace=0.42, wspace=0.42, left=0.075, right=0.99, top=0.955, bottom=0.125)
         ax_b = fig.add_subplot(grid[0, 1])
         example_profile_panel(ax_b)
         c_grid = grid[0, 2].subgridspec(2, 3, height_ratios=(0.5, 1.0), hspace=0.3, wspace=0.12)
@@ -759,10 +677,7 @@ def build_figure1(tables: BehaviorTableSet, predictive: Path) -> Figure:
             ),
         ]
         legend_row(fig, [("Evidence signal", evidence_entries)], y=0.012)
-        fig.text(
-            0.008, ax_b.get_position().y1 + 0.022, "a",
-            fontsize=7, fontweight="bold", va="bottom",
-        )
+        fig.text(0.008, ax_b.get_position().y1 + 0.022, "a", fontsize=7, fontweight="bold", va="bottom")
         letter(ax_c, "c", top_ax=ax_b)
         letter(ax_b, "b")
         letter(axes_g[0][0], "g", top_ax=ax_g_input)

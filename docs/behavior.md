@@ -227,8 +227,7 @@ Ordered as a scientific argument:
 - Cohort composition and data quality first.
 - Checks on block order and response side next.
 - The classification reference frame used by the class-based results.
-- Finally the condition, difficulty, distribution, confidence, evidence,
-  mechanistic modelling, sequential, and individual-differences results.
+- Finally the condition, difficulty, distribution, confidence, evidence, mechanistic modelling, sequential, and individual-differences results.
 
 ### Cohort and trial composition
 

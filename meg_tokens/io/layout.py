@@ -330,139 +330,79 @@ class DerivativeLayout:
 
     def band_noise_cov(self, *, subject: str, band: str) -> Path:
         """One subject's empty-room noise covariance band-passed to ``band``."""
-        return self.path(
-            subject=subject, description=f"noise-{band}", suffix="cov", extension=".fif"
-        )
+        return self.path(subject=subject, description=f"noise-{band}", suffix="cov", extension=".fif")
 
     def trans(self, *, subject: str, run: str, condition: str) -> Path:
         """One recording's MEG-MRI transform, as coregistration writes it."""
-        return self.source(
-            subject=subject, run=run, condition=condition, suffix="trans", extension=".fif"
-        )
+        return self.source(subject=subject, run=run, condition=condition, suffix="trans", extension=".fif")
 
     def forward(self, *, subject: str, run: str, condition: str) -> Path:
         """One recording's forward model; it does not depend on the stream."""
-        return self.source(
-            subject=subject, run=run, condition=condition, suffix="fwd", extension=".fif"
-        )
+        return self.source(subject=subject, run=run, condition=condition, suffix="fwd", extension=".fif")
 
     def inverse(self, *, subject: str, run: str, condition: str, stream: str) -> Path:
         """One recording's inverse operator for one stream."""
         return self.source(
-            subject=subject,
-            run=run,
-            condition=condition,
-            processing=stream,
-            suffix="inv",
-            extension=".fif",
+            subject=subject, run=run, condition=condition, processing=stream, suffix="inv", extension=".fif",
         )
 
-    def band_power(
-        self,
-        *,
-        subject: str,
-        stream: str,
-        lock: str,
-        space: str,
-        variant: Optional[str] = None,
-    ) -> Path:
+    def band_power(self, *, subject: str, stream: str, lock: str, space: str, variant: Optional[str] = None) -> Path:
         """Single-trial band power around one lock across Fast/Slow runs, stream, and space.
 
         ``variant`` names a second copy computed differently, ``induced`` for
         the task events' responses taken out (``band_power_run``).
         """
         return self.path(
-            subject=subject,
-            processing=stream,
-            space=space,
-            description=_description(lock, variant),
-            suffix="power",
-            extension=".h5",
+            subject=subject, processing=stream, space=space, description=_description(lock, variant),
+            suffix="power", extension=".h5",
         )
 
     def band_power_part(
-        self,
-        *,
-        subject: str,
-        run: str,
-        condition: str,
-        stream: str,
-        band: str,
-        space: str,
+        self, *, subject: str, run: str, condition: str, stream: str, band: str, space: str,
         variant: Optional[str] = None,
     ) -> Path:
         """One run's band power in one band, every lock: a part of the subject's band power."""
         run_number, inferred = parse_run_label(run)
         return self.path(
-            subject=subject,
-            run=run_number,
-            processing=stream,
-            space=space,
-            description=_description(_condition(condition or inferred), band, variant),
-            suffix="power",
-            extension=".h5",
+            subject=subject, run=run_number, processing=stream, space=space,
+            description=_description(_condition(condition or inferred), band, variant), suffix="power", extension=".h5",
         )
 
-    def band_power_means(
-        self, *, subject: str, stream: str, lock: str, variant: Optional[str] = None
-    ) -> Path:
+    def band_power_means(self, *, subject: str, stream: str, lock: str, variant: Optional[str] = None) -> Path:
         """Mean band power per condition and decision-time quintile around one lock."""
         return self.path(
             subject=subject,
             processing=stream,
             space=PARCELLATION,
             description=_description(lock, variant),
-            suffix="powermeans",
-            extension=".h5",
+            suffix="powermeans", extension=".h5",
         )
 
     def band_power_means_space(
-        self,
-        *,
-        subject: str,
-        stream: str,
-        lock: str,
-        band: str,
-        space: str,
-        variant: Optional[str] = None,
+        self, *, subject: str, stream: str, lock: str, band: str, space: str, variant: Optional[str] = None,
     ) -> Path:
         """Mean band power per condition and decision-time quintile on ``fsaverage``.
 
         Covers one lock and band across the cortex's 8,196 sources.
         """
         return self.path(
-            subject=subject,
-            processing=stream,
-            space=space,
-            description=_description(lock, band, variant),
-            suffix="powermeans",
-            extension=".h5",
+            subject=subject, processing=stream, space=space, description=_description(lock, band, variant),
+            suffix="powermeans", extension=".h5",
         )
 
     def band_power_trials(self, *, subject: str, stream: str, lock: str) -> Path:
         """The trials of a subject's band power, in its order: one row per trial, both spaces."""
         return self.path(
-            subject=subject,
-            processing=stream,
-            description=lock,
-            suffix="trials",
-            extension=".tsv",
+            subject=subject, processing=stream, description=lock, suffix="trials", extension=".tsv",
         )
 
     def evoked(self, *, subject: str, stream: str, lock: str, space: str) -> Path:
         """Twelve condition averages around one lock in source space (HCPMMP1/fsaverage)."""
         return self.path(
-            subject=subject,
-            processing=stream,
-            space=space,
-            description=lock,
-            suffix="erp",
-            extension=".h5",
+            subject=subject, processing=stream, space=space, description=lock, suffix="erp", extension=".h5",
         )
 
-    def evoked_sensors(
-        self, *, subject: str, run: str, condition: str, stream: str, lock: str
-    ) -> Path:
+    def evoked_sensors(self, *, subject: str, run: str, condition: str, stream: str, lock: str) -> Path:
         """One run's sensor condition averages around one lock (MNE evoked file)."""
         run_number, inferred = parse_run_label(run)
         return self.path(
@@ -484,52 +424,20 @@ class DerivativeLayout:
             extension=".tsv",
         )
 
-    def checks(
-        self,
-        *,
-        subject: str,
-        check: str,
-        stream: Optional[str] = None,
-        extension: str = ".h5",
-    ) -> Path:
+    def checks(self, *, subject: str, check: str, stream: Optional[str] = None, extension: str = ".h5") -> Path:
         """One subject's measurements for a report check (``cleaning``), or ``group``."""
-        return self.path(
-            subject=subject,
-            processing=stream,
-            description=check,
-            suffix="checks",
-            extension=extension,
-        )
+        return self.path(subject=subject, processing=stream, description=check, suffix="checks", extension=extension)
 
     def checks_figure(self, *, view: str, extension: str) -> Path:
         """One of the report's MEG figures, beside the behavioural ones under ``sub-group/fig``."""
-        return self.path(
-            subject="group",
-            datatype="fig",
-            description=f"checks-{view}",
-            suffix="meg",
-            extension=extension,
-        )
+        return self.path(subject="group", datatype="fig", description=f"checks-{view}", suffix="meg", extension=extension)
 
     def sensor_spectra(self, *, subject: str, stream: str, lock: str) -> Path:
         """One subject's trial-averaged magnetometer spectra around one lock."""
-        return self.path(
-            subject=subject,
-            processing=stream,
-            description=lock,
-            suffix="psd",
-            extension=".h5",
-        )
+        return self.path(subject=subject, processing=stream, description=lock, suffix="psd", extension=".h5")
 
     def band_choice(
-        self,
-        *,
-        stream: str,
-        lock: str,
-        aperiodic: str,
-        suffix: str,
-        extension: str,
-        datatype: str = "meg",
+        self, *, stream: str, lock: str, aperiodic: str, suffix: str, extension: str, datatype: str = "meg",
     ) -> Path:
         """Cohort band choice from spectral peaks: specparam JSON, HDF5 readings, and figures.
 
@@ -537,11 +445,8 @@ class DerivativeLayout:
         """
         ap_desc = None if aperiodic == DEFAULT_APERIODIC_MODE else aperiodic
         return self.path(
-            subject="group",
-            datatype=datatype,
-            processing=stream,
-            description=_description(lock, ap_desc),
-            suffix=suffix,
+            subject="group", datatype=datatype, processing=stream,
+            description=_description(lock, ap_desc), suffix=suffix,
             extension=extension,
         )
 

@@ -148,18 +148,9 @@ def subject_band(
     """Every Fast and Slow run of one subject in one stream and band, through band LCMV filters."""
     destination = DerivativeLayout(output_root or project.bids_root, task=project.task)
     runs = [run for run, _ in task_meg_sessions(project.bids_root, subject, task=project.task)]
-    todo = [
-        run for run in runs
-        if overwrite or not destination.band_power_part(
-            subject=subject,
-            run=run.run,
-            condition=run.condition,
-            stream=stream,
-            band=band,
-            space=PARCELLATION,
-            variant=VARIANT,
-        ).is_file()
-    ]
+    todo = [run for run in runs if overwrite or not destination.band_power_part(
+        subject=subject, run=run.run, condition=run.condition, stream=stream, band=band, space=PARCELLATION,
+        variant=VARIANT).is_file()]
     outputs = []
     if todo:
         shared = pooled_covariances(project, runs, stream, [band])[band]
@@ -169,8 +160,5 @@ def subject_band(
             if written is not None:
                 outputs.append(written)
                 print("wrote", written, flush=True)
-    return WorkflowResult(
-        stage="beamformer_power",
-        outputs=tuple(outputs),
-        settings={"subject": subject, "stream": stream, "band": band, "variant": VARIANT},
-    )
+    return WorkflowResult(stage="beamformer_power", outputs=tuple(outputs),
+                          settings={"subject": subject, "stream": stream, "band": band, "variant": VARIANT})

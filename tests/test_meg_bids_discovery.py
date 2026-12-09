@@ -51,9 +51,7 @@ def test_nearest_emptyroom_takes_the_nearest_day_when_the_day_has_none(tmp_path)
 def test_a_run_that_kept_no_epoch_is_not_discovered(tmp_path):
     layout = DerivativeLayout(tmp_path)
     for run, n_epochs in ((1, 60), (2, 0)):
-        path = layout.epochs(
-            subject="H10", run=str(run), condition="Fast", alignment="go", stream="dss"
-        )
+        path = layout.epochs(subject="H10", run=str(run), condition="Fast", alignment="go", stream="dss")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"")
         path.with_suffix(".json").write_text(json.dumps({"n_epochs": n_epochs}), encoding="utf-8")

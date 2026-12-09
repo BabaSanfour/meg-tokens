@@ -173,11 +173,7 @@ def epoch_amplitude_subjects(
     return WorkflowResult(
         stage="meg_epoch_amplitudes",
         outputs=tuple(outputs),
-        settings={
-            "subjects": list(subjects),
-            "locks": list(settings.locks),
-            "streams": list(settings.streams),
-        },
+        settings={"subjects": list(subjects), "locks": list(settings.locks), "streams": list(settings.streams)},
     )
 
 
@@ -211,23 +207,15 @@ def epoch_thresholds(
             layout.epoch_thresholds(stream=stream),
             pd.DataFrame(rows),
             metadata={
-                "stream": stream,
-                "subjects": selected,
-                "outlier_sd": OUTLIER_SD,
+                "stream": stream, "subjects": selected, "outlier_sd": OUTLIER_SD,
                 "measure": AMPLITUDE_MEASURE,
-                "n_epochs": {
-                    lock: int((pooled["lock"] == lock).sum()) for lock in settings.locks
-                },
+                "n_epochs": {lock: int((pooled["lock"] == lock).sum()) for lock in settings.locks},
             },
         ))
     return WorkflowResult(
         stage="meg_epoch_thresholds",
         outputs=tuple(outputs),
-        settings={
-            "subjects": selected,
-            "locks": list(settings.locks),
-            "streams": list(settings.streams),
-        },
+        settings={"subjects": selected, "locks": list(settings.locks), "streams": list(settings.streams)},
     )
 
 
@@ -253,11 +241,7 @@ def epoch_subjects(
     for subject in subjects:
         for run, stream, lock, epochs, record in _cut_epochs(project, subject, settings):
             path = destination.epochs(
-                subject=run.subject,
-                run=run.run,
-                condition=run.condition,
-                alignment=lock,
-                stream=stream,
+                subject=run.subject, run=run.run, condition=run.condition, alignment=lock, stream=stream,
             )
             cleaned = drop_outliers(epochs, thresholds[stream].loc[lock])
             outputs.append(save_epochs(cleaned, path, record))
