@@ -394,11 +394,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     deep_validation = meg_commands.add_parser(
         "deep-validation",
-        help="Deep-source validation (osc, gmap, ctrl, aggregate, closed-loop, v5-controls, check-blind).",
+        help="Deep-source validation (osc, gmap, ctrl, aggregate, closed-loop, v5-controls, check-blind, aggregate-blind).",
     )
     deep_validation.add_argument(
         "mode",
-        choices=("osc", "gmap", "ctrl", "aggregate", "closed-loop", "v5-controls", "check-blind"),
+        choices=("osc", "gmap", "ctrl", "aggregate", "closed-loop", "v5-controls", "check-blind", "aggregate-blind"),
         help="Validation stage to run.",
     )
     deep_validation.add_argument("--subject", help="Single subject ID.")
@@ -1058,6 +1058,7 @@ def _meg_band_power_merge(project: ProjectConfig, args: argparse.Namespace) -> o
 
 def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.deep_closed_loop import (
+        aggregate_closed_loop_and_v5,
         check_blind_outputs,
         run_closed_loop_subject_band,
         run_v5_buried_cortex_controls,
@@ -1078,6 +1079,10 @@ def _meg_deep_validation(project: ProjectConfig, args: argparse.Namespace) -> ob
         if not args.band:
             raise ValueError("Mode 'check-blind' requires: --band.")
         return [f"{k}: {v}" for k, v in check_blind_outputs(args.out_dir, band=args.band).items()]
+    if mode == "aggregate-blind":
+        if not args.band:
+            raise ValueError("Mode 'aggregate-blind' requires: --band.")
+        return aggregate_closed_loop_and_v5(args.out_dir, band=args.band)
 
     sub = normalize_subject_id(args.subject) if args.subject else None
     missing = [
