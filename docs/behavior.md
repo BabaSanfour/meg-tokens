@@ -426,7 +426,7 @@ preprint's exclusions):
 | :--- | ---: | ---: | ---: | ---: |
 | Design frame, `'x'` only (implemented) | 1023.8 | 1415.2 | 1336.2 | +5.09 |
 | Recorded labels only | 971.8 | 1400.4 | 1336.2 | +3.31 |
-| Chosen frame, all trials (Thiery et al. 2022) | 1037.1 | 1399.4 | 1563.6 | −5.18 |
+| Chosen frame, all trials (our recomputation) | 1037.1 | 1399.4 | 1563.6 | −5.18 |
 | Preprint | 1028±59 | 1405±74 | 1433±79 | −1.84 |
 
 **Interpretation.**
@@ -1692,8 +1692,8 @@ three seeded starts (`FIT_N_STARTS = 3`). All 1,344 production fits and all
 `meg_tokens/workflows/sequential_sampling.py`, invoked through
 `behavior ssm-fit`, `ssm-aggregate`, `ssm-evaluate`, `ssm-evaluate-aggregate`,
 `ssm-robustness`, `ssm-robustness-aggregate`, `ssm-recovery`, and
-`ssm-recovery-aggregate`. Each stage's sidecar records its `git_commit` and
-`source_tree_sha256`.
+`ssm-recovery-aggregate`. Each stage's sidecar records git and runtime
+environment provenance.
 
 **Outputs.** Group derivatives in `BIDS/derivatives/sub-group/beh/` (TSV with
 JSON sidecars): `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`,

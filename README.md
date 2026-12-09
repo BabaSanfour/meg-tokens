@@ -105,7 +105,7 @@ carries its own untracked `logs/`, and losing those costs a re-derivation.
   `python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>`.
 - **Characterization and model fitting run on the cluster**, against the full
   data, **through Slurm on a compute node — never on a login node**.
-- Cluster command pattern: `uv run meg-tokens --config tokens.toml <command>`
+- Cluster command pattern: `./.venv/bin/meg-tokens --config tokens.toml <command>`
   from inside `~/meg-tokens`.
 
 ### Stage ordering for the sequential-sampling models
@@ -234,28 +234,34 @@ through `scripts/checks_array.sh` and `scripts/checks.sh`.
 
 One TOML file specifies a state-space analysis run ([`config/state_space.toml.template`](config/state_space.toml.template)).
 Every step reads the previous step's outputs and writes only under `output_root`,
-alongside a copy of the config and a `*_provenance.json` record (git commits,
-package versions, timings, and run-health checks). The MEG derivatives (`/scratch/hamza97/meg-tokens/BIDS/derivatives`,
-with fsaverage means under `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`)
-and behavioral derivatives are read-only.
+alongside a copy of the config and a `<step>_provenance.json` record (git commits,
+package versions, timings, and run-health checks). Upstream MEG derivatives
+(`/scratch/hamza97/meg-tokens/BIDS/derivatives`, with fsaverage means under
+`/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives`) and behavioral
+derivatives are never modified. Omitting `subjects` discovers participants via
+`meg_bids.staged_subjects` and stops with a missing-file error if a staged
+participant lacks band power.
 
-### Main specification (DSS × total sLORETA, 4 groups, `db_run`, HCP-MMP1 regions)
+### Main specification (DSS × total sLORETA, 4 groups, `db_run`, 20 PCs, HCP-MMP1 regions)
 
 Create `main.toml` with the three paths (all analysis settings default to the
-main specification):
+main specification, including `n_components = 20`):
 
 ```toml
 [paths]
 bids_root = "/scratch/hamza97/meg-tokens/BIDS"
 behavior_root = "/scratch/hamza97/meg-tokens/BIDS"
-output_root = "/scratch/hamza97/state-space/main_dss_sloreta"
+output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space"
 ```
 
-Run steps 1–3 on the cluster via Slurm from a clean git checkout at the expected commit:
+Run steps 1–3 on the cluster via Slurm (`scripts/state_space.sh` verifies that
+the `meg-tokens` and `coco-pipe` packages installed in the venv match the
+expected clean commits):
 
 ```bash
+mkdir -p logs
 EXPECTED_COMMIT=$(git rev-parse HEAD) COCO_PIPE_EXPECTED_COMMIT=<coco-pipe-sha> \
-    sbatch scripts/state_space.sh /scratch/hamza97/state-space/main_dss_sloreta/main.toml
+    sbatch scripts/state_space.sh /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space/main.toml
 ```
 
 Or run one step at a time (each command takes the same TOML file):
@@ -268,13 +274,13 @@ meg-tokens --config main.toml state-space geometry
 
 ### Example check (ICA stream with 12 trial classes)
 
-Override only the settings that change and point `output_root` to a new run folder:
+Override only the settings that change and point `output_root` to a separate run folder:
 
 ```toml
 [paths]
 bids_root = "/scratch/hamza97/meg-tokens/BIDS"
 behavior_root = "/scratch/hamza97/meg-tokens/BIDS"
-output_root = "/scratch/hamza97/state-space/check_ica_12classes"
+output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space_ica_12classes"
 
 [data]
 stream = "ica"
@@ -283,9 +289,10 @@ stream = "ica"
 condition_set = "12classes"
 ```
 
-Then submit the exact same launcher:
+Then submit the same launcher:
 
 ```bash
+mkdir -p logs
 EXPECTED_COMMIT=$(git rev-parse HEAD) COCO_PIPE_EXPECTED_COMMIT=<coco-pipe-sha> \
-    sbatch scripts/state_space.sh /scratch/hamza97/state-space/check_ica_12classes/check.toml
+    sbatch scripts/state_space.sh /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space_ica_12classes/check.toml
 ```

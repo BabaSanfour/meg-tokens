@@ -59,7 +59,7 @@ On `fir`, the unified roots are:
 
 | Root | Holds |
 | :--- | :--- |
-| `/scratch/hamza97/meg-tokens/BIDS/derivatives` | all subject/group derivatives (preprocessing, epochs, source models/forwards/inverses, ERPs, region single-trial band power and means for total, induced, and band LCMV) |
+| `/scratch/hamza97/meg-tokens/BIDS/derivatives` | all subject/group derivatives (preprocessing, epochs, source models/forwards/inverses, ERPs, region single-trial band power and means for total, induced, and band LCMV, and default state-space outputs under `state_space/`) |
 | `/project/rrg-kjerbi/hamza97/meg-tokens/BIDS/derivatives` | `fsaverage` band-power means (`*_space-fsaverage_*_powermeans.h5`, total and induced, 2,560 files; provenance and launch archives under `/project/rrg-kjerbi/hamza97/meg-tokens/archive`) |
 | `/nearline/rrg-kjerbi/hamza97/meg-tokens/` | cold archives (raw archives, leakage JSONs, checkpoint archives) |
 
@@ -154,8 +154,8 @@ cortical spacing, the volume grid (`volume_spacing_mm`), `n_sources`,
 `n_cortical_sources` and `n_deep_sources` per `aseg` structure; the inverse
 sidecar the stream, `rank`, `operator_residual`, `operator_rank_gap`, `loose`
 (cortex and volume) and `depth`. Every source-model, forward, inverse, power,
-merged-power, means, evoked, and leakage output records `mne_version`,
-40-character `git_commit`, and `git_dirty` (`meg_tokens.io.provenance_metadata`).
+merged-power, means, evoked, and leakage output records runtime and git
+provenance through `meg_tokens/io/provenance.py`.
 
 Deep leakage (`meg leakage`) writes one JSON file per
 run and stream into the directory it is given
@@ -219,8 +219,9 @@ condition/quintile means (`*_space-fsaverage_*_powermeans.h5`, total and
 induced) are computed and verified.
 
 **The induced copy.** `--induced` on `meg band-power`, `band-power-merge`,
-`band-power-means`, `band-power-means-fsaverage` and `analyze trajectories`
-computes and reads a second copy of band power, every name's description
+`band-power-means` and `band-power-means-fsaverage` computes a second copy of
+band power (read by `state-space` when `source_method = "induced"`), every
+name's description
 ending in `induced` (`..._desc-fast-alpha-induced_power.h5`,
 `..._desc-go-induced_power.h5`, `..._desc-go-induced_powermeans.h5`): before
 filtering, every go cue's, token jump's (before the press by side, after it by
@@ -291,29 +292,83 @@ subject, its runs averaged. The sidecar holds the numbers the report quotes
 (including `tonic_muscle_subjects`, derived from the stored rim and median
 spectra).
 
-## Trajectory derivatives
+## State-space derivatives
 
-One file per stream, lock, space, fit and measure, for the cohort:
+Configured by one TOML file (`config/state_space.toml.template`; default
+`output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`).
+Paths are built by `StateSpaceLayout` (`meg_tokens/io/layout.py`). When
+`subjects` is omitted from the TOML file, Steps 1–3 discover participants via
+`meg_bids.staged_subjects` and stop with a missing-file error if a staged
+participant lacks band power. Each step copies the TOML file to `config.toml`
+and writes `<step>_provenance.json` (`trial_tables`, `pca`, `geometry`)
+recording git and package provenance through `meg_tokens/io/provenance.py`
+(`coco_pipe.utils.get_environment_info`), timings, resolved settings, and
+health counts.
 
+```text
+<output_root>/config.toml
+<output_root>/<step>_provenance.json
+<output_root>/trial_tables/sub-H01_lock-enter_trials.tsv
+<output_root>/trial_tables/sub-H01_lock-enter_latents.h5
+<output_root>/trial_tables/summary.tsv
+<output_root>/pca/band-beta_pca.h5
+<output_root>/pca/band-beta_replication.h5
+<output_root>/pca/single_trials/sub-H01_lock-enter_scores.h5
+<output_root>/pca/summary.tsv
+<output_root>/pca/run_baselines.h5
+<output_root>/pca/run_baseline_counts.tsv
+<output_root>/geometry/band-beta_geometry.h5
+<output_root>/geometry/summary.tsv
+<output_root>/geometry/dropped_trials.tsv
 ```
-derivatives/sub-group/meg/sub-group_task-tokens_proc-dss_space-HCPMMP1_desc-go-pooled-log10_trajectories.h5
-```
 
-The fit is `grandaverage` (a PCA of the grand average of the subjects'
-condition means, each subject projected uncentred) or `pooled` (a PCA of every
-subject's condition means pooled at equal weight, projected centred); `measure` is `power`,
-`log10` (centred per subject, band and region by `log10_center`), `db` or
-`erp`. Every array has a leading band axis (`bands`; `field` alone for the
-event-related fields): `components` (component x source), `mean` (the fit's
-centre), `explained_variance_ratio`, `participation_ratio` (of the retained
-components), `reconstruction_error` (per subject), `scores` (subject x
-condition x time x component) and, for band power, `quantile_scores`
-(subject x quintile x time x component, on the components of the condition
-means). Labels: `subjects`, `conditions`, `quantiles`, `sources` (the cortical
-sources finite in every subject: no deep structure, no region without a
-source; fsaverage vertices as `lh-<v>`, `rh-<v>`), `times`; the region fields
-add `signs` (subject x region, the flip that makes the subjects' fields
-agree). The sidecar names the fit, the subjects and the sources dropped.
+- **Step 1 (`state-space trial-tables`).** Joins each participant's per-lock
+  MEG trial table to Stage 2 behavioral trial features and sequential-sampling
+  model predictions (`ssmtrialpredictions`). Decision-time token-lead and
+  evidence-side columns are named `token_lead_at_decision_correct`,
+  `token_lead_at_decision_chosen`, and `evidence_side_at_decision`. On join,
+  Stage 2b's `decision_variable_at_decision` (the model's filtered evidence) is
+  renamed to `{model}_filtered_evidence_at_decision` (while Stage 2b behavioral
+  files remain unchanged), so `decision_variable` consistently means filtered
+  evidence multiplied by urgency across Steps 1–3. `*_latents.h5` stores
+  post-commitment-masked model time courses on the model clock (`times_s`,
+  `model_time_at_lock_zero_s`, `{model}_filtered_evidence_{correct,chosen}`,
+  `{model}_urgency`, `{model}_decision_variable_{correct,chosen}`,
+  `{model}_commit_index`, and `success_probability_{correct,chosen}`).
+- **Step 2 (`state-space pca`).** Reads HCP-MMP1 cortical single-trial band
+  power (excluding the 17 deep structures and any region without finite values)
+  into `coco-pipe` `DataContainer` objects indexed by the Step 1 trial table
+  (raising if trial counts differ), applies `primary_analysis_eligible` when
+  forming condition, error, and decision-time quintile groups, and fits one
+  grand-average PCA per band (`n_components = 20`, `covariance_eigh` solver) on
+  the press-locked fit window (−1.25 to +1.2 s). Under `db_run` (default),
+  power is converted to decibels against each run's pre-go −0.5 to −0.2 s
+  baseline (persisted in `run_baselines.h5` and `run_baseline_counts.tsv`);
+  `log10` provides a sensitivity check without run baselines.
+  `band-<band>_pca.h5` holds `components` (20 × regions), `mean`,
+  `explained_variance_ratio`, `explained_variance`, `participation_ratio`,
+  `fit_counts`, `subjects`, `fit_groups`, `sources`, `dropped_sources`,
+  `fit_times`, and `projections/<lock>/` (`fit_scores`, `class12_scores`,
+  `err_ev_scores`, `err_ch_scores`, `quintile_scores` on `go` and `enter`,
+  group counts, and per-component `projected_variance_ratio`; per-subject
+  `reconstruction_error`, `projected_reconstruction_error`, and
+  `projected_total_variance_ratio` are not computed). `band-<band>_replication.h5`
+  holds leave-one-participant-out (`loo`) and split-half (`split_half`)
+  stability outputs with each split half matched to the full-fit components via
+  `coco-pipe` `match_components`, so row `i` refers to the same full-fit
+  component in both checks. `single_trials/*_scores.h5` stores centred
+  20-component single-trial scores (`bands × trials × times × 20`).
+- **Step 3 (`state-space geometry`).** Computes per-participant trajectory
+  geometry from Step 2 single-trial projections in `top4` (or `top<k>`) and
+  single-component (`pc1`–`pc4`) spaces via `coco-pipe`. Condition metrics
+  record Gaussian-smoothed speed time courses and summaries, hinge turn times,
+  and exploratory curvature, turning angle, and tortuosity; trajectories are
+  cropped to `turn_window_s` (−1.0 to +0.13 s) and `turn_wide_window_s`
+  (−1.0 to +0.30 s) before smoothing (10, 25, and 50 ms) so post-window
+  feedback activity does not enter the hinge turn-time fit. Pairwise metrics
+  always use matched-trial-count (equal-N) draws (`equalize_draws = 50`) plus
+  cross-validated split-half separation and speed (`cv_separation_sq`,
+  `cv_speed_sq_a`, `cv_speed_sq_b`).
 
 ## Stage 0: Raw BIDSification
 
@@ -560,8 +615,8 @@ own table, named with the condition appended (`ssmcomparisonall`,
 and `ssmtrialpredictions`), so one array task per subject and condition never
 shares a path. `behavior ssm-aggregate` pools a subject's whole-subject table,
 or its three condition tables when there is none, checks that every
-condition × model row is present and that the parts come from one source
-tree, and is the only writer of the `ssm*` group tables. `behavior
+condition × model row is present and that the parts carry matching git
+provenance, and is the only writer of the `ssm*` group tables. `behavior
 characterization` neither reads nor writes any `ssm*` table. `behavior subjects` prints the subject list the
 steps agree on. Every model needs the optional `pyddm` dependency
 (`pip install meg-tokens[modeling]`). The code is the package
@@ -578,7 +633,7 @@ derivatives/sub-H01/beh/sub-H01_task-tokens_desc-ssmcomparisonfast_beh.tsv
 | `ssmcomparison` | subject, condition, model | log-likelihood, AIC, BIC, criterion difference against the integrator fit, trial count, `n_token_sequences`, and `t_dur_s` -- the integration horizon (8 s for every fit), so a fit is reconstructible from its row via `build_model(model, {parameter: value, ...}, settings=FitSettings(t_dur_s=t_dur_s))` |
 | `ssmcomparisonstats` | analysis | `ssm_mechanistic_model_comparison` (each candidate against `ddm`, by AIC and BIC) and `ssm_urgency_condition_contrast`, distinguished by the `analysis` column |
 | `ssmtimecourse` | subject, condition, model, trial class, time point (20 ms grid) | `criterion`, `mean_decision_variable`, `predicted_density_correct`/`_error`, `observed_density_correct`/`_error` |
-| `ssmtrialpredictions` | trial, model, keyed by `trial_id` | `criterion_at_decision`, `decision_variable_at_decision`, `predicted_accuracy` |
+| `ssmtrialpredictions` | trial, model, keyed by `trial_id` | `criterion_at_decision`, `decision_variable_at_decision` (the model's filtered evidence, compared against `1 / urgency`, and renamed to `{model}_filtered_evidence_at_decision` when joined in state-space Step 1), `predicted_accuracy` |
 | `ssmdistributionchecks`, `ssmdistributioncheckstats` | subject, condition, model, trial class, outcome, quantile / condition, model, trial class, outcome, quantile | observed and fitted decision-time quantiles (10th, 50th, 90th) from the full-resolution first-passage densities, and their subject-level residual statistics |
 | `ssmrobustness<configuration>` | subject, configuration, condition, model | one subject's refit under one robustness configuration (`ssmrobustnesssolver20ms`, `ssmrobustnessexpandedbounds`, `ssmrobustnessnondecisionbelowzero`), written by `behavior ssm-robustness --subjects <id> --configuration <name>` |
 | `ssmrobustness`, `ssmrobustnessstats` | configuration, condition, model (per subject) / analysis | the merged refits and their group statistics, written by `behavior ssm-robustness-aggregate` |
