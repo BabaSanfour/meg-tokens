@@ -81,7 +81,7 @@ def test_sensor_spectra_caps_n_fft_to_short_go_lock_epochs(tmp_path):
     epochs.save(path, verbose=False)
     path.with_suffix(".json").write_text(json.dumps({"n_epochs": 4}))
 
-    expected = epochs.compute_psd(
+    expected = mne.read_epochs(path, preload=True, verbose=False).compute_psd(
         method="welch", fmin=SPECTRAL_FMIN, fmax=SPECTRAL_FMAX,
         n_fft=times.size, n_overlap=0, picks="mag", verbose=False,
     )
@@ -126,7 +126,7 @@ def test_sensor_spectra_skips_empty_epoch_file(tmp_path):
     valid.save(slow_path, verbose=False)
     slow_path.with_suffix(".json").write_text(json.dumps({"n_epochs": 4}))
 
-    expected = valid.compute_psd(
+    expected = mne.read_epochs(slow_path, preload=True, verbose=False).compute_psd(
         method="welch", fmin=SPECTRAL_FMIN, fmax=SPECTRAL_FMAX,
         n_fft=SPECTRAL_N_FFT, n_overlap=SPECTRAL_N_OVERLAP, picks="mag", verbose=False,
     )

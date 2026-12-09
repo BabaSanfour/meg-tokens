@@ -527,7 +527,7 @@ def test_step2_group_means_db_run_and_log10_handle_nans(tmp_path):
         expected_a_raw[1, 0] = 2.5  # mean([2, 3])
         expected_a_raw[2, 1] = 2.5  # mean([2, 3])
         np.testing.assert_allclose(means_log[0], expected_a_raw - expected_center[None, :], atol=1e-12)
-        np.testing.assert_allclose(means_log[1], 2.0 - expected_center[None, :], atol=1e-12)
+        np.testing.assert_allclose(means_log[1], np.full((3, 3), 2.0) - expected_center[None, :], atol=1e-12)
         assert np.isnan(means_log[2]).all()
 
         # log10 with precomputed baseline_ref matches single-pass centered values

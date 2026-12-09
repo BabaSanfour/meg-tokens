@@ -1640,7 +1640,7 @@ delay to the integrator and to urgency.
    where the same lead is worth more. The log odds enter exactly where the
    lead does: the integrators sum `drift_scale · evidence`, the filtered
    models filter it. Once a target holds 8 tokens the log odds are infinite;
-   they are held at `log(255)` (`LOG_ODDS_CAP`), the largest finite value
+   they are held at `log(255)` (`MAX_LOG_ODDS`), the largest finite value
    before the outcome is decided (7 tokens to none, 8 to come). Equations,
    parameters, ranges and fit settings are those of the base model.
    `filtered_fixed_logodds` commits when the low-pass filtered chance of
