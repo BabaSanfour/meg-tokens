@@ -330,17 +330,9 @@ def cohort_checks(tmp_path):
     return project, layout
 
 
-def _oblique_cleaning_map(n_channels: int, n_removed: int, seed: int = 7) -> np.ndarray:
-    rng = np.random.default_rng(seed)
-    patterns = rng.standard_normal((n_channels, n_removed))
-    filters = np.linalg.pinv(patterns) + 0.3 * rng.standard_normal((n_removed, n_channels))
-    return np.eye(n_channels) - patterns @ np.linalg.solve(filters @ patterns, filters)
-
-
 @pytest.fixture(scope="session")
 def synth_deep_mixed():
     """Shared synthetic mixed source space with 42 V5 HCP-MMP1 labels and 17 volume labels."""
-    from types import SimpleNamespace
     import mne
     from mne.io.constants import FIFF
     from meg_tokens.meg.band_power import averaging_matrix
@@ -349,12 +341,9 @@ def synth_deep_mixed():
     from meg_tokens.workflows.deep_validation import SubjectRun1Assets, slice_cortical_forward
 
     n_mag, n_removed, sfreq = 24, 4, 200.0
-    rank = n_mag - n_removed
-    idx = np.arange(n_mag)
-    theta = np.arccos(1.0 - 0.85 * (idx + 0.5) / n_mag)
-    phi = 2.0 * np.pi * idx / ((1.0 + np.sqrt(5.0)) / 2.0)
+    rank, idx = n_mag - n_removed, np.arange(n_mag)
+    theta, phi = np.arccos(1.0 - 0.85 * (idx + 0.5) / n_mag), 2.0 * np.pi * idx / ((1.0 + np.sqrt(5.0)) / 2.0)
     pos = 0.11 * np.column_stack([np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)])
-
     info = mne.create_info([f"MAG{i:02d}" for i in range(n_mag)], sfreq=sfreq, ch_types="mag")
     with info._unlock():
         info["dev_head_t"] = mne.transforms.Transform("meg", "head", np.eye(4))
@@ -366,57 +355,39 @@ def synth_deep_mixed():
             ch["loc"] = np.concatenate([pos[i], ex, np.cross(ez, ex), ez])
 
     ico = mne.surface._get_ico_surface(1)
+    def _hemi(ox: float, hid: int) -> dict:
+        rr, tris = ico["rr"].astype(np.float64) * 0.035 + np.array([ox, 0.0, 0.02]), ico["tris"].astype(np.int32).copy()
+        n_v = len(rr)
+        return dict(id=hid, type="surf", np=n_v, ntri=len(tris), coord_frame=FIFF.FIFFV_COORD_MRI, rr=rr, nn=ico["nn"].astype(np.float64).copy(),
+                    tris=tris, nuse=n_v, inuse=np.ones(n_v, dtype=np.int32), vertno=np.arange(n_v, dtype=np.int32), nuse_tri=len(tris),
+                    use_tris=tris.copy(), nearest=None, nearest_dist=None, pinfo=None, patch_inds=None, dist=None, dist_limit=None, subject_his_id="synth")
 
-    def _hemi(offset_x: float, hemi_id: int) -> dict:
-        rr = ico["rr"].astype(np.float64) * 0.035 + np.array([offset_x, 0.0, 0.02])
-        n_v, tris = len(rr), ico["tris"].astype(np.int32).copy()
-        return {
-            "id": hemi_id, "type": "surf", "np": n_v, "ntri": len(tris), "coord_frame": FIFF.FIFFV_COORD_MRI,
-            "rr": rr, "nn": ico["nn"].astype(np.float64).copy(), "tris": tris, "nuse": n_v,
-            "inuse": np.ones(n_v, dtype=np.int32), "vertno": np.arange(n_v, dtype=np.int32),
-            "nuse_tri": len(tris), "use_tris": tris.copy(), "nearest": None, "nearest_dist": None,
-            "pinfo": None, "patch_inds": None, "dist": None, "dist_limit": None, "subject_his_id": "synth",
-        }
-
-    vol_src = mne.setup_volume_source_space(
-        subject=None, pos=20.0, sphere=(0.0, 0.0, 0.0, 0.045), add_interpolator=False, verbose=False
-    )
-    vol_src[0].update({"type": "vol", "subject_his_id": "synth", "coord_frame": FIFF.FIFFV_COORD_MRI})
+    vol_src = mne.setup_volume_source_space(subject=None, pos=20.0, sphere=(0.0, 0.0, 0.0, 0.045), add_interpolator=False, verbose=False)
+    vol_src[0].update(type="vol", subject_his_id="synth", coord_frame=FIFF.FIFFV_COORD_MRI)
     src = mne.SourceSpaces([_hemi(-0.04, FIFF.FIFFV_MNE_SURF_LEFT_HEMI), _hemi(0.04, FIFF.FIFFV_MNE_SURF_RIGHT_HEMI), vol_src[0]])
-    sphere = mne.make_sphere_model(r0=(0.0, 0.0, -0.005), head_radius=0.095, verbose=False)
-    trans = mne.transforms.Transform("head", "mri", np.eye(4))
+    sphere, trans = mne.make_sphere_model(r0=(0.0, 0.0, -0.005), head_radius=0.095, verbose=False), mne.transforms.Transform("head", "mri", np.eye(4))
     fwd = mne.make_forward_solution(info, trans=trans, src=src, bem=sphere, meg=True, eeg=False, verbose=False)
-
-    M = _oblique_cleaning_map(n_mag, n_removed, seed=7)
+    rng_m, rng = np.random.default_rng(7), np.random.default_rng(19)
+    pats = rng_m.standard_normal((n_mag, n_removed))
+    filts = np.linalg.pinv(pats) + 0.3 * rng_m.standard_normal((n_removed, n_mag))
+    M = np.eye(n_mag) - pats @ np.linalg.solve(filts @ pats, filts)
     fwd_clean = cleaned_forward(info, fwd, M)
     fwd_ctx_mag = slice_cortical_forward(fwd_clean, list(info.ch_names))
-    rng = np.random.default_rng(19)
     basis = rng.standard_normal((n_mag, n_mag))
     cov_broad = mne.Covariance(1e-26 * (np.eye(n_mag) + 0.05 * (basis @ basis.T) / n_mag), list(info.ch_names), [], [], 1000)
-    inv = mne.minimum_norm.make_inverse_operator(
-        info, fwd_clean, cleaned_noise(info, cov_broad, M), loose=LOOSE, depth=DEPTH, rank={"mag": rank}, verbose=False
-    )
+    inv = mne.minimum_norm.make_inverse_operator(info, fwd_clean, cleaned_noise(info, cov_broad, M), loose=LOOSE, depth=DEPTH, rank={"mag": rank}, verbose=False)
     inv_names, k_inv, n_cortex, n_vol = inverse_matrix(info, inv)
-
     codes = dcl.V5_INSULA_CODES + dcl.V5_OPERCULAR_LID_CODES + dcl.V5_MEDIAL_ROI_CODES + dcl.V5_MEDIAL_NEIGHBOUR_CODES
-    labels = [
-        mne.Label(verts, hemi=hemi, name=f"{'L' if hemi == 'lh' else 'R'}_{code}_ROI-{hemi}", subject="synth")
-        for hemi, n_h in (("lh", int(src[0]["nuse"])), ("rh", int(src[1]["nuse"])))
-        for code, verts in zip(codes, np.array_split(np.arange(n_h, dtype=int), len(codes)))
-    ]
+    labels = [mne.Label(v, hemi=h, name=f"{'L' if h == 'lh' else 'R'}_{c}_ROI-{h}", subject="synth")
+              for h, n_h in (("lh", int(src[0]["nuse"])), ("rh", int(src[1]["nuse"])))
+              for c, v in zip(codes, np.array_split(np.arange(n_h, dtype=int), len(codes)))]
     structures = dict(zip(VOLUME_LABELS, np.array_split(np.arange(n_vol, dtype=int), len(VOLUME_LABELS))))
     avg_mat, _ = averaging_matrix(fwd["src"], labels, structures)
     er_clean = M @ (1e-13 * rng.standard_normal((n_mag, int(round(64.0 * sfreq)))))
     assets = SubjectRun1Assets(
-        layout=None, subjects_dir=Path("."), operator=M, rank=rank, fwd_path=Path("fwd.fif"),
-        inv_path=Path("inv.fif"), fwd=fwd, inv=inv, fwd_clean=fwd_clean, fwd_mag=fwd_clean,
-        fwd_ctx_mag=fwd_ctx_mag, inv_names=inv_names, mag_names=list(info.ch_names), k_inv=k_inv,
-        n_cortex=n_cortex, n_vol=n_vol, sim_info=info, anatomy="synth", labels=labels,
-        structures=structures, avg_mat=avg_mat, er_clean=er_clean, band_noise_cov=cov_broad, snr_rec=1.8,
+        layout=None, subjects_dir=Path("."), operator=M, rank=rank, fwd_path=Path("fwd.fif"), inv_path=Path("inv.fif"),
+        fwd=fwd, inv=inv, fwd_clean=fwd_clean, fwd_mag=fwd_clean, fwd_ctx_mag=fwd_ctx_mag, inv_names=inv_names,
+        mag_names=list(info.ch_names), k_inv=k_inv, n_cortex=n_cortex, n_vol=n_vol, sim_info=info, anatomy="synth",
+        labels=labels, structures=structures, avg_mat=avg_mat, er_clean=er_clean, band_noise_cov=cov_broad, snr_rec=1.8,
     )
-    return SimpleNamespace(
-        info=info, trans=trans, src=src, sphere=sphere, fwd=fwd, fwd_clean=fwd_clean,
-        fwd_ctx_mag=fwd_ctx_mag, inv=inv, inv_names=inv_names, k_inv=k_inv, M=M, rank=rank,
-        cov_broad=cov_broad, labels=labels, structures=structures, avg_mat=avg_mat,
-        er_clean=er_clean, n_cortex=n_cortex, n_vol=n_vol, sfreq=sfreq, assets=assets,
-    )
+    return SimpleNamespace(**vars(assets), info=info, trans=trans, src=src, sphere=sphere, M=M, cov_broad=cov_broad, sfreq=sfreq, assets=assets)
