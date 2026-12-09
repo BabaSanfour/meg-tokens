@@ -311,24 +311,27 @@ def test_step2_fit_and_project_end_to_end(tmp_path):
     run = StateSpaceLayout(cfg.output_root)
     sources = np.array(["R0", "R1", "R2", "R3", VOLUME_LABELS[0]], dtype="S")
     bands = np.array(["alpha"], dtype="S")
-    group_db = np.zeros((4, 2, 4))
-    group_db[:, :, 0] = [[30, 30], [30, 30], [-10, -10], [-10, -10]]
-    group_db[:, :, 1] = [[20, 0], [0, 20], [20, 0], [0, 20]]
+    group_db = np.zeros((4, 3, 4))
+    group_db[:, :2, 0] = [[30, 30], [30, 30], [-10, -10], [-10, -10]]
+    group_db[:, :2, 1] = [[20, 0], [0, 20], [20, 0], [0, 20]]
+    group_db[:, 2, 2] = 50.0
     trial_db = np.repeat(group_db, 2, axis=0)
     trial_db[:, :, 0] += np.array([10.0, -10.0] * 4)[:, None]
     trials = _trials_df(
-        8, condition=["Fast"] * 4 + ["Slow"] * 4, run=["Fast1"] * 4 + ["Slow1"] * 4,
+        8, condition=["Fast"] * 4 + ["Slow"] * 4, run=[1] * 4 + [2] * 4,
         choice_side=[1, 1, 2, 2] * 2, dt_ms=np.arange(1.0, 9.0) * 100.0,
     )
     base = np.array([10.0] * 4 + [100.0] * 4)[:, None, None]
-    go_p = np.full((8, 1, 5, 2), np.nan, dtype=np.float32)
-    go_p[:, 0, :4, :] = base
+    go_p = np.full((8, 1, 5, 3), np.nan, dtype=np.float32)
+    go_p[:, 0, :4, :2] = base
+    go_p[:, 0, :4, 2] = 1e6
     shifts = [0.0, 10.0, 0.0, 10.0]
     for sub, shift in zip(subjects, shifts, strict=True):
         enter_p = go_p.copy()
         enter_db = (trial_db + [shift, 0.0, 0.0, 0.0]).transpose(0, 2, 1)
         enter_p[:, 0, :4, :] = (base * 10.0 ** (enter_db / 10.0)).astype(np.float32)
-        for lock, times, power in (("go", [-0.5, -0.2], go_p), ("enter", [-0.5, 0.5], enter_p)):
+        locks = (("go", [-0.5, -0.2, 0.2], go_p), ("enter", [-0.5, 0.5, 1.0], enter_p))
+        for lock, times, power in locks:
             bp = meg.band_power(subject=sub, stream=cfg.stream, lock=lock, space=C.PARCELLATION)
             bp.parent.mkdir(parents=True, exist_ok=True)
             with h5py.File(bp, "w") as h:
@@ -340,7 +343,9 @@ def test_step2_fit_and_project_end_to_end(tmp_path):
             tp.parent.mkdir(parents=True, exist_ok=True)
             trials.to_csv(tp, sep="\t", index=False)
 
-    _, _, basis = fit_state_space_basis(cfg, meg, run, subjects, workers=1)
+    _, health, basis = fit_state_space_basis(cfg, meg, run, subjects, workers=1)
+    assert health["n_runs_total"] == 8
+    assert health["n_runs_below_min_trials"] == 8
     project_state_space_locks(cfg, meg, run, subjects, **basis, workers=1)
     mu = np.array([15.0, 10.0, 0.0, 0.0])
     comp = np.eye(2, 4)

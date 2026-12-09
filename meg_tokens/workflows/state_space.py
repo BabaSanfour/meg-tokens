@@ -104,7 +104,8 @@ def _subject_run_baselines(
     go_trials = _read_trials(run_layout, subject, const.BASELINE_LOCK)
     pairs = list(zip(go_trials["condition"], go_trials["run"], strict=True))
     run_counts = go_trials.groupby(["condition", "run"]).size()
-    obs_index = pd.Index(list(run_counts.index), tupleize_cols=False)
+    # xarray turns a list of tuples into a 2-D string array.
+    obs_index = run_counts.index.to_flat_index()
     b_run = np.full((len(run_counts), len(band_idx), int(cortex_mask.sum())), np.nan)
     go_path = _band_power_path(meg_layout, config, subject, const.BASELINE_LOCK)
     with h5py.File(go_path, "r") as go_h:
@@ -180,7 +181,7 @@ def _subject_lock_means(
             dst = stack.enter_context(h5py.File(st_path, "w"))
             k_single = min(config.single_trial_components, min(c.shape[0] for _, c, _ in basis))
             tids = np.array(trials["trial_id"].astype(str).tolist(), dtype="S")
-            chunk_t = min(int(tids.size), const.STATE_SPACE_TRIAL_BLOCK)
+            chunk_t = min(tids.size, const.STATE_SPACE_TRIAL_BLOCK)
             st_ds = dst.create_dataset(
                 "scores", shape=(len(band_idx), tids.size, lock_times.size, k_single),
                 dtype="float32", chunks=(1, chunk_t, lock_times.size, k_single),
@@ -215,7 +216,7 @@ def _subject_lock_means(
                 del band_dc
                 continue
             keep, comp, mean = basis[b_pos]
-            trials_kept = np.swapaxes(band_dc.X[:, keep, :], 1, 2).astype(np.float32)
+            trials_kept = np.swapaxes(band_dc.X[:, keep, :], 1, 2).astype(np.float32, order="C")
             del band_dc
             st_ds[b_pos] = project_basis(trials_kept, comp[:k_single], mean)
             del trials_kept
@@ -277,7 +278,7 @@ def fit_state_space_basis(
         )
         rb_results = run_task_batch(subjects, rb_worker, workers)
         baseline_refs = {
-            sub: {rk: b_run[i] for i, rk in enumerate(counts.index)}
+            sub: dict(zip(counts.index, b_run, strict=True))
             for sub, (counts, b_run) in zip(subjects, rb_results, strict=True)
         }
 
@@ -319,21 +320,18 @@ def fit_state_space_basis(
     del clean_band_means
 
     outputs: list[Path] = []
-    n_runs_total = sum(len(counts) for counts, _ in rb_results)
-    n_runs_below_min_trials = sum(
-        int((counts < const.RUN_BASELINE_MIN_TRIALS).sum()) for counts, _ in rb_results
-    )
+    n_runs_total = 0
+    n_runs_below_min_trials = 0
     if config.measure == "db_run":
-        rb_rows = [
-            (sub, cond, str(run), int(n))
-            for sub, (counts, _) in zip(subjects, rb_results, strict=True)
-            for (cond, run), n in counts.items()
-        ]
+        all_counts = pd.concat([c for c, _ in rb_results], keys=subjects)
+        n_runs_total = len(all_counts)
+        n_runs_below_min_trials = int((all_counts < const.RUN_BASELINE_MIN_TRIALS).sum())
+        idx = all_counts.index
         rb_datasets = {
-            "subject": np.array([r[0] for r in rb_rows], dtype="S"),
-            "condition": np.array([r[1] for r in rb_rows], dtype="S"),
-            "run": np.array([r[2] for r in rb_rows], dtype="S"),
-            "n_go_trials": np.array([r[3] for r in rb_rows], dtype=np.int32),
+            "subject": np.array(idx.get_level_values(0).tolist(), dtype="S"),
+            "condition": np.array(idx.get_level_values(1).tolist(), dtype="S"),
+            "run": np.array(idx.get_level_values(2).astype(str).tolist(), dtype="S"),
+            "n_go_trials": all_counts.to_numpy(dtype=np.int32),
             "bands": np.array(bands, dtype="S"),
             "sources": np.array(cortex_sources, dtype="S"),
             "b_run_linear": np.concatenate([b for _, b in rb_results], axis=0),
