@@ -41,7 +41,8 @@ def invocations(script: Path) -> list[list[str]]:
         if line.startswith("echo") or not (match := CLI_MARKER.search(line)):
             continue
         command = line[match.start():].split("|")[0].split(")")[0].strip()
-        # An array of optional arguments ("${OPTIONS[@]}" or ${EXTRA[@]+"${EXTRA[@]}"}) may be empty: drop it.
+        # Optional argument arrays ("${OPTIONS[@]}" or ${EXTRA[@]+"${EXTRA[@]}"})
+        # may be empty: drop them.
         command = re.sub(
             r'\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\+"?\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"?\}',
             "",
@@ -68,7 +69,8 @@ def test_every_scripted_command_is_one_the_cli_accepts():
                     build_parser().parse_args(argv)
             except SystemExit:  # pragma: no cover - only on a real mismatch
                 pytest.fail(
-                    f"{script.relative_to(SCRIPTS)} runs a command the CLI rejects:\n  {stderr.getvalue()}"
+                    f"{script.relative_to(SCRIPTS)} runs a command the CLI rejects:\n"
+                    f"  {stderr.getvalue()}"
                 )
 
 

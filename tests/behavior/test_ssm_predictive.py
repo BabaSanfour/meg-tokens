@@ -106,7 +106,9 @@ def test_urgency_uses_the_solver_floor_of_one_token_step():
 
 
 def test_fast_minus_slow_urgency_is_tested_at_each_requested_time():
-    from meg_tokens.behavior.analyses.sequential_sampling.predictive import urgency_time_course_statistics
+    from meg_tokens.behavior.analyses.sequential_sampling.predictive import (
+        urgency_time_course_statistics,
+    )
 
     rows = []
     for index in range(5):
@@ -192,7 +194,8 @@ def test_running_success_probability_steps_at_token_jumps_and_holds():
 
     # Before first jump: 0.5; after 1 jump for target 1 (1-0, 14 left, needs 7):
     # (2^13 + C(14, 7)/2) / 2^14 = 9908 / 16384 = 2477 / 4096;
-    # 3-0 after 3 jumps (0.60 s): 3302 / 4096; after all 15 jumps (3 for t1, 12 for t2): 0.0 for t1, 1.0 for t2.
+    # 3-0 after 3 jumps (0.60 s): 3302 / 4096;
+    # after all 15 jumps (3 for t1, 12 for t2): 0.0 for t1, 1.0 for t2.
     assert sp_t1[0] == pytest.approx(0.5)
     assert sp_t1[1] == pytest.approx(0.5)
     assert sp_t1[2] == pytest.approx(2477 / 4096)

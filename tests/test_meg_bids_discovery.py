@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from meg_tokens.core.constants import EMPTYROOM_SUBJECT
 from meg_tokens.io import DerivativeLayout
 from meg_tokens.meg.meg_bids import epoched_meg_runs, nearest_emptyroom
 
@@ -14,9 +15,11 @@ def _scans(path, rows):
 
 
 def _stage_noise(bids_root, session, time):
-    name = f"sub-emptyroom_ses-{session}_task-noise_meg.ds"
-    _scans(bids_root / "sub-emptyroom" / f"ses-{session}" / f"sub-emptyroom_ses-{session}_scans.tsv", [(f"meg/{name}", time)])
-    return bids_root / "sub-emptyroom" / f"ses-{session}" / "meg" / name
+    sub = f"sub-{EMPTYROOM_SUBJECT}"
+    name = f"{sub}_ses-{session}_task-noise_meg.ds"
+    scans_path = bids_root / sub / f"ses-{session}" / f"{sub}_ses-{session}_scans.tsv"
+    _scans(scans_path, [(f"meg/{name}", time)])
+    return bids_root / sub / f"ses-{session}" / "meg" / name
 
 
 def test_nearest_emptyroom_is_the_recording_days_own(tmp_path):
@@ -48,7 +51,9 @@ def test_nearest_emptyroom_takes_the_nearest_day_when_the_day_has_none(tmp_path)
 def test_a_run_that_kept_no_epoch_is_not_discovered(tmp_path):
     layout = DerivativeLayout(tmp_path)
     for run, n_epochs in ((1, 60), (2, 0)):
-        path = layout.epochs(subject="H10", run=str(run), condition="Fast", alignment="go", stream="dss")
+        path = layout.epochs(
+            subject="H10", run=str(run), condition="Fast", alignment="go", stream="dss"
+        )
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"")
         path.with_suffix(".json").write_text(json.dumps({"n_epochs": n_epochs}), encoding="utf-8")

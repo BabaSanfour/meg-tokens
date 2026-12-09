@@ -137,7 +137,8 @@ def test_accuracy_is_contrasted_like_decision_time():
     assert (slow_fast["t"] > 0).all()
 
     pairs = rows.loc[rows["term"] == "accuracy_class_difference"].set_index("trial_class_name")
-    assert list(pairs.index) == ["easy_vs_ambiguous", "easy_vs_misleading", "ambiguous_vs_misleading"]
+    expected = ["easy_vs_ambiguous", "easy_vs_misleading", "ambiguous_vs_misleading"]
+    assert list(pairs.index) == expected
     assert pairs.loc["easy_vs_misleading", "estimate"] == pytest.approx(0.62, abs=0.015)
     assert pairs["p"].between(0, 1).all()
 
@@ -160,6 +161,7 @@ def test_choice_side_contrasts_left_minus_right_and_excludes_missing_outcomes():
         )
         dts = [900.0 + offset] * 6 + [1020.0 + offset] * 4
         for run, cond in ((1, "Fast"), (2, "Slow")):
+            extra = 100.0 if cond == "Slow" else 0.0
             sessions.append(
                 trial_features(
                     subject=[f"H{index + 1:02d}"] * 10,
@@ -168,7 +170,10 @@ def test_choice_side_contrasts_left_minus_right_and_excludes_missing_outcomes():
                     run_trial_index=list(range(1, 11)),
                     choice_side=sides,
                     correct_side=[1] * 5 + [2] * 5,
-                    dt_ms=[d + (100.0 if cond == "Slow" else 0.0) + (index % 3) * (5.0 if s == 2 else 0.0) for d, s in zip(dts, sides)],
+                    dt_ms=[
+                        d + extra + (index % 3) * (5.0 if s == 2 else 0.0)
+                        for d, s in zip(dts, sides)
+                    ],
                     isCorrect=correct,
                 )
             )

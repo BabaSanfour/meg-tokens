@@ -70,7 +70,7 @@ PATH = (1, 2, 3, 2, 3, 4)
 def _model(name, **values):
     """Build a model at mid-range parameters, overriding those a test fixes."""
     pytest.importorskip("pyddm")
-    defaults = {parameter: sum(PARAMETER_RANGES[parameter]) / 2 for parameter in MODEL_PARAMETERS[name]}
+    defaults = {p: sum(PARAMETER_RANGES[p]) / 2 for p in MODEL_PARAMETERS[name]}
     return build_model(name, {**defaults, **values})
 
 
@@ -96,7 +96,7 @@ _UNEQUAL_FOLDS = pd.DataFrame([
 def test_the_evidence_is_the_correct_target_lead_stepping_on_each_jump_and_holding():
     """The evidence signal every model integrates (``lead_path``,
     ``_evidence``): the signed running lead of the correct target, updated on
-    each jump's own solver step and held at the last lead after the final jump.
+    each jump's own solver step and held at the last lead after the last jump.
 
     Jump times such as 0.6 s are not exact binary fractions (0.6 / 0.2 is just
     under 3), so each jump is checked on its own step.
@@ -216,7 +216,7 @@ def test_the_free_filter_is_the_published_filter_at_200_ms_and_integrates_when_l
     (drift_scale * E(t) - x) / tau at tau = 0.2 s with gain = drift_scale / tau,
     and becomes an integrator as tau grows."""
     pytest.importorskip("pyddm")
-    urgency = {"drift_scale": 2.0, "urgency_scale": 1.0, "urgency_onset_s": 0.5, "nondecision_s": 0.0}
+    urgency = dict(drift_scale=2.0, urgency_scale=1.0, urgency_onset_s=0.5, nondecision_s=0.0)
     free = {"leak_gain": 10.0, "filter_tau_s": 0.2, "urgency_scale": 1.0,
             "urgency_onset_s": 0.5, "nondecision_s": 0.0}
     long = dict(free, filter_tau_s=1e6)
@@ -237,7 +237,7 @@ def test_variability_models_reduce_to_their_base_without_variability():
     pytest.importorskip("pyddm")
     path = (1, 2, 1, 2, 3, 4, 5, 4, 5, 6)
     ddm = {"drift_scale": 1.5, "bound": 1.2, "nondecision_s": 0.1}
-    urgency = {"drift_scale": 1.5, "urgency_scale": 0.8, "urgency_onset_s": 0.4, "nondecision_s": 0.1}
+    urgency = dict(drift_scale=1.5, urgency_scale=0.8, urgency_onset_s=0.4, nondecision_s=0.1)
     none = {"start_fraction": 0.0, "nondecision_spread_s": 0.0}
     for base, values in (("ddm", ddm), ("urgency", urgency)):
         reference = build_model(base, values).solve(conditions={"lead_path": path})
@@ -283,7 +283,9 @@ def test_the_fit_recovers_a_planted_urgency_signal():
         "urgency_onset_s": 0.15,
     }
     model = build_model("urgency", planted)
-    decision_times, correct, directions = [], [], []
+    decision_times = []
+    correct = []
+    directions = []
     for sequence in ("111211121112111", "121212121212121", "211211211221122"):
         solution = model.solve(conditions={"lead_path": lead_path(sequence, correct_target=1)})
         sample = solution.resample(400, seed=1)
@@ -400,7 +402,8 @@ def test_standard_errors_are_the_inverse_curvature_inside_the_ranges_only():
         offset = values - centre
         return 0.5 * offset @ information @ offset
 
-    lower, upper = np.zeros(3), np.ones(3)
+    lower = np.zeros(3)
+    upper = np.ones(3)
     steps = np.full(3, 0.01)
     errors = _observed_information_se(
         quadratic, centre, steps, lower, upper, np.zeros(3, dtype=bool)
@@ -661,7 +664,8 @@ def test_trial_predictions_are_read_where_the_accumulator_commits():
     solution = build_model("ddm", values).solve(
         conditions={"lead_path": lead_path("121121122112212", 1)}
     )
-    correct, error = solution.prob("correct"), solution.prob("error")
+    correct = solution.prob("correct")
+    error = solution.prob("error")
     assert correct + error < 0.99  # an undecided share the conditioning removes
     assert trials["predicted_accuracy"].to_numpy() == pytest.approx(correct / (correct + error))
     assert checks["predicted_accuracy"].to_numpy() == pytest.approx(
@@ -711,7 +715,8 @@ def test_recovery_simulates_each_truth_on_its_source_cells_own_trials():
     cell = decision_frame(trials.loc[trials["condition"].str.lower() == "fast"])
     values = {"drift_scale": 0.4, "bound": 1.0, "nondecision_s": 0.1}
     simulated = _synthetic_frame("ddm", values, cell, seed=3)
-    assert simulated["lead_path"].value_counts().to_dict() == cell["lead_path"].value_counts().to_dict()
+    sim_counts = simulated["lead_path"].value_counts().to_dict()
+    assert sim_counts == cell["lead_path"].value_counts().to_dict()
     # Mirrored token strings appear as mirrored paths, never relabelled.
     assert lead_path("112211221122112", 2) in set(simulated["lead_path"])
     assert simulated["rt"].max() < DEFAULT_SETTINGS.t_dur_s
@@ -753,7 +758,8 @@ def test_both_recovery_studies_read_the_same_truth_and_flag_nested_ones(monkeypa
     runs = [parameter_recovery(features, fits, models=models, repetitions=2,
                                repetition_indices=[index]) for index in (0, 1)]
     parameter = pd.concat(runs, ignore_index=True)
-    from_parameter, simulated[:] = list(simulated), []
+    from_parameter = list(simulated)
+    simulated[:] = []
     model = pd.concat([model_recovery(features, fits, models=models, repetitions=2,
                                       repetition_indices=[index]) for index in (0, 1)],
                       ignore_index=True)
@@ -875,13 +881,17 @@ def test_a_robustness_configuration_reaches_every_fit(monkeypatch):
 def test_distribution_check_means_use_only_participants_with_that_outcome():
     """A participant with no error trials in a class has no observed error
     quantile; their predicted quantile must not enter the predicted mean."""
-    from meg_tokens.behavior.analyses.sequential_sampling import fitted_distribution_check_statistics
+    from meg_tokens.behavior.analyses.sequential_sampling import (
+        fitted_distribution_check_statistics,
+    )
 
-    rows = []
-    for subject, observed, predicted in (("H01", 1.0, 0.8), ("H02", 2.0, 1.5), ("H03", np.nan, 0.5)):
-        rows.append({"subject": subject, "condition": "all", "model": "urgency", "trial_class": "easy",
-                     "outcome": "error", "quantile": "q50", "observed_rt_s": observed,
-                     "predicted_rt_s": predicted})
+    rows = [
+        {
+            "subject": sub, "condition": "all", "model": "urgency", "trial_class": "easy",
+            "outcome": "error", "quantile": "q50", "observed_rt_s": obs, "predicted_rt_s": pred,
+        }
+        for sub, obs, pred in (("H01", 1.0, 0.8), ("H02", 2.0, 1.5), ("H03", np.nan, 0.5))
+    ]
     summary = fitted_distribution_check_statistics(pd.DataFrame(rows)).iloc[0]
     assert summary["n_subjects"] == 2
     assert summary["mean_observed_rt_s"] == pytest.approx(1.5)
@@ -897,8 +907,9 @@ def test_urgency_contrast_covers_both_urgency_models_and_only_converged_fits():
     for model in ("urgency", "urgency_logodds"):
         for index in range(6):
             for condition, scale in (("fast", 1.0 + 0.05 * index), ("slow", 1.2 + 0.07 * index)):
+                failed = model == "urgency" and index == 5 and condition == "slow"
                 rows.append({"subject": f"H{index:02d}", "model": model, "condition": condition,
-                             "converged": not (model == "urgency" and index == 5 and condition == "slow"),
+                             "converged": not failed,
                              **{name: scale for name in MODEL_PARAMETERS[model]}})
     contrast = urgency_condition_contrast(pd.DataFrame(rows))
     assert set(contrast["model"]) == {"urgency", "urgency_logodds"}
@@ -1124,7 +1135,7 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
     layout = DerivativeLayout(project.bids_root, task=project.task)
     subjects = ("H01", "H02")
     features = pd.concat(
-        [trial_features(subject=[subject] * 4, isCorrect=[True, False] * 2) for subject in subjects],
+        [trial_features(subject=[s] * 4, isCorrect=[True, False] * 2) for s in subjects],
         ignore_index=True,
     )
     save_table(layout.behavior_trial_features(), features)
@@ -1146,13 +1157,13 @@ def test_aggregate_mechanistic_evaluation_pools_heldout_and_enforces_gates(tmp_p
     ])
     save_table(layout.behavior_analysis("ssmcomparison"), fits)
 
-    def _subject_heldout(subject: str, subj_index: int, *, n_starts: int = FIT_N_STARTS) -> pd.DataFrame:
+    def _subject_heldout(subject: str, s_idx: int, *, n_starts: int = FIT_N_STARTS) -> pd.DataFrame:
         diag = _valid_fit_diagnostics(n_starts=n_starts)
         rows = []
         for condition in ("all", "fast", "slow"):
             for m_idx, model in enumerate(MECHANISTIC_MODELS):
                 for fold in range(2):
-                    score = -1.5 + 0.05 * m_idx + 0.02 * subj_index + 0.01 * fold
+                    score = -1.5 + 0.05 * m_idx + 0.02 * s_idx + 0.01 * fold
                     rows.append({
                         "subject": subject,
                         "condition": condition,
@@ -1261,7 +1272,7 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
     layout = DerivativeLayout(project.bids_root, task=project.task)
     subjects = ("H01", "H02")
     features = pd.concat(
-        [trial_features(subject=[subject] * 4, isCorrect=[True, False] * 2) for subject in subjects],
+        [trial_features(subject=[s] * 4, isCorrect=[True, False] * 2) for s in subjects],
         ignore_index=True,
     )
     save_table(layout.behavior_trial_features(), features)
@@ -1339,14 +1350,15 @@ def test_aggregate_robustness_stage_records_configuration_settings_and_enforces_
         assert cfg_meta["solver_20ms"]["solver"]["dt_s"] == 0.02
         assert cfg_meta["solver_20ms"]["solver"]["state_grid_step"] == 0.02
         assert cfg_meta["expanded_bounds"]["parameter_ranges"]["urgency_scale"] == [0.01, 4.0]
-        assert cfg_meta["nondecision_below_zero"]["parameter_ranges"]["nondecision_s"] == [-0.3, 1.0]
+        nd_bounds = cfg_meta["nondecision_below_zero"]["parameter_ranges"]["nondecision_s"]
+        assert nd_bounds == [-0.3, 1.0]
         assert isinstance(meta["git_commit"], str) and len(meta["git_commit"]) == 40
         assert meta["accepted_subject_count"] == 2
         assert "accepted_subject_source_tree_sha256" not in meta
         assert meta["accepted_subject_git_commit"] == commit
         assert meta["required_n_starts"] == FIT_N_STARTS
 
-    # Multi-configuration run_robustness_stage(configuration=None) also writes configuration_settings.
+    # Multi-configuration run_robustness_stage(configuration=None) records configuration_settings.
     monkeypatch.setattr(
         wf,
         "robustness_grid",

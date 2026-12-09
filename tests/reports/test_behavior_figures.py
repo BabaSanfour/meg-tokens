@@ -62,7 +62,9 @@ def test_pairwise_contrast_orients_forward_and_reversed_pairs():
     assert forward == pytest.approx({"mean": -0.12, "ci_low": -0.18, "ci_high": -0.06, "p": 0.0004})
 
     reversed_row = _pairwise_contrast(pairwise, "urgency", "filtered_fixed")
-    assert reversed_row == pytest.approx({"mean": 0.12, "ci_low": 0.06, "ci_high": 0.18, "p": 0.0004})
+    assert reversed_row == pytest.approx(
+        {"mean": 0.12, "ci_low": 0.06, "ci_high": 0.18, "p": 0.0004}
+    )
     assert _pairwise_contrast(pairwise, "ddm", "urgency") is None
 
 
@@ -83,7 +85,9 @@ def test_urgency_contrast_rows_select_model():
         "parameter": ["urgency_scale"] * 3,
     })
     assert urgency_contrast_rows(stats_table)["model"].tolist() == ["urgency"]
-    assert urgency_contrast_rows(stats_table, "urgency_logodds")["model"].tolist() == ["urgency_logodds"]
+    assert urgency_contrast_rows(stats_table, "urgency_logodds")["model"].tolist() == [
+        "urgency_logodds"
+    ]
 
 
 def test_ci_includes_zero():
