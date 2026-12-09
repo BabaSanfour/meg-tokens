@@ -1,6 +1,10 @@
 #!/bin/bash
 # Deep-validation array (MODE=closed-loop or v5-controls; 32 subjects x 2 streams = 64 tasks).
-# Example: MODE=v5-controls BAND=beta bash scripts/_slurm_common.sh scripts/deep_validation/run_array.sh
+# Recommended submit (records EXPECTED_COMMIT and creates logs/ before sbatch):
+#   MODE=v5-controls BAND=beta bash scripts/_slurm_common.sh scripts/deep_validation/run_array.sh
+# Direct sbatch (Slurm opens --output before line 1 runs, so create logs/ first):
+#   mkdir -p /scratch/hamza97/meg-deep-validation/logs
+#   sbatch --export=ALL,EXPECTED_COMMIT="$(git -C "${REPO:-/home/hamza97/meg-tokens}" rev-parse HEAD)",MODE=closed-loop,BAND=beta scripts/deep_validation/run_array.sh
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=dv-array
@@ -13,6 +17,7 @@
 
 OUT_DIR="${OUT_DIR:-/scratch/hamza97/meg-deep-validation}"
 source "${REPO:-/home/hamza97/meg-tokens}/scripts/_slurm_common.sh"
+init_slurm_env
 MODE="${MODE:-closed-loop}"
 BAND="${BAND:-beta}"
 decode_task_id
