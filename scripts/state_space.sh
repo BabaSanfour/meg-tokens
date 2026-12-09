@@ -5,12 +5,12 @@
 #   EXPECTED_COMMIT=<meg-sha> COCO_PIPE_EXPECTED_COMMIT=<coco-sha> \
 #     sbatch scripts/state_space.sh <config.toml> [all|trial-tables|pca|geometry]
 
-# Sized for Step 2 (measured peak 8.91 GB; Step 3 peak 7.34 GB).
+# Steps pca and geometry completed at 64G on fir; resize from batch-step sacct MaxRSS x 1.5.
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=state-space
 #SBATCH --cpus-per-task=6
-#SBATCH --mem=16G
+#SBATCH --mem=64G
 #SBATCH --time=02:00:00
 #SBATCH --output=logs/state-space-%j.out
 

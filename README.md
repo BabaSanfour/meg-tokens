@@ -86,12 +86,8 @@ Python 3.12 is the floor (`coco-pipe` requires >=3.12; `coco-pipe`, pinned at
 `3eb7ee1`, also requires `mne-bids>=0.21`) and 3.13 is what the desktop and
 `fir` run.
 
-Two traps worth stating plainly:
-
-- **`uv` is not available on `fir`**, so `uv.lock` is unusable there. Install
-  from `pyproject.toml` with pip.
-- **`pyddm` lives in the `modeling` extra.** A bare `pip install -e .` yields an
-  environment that imports fine and cannot fit a single model.
+**`pyddm` lives in the `modeling` extra.** A bare `pip install -e .` yields an
+environment that imports fine and cannot fit a single model.
 
 ### Configuration
 
@@ -290,7 +286,7 @@ output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space"
 ```
 
 Run steps 1–3 on the cluster via Slurm (`scripts/state_space.sh`, sized to
-`--mem=16G`, verifies that the `meg-tokens` and `coco-pipe` packages installed
+`--mem=64G`, verifies that the `meg-tokens` and `coco-pipe` packages installed
 in the venv match the expected clean commits):
 
 ```bash
