@@ -16,15 +16,15 @@ from meg_tokens.core.constants import PCA_METHOD, PCA_PARAMS
 
 def fit_pca(fit_means: np.ndarray, *, n_components: int) -> dict[str, Any]:
     """Fit grand-average PCA on ``fit_means`` ``(n_subjects, n_groups, n_times, n_regions)``."""
-    design = fit_means.mean(axis=0, dtype=np.float64).reshape(-1, fit_means.shape[-1])
+    design = fit_means.mean(axis=0).reshape(-1, fit_means.shape[-1])
     k = min(n_components, *design.shape)
     reducer = DimReduction(PCA_METHOD, n_components=k, **PCA_PARAMS).fit(design)
     pca = reducer.reducer
     return {
-        "components": np.asarray(reducer.get_components(), dtype=np.float64),
-        "mean": np.asarray(pca.model.mean_, dtype=np.float64),
-        "explained_variance_ratio": np.asarray(pca.explained_variance_ratio_, dtype=np.float64),
-        "explained_variance": np.asarray(pca.model.explained_variance_, dtype=np.float64),
+        "components": reducer.get_components(),
+        "mean": pca.model.mean_,
+        "explained_variance_ratio": pca.explained_variance_ratio_,
+        "explained_variance": pca.model.explained_variance_,
         "participation_ratio": float(pca.participation_ratio_),
     }
 
@@ -33,7 +33,6 @@ def pca_replication(
     fit_means: np.ndarray,
     components: np.ndarray,
     *,
-    n_components: int,
     top_k: int,
     loo_median_min: float,
     loo_min_min: float,
@@ -47,11 +46,9 @@ def pca_replication(
     k = min(top_k, components.shape[0])
 
     def _fit_components(design: np.ndarray) -> np.ndarray:
-        flat = design.reshape(-1, n_regions)
-        n_fit = min(n_components, *flat.shape)
         return (
-            DimReduction(PCA_METHOD, n_components=n_fit, **PCA_PARAMS)
-            .fit(flat)
+            DimReduction(PCA_METHOD, n_components=components.shape[0], **PCA_PARAMS)
+            .fit(design.reshape(-1, n_regions))
             .get_components()
         )
 

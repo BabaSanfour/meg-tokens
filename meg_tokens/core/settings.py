@@ -32,9 +32,7 @@ class EpochingConfig:
         for name, values, allowed in specs:
             unknown = sorted(set(values) - set(allowed))
             if unknown or not values:
-                raise ValueError(
-                    f"{name}s must be a non-empty subset of {list(allowed)}, got {list(values)}"
-                )
+                raise ValueError(f"{name}s must be a non-empty subset of {list(allowed)}, got {list(values)}")
 
 
 @dataclass(frozen=True)
@@ -106,9 +104,7 @@ class StateSpaceConfig:
 
         object.__setattr__(self, "bands", tuple(self.bands))
         object.__setattr__(self, "project_locks", tuple(self.project_locks))
-        object.__setattr__(
-            self, "smooth_sigmas_ms", tuple(float(s) for s in self.smooth_sigmas_ms)
-        )
+        object.__setattr__(self, "smooth_sigmas_ms", tuple(float(s) for s in self.smooth_sigmas_ms))
         for key in ("fit_window_s", "turn_window_s", "turn_wide_window_s"):
             lo, hi = getattr(self, key)
             object.__setattr__(self, key, (float(lo), float(hi)))
