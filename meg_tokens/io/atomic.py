@@ -128,7 +128,7 @@ def write_hdf5_tree(
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     with atomic_path(target) as tmp:
-        datatree.to_netcdf(tmp, engine="netcdf4", encoding=encoding or None)
+        datatree.to_netcdf(tmp, engine="h5netcdf", encoding=encoding or None)
     return target
 
 
