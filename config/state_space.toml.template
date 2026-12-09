@@ -6,7 +6,7 @@
 [paths]
 bids_root = "/scratch/hamza97/meg-tokens/BIDS"
 behavior_root = "/scratch/hamza97/meg-tokens/BIDS"
-output_root = "/scratch/hamza97/state-space/main_dss_sloreta"
+output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space"
 task = "tokens"
 # Omit subjects to use every participant present in bids_root for the chosen stream.
 # subjects = ["H01", "H02"]

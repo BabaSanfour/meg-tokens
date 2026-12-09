@@ -12,7 +12,7 @@
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=state-space
 #SBATCH --cpus-per-task=6
-#SBATCH --mem=32G
+#SBATCH --mem=64G
 #SBATCH --time=02:00:00
 #SBATCH --output=logs/state-space-%j.out
 
