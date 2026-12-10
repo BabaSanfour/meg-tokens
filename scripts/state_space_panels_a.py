@@ -310,8 +310,7 @@ def panel_a1a_replication_summary(
         for row_i, cell in enumerate(cells):
             steps = layout.steps_layout(cell, base_steps_root=steps_root)
             cell_sum = load_table(steps.pca_summary())
-            stream, method = cell.split("_")
-            cell_label = f"{style.STREAM_LABELS[stream]} × {style.SOURCE_METHOD_LABELS[method]}"
+            cell_label = style.STATE_SPACE_CELL_LABELS[cell]
             for col_i, band in enumerate(bands):
                 b_df = _where(cell_sum, band=band).sort_values("component")
                 rep_h5 = require_file(
@@ -423,46 +422,71 @@ def panel_a1b_anatomical_loadings(layout: Layout, naming_df: DF, out_dir: Path) 
 def panel_a1c_cross_cell_cosines(
     layout: Layout, naming_df: DF, out_dir: Path, cells: Sequence[str]
 ) -> PanelOut:
-    """Panel A1c: Cross-method Hungarian loading cosine matrix across available cells."""
+    """Panel A1c: loading |cos| of each main-cell component with its match in every other cell."""
     pairs = _replicated_pairs(naming_df)
     cell_frames = {
         c: df
         for c in cells
-        if (p := layout.table("components", "replication_summary.tsv", c)).is_file()
+        if c != const.DEFAULT_STATE_SPACE_CELL
+        and (p := layout.table("components", "replication_summary.tsv", c)).is_file()
         and not (df := load_table(p)).empty
     }
-    cells = list(cell_frames)
+    # The other 2 × 2 methods first, then the two checks (stable sort keeps the run order).
+    cells = sorted(cell_frames, key=lambda c: c not in const.FULL_STATE_SPACE_CELLS)
     mat = np.full((max(len(pairs), 1), max(len(cells), 1)), np.nan, dtype=float)
-    shifts = np.zeros_like(mat, dtype=int)
     for c_i, cell in enumerate(cells):
         for r_i, (band, comp) in enumerate(pairs):
             if (match := _resolve_cell_comp(cell_frames[cell], band, comp)) is not None:
                 mat[r_i, c_i] = float(match["matched_abs_cos"])
-                shifts[r_i, c_i] = int(match["rank_shift"])
     with style.apply_paper_panel_style():
         fig_h = max(2.2, 0.24 * len(pairs))
         fig, axes = style.figure_grid(1, 1, width="single", panel_height_in=fig_h)
         ax = axes[0, 0]
-        im = ax.imshow(mat, aspect="auto", cmap="viridis", vmin=0.0, vmax=1.0)
+        im = ax.imshow(mat, aspect="auto", cmap="Blues", vmin=0.5, vmax=1.0)
         for r_i, c_i in np.argwhere(np.isfinite(mat)):
-            sh = int(shifts[r_i, c_i])
-            txt = f"{mat[r_i, c_i]:.2f}" + (f"\nΔ{sh:+d}" if sh else "")
-            ax.text(c_i, r_i, txt, ha="center", va="center", fontsize=5.2, color=style.SURFACE)
+            # On "Blues", white text reads better than black above |cos| 0.85.
+            ax.text(
+                c_i,
+                r_i,
+                f"{mat[r_i, c_i]:.2f}",
+                ha="center",
+                va="center",
+                fontsize=5.2,
+                color=style.SURFACE if mat[r_i, c_i] > 0.85 else style.INK,
+            )
+        n_full = sum(c in const.FULL_STATE_SPACE_CELLS for c in cells)
+        if 0 < n_full < len(cells):
+            ax.axvline(n_full - 0.5, color=style.SURFACE, lw=3)
         ax.set(
             yticks=range(len(pairs)),
             yticklabels=[_component_meta(naming_df, b, c)["title"] for b, c in pairs],
             xticks=range(len(cells)),
-            title="Cross-method loading |cos|",
+            title="Loading |cos| with the main analysis",
         )
-        ax.set_xticklabels(cells, rotation=30, ha="right")
-        fig.colorbar(im, ax=ax, fraction=0.04, pad=0.03, label="|cos|")
+        ax.set_xticklabels(
+            [style.STATE_SPACE_CELL_LABELS[c] for c in cells], rotation=30, ha="right"
+        )
+        cbar = fig.colorbar(im, ax=ax, fraction=0.04, pad=0.03, extend="min")
+        cbar.set_label("|cos| (values below 0.5 in the lightest colour)")
         return _finish(
             fig,
             out_dir,
             "panel_A1c_cross_cell_cosines",
             (
-                "Hungarian-matched absolute loading cosines across preprocessing, source, and "
-                "normalization cells relative to DSS × sLORETA; Δ denotes rank shifts."
+                "Rows: the replicated components of the main analysis (DSS × sLORETA). Each "
+                "value is the absolute cosine (sign ignored) between a component's loadings "
+                "over the 360 regions and those of its matched component in the analysis of "
+                "that column; components are matched one to one by the Hungarian algorithm on "
+                "absolute cosine. Left of the white line: the other cleaning × source-method "
+                "combinations. Right of it: two checks of the main analysis, with the task's "
+                "evoked responses (go cue, token jumps, press, feedback) removed before "
+                "band-pass filtering (Evoked removed), and with log10 power centred per "
+                "participant instead of dB relative to each run's pre-go reference (log10 "
+                "power). Values below 0.5 take the lightest colour. The matched component can "
+                "have a different PC number in another analysis (rank_shift in "
+                "replication_summary.tsv). DSS, denoising source separation; ICA, independent "
+                "component analysis; sLORETA, standardized low-resolution electromagnetic "
+                "tomography; LCMV, linearly constrained minimum variance beamformer."
             ),
             naming_df,
             pairs,
@@ -524,8 +548,8 @@ def panel_a1f_loading_brain_maps(
             "panel_A1f_loading_brain_maps",
             (
                 f"Cortical surface maps of the top 10% HCP-MMP1 parcels by absolute loading weight "
-                f"({cell}), shown across dorsal, lateral, and medial views in blue and red by sign "
-                "(descriptive, no statistical test)."
+                f"({style.STATE_SPACE_CELL_LABELS[cell]}), shown across dorsal, lateral, and "
+                "medial views in blue and red by sign (descriptive, no statistical test)."
             ),
             naming_df,
             pairs,
@@ -831,9 +855,13 @@ def panel_a2e_commitment_level_vs_dt(
             xlabel="Slope on log(dt)",
         )
         rob_specs = [
-            (base, base, 0.0),
-            (f"{base} (+0.1 s)", base, const.COMMITMENT_SHIFT_S),
-            *((c, c, 0.0) for c in cells if c in const.FULL_STATE_SPACE_CELLS and c != base),
+            (style.STATE_SPACE_CELL_LABELS[base], base, 0.0),
+            (f"{style.STATE_SPACE_CELL_LABELS[base]} (+0.1 s)", base, const.COMMITMENT_SHIFT_S),
+            *(
+                (style.STATE_SPACE_CELL_LABELS[c], c, 0.0)
+                for c in cells
+                if c in const.FULL_STATE_SPACE_CELLS and c != base
+            ),
         ]
         rob_rows: list[dict[str, Any]] = []
         unavailable = []
@@ -1093,7 +1121,8 @@ def panel_a2f_trajectory_planes_2d(
         ndim=2,
         stem="panel_A2f_trajectory_planes_2d",
         lead=(
-            f"Descriptive 2D state-space trajectory planes ({cell}, no statistical test) from "
+            "Descriptive 2D state-space trajectory planes "
+            f"({style.STATE_SPACE_CELL_LABELS[cell]}, no statistical test) from "
             "first token (square) through estimated commitment (circle) to the button press "
             "(diamond). Ellipse width and height show the 95% confidence interval of the mean "
             "across participants on each axis, at estimated commitment and at the press. "
@@ -1115,7 +1144,8 @@ def panel_a2g_trajectories_3d(
         ndim=3,
         stem="panel_A2g_trajectories_3d",
         lead=(
-            f"Descriptive 3D state-space trajectories ({cell}, no statistical test) of the "
+            "Descriptive 3D state-space trajectories "
+            f"({style.STATE_SPACE_CELL_LABELS[cell]}, no statistical test) of the "
             "named or top three replicated components per band from first token (square) "
             "through estimated commitment (circle) to button press (diamond)."
         ),
@@ -1144,7 +1174,9 @@ def panel_a3_projected_variance_by_lock(
             for cell, grp in rep_var.groupby("cell"):
                 means = grp.groupby("lock")["ratio_to_fit"].mean()
                 vals = [float(means.get(lk, np.nan)) for lk in lock_order]
-                axes[0, 1].plot(x_pos, vals, marker="o", label=str(cell))
+                axes[0, 1].plot(
+                    x_pos, vals, marker="o", label=style.STATE_SPACE_CELL_LABELS[str(cell)]
+                )
             axes[0, 1].axhline(1.0, color=style.INK_MUTED, ls="--", lw=0.7)
             for ax, ylabel, title in (
                 (axes[0, 0], "Grand-average variance ratio", "Replicated subspace across locks"),
