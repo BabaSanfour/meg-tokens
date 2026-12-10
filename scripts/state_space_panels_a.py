@@ -259,7 +259,6 @@ def _forest_ci_ax(
             ref_label,
             ha="center",
             va="bottom",
-            fontsize=5.8,
             color=style.INK_SECONDARY,
         )
     for idx, (val, l_v, h_v, is_sig) in enumerate(zip(est, lo, hi, sig, strict=True)):
@@ -433,8 +432,8 @@ def panel_a1b_anatomical_loadings(layout: Layout, naming_df: DF, out_dir: Path) 
                 transform=ax.get_yaxis_transform(),
             )
         ax.set(yticks=range(len(sections)), xticks=range(len(xlabels)), title=label)
-        ax.set_yticklabels(sections, fontsize=5.8)
-        ax.set_xticklabels(xlabels, rotation=35, ha="right", fontsize=5.8)
+        ax.set_yticklabels(sections)
+        ax.set_xticklabels(xlabels, rotation=35, ha="right")
         fig.colorbar(im, ax=ax, fraction=0.025, pad=0.02, extend="max", label=label)
         return _finish(
             fig,
@@ -491,7 +490,6 @@ def panel_a1c_cross_cell_cosines(
                 f"{mat[r_i, c_i]:.2f}",
                 ha="center",
                 va="center",
-                fontsize=5.2,
                 color=style.SURFACE if mat[r_i, c_i] > 0.85 else style.INK,
             )
         n_full = sum(c in const.FULL_STATE_SPACE_CELLS for c in cells)
@@ -742,8 +740,8 @@ def panel_a2c_class12_kcells(
                 ylabel="Mean level component",
                 title="Replicated pairs",
             )
-            candidates.set_xticklabels(slopes.columns, rotation=90, fontsize=5)
-            candidates.set_yticklabels(slopes.index, fontsize=5)
+            candidates.set_xticklabels(slopes.columns, rotation=90)
+            candidates.set_yticklabels(slopes.index)
             fig.colorbar(im, ax=candidates, label="Mean slope", shrink=0.55)
         else:
             candidates.set_axis_off()
@@ -1064,7 +1062,7 @@ def _plot_traj_ax(
         ax.view_init(elev=view[0], azim=view[1])
         ax.grid(False)
         for fn, t in zip((ax.set_xlabel, ax.set_ylabel, ax.set_zlabel), titles):
-            fn(t, fontsize=5.5)
+            fn(t)
     ax.set_title(f"{const.CONDITION_BY_KEY[sp_key]} ({lock})")
 
 
