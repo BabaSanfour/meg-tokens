@@ -237,7 +237,7 @@ filters), and slices validated epoch windows.
 (`meg_tokens/workflows/{trial_tables,state_space,geometry}.py`, configured
 through `config/state_space.toml.template` with default
 `output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`) runs
-through `coco-pipe` (pinned at `3eb7ee1` in `pyproject.toml`, which requires
+through `coco-pipe` (pinned at `9cdf52c` in `pyproject.toml`, which requires
 `mne-bids>=0.21`), while this repository handles MEG preprocessing, source
 inversion, band power, and storage. When `subjects` is omitted from the TOML
 file, Steps 1–3 discover participants with staged MEG via
@@ -840,13 +840,13 @@ reference sensors recovers under one percentage point more.
 | source space | subject | `oct6`, 8,196 sources; and 17 deep structures of the subject's `aseg` on a 5 mm grid, one volume (1,700 sources in H02) |
 | forward | run | the run's own transform; grade-3 compensation through the 29 reference sensors; sources 5 mm inside the inner skull |
 | inverse | run × stream | forward and noise covariance passed through the stream's cleaning map, in the rank its sidecar records; loose 0.2 on the cortex, free in the volume, depth 0.8; all 270 sensors |
-| beamformer | run × stream × band | built where it is applied (`beamformer_power`, `leakage`), not stored: LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, pooled equally across Fast and Slow runs via `empirical_band_covariance`; `leakage` also accepts `--per-run`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched `shrunk` empty-room noise covariance through `M`, each run's own sidecar rank, regularisation `0.05` fixed in every band, one orientation per source (`max-power` with `reduce_rank=True`), `weight_norm="unit-noise-gain-invariant"` |
+| beamformer | run × stream × band | built where it is applied (`beamformer_power`), not stored: LCMV through the same map, one filter set per band (theta to high gamma) from the band-passed recording (empirical covariance over valid samples, pooled equally across Fast and Slow runs via `empirical_band_covariance`), excluding both `BAD` annotations and FIR edge/jump spillover; normalised with the band-matched `shrunk` empty-room noise covariance through `M`, each run's own sidecar rank, regularisation `0.05` fixed in every band, one orientation per source (`max-power` with `reduce_rank=True`), `weight_norm="unit-noise-gain-invariant"` |
 
 No source estimate is stored (§2). Method, λ², orientation, morphing to
 `fsaverage` and parcels are chosen where the operator is applied.
 
 **Provenance and valid-sample mask.** Every source model, forward, inverse,
-power, merged-power, means, evoked, and leakage output records runtime and
+power, merged-power, means, and evoked output records runtime and
 git provenance through `meg_tokens/io/provenance.py`.
 `valid_sample_mask` excludes all `BAD_*` annotated segments
 and adds the band-pass FIR half-length margin around `BAD_jump` annotations and
@@ -884,54 +884,28 @@ the source-space sidecar records the count per structure.
 deep field with cortical currents almost as well as with the deep source (a
 thalamic pattern at 98.5%; Krishnaswamy et al., 2017), and noise-normalised
 methods add spurious deep peaks, more for sLORETA than for dSPM (Attal and
-Schwartz, 2013). The leakage workflow (`meg_tokens/workflows/leakage.py`) therefore records leakage through
-MNE-Python's resolution functions (`make_inverse_resolution_matrix`,
-`make_lcmv_resolution_matrix`, `get_cross_talk`, and `get_point_spread`) under
-one shared definition for both sLORETA and band LCMV (per-run and pooled
-filters):
+Schwartz, 2013). A beamformer estimates each location from the data's own
+covariance and is the method recommended where artifacts may be reconstructed
+as cerebellar sources (Andersen et al., 2020): band LCMV is the deep estimator,
+built per run, stream and band where it is applied. Each band's filters come
+from that band's covariance, so they suppress the sources active in the band
+rather than the slow and alpha activity that set a broadband covariance;
+reducing the leadfield's rank is advised for MEG, where one direction of each
+source is barely seen (Westner et al., 2022). The cerebellum from `aseg` is a
+volume, not its folded surface, which overestimates its net signal (Samuelsson
+et al., 2020); its magnitudes are upper bounds. The cortical inverse-choice
+checks below were measured before the `4cbbecd` source rebuild, which
+introduced the one-layer BEM and the `_orig_sol` gain fix (applying the
+cleaning map `M` to MNE's internal gain copy; see `cleaned_forward` below), and
+have not been re-measured on the rebuilt mixed-space operators (see the caveat
+below the choice table).
 
-- **Test dipoles (columns):** the cleaned, surface-oriented forward (`M G` with
-  `surf_ori=True`) with cortical test dipoles along the surface normal only
-  (tangential cortical columns zeroed in place) and deep test dipoles on all
-  three Cartesian axes `(x, y, z)`.
-- **Estimated rows:** for sLORETA, cortical estimate rows are projected in place
-  onto the head-frame cortical surface normal (matching band power's normal
-  projection), while deep estimate rows keep all three axes `(x, y, z)`
-  (matching band power's three-axis power sum); for band LCMV, every source has
-  its single scalar max-power row.
-- **Own share and peaks:** for each deep structure, `get_cross_talk` gives the
-  squared cross-talk energy from its own sources (`own`), cortical sources
-  (`cortex`), other named deep structures (`other_deep`), and any unassigned
-  volume sites (`unassigned_volume`, tracked separately from cortex).
-  `get_point_spread` (evaluated on `abs(data)` so signed scalar LCMV filters
-  are handled identically) gives the fraction of a structure's test dipoles
-  whose point-spread peaks inside itself (`found`) or in cortex
-  (`found_in_cortex`), and the count of cortical normal test dipoles peaking
-  inside that structure (`ghosts`). Empty structures are recorded as `NaN` for
-  shares and peak fractions, never `0`. A
-beamformer estimates each location from the data's own covariance and is the
-method recommended where artifacts may be reconstructed as cerebellar
-sources (Andersen et al., 2020): band LCMV is the deep estimator, built per
-run, stream and band where it is applied.
-Each band's filters come from that band's covariance, so they suppress the
-sources active in the band rather than the slow and alpha activity that set a
-broadband covariance; reducing the leadfield's rank is advised for MEG, where
-one direction of each source is barely seen (Westner et al., 2022). Deep
-leakage is measured per run and stream by `meg_tokens.workflows.leakage`:
-sLORETA through the stored inverse, and band LCMV with filters from the pooled
-band covariance (with `--per-run`, also from each run's own covariance). The
-cerebellum from `aseg` is a volume, not its folded surface, which
-overestimates its net signal (Samuelsson et al., 2020); its magnitudes are
-upper bounds. The cortical inverse-choice checks below were measured before the
-`4cbbecd` source rebuild, which introduced the one-layer BEM and the `_orig_sol`
-gain fix (applying the cleaning map `M` to MNE's internal gain copy; see
-`cleaned_forward` below), and have not been re-measured on the rebuilt
-mixed-space operators (see the caveat below the choice table).
-
-Cohort deep-structure cross-talk across all 512 rebuilt mixed-space operators
-(source rebuild `4cbbecd`, one-layer BEM), from `workflows/leakage.py`
-(archived in `/nearline/rrg-kjerbi/hamza97/meg-tokens/meg-rebuild-leakage.tar`
-and summarised in `meg-rebuild-checkpoint3.tar`; median over the 32 participants
+Archived cohort deep-structure cross-talk across all 512 rebuilt mixed-space
+operators (source rebuild `4cbbecd`, one-layer BEM; computed by the retired
+resolution-matrix leakage workflow (`workflows/leakage.py` at `e6d5d62`, removed
+in `f40d8fe`), archived in
+`/nearline/rrg-kjerbi/hamza97/meg-tokens/meg-rebuild-leakage.tar` and
+summarised in `meg-rebuild-checkpoint3.tar`; median over the 32 participants
 of each participant's 8-run median; 1,199–1,777 deep sources per participant,
 every structure present in all 32, `unassigned_volume = 0.0` everywhere):
 

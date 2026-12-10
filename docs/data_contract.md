@@ -135,7 +135,7 @@ Per subject, the broadband noise covariance (for the inverse), five
 band-matched noise covariances (for the band LCMV), the BEM solution and the
 source space (the cortex and 17 deep structures, one volume); per staged Fast
 and Slow run, the forward model; per run and stream, the inverse operator. No
-source estimate and no LCMV filter is stored: the band-power and leakage
+source estimate and no LCMV filter is stored: the band-power
 workflows build what they apply.
 
 ```
@@ -154,19 +154,8 @@ cortical spacing, the volume grid (`volume_spacing_mm`), `n_sources`,
 `n_cortical_sources` and `n_deep_sources` per `aseg` structure; the inverse
 sidecar the stream, `rank`, `operator_residual`, `operator_rank_gap`, `loose`
 (cortex and volume) and `depth`. Every source-model, forward, inverse, power,
-merged-power, means, evoked, and leakage output records runtime and git
+merged-power, means, and evoked output records runtime and git
 provenance through `meg_tokens/io/provenance.py`.
-
-Deep leakage (`meg leakage`) writes one JSON file per
-run and stream into the directory it is given
-(`leakage_<subject>_<condition><run>_<stream>.json`): per deep structure and per
-method (`sloreta`; `lcmv` per band, `pooled` and, with `--per-run`,
-`per_run`), the shares of its estimate's cross-talk from itself, the cortex,
-the other structures and unassigned volume points (`own`, `cortex`,
-`other_deep`, `unassigned_volume`), the shares of its sources whose
-point-spread peaks inside it and in the cortex (`found`, `found_in_cortex`),
-and the cortical sources whose point-spread peaks inside it (`ghosts`).
-`--summary` writes the medians over a directory's files.
 
 ## Band-power derivatives
 
@@ -314,7 +303,7 @@ excluded by `ignore_datatypes`. Steps 1–3 stop with a missing-file error if a
 discovered participant lacks band power. Each step copies the TOML file to
 `config.toml` and writes `<step>_provenance.json` (`trial_tables`, `pca`,
 `geometry`) recording git and package provenance (including `coco-pipe`, pinned
-at `3eb7ee1`, and `mne-bids>=0.21`, required by `coco-pipe`) through
+at `9cdf52c`, and `mne-bids>=0.21`, required by `coco-pipe`) through
 `meg_tokens/io/provenance.py` (`coco_pipe.utils.get_environment_info`),
 timings, resolved settings, and run-health counts.
 

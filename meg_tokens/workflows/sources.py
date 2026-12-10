@@ -3,12 +3,10 @@ per-run forward and per-stream inverse operators."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Optional, Sequence
 
 import mne
-import numpy as np
 
 from meg_tokens.core import STREAMS, ProjectConfig, RunSpec, WorkflowResult
 from meg_tokens.io import DerivativeLayout, require_file, runtime_provenance, save_sidecar
@@ -22,10 +20,10 @@ from meg_tokens.meg.sources import (
     SPACING,
     VOLUME_SPACING_MM,
     band_noise_covariances,
-    cleaning_operator,
     deep_structures,
     head_model,
     inverse,
+    load_cleaning_map,
     preprocess_emptyroom,
 )
 
@@ -101,30 +99,6 @@ def source_models(
         outputs=tuple(outputs),
         settings={"subjects": list(subjects)},
     )
-
-
-def load_cleaning_map(
-    layout: DerivativeLayout,
-    run: RunSpec,
-    stream: str,
-) -> tuple[mne.io.BaseRaw, np.ndarray, int, dict]:
-    """Read a stream's cleaned run, artifact estimate, and rank, and fit its linear cleaning map."""
-    paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
-    label = f"{run.subject} {run.condition} {run.run} {stream}"
-    raw = mne.io.read_raw_fif(
-        require_file(paths["cleaned"], purpose=f"{label} cleaned"),
-        preload=True,
-        verbose=False,
-    )
-    artifact = mne.io.read_raw_fif(
-        require_file(paths["artifact"], purpose=f"{label} artifact"),
-        preload=True,
-        verbose=False,
-    )
-    sidecar = require_file(paths["sidecar"], purpose=f"{label} sidecar")
-    rank = json.loads(sidecar.read_text(encoding="utf-8"))["rank"]
-    operator, record = cleaning_operator(raw, artifact, rank)
-    return raw, operator, rank, record
 
 
 def source_operators(

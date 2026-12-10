@@ -348,3 +348,186 @@ def cohort_checks(tmp_path):
                 }
             )
     return project, layout
+
+
+@pytest.fixture(scope="session")
+def synth_deep_mixed():
+    """Shared synthetic mixed source space with 42 HCP-MMP1 labels and 17 volume labels."""
+    from types import SimpleNamespace
+
+    import mne
+    from mne.io.constants import FIFF
+
+    from meg_tokens.analysis.deep_sources_simulation import SubjectRun1Assets
+    from meg_tokens.meg.band_power import averaging_matrix
+    from meg_tokens.meg.sources import (
+        DEPTH,
+        LOOSE,
+        VOLUME_LABELS,
+        cleaned_forward,
+        cleaned_noise,
+        empirical_band_covariance,
+        inverse_matrix,
+    )
+
+    idx = np.arange(24)
+    th = np.arccos(1.0 - 0.85 * (idx + 0.5) / 24)
+    ph = 2.0 * np.pi * idx / ((1.0 + np.sqrt(5.0)) / 2.0)
+    pos = 0.11 * np.column_stack(
+        [np.sin(th) * np.cos(ph), np.sin(th) * np.sin(ph), np.cos(th)]
+    )
+    info = mne.create_info([f"MAG{i:02d}" for i in range(24)], sfreq=200.0, ch_types="mag")
+    with info._unlock():
+        info["dev_head_t"] = mne.transforms.Transform("meg", "head", np.eye(4))
+        for i, ch in enumerate(info["chs"]):
+            ch["coil_type"] = FIFF.FIFFV_COIL_POINT_MAGNETOMETER
+            ch["coord_frame"] = FIFF.FIFFV_COORD_DEVICE
+            ez = pos[i] / 0.11
+            ex = np.cross([0.0, 0.0, 1.0], ez)
+            ex /= np.linalg.norm(ex)
+            ch["loc"] = np.concatenate([pos[i], ex, np.cross(ez, ex), ez])
+    ico = mne.surface._get_ico_surface(1)
+    n_v = len(ico["rr"])
+    tris = ico["tris"].astype(np.int32)
+    base_h = {
+        "type": "surf",
+        "np": n_v,
+        "ntri": len(tris),
+        "coord_frame": FIFF.FIFFV_COORD_MRI,
+        "nn": ico["nn"].astype(np.float64),
+        "tris": tris,
+        "nuse": n_v,
+        "nuse_tri": len(tris),
+        "inuse": np.ones(n_v, dtype=np.int32),
+        "vertno": np.arange(n_v, dtype=np.int32),
+        "use_tris": tris.copy(),
+        "subject_his_id": "synth",
+        **dict.fromkeys(("nearest", "nearest_dist", "pinfo", "patch_inds", "dist", "dist_limit")),
+    }
+    h_ids = ((-0.04, FIFF.FIFFV_MNE_SURF_LEFT_HEMI), (0.04, FIFF.FIFFV_MNE_SURF_RIGHT_HEMI))
+    hemis = [
+        {**base_h, "id": h, "rr": ico["rr"].astype(np.float64) * 0.035 + [x, 0.0, 0.02]}
+        for x, h in h_ids
+    ]
+    vol = mne.setup_volume_source_space(
+        None,
+        pos=20.0,
+        sphere=(0.0, 0.0, 0.0, 0.045),
+        add_interpolator=False,
+        verbose=False,
+    )
+    vol[0].update(type="vol", subject_his_id="synth", coord_frame=FIFF.FIFFV_COORD_MRI)
+    src = mne.SourceSpaces([*hemis, vol[0]])
+    sphere = mne.make_sphere_model((0.0, 0.0, -0.005), head_radius=0.095, verbose=False)
+    trans = mne.transforms.Transform("head", "mri", np.eye(4))
+    fwd = mne.make_forward_solution(info, trans, src, sphere, meg=True, eeg=False, verbose=False)
+    rng = np.random.default_rng(19)
+    pats = np.random.default_rng(7).standard_normal((24, 4))
+    filts = np.linalg.pinv(pats) + 0.3 * np.random.default_rng(8).standard_normal((4, 24))
+    clean_op = np.eye(24) - pats @ np.linalg.solve(filts @ pats, filts)
+    fwd_c = cleaned_forward(info, fwd, clean_op)
+    basis = rng.standard_normal((24, 24))
+    cov_b = mne.Covariance(
+        1e-26 * (np.eye(24) + 0.05 * (basis @ basis.T) / 24),
+        list(info.ch_names),
+        [],
+        [],
+        1000,
+    )
+    inv = mne.minimum_norm.make_inverse_operator(
+        info,
+        fwd_c,
+        cleaned_noise(info, cov_b, clean_op),
+        loose=LOOSE,
+        depth=DEPTH,
+        rank={"mag": 20},
+        verbose=False,
+    )
+    inv_names, k_inv, n_ctx, n_vol = inverse_matrix(info, inv)
+    codes = (
+        "AVI",
+        "AAIC",
+        "MI",
+        "FOP4",
+        "FOP5",
+        "FOP2",
+        "FOP3",
+        "FOP1",
+        "43",
+        "OP4",
+        "44",
+        "45",
+        "47l",
+        "8BM",
+        "SCEF",
+        "24dv",
+        "p24pr",
+        "6ma",
+        "24dd",
+        "a24pr",
+        "p32pr",
+    )
+    labels = [
+        mne.Label(v, hemi=h, name=f"{'L' if h == 'lh' else 'R'}_{c}_ROI-{h}", subject="synth")
+        for h in ("lh", "rh")
+        for c, v in zip(codes, np.array_split(np.arange(n_v, dtype=int), len(codes)))
+    ]
+    structs = dict(zip(VOLUME_LABELS, np.array_split(np.arange(n_vol), len(VOLUME_LABELS))))
+    avg_mat, _ = averaging_matrix(fwd["src"], labels, structs)
+    er = clean_op @ (1e-13 * rng.standard_normal((24, 12800)))
+    er_cov, _ = empirical_band_covariance(
+        mne.io.RawArray(er, info.copy(), verbose=False),
+        "beta",
+        n_jobs=1,
+    )
+    er_band_power = float(np.trace(er_cov.data))
+    er_rfft = np.fft.rfft(er, axis=1)
+    fwd_ctx_mag = fwd_c.copy()
+    fwd_ctx_mag["src"] = mne.SourceSpaces([fwd_c["src"][0].copy(), fwd_c["src"][1].copy()])
+    fwd_ctx_mag["nsource"] = n_ctx
+    fwd_ctx_mag["source_rr"] = fwd_c["source_rr"][:n_ctx].copy()
+    fwd_ctx_mag["source_nn"] = fwd_c["source_nn"][: 3 * n_ctx].copy()
+    fwd_ctx_mag["sol"] = {
+        **fwd_c["sol"],
+        "data": fwd_c["sol"]["data"][:, : 3 * n_ctx].copy(),
+        "ncol": 3 * n_ctx,
+    }
+    fwd_ctx_mag["_orig_sol"] = fwd_c["_orig_sol"][:, : 3 * n_ctx].copy()
+    assets = SubjectRun1Assets(
+        layout=None,
+        subjects_dir=Path("."),
+        operator=clean_op,
+        rank=20,
+        fwd=fwd,
+        inv=inv,
+        fwd_clean=fwd_c,
+        fwd_mag=fwd_c,
+        fwd_ctx_mag=fwd_ctx_mag,
+        inv_names=inv_names,
+        mag_names=list(info.ch_names),
+        k_inv=k_inv,
+        n_cortex=n_ctx,
+        n_vol=n_vol,
+        raw_info=info,
+        sim_info=info,
+        anatomy="synth",
+        labels=labels,
+        structures=structs,
+        avg_mat=avg_mat,
+        er_clean=er,
+        er_band_power=er_band_power,
+        band_noise_cov=cov_b,
+        snr_rec=1.8,
+    )
+    return SimpleNamespace(
+        **vars(assets),
+        er_rfft=er_rfft,
+        info=info,
+        trans=trans,
+        src=src,
+        sphere=sphere,
+        M=clean_op,
+        cov_broad=cov_b,
+        sfreq=200.0,
+        assets=assets,
+    )

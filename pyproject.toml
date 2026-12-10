@@ -21,7 +21,7 @@ classifiers = [
 ]
 dependencies = [
     "numpy>=1.20.0",
-    "pandas>=1.3.0",
+    "pandas>=2.1",
     "scipy>=1.7.0",
     "statsmodels>=0.14.6",
     "mne>=1.13.2",
@@ -35,7 +35,7 @@ dependencies = [
     "nptdms>=1.3.0",
     "scikit-learn>=1.10.dev0",
     "specparam>=2.0.0rc0",
-    "coco-pipe @ git+https://github.com/BabaSanfour/coco-pipe@3eb7ee111107a150d09ea752d292d43df25fa8fc"
+    "coco-pipe @ git+https://github.com/BabaSanfour/coco-pipe@9cdf52c6531d133dd22b4e265d0fd68bf2226f95"
 ]
 
 [project.scripts]

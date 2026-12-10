@@ -129,7 +129,7 @@ def staged_subjects(bids_root: str | Path) -> list[str]:
 
 
 def resolve_subjects(
-    bids_root: str | Path,
+    bids_root: str | Path | None = None,
     subjects: Sequence[str] | None = None,
 ) -> list[str]:
     """Return explicit ``subjects`` or every staged subject under ``bids_root``."""
@@ -138,6 +138,8 @@ def resolve_subjects(
         if not selected:
             raise ValueError("subjects must be non-empty when specified")
         return selected
+    if bids_root is None:
+        raise ValueError("Provide either subjects or bids_root to resolve cohort subjects")
     selected = staged_subjects(bids_root)
     if not selected:
         raise FileNotFoundError(f"No staged subject MEG was found under {bids_root}")

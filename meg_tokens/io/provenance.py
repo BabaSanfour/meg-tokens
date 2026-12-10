@@ -25,6 +25,7 @@ STATE_SPACE_PACKAGES: tuple[str, ...] = (
     "coco-pipe",
     "meg-tokens",
 )
+DEEP_SOURCES_PACKAGES: tuple[str, ...] = ("mne", "coco-pipe")
 
 
 def runtime_provenance(

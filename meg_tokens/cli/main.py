@@ -24,6 +24,7 @@ from meg_tokens.core import (
 )
 from meg_tokens.core.constants import (
     APERIODIC_MODES,
+    BAND_NAMES,
     BEHAVIOR_ANALYSIS_CONDITIONS,
     DEFAULT_APERIODIC_MODE,
     DEFAULT_FIT_LOCK,
@@ -260,27 +261,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="default: enter, go, decision, feedback",
     )
 
-    leakage = meg_commands.add_parser(
-        "leakage",
-        help=(
-            "Deep-structure cross-talk and point-spread leakage per run and stream, "
-            "or cohort summary."
-        ),
-    )
-    leakage.add_argument("--subjects", nargs=1)
-    leakage.add_argument(
-        "--summary",
-        help="directory of leakage_*.json files to summarise into --out",
-    )
-    leakage.add_argument("--out", required=True)
-    leakage.add_argument(
-        "--source-root",
-        help="read source models, forwards and inverses from this root (default: bids_root)",
-    )
-    leakage.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
-    leakage.add_argument("--bands", nargs="+", default=["beta"])
-    leakage.add_argument("--per-run", action="store_true")
-
     checks = meg_commands.add_parser(
         "checks",
         help="The report's cleaning checks for a subject (every staged run).",
@@ -386,6 +366,179 @@ def build_parser() -> argparse.ArgumentParser:
     coreg_report.add_argument("--subjects", nargs="+")
     coreg_report.add_argument("--output-root")
     coreg_report.add_argument("--subjects-dir")
+
+    # --- deep-sources (simulation benchmark and leakage-test workflows) ------
+    deep_sources = domains.add_parser(
+        "deep-sources",
+        help="Deep-source reconstruction benchmark and leakage-test workflows.",
+    )
+    deep_sources_commands = deep_sources.add_subparsers(
+        dest="deep_sources_command", required=True
+    )
+
+    def _add_deep_worker_args(
+        subparser: argparse.ArgumentParser,
+        *,
+        with_band: bool = False,
+        with_benchmark_dir: bool = False,
+    ) -> None:
+        subparser.add_argument(
+            "--subjects", nargs=1, required=True, help="Single subject ID."
+        )
+        subparser.add_argument(
+            "--stream", required=True, choices=STREAMS, help="Cleaning stream."
+        )
+        if with_band:
+            subparser.add_argument(
+                "--band", required=True, choices=BAND_NAMES, help="Frequency band."
+            )
+        subparser.add_argument(
+            "--out-dir", dest="out_dir", required=True, help="Output directory."
+        )
+        if with_benchmark_dir:
+            subparser.add_argument(
+                "--benchmark-dir",
+                dest="benchmark_dir",
+                help=(
+                    "Verified read-only benchmark directory for SNR lookup "
+                    "(default: project benchmark directory)."
+                ),
+            )
+        subparser.add_argument(
+            "--n-jobs",
+            dest="n_jobs",
+            type=int,
+            default=1,
+            help="Worker processes (-1 uses all CPUs).",
+        )
+
+    ds_injection = deep_sources_commands.add_parser(
+        "benchmark-injection",
+        help="Null blocks and deep-dipole injections (one subject, stream, and band).",
+    )
+    _add_deep_worker_args(ds_injection, with_band=True)
+
+    ds_gmap = deep_sources_commands.add_parser(
+        "benchmark-gamma-map",
+        help="Evoked Gamma-MAP benchmark (one subject and stream).",
+    )
+    _add_deep_worker_args(ds_gmap)
+
+    ds_controls = deep_sources_commands.add_parser(
+        "benchmark-controls",
+        help="Omitted-structure and nearest-cortex controls (one subject, stream, and band).",
+    )
+    _add_deep_worker_args(ds_controls, with_band=True)
+
+    ds_bench_agg = deep_sources_commands.add_parser(
+        "benchmark-aggregate",
+        help="Pool benchmark outputs into report tables and figures.",
+    )
+    ds_bench_agg.add_argument(
+        "--benchmark-dir",
+        dest="benchmark_dir",
+        help=(
+            "Verified read-only benchmark directory "
+            "(default: project benchmark directory)."
+        ),
+    )
+    ds_bench_agg.add_argument(
+        "--out-dir",
+        dest="out_dir",
+        required=True,
+        help="Output directory for report/.",
+    )
+    ds_bench_agg.add_argument(
+        "--subjects",
+        nargs="+",
+        help="Optional subject subset (default: full staged cohort).",
+    )
+
+    ds_leakage = deep_sources_commands.add_parser(
+        "leakage-test",
+        help="Leakage-prediction null calibration and sensitivity (one cell).",
+    )
+    _add_deep_worker_args(ds_leakage, with_band=True, with_benchmark_dir=True)
+
+    ds_buried = deep_sources_commands.add_parser(
+        "buried-cortex",
+        help="Buried and medial cortex controls (one cell).",
+    )
+    _add_deep_worker_args(ds_buried, with_band=True, with_benchmark_dir=True)
+
+    ds_leak_agg = deep_sources_commands.add_parser(
+        "leakage-test-aggregate",
+        help="Pool leakage-test and buried-cortex HDF5 files into report tables.",
+    )
+    ds_leak_agg.add_argument(
+        "--out-dir",
+        dest="out_dir",
+        required=True,
+        help="Leakage-test output directory.",
+    )
+    ds_leak_agg.add_argument(
+        "--benchmark-dir",
+        dest="benchmark_dir",
+        help=(
+            "Verified read-only benchmark directory "
+            "(default: project benchmark directory)."
+        ),
+    )
+    ds_leak_agg.add_argument(
+        "--closed-loop-bands",
+        dest="closed_loop_bands",
+        nargs="*",
+        default=(),
+        choices=BAND_NAMES,
+        help="Frequency bands to aggregate for the closed-loop suite (e.g. beta gamma).",
+    )
+    ds_leak_agg.add_argument(
+        "--buried-cortex-bands",
+        dest="buried_cortex_bands",
+        nargs="*",
+        default=(),
+        choices=BAND_NAMES,
+        help="Frequency bands to aggregate for the buried-cortex suite (e.g. beta theta).",
+    )
+    ds_leak_agg.add_argument(
+        "--subjects",
+        nargs="+",
+        help="Optional subject subset (default: full staged cohort).",
+    )
+
+    ds_grid = deep_sources_commands.add_parser(
+        "task-grid",
+        help="Print Slurm array task count or one tab-separated (subject, stream, band) row.",
+    )
+    ds_grid.add_argument(
+        "--stage",
+        required=True,
+        choices=(
+            "benchmark-injection",
+            "benchmark-gamma-map",
+            "benchmark-controls",
+            "leakage-test",
+            "buried-cortex",
+        ),
+        help="Deep-sources array stage.",
+    )
+    ds_grid.add_argument(
+        "--task-id",
+        dest="task_id",
+        type=int,
+        help="Zero-based task index; omit to print total task count.",
+    )
+    ds_grid.add_argument(
+        "--scope",
+        choices=("all", "controls"),
+        help="Subject scope override.",
+    )
+    ds_grid.add_argument(
+        "--bands",
+        nargs="+",
+        choices=(*BAND_NAMES, "all"),
+        help="Frequency bands override (or 'all').",
+    )
     return parser
 
 
@@ -402,6 +555,7 @@ _COMMAND_DEST: dict[str, str] = {
     "meg": "meg_command",
     "analyze": "analysis_command",
     "report": "report_command",
+    "deep-sources": "deep_sources_command",
 }
 
 
@@ -662,26 +816,6 @@ def _meg_beamformer_power(project: ProjectConfig, args: argparse.Namespace) -> o
     )
 
 
-def _meg_leakage(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.io import save_sidecar
-    from meg_tokens.workflows.leakage import subject, summary
-
-    if args.summary:
-        save_sidecar(args.out, summary(Path(args.summary)))
-        return Path(args.out)
-    if not args.subjects:
-        raise SystemExit("--subjects is required unless --summary is given")
-    return subject(
-        project,
-        args.subjects[0],
-        Path(args.out),
-        streams=args.streams,
-        bands=args.bands,
-        per_run=args.per_run,
-        source_root=args.source_root,
-    )
-
-
 def _meg_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.checks import cleaning_checks
 
@@ -826,6 +960,143 @@ def _report_coreg(project: ProjectConfig, args: argparse.Namespace) -> object:
     return render_coregistration_qc(project, subjects=args.subjects, output_root=args.output_root)
 
 
+# --- deep-sources handlers ---------------------------------------------------
+
+
+def _deep_sources_benchmark_injection(
+    project: ProjectConfig, args: argparse.Namespace
+) -> object:
+    from meg_tokens.workflows.deep_sources_benchmark import run_injection_subject_band
+
+    return run_injection_subject_band(
+        project,
+        subject=args.subjects[0],
+        stream=args.stream,
+        band=args.band,
+        out_dir=args.out_dir,
+        n_jobs=args.n_jobs,
+    )
+
+
+def _deep_sources_benchmark_gamma_map(
+    project: ProjectConfig, args: argparse.Namespace
+) -> object:
+    from meg_tokens.workflows.deep_sources_benchmark import run_gamma_map_subject
+
+    return run_gamma_map_subject(
+        project,
+        subject=args.subjects[0],
+        stream=args.stream,
+        out_dir=args.out_dir,
+        n_jobs=args.n_jobs,
+    )
+
+
+def _deep_sources_benchmark_controls(
+    project: ProjectConfig, args: argparse.Namespace
+) -> object:
+    from meg_tokens.workflows.deep_sources_benchmark import run_controls_subject_band
+
+    return run_controls_subject_band(
+        project,
+        subject=args.subjects[0],
+        stream=args.stream,
+        band=args.band,
+        out_dir=args.out_dir,
+        n_jobs=args.n_jobs,
+    )
+
+
+def _deep_sources_benchmark_aggregate(
+    project: ProjectConfig, args: argparse.Namespace
+) -> object:
+    from meg_tokens.analysis.deep_sources_simulation import default_benchmark_dir
+    from meg_tokens.workflows.deep_sources_benchmark import aggregate_benchmark
+
+    benchmark_dir = args.benchmark_dir or default_benchmark_dir(project.bids_root)
+    return aggregate_benchmark(
+        benchmark_dir,
+        args.out_dir,
+        subjects=args.subjects,
+        bids_root=project.bids_root,
+    )
+
+
+def _deep_sources_leakage_test(
+    project: ProjectConfig, args: argparse.Namespace
+) -> object:
+    from meg_tokens.analysis.deep_sources_simulation import default_benchmark_dir
+    from meg_tokens.workflows.deep_sources_leakage_test import run_leakage_test_subject_band
+
+    benchmark_dir = args.benchmark_dir or default_benchmark_dir(project.bids_root)
+    return run_leakage_test_subject_band(
+        project,
+        subject=args.subjects[0],
+        stream=args.stream,
+        band=args.band,
+        out_dir=args.out_dir,
+        benchmark_dir=benchmark_dir,
+        n_jobs=args.n_jobs,
+    )
+
+
+def _deep_sources_buried_cortex(
+    project: ProjectConfig, args: argparse.Namespace
+) -> object:
+    from meg_tokens.analysis.deep_sources_simulation import default_benchmark_dir
+    from meg_tokens.workflows.deep_sources_leakage_test import run_buried_cortex_subject_band
+
+    benchmark_dir = args.benchmark_dir or default_benchmark_dir(project.bids_root)
+    return run_buried_cortex_subject_band(
+        project,
+        subject=args.subjects[0],
+        stream=args.stream,
+        band=args.band,
+        out_dir=args.out_dir,
+        benchmark_dir=benchmark_dir,
+        n_jobs=args.n_jobs,
+    )
+
+
+def _deep_sources_leakage_test_aggregate(
+    project: ProjectConfig, args: argparse.Namespace
+) -> object:
+    from meg_tokens.analysis.deep_sources_simulation import default_benchmark_dir
+    from meg_tokens.workflows.deep_sources_leakage_test import aggregate_leakage_test
+
+    benchmark_dir = args.benchmark_dir or (
+        default_benchmark_dir(project.bids_root) if args.closed_loop_bands else None
+    )
+    return aggregate_leakage_test(
+        args.out_dir,
+        closed_loop_bands=args.closed_loop_bands,
+        buried_cortex_bands=args.buried_cortex_bands,
+        benchmark_dir=benchmark_dir,
+        subjects=args.subjects,
+        bids_root=project.bids_root,
+    )
+
+
+def _deep_sources_task_grid(project: ProjectConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.workflows.deep_sources_benchmark import benchmark_task_grid
+
+    tasks = benchmark_task_grid(
+        args.stage,
+        bids_root=project.bids_root,
+        scope=args.scope,
+        bands=args.bands,
+    )
+    if args.task_id is None:
+        print(len(tasks))
+        return None
+    if args.task_id < 0 or args.task_id >= len(tasks):
+        raise ValueError(
+            f"--task-id {args.task_id} out of range [0, {len(tasks) - 1}]"
+        )
+    print("\t".join(tasks[args.task_id]))
+    return None
+
+
 _HANDLERS: dict[tuple[str, str], Handler] = {
     ("state-space", "trial-tables"): _state_space_trial_tables,
     ("state-space", "pca"): _state_space_pca,
@@ -853,7 +1124,6 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("meg", "source"): _meg_source,
     ("meg", "band-power"): _meg_band_power,
     ("meg", "beamformer-power"): _meg_beamformer_power,
-    ("meg", "leakage"): _meg_leakage,
     ("meg", "band-power-merge"): _meg_band_power_merge,
     ("meg", "band-power-tasks"): _meg_band_power_tasks,
     ("meg", "erp"): _meg_erp,
@@ -865,6 +1135,14 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("report", "band-choice"): _report_band_choice,
     ("report", "checks"): _report_checks,
     ("report", "coreg"): _report_coreg,
+    ("deep-sources", "benchmark-injection"): _deep_sources_benchmark_injection,
+    ("deep-sources", "benchmark-gamma-map"): _deep_sources_benchmark_gamma_map,
+    ("deep-sources", "benchmark-controls"): _deep_sources_benchmark_controls,
+    ("deep-sources", "benchmark-aggregate"): _deep_sources_benchmark_aggregate,
+    ("deep-sources", "leakage-test"): _deep_sources_leakage_test,
+    ("deep-sources", "buried-cortex"): _deep_sources_buried_cortex,
+    ("deep-sources", "leakage-test-aggregate"): _deep_sources_leakage_test_aggregate,
+    ("deep-sources", "task-grid"): _deep_sources_task_grid,
 }
 
 
