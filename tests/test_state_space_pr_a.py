@@ -476,7 +476,7 @@ def test_cluster_bh_uses_one_p_per_tested_component() -> None:
             "cluster_forming_t": [2.36, 2.36, 2.36, 2.36, np.nan],
         }
     )
-    result = ss._cluster_component_fdr(table, ("lock", "contrast"))
+    result = ss.cluster_unit_fdr(table, ("lock", "contrast"))
     assert result["q_fdr"].to_numpy() == pytest.approx(
         [1.0, 0.045, 0.03, 0.03, np.nan], nan_ok=True
     )
@@ -727,10 +727,10 @@ def test_commitment_dt_requires_identified_slope_and_minimum_trial_count() -> No
         }
     )
     y = 2.0 * np.log(meta["dt_ms"].to_numpy() / 1000.0)
-    assert ss._fit_log_dt_slope(y, meta, include_speed=True) == pytest.approx(2.0, abs=1e-12)
-    assert np.isnan(ss._fit_log_dt_slope(y[:6], meta.iloc[:6], include_speed=True))
+    assert ss.fit_log_dt_slope(y, meta, include_speed=True) == pytest.approx(2.0, abs=1e-12)
+    assert np.isnan(ss.fit_log_dt_slope(y[:6], meta.iloc[:6], include_speed=True))
     collinear = meta.assign(dt_ms=np.where(meta["condition"].eq("Fast"), 800, 1600))
-    assert np.isnan(ss._fit_log_dt_slope(y, collinear, include_speed=True))
+    assert np.isnan(ss.fit_log_dt_slope(y, collinear, include_speed=True))
 
 
 def test_a3_projected_variance_fit_window_and_commitment_exact() -> None:

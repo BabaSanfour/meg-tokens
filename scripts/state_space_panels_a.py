@@ -87,6 +87,9 @@ CLUSTER_NOTE = (
     "Bars mark intervals with a cluster permutation p value below 0.05 and a "
     "Benjamini–Hochberg adjusted component p value below 0.05."
 )
+MARKER_NOTE = (
+    "Filled markers have a Benjamini–Hochberg adjusted p value below 0.05; open markers do not."
+)
 VISUAL_CAVEAT = (
     "Posterior alpha or visual-cortex components may respond to each token as a lateralised "
     "visual event rather than track the changing evidence signal."

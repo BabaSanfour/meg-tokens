@@ -21,6 +21,7 @@ from statsmodels.stats.multitest import multipletests
 from meg_tokens.behavior.math.inference import (
     bca_confidence_interval,
     confidence_interval,
+    morey_within_sem,
     ols_slopes,
     one_sample_statistics,
     paired_subject_statistics,
@@ -28,6 +29,7 @@ from meg_tokens.behavior.math.inference import (
 )
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
+from meg_tokens.meg.evoked import build_quintile_groups
 
 
 def _sign(signs: Mapping[tuple[str, int], float] | None, band: str, comp: int) -> float:
@@ -80,15 +82,17 @@ def _shifted_time_mask(
     return shifted[mask], mask
 
 
-def _append_cluster_rows(
+def append_cluster_rows(
     rows: list[dict[str, Any]],
     data: np.ndarray,
-    times: np.ndarray,
+    times: np.ndarray | None,
     prefix: Mapping[str, Any],
     seed_seq: np.random.SeedSequence,
     n_permutations: int,
     n_jobs: int,
+    **space: Any,
 ) -> None:
+    """Append two-sided cluster rows; ``space`` passes ``adjacency`` and ``space_labels``."""
     child = int(seed_seq.spawn(1)[0].generate_state(1)[0])
     table = permutation_cluster_1samp_table(
         data,
@@ -98,6 +102,7 @@ def _append_cluster_rows(
         tail=0,
         random_state=child,
         n_jobs=n_jobs,
+        **space,
     )
     rows.extend({**prefix, **row} for row in table.to_dict("records"))
 
@@ -129,8 +134,11 @@ def _balanced_error_contrast(
     return out
 
 
-def _cluster_component_fdr(table: pd.DataFrame, family: Sequence[str]) -> pd.DataFrame:
-    keys = [*family, "band", "component"]
+def cluster_unit_fdr(
+    table: pd.DataFrame, family: Sequence[str], units: Sequence[str] = ("band", "component")
+) -> pd.DataFrame:
+    """BH within ``family`` over one p per tested unit (its smallest cluster p, 1 if none)."""
+    keys = [*family, *units]
     p_component = table["p_cluster"].mask(
         table["cluster_idx"].eq(0) & table["cluster_forming_t"].notna(), 1.0
     )
@@ -765,17 +773,23 @@ def build_naming_criteria(
     if df.empty:
         return df
     df["rank_among_passers"] = pd.Series(pd.NA, index=df.index, dtype="Int64")
-    urg_mask = (df["candidate_label"] == "urgency") & (df["gate_pass"] == True)  # noqa: E712
-    for band in df.loc[urg_mask, "band"].unique().tolist():
-        passers = df.loc[urg_mask & (df["band"] == band)].sort_values(
+    urg_pass = (df["candidate_label"] == "urgency") & (df["gate_pass"] == True)  # noqa: E712
+    df.loc[urg_pass, "assigning_test"] = const.ASSIGNING_TESTS["urgency"]
+    return rank_gate_passers(df, "urgency")
+
+
+def rank_gate_passers(df: pd.DataFrame, label: str) -> pd.DataFrame:
+    """G1: within each band rank ``label`` passers by ``gate_rank_t``; rank 1 is primary."""
+    mask = (df["candidate_label"] == label) & (df["gate_pass"] == True)  # noqa: E712
+    for band in df.loc[mask, "band"].unique().tolist():
+        passers = df.loc[mask & (df["band"] == band)].sort_values(
             ["gate_rank_t", "evr", "component"], ascending=[False, False, True]
         )
         for rank, idx in enumerate(passers.index, start=1):
             df.at[idx, "rank_among_passers"] = rank
-            df.at[idx, "assigning_test"] = const.ASSIGNING_TESTS["urgency"]
             df.at[idx, "gate_status"] = "primary" if rank == 1 else "secondary_passer"
             if rank == 1:
-                df.at[idx, "assigned_quoted_label"] = "urgency"
+                df.at[idx, "assigned_quoted_label"] = label
     return df
 
 
@@ -860,13 +874,13 @@ def compute_lock_timecourse_clusters(
             sign = _sign(display_signs, band, comp_i)
             for c_name, (arr, t_seg) in contrasts.items():
                 pre = _comp_prefix(band, comp_i, assigned_labels, lock, contrast=c_name)
-                _append_cluster_rows(
+                append_cluster_rows(
                     rows, sign * arr[:, :, comp_i - 1], t_seg, pre, seed_seq, n_permutations, n_jobs
                 )
     df = pd.DataFrame(rows)
     if df.empty:
         return df
-    return _cluster_component_fdr(df, ("lock", "contrast"))
+    return cluster_unit_fdr(df, ("lock", "contrast"))
 
 
 def compute_lock_scalar_windows(
@@ -1225,22 +1239,84 @@ def compute_fast_slow_checks(
     return pd.DataFrame(rows)
 
 
-def _fit_log_dt_slope(y: np.ndarray, meta: pd.DataFrame, *, include_speed: bool) -> float:
+def fit_log_dt_slope(
+    y: np.ndarray, meta: pd.DataFrame, *, include_speed: bool, include_side: bool = False
+) -> float | np.ndarray:
+    """OLS slope on log(dt_ms / 1000) with speed, trial-class (and chosen-side) covariates.
+
+    ``y`` is ``(n_trials,)`` or ``(n_trials, n_targets)``; the slope keeps the trailing shape.
+    """
     cols = {"log_dt": np.log(meta["dt_ms"].to_numpy(dtype=float) / 1000.0)}
     if include_speed:
         cols["is_fast"] = meta["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=float)
+    if include_side:
+        cols["is_left"] = meta["choice_side"].eq(const.SIDE_CODE_BY_LABEL["left"]).to_numpy(float)
     cls_dummies = pd.get_dummies(
         pd.Categorical(meta["trial_class_name"], categories=const.TRIAL_CLASSES),
         drop_first=True,
         dtype=float,
     )
     predictors = np.column_stack([*cols.values(), cls_dummies.to_numpy()])
+    nan = np.full(np.shape(y)[1:], np.nan)
     if len(y) <= predictors.shape[1] + 2:
-        return float("nan")
+        return nan if nan.ndim else float("nan")
     design = sm.add_constant(predictors, has_constant="add")
     if np.linalg.matrix_rank(design) == np.linalg.matrix_rank(np.delete(design, 1, axis=1)):
-        return float("nan")
-    return float(sm.OLS(y, design).fit().params[1])
+        return nan if nan.ndim else float("nan")
+    slope = np.linalg.lstsq(design, y, rcond=None)[0][1]
+    return slope if nan.ndim else float(slope)
+
+
+def commitment_eligible(df: pd.DataFrame) -> np.ndarray:
+    """Eligible trials with positive finite DT, a task speed, a trial class, and a chosen side."""
+    idx = df.query(const.ELIGIBLE_QUERY).index
+    dt_vals = df["dt_ms"].to_numpy(dtype=float)
+    ok = df.index.isin(idx) & np.isfinite(dt_vals) & (dt_vals > 0.0)
+    ok &= df["condition"].isin(const.TASK_CONDITIONS).to_numpy(dtype=bool)
+    ok &= df["trial_class_name"].isin(const.TRIAL_CLASSES).to_numpy(dtype=bool)
+    ok &= df["choice_side"].isin(const.SIDE_NAMES).to_numpy(dtype=bool)
+    return ok
+
+
+def dt_quintile_bins(
+    trials: pd.DataFrame, eligible: np.ndarray, n_quantiles: int = const.QUINTILE_COUNT
+) -> dict[str, list[np.ndarray]]:
+    """Row positions of within-speed and pooled DT quantile bins among ``eligible`` trials."""
+    valid = trials.loc[eligible]
+    within_speed = valid.groupby("condition").filter(lambda group: len(group) >= n_quantiles)
+    groups, _ = build_quintile_groups(within_speed, n_quantiles=n_quantiles)
+    bins = {
+        speed: [groups[f"{const.CONDITION_KEYS[speed]}-q{i + 1}"] for i in range(n_quantiles)]
+        for speed in const.TASK_CONDITIONS
+    }
+    if len(valid) >= n_quantiles:
+        pooled = pd.qcut(valid["dt_ms"].rank(method="first"), n_quantiles, labels=False)
+        bins["pooled"] = [pooled.index[pooled.eq(i)].to_numpy() for i in range(n_quantiles)]
+    return bins
+
+
+def dt_quintile_rows(pair_list: Sequence[np.ndarray]) -> list[dict[str, Any]]:
+    """Group rows from per-participant ``(n_quantiles, 2)`` arrays of (mean DT s, mean value)."""
+    mat = np.stack(pair_list, axis=0)
+    w_sem = morey_within_sem(mat[:, :, 1])
+    rows = []
+    for q_i in range(mat.shape[1]):
+        dt_st = one_sample_statistics(mat[:, q_i, 0])
+        sc_st = one_sample_statistics(mat[:, q_i, 1])
+        rows.append(
+            {
+                "quintile": q_i + 1,
+                "n_subjects": int(sc_st["n_subjects"]),
+                "mean_dt_s": float(dt_st["mean"]),
+                "sem_dt_s": float(dt_st["sem"]),
+                "mean_score": float(sc_st["mean"]),
+                "sem_score": float(sc_st["sem"]),
+                "within_sem_score": float(w_sem[q_i]),
+                "ci95_low": float(sc_st.get("ci95_low", np.nan)),
+                "ci95_high": float(sc_st.get("ci95_high", np.nan)),
+            }
+        )
+    return rows
 
 
 def compute_commitment_dt_regression(
@@ -1296,15 +1372,6 @@ def compute_commitment_dt_regression(
     }
     comp_keys = _comp_keys(named_components)
     n_total = 0
-
-    def _eligible_mask(df: pd.DataFrame) -> np.ndarray:
-        idx = df.query(const.ELIGIBLE_QUERY).index
-        dt_vals = df["dt_ms"].to_numpy(dtype=float)
-        ok = df.index.isin(idx) & np.isfinite(dt_vals) & (dt_vals > 0.0)
-        ok &= df["condition"].isin(const.TASK_CONDITIONS).to_numpy(dtype=bool)
-        ok &= df["trial_class_name"].isin(const.TRIAL_CLASSES).to_numpy(dtype=bool)
-        ok &= df["choice_side"].isin(const.SIDE_NAMES).to_numpy(dtype=bool)
-        return ok
 
     def _window_means(
         rec: Mapping[str, Any], lock: str, win_s: tuple[float, float], shift_s: float
@@ -1379,7 +1446,7 @@ def compute_commitment_dt_regression(
         has_go = go_pos >= 0
         ent_pos = pd.Index(ent_tr["trial_id"]).get_indexer(dec_tr["trial_id"])
         in_both = ent_pos >= 0
-        dec_ok, ent_ok, go_ok = map(_eligible_mask, (dec_tr, ent_tr, go_tr))
+        dec_ok, ent_ok, go_ok = map(commitment_eligible, (dec_tr, ent_tr, go_tr))
         dec_means = _window_means(rec, "decision", win, shift)
         ent_means = _window_means(rec, "enter", win, 0.0)
         go_means = _window_means(rec, "go", pretoken_window_s, 0.0)
@@ -1403,7 +1470,7 @@ def compute_commitment_dt_regression(
                 ok = np.isfinite(vals)
                 for scope in scopes:
                     sel = ok if scope == "all" else ok & (cond == scope)
-                    slope = _fit_log_dt_slope(
+                    slope = fit_log_dt_slope(
                         vals[sel], dec_tr.loc[sel], include_speed=scope == "all"
                     )
                     if np.isfinite(slope):
