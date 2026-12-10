@@ -310,6 +310,38 @@ def roi_summary_table(
     return cluster_unit_fdr(table, ("frame", "contrast"), units=("band", "roi_group", "lock"))
 
 
+def roi_curve_table(
+    lat: Mapping[tuple[str, str, str], np.ndarray],
+    times: Mapping[str, np.ndarray],
+    rois: Mapping[str, np.ndarray],
+) -> pd.DataFrame:
+    """Participant mean and SEM of balanced planned-region lateralization, for the panels."""
+    frames = []
+    for (band, lock, frame), arr in lat.items():
+        t = times["peri_token" if frame == "peri_token" else lock]
+        for roi, cols in rois.items():
+            roi_c = np.nanmean(arr[..., cols], axis=-1)
+            curves = 0.5 * (roi_c[:, 0] + roi_c[:, 1])
+            n = np.isfinite(curves).sum(0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                sem = np.nanstd(curves, axis=0, ddof=1) / np.sqrt(n)
+            frames.append(
+                pd.DataFrame(
+                    {
+                        "band": band,
+                        "frame": frame,
+                        "roi_group": roi,
+                        "lock": lock,
+                        "time_s": t,
+                        "n_subjects": n,
+                        "mean_diff_db": np.nanmean(curves, axis=0),
+                        "sem_diff_db": sem,
+                    }
+                )
+            )
+    return pd.concat(frames, ignore_index=True)
+
+
 def error_cluster_table(
     err: Mapping[tuple[str, str, str, str], np.ndarray],
     times: Mapping[str, np.ndarray],
@@ -539,6 +571,7 @@ __all__ = [
     "error_cluster_table",
     "frame_cluster_table",
     "pc_alignment_table",
+    "roi_curve_table",
     "roi_summary_table",
     "finalize_naming",
     "fisher_r",

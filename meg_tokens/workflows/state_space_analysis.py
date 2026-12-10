@@ -43,6 +43,7 @@ from meg_tokens.analysis.lateralization import (
     pc_alignment_table,
     peri_token_epochs,
     roi_columns,
+    roi_curve_table,
     roi_summary_table,
     token_sides,
 )
@@ -954,6 +955,7 @@ def _run_pr_b_cell(
         "planned_roi_summary.tsv": roi_summary_table(
             lat, times, rois, np.array([r["dt_s"] for r in res]), seq, workers
         ),
+        "planned_roi_curves.tsv": roi_curve_table(lat, times, rois),
         "error_decoupling_180pairs.tsv": error_cluster_table(
             stack("err"), times, adj_180, stems, seq, workers
         ),
