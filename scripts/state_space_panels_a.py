@@ -109,7 +109,7 @@ SLOPE_LABEL = "Slope on log\ndecision time (a.u.)"
 FIRST_TOKEN_S = 0.214
 
 
-def _where(df: DF, **eq: Any) -> DF:
+def where_rows(df: DF, **eq: Any) -> DF:
     if df.empty:
         return df
     mask = pd.Series(True, index=df.index)
@@ -118,12 +118,12 @@ def _where(df: DF, **eq: Any) -> DF:
     return df.loc[mask]
 
 
-def _component_meta(naming_df: DF, band: str, comp: int) -> dict[str, Any]:
-    sub = _where(naming_df, band=band, component=comp)
+def component_meta(naming_df: DF, band: str, comp: int) -> dict[str, Any]:
+    sub = where_rows(naming_df, band=band, component=comp)
     sym = style.BAND_SYMBOLS.get(band, band)
     label_tests = [
         (str(lbl), NAMING_TEST_SENTENCES[r.assigning_test].format(name=f"{sym} PC{comp}"))
-        for r in _where(sub, gate_status="primary").itertuples(index=False)
+        for r in where_rows(sub, gate_status="primary").itertuples(index=False)
         if pd.notna(lbl := getattr(r, "assigned_quoted_label", "")) and str(lbl)
     ]
     lbls = " / ".join(f'"{x}"' for x, _ in label_tests)
@@ -141,7 +141,9 @@ def _component_meta(naming_df: DF, band: str, comp: int) -> dict[str, Any]:
     if sub.empty:
         return meta
     first = sub.iloc[0]
-    dis = _where(sub, visual_check_status="disagree") if "visual_check_status" in sub else sub[:0]
+    dis = (
+        where_rows(sub, visual_check_status="disagree") if "visual_check_status" in sub else sub[:0]
+    )
     if not dis.empty:
         ns = dis["visual_check_note"].dropna().astype(str) if "visual_check_note" in dis else ()
         vc_st, vc_nt = "disagree", "; ".join(n for n in dict.fromkeys(ns) if n)
@@ -172,7 +174,7 @@ def _build_caption(
     parts = [lead.strip()] + ([SPEED_DEF] if include_speed_def else [])
     any_vis = any_ins = False
     for band, comp in dict.fromkeys(shown):
-        m = _component_meta(naming_df, band, comp)
+        m = component_meta(naming_df, band, comp)
         any_vis, any_ins = any_vis or m["visual_flag"], any_ins or m["insula_flag"]
         parts.extend(sentence for _, sentence in m["label_tests"])
         if m["visual_check_status"] == "disagree":
@@ -188,7 +190,7 @@ def _build_caption(
     return " ".join(parts)
 
 
-def _finish(
+def finish_panel(
     fig: Any,
     out_dir: Path,
     stem: str,
@@ -211,8 +213,8 @@ def _finish(
     return style.save_panel(fig, out_dir, stem, caption=cap)
 
 
-def _replicated_pairs(naming_df: DF) -> list[Pair]:
-    sub = _where(naming_df, replicated=True).drop_duplicates(["band", "component"])
+def replicated_pairs(naming_df: DF) -> list[Pair]:
+    sub = where_rows(naming_df, replicated=True).drop_duplicates(["band", "component"])
     order = {b: i for i, b in enumerate(const.BAND_NAMES)}
     return sorted(
         [(str(r.band), int(r.component)) for r in sub.itertuples(index=False)],
@@ -225,7 +227,7 @@ def _resolve_cell_comp(
     band: str,
     base_comp: int,
 ) -> pd.Series | None:
-    sub = _where(rep_df, band=band, component=base_comp)
+    sub = where_rows(rep_df, band=band, component=base_comp)
     return None if sub.empty else sub.iloc[0]
 
 
@@ -245,7 +247,7 @@ def _condition_curves(
         ax.fill_between(times, mean - hw, mean + hw, color=kw["color"], alpha=0.14, lw=0)
 
 
-def _draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> None:
+def draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> None:
     if clusters_df.empty:
         return
     sig = clusters_df.loc[
@@ -265,12 +267,53 @@ def _draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> Non
             ax.plot([row.t_start_s, row.t_end_s], [y_bar, y_bar], color=col, lw=1.8)
 
 
+def forest_ci_ax(
+    ax: Axes,
+    df: DF,
+    labels: Sequence[str],
+    est_col: str,
+    *,
+    lo_col: str = "ci95_low",
+    hi_col: str = "ci95_high",
+    q_col: str = "q_fdr",
+    color: str = style.INK,
+    ref_x: float = 0.0,
+    ref_label: str | None = None,
+    title: str = "",
+    xlabel: str = "",
+) -> None:
+    if df.empty:
+        return
+    est, q_vals = df[est_col].to_numpy(float), df[q_col].to_numpy(float)
+    lo, hi = df[lo_col].to_numpy(float), df[hi_col].to_numpy(float)
+    sig = np.isfinite(q_vals) & (q_vals < const.FDR_ALPHA)
+    ax.axvline(ref_x, color=style.INK_MUTED, ls="--", lw=0.7)
+    if ref_label and len(labels):
+        ax.text(
+            ref_x,
+            -0.65,
+            ref_label,
+            ha="center",
+            va="bottom",
+            color=style.INK_SECONDARY,
+        )
+    for idx, (val, l_v, h_v, is_sig) in enumerate(zip(est, lo, hi, sig, strict=True)):
+        if not np.isfinite(val):
+            continue
+        if np.isfinite(l_v) and np.isfinite(h_v):
+            ax.plot([l_v, h_v], [idx, idx], color=color, lw=1.1)
+        fc = color if is_sig else style.SURFACE
+        ax.scatter([val], [idx], color=fc, edgecolor=color, s=18, zorder=3)
+    ax.set(yticks=np.arange(len(labels)), yticklabels=labels, title=title, xlabel=xlabel)
+    ax.invert_yaxis()
+
+
 def _commit_to_press_s(steps: Steps) -> float:
     """Mean over participants of the motor baseline (estimated commitment to press), in s."""
     summary = load_table(require_file(steps.trial_summary(), purpose="Step 1 trial summary"))
     per_subject = [
         load_table(steps.trial_table(subject=sub, lock="decision"))["motor_baseline_ms"].mean()
-        for sub in _where(summary, lock="decision")["subject"].astype(str)
+        for sub in where_rows(summary, lock="decision")["subject"].astype(str)
     ]
     return float(np.mean(per_subject)) / 1000.0
 
@@ -290,7 +333,7 @@ def _render_component_grid(
 
     press_s, when given, shades commitment to press (time 0 at estimated commitment).
     """
-    pairs = _replicated_pairs(naming_df)
+    pairs = replicated_pairs(naming_df)
     n_cols = 5
     n_rows = max(-(-len(pairs) // n_cols), 1)
     with style.apply_paper_panel_style():
@@ -304,8 +347,8 @@ def _render_component_grid(
             if press_s is not None:
                 ax.axvspan(0.0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0, zorder=0)
             ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
-            draw(ax, band, comp, _component_meta(naming_df, band, comp))
-            ax.set_title(_component_meta(naming_df, band, comp)["title"], loc="left")
+            draw(ax, band, comp, component_meta(naming_df, band, comp))
+            ax.set_title(component_meta(naming_df, band, comp)["title"], loc="left")
             ax.set_xticks(xticks)
             # Whole-number y ticks in steps of 1, 2, 5 or 10, three to five per panel.
             ax.yaxis.set_major_locator(
@@ -319,7 +362,7 @@ def _render_component_grid(
                 Patch(color=style.INK_MUTED, alpha=0.15, lw=0, label="Commitment to press")
             )
         fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), frameon=False)
-        return _finish(fig, out_dir, stem, lead, naming_df, pairs)
+        return finish_panel(fig, out_dir, stem, lead, naming_df, pairs)
 
 
 def _letter(fig: Any, ax: Axes, text: str, x: float | None = None) -> None:
@@ -355,7 +398,7 @@ def _draw_a1a(sub: Any, layout: Layout, steps_root: str | Path) -> np.ndarray:
         steps = layout.steps_layout(cell, base_steps_root=steps_root)
         cell_sum = load_table(steps.pca_summary())
         for col_i, band in enumerate(bands):
-            b_df = _where(cell_sum, band=band).sort_values("component")
+            b_df = where_rows(cell_sum, band=band).sort_values("component")
             rep_h5 = require_file(
                 steps.pca_replication(band=band), purpose=f"{cell} Step 2 replication"
             )
@@ -454,7 +497,7 @@ def _draw_a1c(
         ax.axvline(n_full - 0.5, color=style.SURFACE, lw=3)
     ax.set(
         yticks=range(len(pairs)),
-        yticklabels=[_component_meta(naming_df, b, c)["title"] for b, c in pairs],
+        yticklabels=[component_meta(naming_df, b, c)["title"] for b, c in pairs],
         xticks=range(len(others)),
         title="Loading |cos| with the main analysis",
     )
@@ -475,7 +518,7 @@ def _draw_a1b(sub: Any, ax: Axes, layout: Layout, naming_df: DF, pairs: Sequence
     # Rows: components, in the same order as A1c; columns: sections.
     mat = np.zeros((max(len(pairs), 1), len(sections)), dtype=float)
     for r_i, (band, comp) in enumerate(pairs):
-        sub_df = _where(anat_df, band=band, component=comp)
+        sub_df = where_rows(anat_df, band=band, component=comp)
         shares = dict(zip(sub_df["region_group"], sub_df["weight_sq_share"], strict=False))
         mat[r_i] = [float(shares.get(sec, 0.0)) for sec in sections]
     mat /= n_parcels / n_parcels.sum()
@@ -529,7 +572,7 @@ def panel_a1_components(
     cells: Sequence[str],
 ) -> PanelOut:
     """Supplementary figure: (a) replication, (b) agreement across analyses, (c) anatomy."""
-    pairs = _replicated_pairs(naming_df)
+    pairs = replicated_pairs(naming_df)
     others, cos_mat = _a1c_matrix(layout, pairs, cells)
     with style.apply_paper_panel_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 7.6))
@@ -543,7 +586,7 @@ def panel_a1_components(
         _letter(fig, axes_a[0, 0], "a")
         _letter(bottom, ax_b, "b")
         _letter(bottom, ax_c, "c", x=-0.04)
-        return _finish(
+        return finish_panel(
             fig,
             out_dir,
             "panel_A1_components",
@@ -598,7 +641,7 @@ def panel_a1f_loading_brain_maps(
 ) -> PanelOut | None:
     """Supplementary figure: top-10% loading maps of the replicated components, two columns."""
     parcel_df = load_table(layout.table("components", "parcel_loadings.tsv", cell))
-    pairs = _replicated_pairs(naming_df)
+    pairs = replicated_pairs(naming_df)
     if not pairs or parcel_df.empty:
         return None
     sources = parcel_df["source"].astype(str).drop_duplicates().tolist()
@@ -628,7 +671,7 @@ def panel_a1f_loading_brain_maps(
                     fontweight="bold",
                 )
             for r_i, (band, comp) in enumerate(chunk):
-                sub_df = _where(parcel_df, band=band, component=comp)
+                sub_df = where_rows(parcel_df, band=band, component=comp)
                 w_map = dict(
                     zip(sub_df["source"].astype(str), sub_df["oriented_weight"], strict=False)
                 )
@@ -637,7 +680,7 @@ def panel_a1f_loading_brain_maps(
                 label = axes[r_i, 0].text(
                     -0.05,
                     0.5,
-                    _component_meta(naming_df, band, comp)["title"],
+                    component_meta(naming_df, band, comp)["title"],
                     ha="right",
                     va="center",
                     fontsize=plt.rcParams["ytick.labelsize"],
@@ -652,7 +695,7 @@ def panel_a1f_loading_brain_maps(
         sm = plt.cm.ScalarMappable(norm=Normalize(-1.0, 1.0), cmap=surface.LOADING_CMAP)
         cbar = fig.colorbar(sm, cax=cax, orientation="horizontal", label="Scaled loading")
         cbar.set_ticks((-1.0, 0.0, 1.0))
-        return _finish(
+        return finish_panel(
             fig,
             out_dir,
             "panel_A1f_loading_brain_maps",
@@ -697,9 +740,9 @@ def panel_a2a_named_timecourses(
             for key, label, side in conditions
         ]
         _condition_curves(ax, times, curves)
-        sub = _where(clusters, band=band, component=comp)
+        sub = where_rows(clusters, band=band, component=comp)
         if not sub.empty:
-            _draw_cluster_bars(ax, sub.loc[sub["contrast"].isin(bar_colors)], bar_colors)
+            draw_cluster_bars(ax, sub.loc[sub["contrast"].isin(bar_colors)], bar_colors)
 
     key = [
         Line2D(
@@ -803,27 +846,29 @@ def panel_a2b_matched_dt_fast_slow(
     before the press; (d) each participant's slope on log decision time at commitment and at
     the press, their one-sample tests and the paired test.
     """
-    test = _where(
+    test = where_rows(
         load_table(layout.table("timecourses", FAST_SLOW_TABLE, cell)),
         lock="decision",
         window="pre_500ms",
     )
     if test.empty:
         return []
-    bins_df = _where(
+    bins_df = where_rows(
         load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, cell)), window="pre_500ms"
     )
-    reg = _where(load_table(layout.table("timecourses", COMMIT_DT_TABLE, cell)), speed_scope="all")
-    slopes_df = _where(
+    reg = where_rows(
+        load_table(layout.table("timecourses", COMMIT_DT_TABLE, cell)), speed_scope="all"
+    )
+    slopes_df = where_rows(
         load_table(layout.table("timecourses", COMMIT_DT_SLOPES_TABLE, cell)), speed_scope="all"
     )
     levels = ["commit_level", "press_level"]
     written: list[Path] = []
     for row in test.itertuples(index=False):
         band, comp = str(row.band), int(row.component)
-        sub = _where(bins_df, band=band, component=comp)
-        tests = _where(reg, band=band, component=comp).set_index("outcome")
-        wide = _where(slopes_df, band=band, component=comp).pivot(
+        sub = where_rows(bins_df, band=band, component=comp)
+        tests = where_rows(reg, band=band, component=comp).set_index("outcome")
+        wide = where_rows(slopes_df, band=band, component=comp).pivot(
             index="subject", columns="outcome", values="beta_log_dt"
         )
         wide = wide.reindex(columns=levels).to_numpy(dtype=float)
@@ -834,8 +879,8 @@ def panel_a2b_matched_dt_fast_slow(
             ax_b = fig.add_axes((0.36, 0.27, 0.05, 0.66))
             ax_c = fig.add_axes((0.475, 0.27, 0.24, 0.66))
             ax_d = fig.add_axes((0.80, 0.27, 0.18, 0.66))
-            stack = _matched_bin_lines(ax_a, _where(sub, lock="decision"))
-            _matched_bin_lines(ax_c, _where(sub, lock="enter"))
+            stack = _matched_bin_lines(ax_a, where_rows(sub, lock="decision"))
+            _matched_bin_lines(ax_c, where_rows(sub, lock="enter"))
             y_lim = (
                 min(ax_a.get_ylim()[0], ax_c.get_ylim()[0]),
                 max(ax_a.get_ylim()[1], ax_c.get_ylim()[1]),
@@ -965,7 +1010,7 @@ def panel_a2b_matched_dt_fast_slow(
         if len(test) > 1:
             stem = f"{stem}_{band}_pc{comp}"
         written.extend(
-            _finish(
+            finish_panel(
                 fig,
                 out_dir,
                 stem,
@@ -1024,7 +1069,7 @@ def panel_a2h_quintile_timecourses(
             ax.plot(times[keep], np.nanmean(pooled, axis=0), color=color)
         if lock == "go":
             ax.axvline(FIRST_TOKEN_S, color=style.INK_MUTED, lw=0.5)
-        _draw_cluster_bars(ax, _where(clusters, band=band, component=comp), bar_colors)
+        draw_cluster_bars(ax, where_rows(clusters, band=band, component=comp), bar_colors)
         ax.set_xlim(window)
 
     key = [
@@ -1070,14 +1115,14 @@ def panel_a2e_commitment_checks(
     components named "urgency", for the tables present; the caption names the rows drawn.
     """
     base = const.DEFAULT_STATE_SPACE_CELL
-    named = _where(
+    named = where_rows(
         load_table(layout.table("timecourses", COMMIT_DT_TABLE, base)),
         outcome="commit_level",
         speed_scope="all",
     )
     if named.empty:
         return []
-    rise = _where(
+    rise = where_rows(
         load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, base)), window=RISE_WINDOW
     )
     sources = [
@@ -1086,7 +1131,7 @@ def panel_a2e_commitment_checks(
         *((c, 0.0) for c in cells if c in const.FAST_SLOW_CELLS and c != base),
     ]
     tables = {
-        (c, sh): _where(load_table(path), speed_scope="all")
+        (c, sh): where_rows(load_table(path), speed_scope="all")
         for c, sh in sources
         if (path := layout.table("timecourses", COMMIT_DT_TABLE, c, shift_s=sh)).is_file()
     }
@@ -1103,7 +1148,7 @@ def panel_a2e_commitment_checks(
         for (c, sh), df_c in tables.items():
             pairs = df_c[["band", "component"]].drop_duplicates().itertuples(index=False)
             for b_c, k_c in [(band, comp)] if c == base else pairs:
-                rows_c = _where(df_c, band=b_c, component=k_c).set_index("outcome")
+                rows_c = where_rows(df_c, band=b_c, component=k_c).set_index("outcome")
                 tag = f"{style.STATE_SPACE_CELL_LABELS[c]} {style.BAND_SYMBOLS.get(b_c, b_c)}"
                 tag = f"{tag} PC{k_c}" + ("\ncommitment 0.1 s later" if sh else "")
                 groups.append((tag, rows_c))
@@ -1121,7 +1166,7 @@ def panel_a2e_commitment_checks(
             fig = plt.figure(figsize=(NATURE_WIDTH_IN, 70 / 25.4))
             ax_a = fig.add_axes((0.07, 0.25, 0.30, 0.68))
             ax_b = fig.add_axes((0.66, 0.25, 0.32, 0.68))
-            _matched_bin_lines(ax_a, _where(rise, band=band, component=comp))
+            _matched_bin_lines(ax_a, where_rows(rise, band=band, component=comp))
             ax_a.set(ylabel=f"Rise in {sym} PC{comp} score (a.u.)")
             ax_b.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.6)
             for g_i, (_, rows_c) in enumerate(groups):
@@ -1172,7 +1217,7 @@ def panel_a2e_commitment_checks(
         if len(named) > 1:
             stem = f"{stem}_{band}_pc{comp}"
         written.extend(
-            _finish(
+            finish_panel(
                 fig,
                 out_dir,
                 stem,
