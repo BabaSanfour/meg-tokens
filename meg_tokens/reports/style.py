@@ -25,6 +25,31 @@ STATE_SPACE_CELL_LABELS: Final[Mapping[str, str]] = {
     "dss_induced": "Evoked removed",
     "dss_sloreta_log10": "log10 power",
 }
+# Short display names of the 22 Glasser sections (keys: const.GLASSER_SECTIONS).
+GLASSER_SECTION_LABELS: Final[Mapping[str, str]] = {
+    "Primary Visual Cortex (V1)": "V1",
+    "Early Visual Cortex": "Early visual",
+    "Dorsal Stream Visual Cortex": "Dorsal visual",
+    "Ventral Stream Visual Cortex": "Ventral visual",
+    "MT+ Complex and Neighboring Visual Areas": "MT+",
+    "Somatosensory and Motor Cortex": "Somatomotor",
+    "Paracentral Lobular and Mid Cingulate Cortex": "Paracentral, MCC",
+    "Premotor Cortex": "Premotor",
+    "Posterior Opercular Cortex": "Post. opercular",
+    "Early Auditory Cortex": "Early auditory",
+    "Auditory Association Cortex": "Auditory assoc.",
+    "Insular and Frontal Opercular Cortex": "Insula, FOP",
+    "Medial Temporal Cortex": "Medial temporal",
+    "Lateral Temporal Cortex": "Lateral temporal",
+    "Temporo-Parieto-Occipital Junction": "TPOJ",
+    "Superior Parietal Cortex": "Sup. parietal",
+    "Inferior Parietal Cortex": "Inf. parietal",
+    "Posterior Cingulate Cortex": "Post. cingulate",
+    "Anterior Cingulate and Medial Prefrontal Cortex": "ACC, mPFC",
+    "Orbital and Polar Frontal Cortex": "Orbital, polar frontal",
+    "Inferior Frontal Cortex": "Inf. frontal",
+    "DorsoLateral Prefrontal Cortex": "DLPFC",
+}
 # MEG cleaning streams: before cleaning is drawn in INK_SECONDARY (a reference
 # line rather than a data series) and the raw recording in INK_MUTED. The two
 # stay apart under colour-vision deficiency (ΔE 32.7, protan) and in normal

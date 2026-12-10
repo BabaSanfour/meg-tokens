@@ -695,7 +695,7 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     _write_h5(layout.table("trajectories", "class12_trajectory_curves.h5"), traj_ds, traj_attrs)
     outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, surfaces=_tiny_surfaces())
     stems, fig_dir = {p.stem for p in outputs if p.suffix == ".pdf"}, layout.figures_dir()
-    assert len(stems) == 12
+    assert len(stems) == 10
     req = (
         C.ASSIGNING_TESTS["urgency"],
         'pass the "urgency" rise test',
@@ -720,7 +720,7 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         band="theta"
     ).unlink()
     with pytest.raises(FileNotFoundError, match="ica_lcmv Step 2 replication"):
-        panels_a.panel_a1a_replication_summary(layout, steps_root, naming, fig_dir)
+        panels_a.panel_a1_components(layout, steps_root, naming, fig_dir, ())
 
 
 def test_missing_participant_file_raises(tmp_path: Path) -> None:

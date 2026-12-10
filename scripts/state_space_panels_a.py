@@ -14,6 +14,7 @@ from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LogNorm, Normalize, to_rgb
 from matplotlib.patches import Ellipse
+from matplotlib.transforms import ScaledTranslation, blended_transform_factory
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
 import numpy as np
@@ -298,175 +299,96 @@ def _render_lock_grid(
         return _finish(fig, out_dir, stem, lead, naming_df, pairs)
 
 
-def panel_a1a_replication_summary(
-    layout: Layout, steps_root: str | Path, naming_df: DF, out_dir: Path
-) -> PanelOut:
-    """Panel A1a: 200-split-half replication per band for each of the 2 × 2 method cells."""
+def _letter(fig: Any, ax: Axes, text: str, x: float | None = None) -> None:
+    """7 pt bold lowercase panel letter, level with the axes top.
+
+    x=None puts the letter at the (sub)figure's left edge; a number is a fraction of the axes
+    width (negative: left of the axes).
+    """
+    x_transform = fig.transSubfigure if x is None else ax.transAxes
+    transform = blended_transform_factory(x_transform, ax.transAxes)
+    ann = fig.text(0.0 if x is None else x, 1.0, text, transform=transform)
+    ann.set(fontsize=7, fontweight="bold", va="bottom", ha="left", in_layout=False)
+
+
+def _row_colorbar(sub: Any, ax: Axes, im: Any, label: str) -> Any:
+    """Colour bar 0.08 in wide, 0.06 in right of ax, as tall as ax (same size for b and c)."""
+    fig = sub.figure
+    # x in inches from the axes' right edge, y in axes fractions.
+    x_inches = fig.dpi_scale_trans + ScaledTranslation(1, 0, ax.transAxes)
+    cax = ax.inset_axes(
+        (0.06, 0.0, 0.08, 1.0), transform=blended_transform_factory(x_inches, ax.transAxes)
+    )
+    return sub.colorbar(im, cax=cax, label=label)
+
+
+def _draw_a1a(sub: Any, layout: Layout, steps_root: str | Path) -> np.ndarray:
+    """A1a: 200-split-half replication per band (columns) for each 2 × 2 method (rows)."""
     cells, bands = const.FULL_STATE_SPACE_CELLS, const.BAND_NAMES
     gates = (const.SPLIT_HALF_MEDIAN_MIN, const.SPLIT_HALF_Q05_MIN)
-    with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(len(cells), len(bands), width="double", panel_height_in=1.6)
-        fig.get_layout_engine().set(w_pad=0.08, h_pad=0.1)
-        fig.supylabel("Split-half |cos|", fontsize=plt.rcParams["axes.labelsize"])
-        for row_i, cell in enumerate(cells):
-            steps = layout.steps_layout(cell, base_steps_root=steps_root)
-            cell_sum = load_table(steps.pca_summary())
-            cell_label = style.STATE_SPACE_CELL_LABELS[cell]
-            for col_i, band in enumerate(bands):
-                b_df = _where(cell_sum, band=band).sort_values("component")
-                rep_h5 = require_file(
-                    steps.pca_replication(band=band), purpose=f"{cell} Step 2 replication"
-                )
-                with h5py.File(rep_h5, "r") as handle:
-                    arr = handle["split_half/abs_cosines"][:]
-                ax = axes[row_i, col_i]
-                for g_val in gates:
-                    ax.axhline(g_val, color=style.INK_MUTED, ls="--", lw=0.6)
-                for pos, row in enumerate(b_df.itertuples(index=False), 1):
-                    x_j = pos + np.linspace(-0.14, 0.14, arr.shape[0])
-                    ax.scatter(x_j, arr[:, pos - 1], s=3, color=style.INK_MUTED, alpha=0.35, lw=0)
-                    ax.scatter(
-                        [pos],
-                        [row.split_half_median_abs_cos],
-                        s=22,
-                        color=style.INK if row.split_half_pass else style.SURFACE,
-                        edgecolor=style.INK,
-                        zorder=4,
-                    )
-                pr = float(b_df["participation_ratio"].iloc[0])
-                ax.text(
-                    0.03,
-                    0.04,
-                    f"PR {pr:.1f}",
-                    ha="left",
-                    va="bottom",
-                    color=style.INK_SECONDARY,
-                    transform=ax.transAxes,
-                )
-                if row_i == 0:
-                    ax.annotate(
-                        style.BAND_SYMBOLS.get(band, band),
-                        (0.5, 1.0),
-                        xycoords="axes fraction",
-                        xytext=(0.0, 14.0),
-                        textcoords="offset points",
-                        ha="center",
-                        va="bottom",
-                        fontsize=plt.rcParams["axes.titlesize"],
-                        fontweight="bold",
-                    )
-                ax.set(
-                    ylim=(0.0, 1.05),
-                    xticks=range(1, len(b_df) + 1),
-                    xticklabels=[f"PC{int(c)}" for c in b_df["component"]],
-                    title=cell_label if col_i == 0 else "",
-                )
-                ax.label_outer()
-        return _finish(
-            fig,
-            out_dir,
-            "panel_A1a_replication_summary",
-            (
-                "Split-half replication of the four leading principal components (PCs) in each "
-                "band. Columns: frequency bands, named above the top row. Rows, each named "
-                "above its first panel: the four combinations of cleaning (DSS, denoising source "
-                "separation; ICA, independent component analysis) and source method (sLORETA, "
-                "standardized low-resolution electromagnetic tomography; LCMV, linearly "
-                "constrained minimum variance beamformer); the top row, DSS × sLORETA, is the "
-                "main analysis. Each row's PC1-PC4 are that method's own components, ranked by "
-                "its own fit, so the same PC number can denote different components in "
-                "different rows; panel A1c matches components across methods. In each of 200 "
-                "random splits, the 32 participants were divided into two groups of 16, the PCA "
-                "was refitted on each group's mean, and each refitted component was matched to "
-                "the full-sample component of that method. Grey dots: absolute cosine between "
-                "the two groups' matched loading vectors, one dot per split. Large markers: "
-                "median over the 200 splits. Dashed lines: the two pass thresholds, median >= "
-                f"{const.SPLIT_HALF_MEDIAN_MIN:.2f} and 5th percentile >= "
-                f"{const.SPLIT_HALF_Q05_MIN:.2f}. A component is replicated when it meets both; "
-                "filled markers are replicated components, open markers are not. PR (bottom left "
-                "of each panel): participation ratio of that method's fit, the effective number "
-                "of dimensions, (sum of component variances)^2 / (sum of squared component "
-                "variances) over all components of the band's grand-average PCA."
-            ),
-            naming_df,
-            _replicated_pairs(naming_df),
-            include_speed_def=False,
-        )
-
-
-def panel_a1b_anatomical_loadings(layout: Layout, naming_df: DF, out_dir: Path) -> PanelOut:
-    """Panel A1b: weight per region of each Glasser section, relative to the cortex average."""
-    anat_df = load_table(layout.table("components", "anatomical_loadings.tsv"))
-    pairs, sections = _replicated_pairs(naming_df), list(const.GLASSER_SECTIONS)
-    n_parcels = np.array([len(const.GLASSER_SECTIONS[sec]) for sec in sections], dtype=float)
-    mat = np.zeros((len(sections), max(len(pairs), 1)), dtype=float)
-    for c_i, (band, comp) in enumerate(pairs):
-        sub = _where(anat_df, band=band, component=comp)
-        shares = dict(zip(sub["region_group"], sub["weight_sq_share"], strict=False))
-        mat[:, c_i] = [float(shares.get(sec, 0.0)) for sec in sections]
-    mat /= (n_parcels / n_parcels.sum())[:, None]
-    xlabels = [_component_meta(naming_df, b, c)["title"] for b, c in pairs]
-    # Section groups in the order of const.GLASSER_SECTIONS: (name, number of sections).
-    groups = (
-        ("Visual", 5),
-        ("Sensorimotor\nand premotor", 3),
-        ("Opercular, auditory\nand insular", 4),
-        ("Temporal, parietal and\nposterior cingulate", 6),
-        ("Prefrontal", 4),
-    )
-    ends = np.cumsum([n for _, n in groups])
-    label = "Weight per region, relative to the cortex average (1 = average)"
-    with style.apply_paper_panel_style():
-        fig, ax = plt.subplots(figsize=(style.WIDTH_DOUBLE_IN, 4.2), layout="constrained")
-        # Doubling scale from the cortex average (1, white) up; values below 1 stay white.
-        norm = LogNorm(vmin=1.0, vmax=max(float(mat.max()), 2.0))
-        im = ax.imshow(mat, aspect="auto", cmap="Blues", norm=norm)
-        for end in ends[:-1]:
-            ax.axhline(end - 0.5, color=style.INK_SECONDARY, lw=0.6, ls=":")
-        for (name, n), end in zip(groups, ends, strict=True):
-            ax.text(
-                1.01,
-                end - (n + 1) / 2,
-                name,
-                ha="left",
-                va="center",
-                color=style.INK_SECONDARY,
-                transform=ax.get_yaxis_transform(),
+    axes = sub.subplots(len(cells), len(bands), squeeze=False)
+    sub.supylabel("Split-half |cos|", fontsize=plt.rcParams["axes.labelsize"])
+    for row_i, cell in enumerate(cells):
+        steps = layout.steps_layout(cell, base_steps_root=steps_root)
+        cell_sum = load_table(steps.pca_summary())
+        for col_i, band in enumerate(bands):
+            b_df = _where(cell_sum, band=band).sort_values("component")
+            rep_h5 = require_file(
+                steps.pca_replication(band=band), purpose=f"{cell} Step 2 replication"
             )
-        ax.set(yticks=range(len(sections)), xticks=range(len(xlabels)), title=label)
-        ax.set_yticklabels(sections)
-        ax.set_xticklabels(xlabels, rotation=35, ha="right")
-        cbar = fig.colorbar(im, ax=ax, fraction=0.025, pad=0.02, label="× cortex average")
-        ticks = [t for t in (1, 2, 4, 8, 16) if t <= norm.vmax]
-        cbar.set_ticks(ticks, labels=[str(t) for t in ticks])
-        cbar.minorticks_off()
-        return _finish(
-            fig,
-            out_dir,
-            "panel_A1b_anatomical_loadings",
-            (
-                "For every replicated component (columns), the mean squared loading of the "
-                "regions in each of 22 Glasser cortical sections (rows; 1 to 15 regions per "
-                "hemisphere, left and right hemispheres pooled), divided by the mean squared "
-                "loading over all 360 regions. A value of 1 means the regions of that section "
-                "carry, on average, the same weight as an average cortical region; 4 means four "
-                "times that weight. The colour scale is logarithmic: each doubling of the value "
-                "(1, 2, 4, 8) adds the same step of colour, and values at or below 1 are white. "
-                "Dotted lines separate five groups of sections, named at the "
-                "right: visual; sensorimotor and premotor; opercular, auditory and insular; "
-                "temporal, parietal and posterior cingulate; prefrontal."
-            ),
-            naming_df,
-            pairs,
-            include_speed_def=False,
-        )
+            with h5py.File(rep_h5, "r") as handle:
+                arr = handle["split_half/abs_cosines"][:]
+            ax = axes[row_i, col_i]
+            for g_val in gates:
+                ax.axhline(g_val, color=style.INK_MUTED, ls="--", lw=0.6)
+            for pos, row in enumerate(b_df.itertuples(index=False), 1):
+                x_j = pos + np.linspace(-0.14, 0.14, arr.shape[0])
+                ax.scatter(x_j, arr[:, pos - 1], s=3, color=style.INK_MUTED, alpha=0.35, lw=0)
+                ax.scatter(
+                    [pos],
+                    [row.split_half_median_abs_cos],
+                    s=22,
+                    color=style.INK if row.split_half_pass else style.SURFACE,
+                    edgecolor=style.INK,
+                    zorder=4,
+                )
+            pr = float(b_df["participation_ratio"].iloc[0])
+            ax.text(
+                0.03,
+                0.04,
+                f"PR {pr:.1f}",
+                ha="left",
+                va="bottom",
+                color=style.INK_SECONDARY,
+                transform=ax.transAxes,
+            )
+            if row_i == 0:
+                ax.annotate(
+                    style.BAND_SYMBOLS.get(band, band),
+                    (0.5, 1.0),
+                    xycoords="axes fraction",
+                    xytext=(0.0, 14.0),
+                    textcoords="offset points",
+                    ha="center",
+                    va="bottom",
+                    fontsize=plt.rcParams["axes.titlesize"],
+                    fontweight="bold",
+                )
+            ax.set(
+                ylim=(0.0, 1.05),
+                yticks=(0.0, 0.5, 1.0),
+                xticks=range(1, len(b_df) + 1),
+                xticklabels=[f"PC{int(c)}" for c in b_df["component"]],
+                title=style.STATE_SPACE_CELL_LABELS[cell] if col_i == 0 else "",
+            )
+            ax.label_outer()
+    return axes
 
 
-def panel_a1c_cross_cell_cosines(
-    layout: Layout, naming_df: DF, out_dir: Path, cells: Sequence[str]
-) -> PanelOut:
-    """Panel A1c: loading |cos| of each main-cell component with its match in every other cell."""
-    pairs = _replicated_pairs(naming_df)
+def _a1c_matrix(
+    layout: Layout, pairs: Sequence[Pair], cells: Sequence[str]
+) -> tuple[list[str], np.ndarray]:
+    """|cos| of each main-cell component (rows) with its match in every other cell (columns)."""
     cell_frames = {
         c: df
         for c in cells
@@ -475,60 +397,166 @@ def panel_a1c_cross_cell_cosines(
         and not (df := load_table(p)).empty
     }
     # The other 2 × 2 methods first, then the two checks (stable sort keeps the run order).
-    cells = sorted(cell_frames, key=lambda c: c not in const.FULL_STATE_SPACE_CELLS)
-    mat = np.full((max(len(pairs), 1), max(len(cells), 1)), np.nan, dtype=float)
-    for c_i, cell in enumerate(cells):
+    others = sorted(cell_frames, key=lambda c: c not in const.FULL_STATE_SPACE_CELLS)
+    mat = np.full((max(len(pairs), 1), max(len(others), 1)), np.nan, dtype=float)
+    for c_i, cell in enumerate(others):
         for r_i, (band, comp) in enumerate(pairs):
             if (match := _resolve_cell_comp(cell_frames[cell], band, comp)) is not None:
                 mat[r_i, c_i] = float(match["matched_abs_cos"])
+    return others, mat
+
+
+def _draw_a1c(
+    sub: Any,
+    ax: Axes,
+    naming_df: DF,
+    pairs: Sequence[Pair],
+    others: Sequence[str],
+    mat: np.ndarray,
+) -> None:
+    """A1c: agreement of the main analysis's components (rows) with each other analysis."""
+    im = ax.imshow(mat, aspect="auto", cmap="Blues", vmin=0.5, vmax=1.0)
+    for r_i, c_i in np.argwhere(np.isfinite(mat)):
+        # On "Blues", white text reads better than black above |cos| 0.85.
+        ax.text(
+            c_i,
+            r_i,
+            f"{mat[r_i, c_i]:.2f}",
+            ha="center",
+            va="center",
+            color=style.SURFACE if mat[r_i, c_i] > 0.85 else style.INK,
+        )
+    n_full = sum(c in const.FULL_STATE_SPACE_CELLS for c in others)
+    if 0 < n_full < len(others):
+        ax.axvline(n_full - 0.5, color=style.SURFACE, lw=3)
+    ax.set(
+        yticks=range(len(pairs)),
+        yticklabels=[_component_meta(naming_df, b, c)["title"] for b, c in pairs],
+        xticks=range(len(others)),
+        title="Loading |cos| with the main analysis",
+    )
+    ax.set_xticklabels(
+        [style.STATE_SPACE_CELL_LABELS[c] for c in others],
+        rotation=30,
+        ha="right",
+        rotation_mode="anchor",
+    )
+    _row_colorbar(sub, ax, im, "|cos|")
+
+
+def _draw_a1b(sub: Any, ax: Axes, layout: Layout, naming_df: DF, pairs: Sequence[Pair]) -> None:
+    """A1b: weight per region of each Glasser section, relative to the cortex average."""
+    anat_df = load_table(layout.table("components", "anatomical_loadings.tsv"))
+    sections = list(const.GLASSER_SECTIONS)
+    n_parcels = np.array([len(const.GLASSER_SECTIONS[sec]) for sec in sections], dtype=float)
+    # Rows: components, in the same order as A1c; columns: sections.
+    mat = np.zeros((max(len(pairs), 1), len(sections)), dtype=float)
+    for r_i, (band, comp) in enumerate(pairs):
+        sub_df = _where(anat_df, band=band, component=comp)
+        shares = dict(zip(sub_df["region_group"], sub_df["weight_sq_share"], strict=False))
+        mat[r_i] = [float(shares.get(sec, 0.0)) for sec in sections]
+    mat /= n_parcels / n_parcels.sum()
+    # Five section groups, in the order of const.GLASSER_SECTIONS: (name, number of sections).
+    groups = (
+        ("Visual", 5),
+        ("Sensorimotor,\npremotor", 3),
+        ("Opercular,\nauditory,\ninsular", 4),
+        ("Temporal,\nparietal, post.\ncingulate", 6),
+        ("Prefrontal", 4),
+    )
+    ends = np.cumsum([n for _, n in groups])
+    # Doubling scale from the cortex average (1, white) up; values below 1 stay white.
+    norm = LogNorm(vmin=1.0, vmax=max(float(mat.max()), 2.0))
+    im = ax.imshow(mat, aspect="auto", cmap="Blues", norm=norm)
+    for end in ends[:-1]:
+        ax.axvline(end - 0.5, color=style.INK_SECONDARY, lw=0.6, ls=":")
+    ax.set(xticks=range(len(sections)), title="Weight per region vs cortex average")
+    ax.set_xticklabels(
+        [style.GLASSER_SECTION_LABELS[sec] for sec in sections],
+        rotation=45,
+        ha="right",
+        rotation_mode="anchor",
+    )
+    ax.tick_params(axis="y", labelleft=False)
+    # Group names go below the section names: offset by the height of the tick labels.
+    renderer = sub.figure.canvas.get_renderer()
+    below_pt = ax.xaxis.get_tightbbox(renderer).height * 72 / sub.figure.dpi + 4
+    for (name, n), end in zip(groups, ends, strict=True):
+        ax.annotate(
+            name,
+            xy=(end - (n + 1) / 2, 0),
+            xycoords=ax.get_xaxis_transform(),
+            xytext=(0, -below_pt),
+            textcoords="offset points",
+            ha="center",
+            va="top",
+            color=style.INK_SECONDARY,
+        )
+    cbar = _row_colorbar(sub, ax, im, "× cortex average")
+    ticks = [t for t in (1, 2, 4, 8, 16) if t <= norm.vmax]
+    cbar.set_ticks(ticks, labels=[str(t) for t in ticks])
+    cbar.minorticks_off()
+
+
+def panel_a1_components(
+    layout: Layout,
+    steps_root: str | Path,
+    naming_df: DF,
+    out_dir: Path,
+    cells: Sequence[str],
+) -> PanelOut:
+    """Supplementary figure: (a) replication, (b) agreement across analyses, (c) anatomy."""
+    pairs = _replicated_pairs(naming_df)
+    others, cos_mat = _a1c_matrix(layout, pairs, cells)
     with style.apply_paper_panel_style():
-        fig_h = max(2.2, 0.24 * len(pairs))
-        fig, axes = style.figure_grid(1, 1, width="single", panel_height_in=fig_h)
-        ax = axes[0, 0]
-        im = ax.imshow(mat, aspect="auto", cmap="Blues", vmin=0.5, vmax=1.0)
-        for r_i, c_i in np.argwhere(np.isfinite(mat)):
-            # On "Blues", white text reads better than black above |cos| 0.85.
-            ax.text(
-                c_i,
-                r_i,
-                f"{mat[r_i, c_i]:.2f}",
-                ha="center",
-                va="center",
-                color=style.SURFACE if mat[r_i, c_i] > 0.85 else style.INK,
-            )
-        n_full = sum(c in const.FULL_STATE_SPACE_CELLS for c in cells)
-        if 0 < n_full < len(cells):
-            ax.axvline(n_full - 0.5, color=style.SURFACE, lw=3)
-        ax.set(
-            yticks=range(len(pairs)),
-            yticklabels=[_component_meta(naming_df, b, c)["title"] for b, c in pairs],
-            xticks=range(len(cells)),
-            title="Loading |cos| with the main analysis",
-        )
-        ax.set_xticklabels(
-            [style.STATE_SPACE_CELL_LABELS[c] for c in cells], rotation=30, ha="right"
-        )
-        cbar = fig.colorbar(im, ax=ax, fraction=0.04, pad=0.03, extend="min")
-        cbar.set_label("|cos| (values below 0.5 in the lightest colour)")
+        fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 7.6))
+        fig.get_layout_engine().set(w_pad=0.08, h_pad=0.1)
+        top, bottom = fig.subfigures(2, 1, height_ratios=(1.0, 0.9))
+        axes_a = _draw_a1a(top, layout, steps_root)
+        # b and c share their rows: one row per replicated component, in the same order.
+        ax_b, ax_c = bottom.subplots(1, 2, sharey=True, width_ratios=(1.0, 3.0))
+        _draw_a1c(bottom, ax_b, naming_df, pairs, others, cos_mat)
+        _draw_a1b(bottom, ax_c, layout, naming_df, pairs)
+        _letter(fig, axes_a[0, 0], "a")
+        _letter(bottom, ax_b, "b")
+        _letter(bottom, ax_c, "c", x=-0.04)
         return _finish(
             fig,
             out_dir,
-            "panel_A1c_cross_cell_cosines",
+            "panel_A1_components",
             (
-                "Rows: the replicated components of the main analysis (DSS × sLORETA). Each "
-                "value is the absolute cosine (sign ignored) between a component's loadings "
-                "over the 360 regions and those of its matched component in the analysis of "
-                "that column; components are matched one to one by the Hungarian algorithm on "
-                "absolute cosine. Left of the white line: the other cleaning × source-method "
-                "combinations. Right of it: two checks of the main analysis, with the task's "
-                "evoked responses (go cue, token jumps, press, feedback) removed before "
-                "band-pass filtering (Evoked removed), and with log10 power centred per "
-                "participant instead of dB relative to each run's pre-go reference (log10 "
-                "power). Values below 0.5 take the lightest colour. The matched component can "
-                "have a different PC number in another analysis (rank_shift in "
-                "replication_summary.tsv). DSS, denoising source separation; ICA, independent "
-                "component analysis; sLORETA, standardized low-resolution electromagnetic "
-                "tomography; LCMV, linearly constrained minimum variance beamformer."
+                "Reliability and anatomy of the principal components (PCs) of the band-power "
+                "PCA. DSS, denoising source separation; ICA, independent component analysis; "
+                "sLORETA, standardized low-resolution electromagnetic tomography; LCMV, "
+                "linearly constrained minimum variance beamformer; DSS × sLORETA is the main "
+                "analysis. "
+                "(a) Split-half replication of the four leading PCs in each band (columns) for "
+                "each combination of cleaning and source method (rows); each row's PC1-PC4 "
+                "are that method's own components. Grey dots: absolute cosine between the "
+                "loadings of two random halves of 16 participants, one dot per split (200 "
+                "splits). Large markers: median; filled = replicated (median >= "
+                f"{const.SPLIT_HALF_MEDIAN_MIN:.2f} and 5th percentile >= "
+                f"{const.SPLIT_HALF_Q05_MIN:.2f}, dashed lines), open = not replicated. PR: "
+                "participation ratio, the effective number of dimensions of that band's PCA. "
+                "(b) Rows: the replicated components of the main analysis. Each value is the "
+                "absolute cosine between a component's loadings over the 360 regions and those "
+                "of its matched component (Hungarian matching on absolute cosine) in the "
+                "analysis of that column. Left of the white line: the other cleaning × "
+                "source-method combinations; right of it: the main analysis with the task's "
+                "evoked responses removed (Evoked removed) and with log10 power instead of dB "
+                "(log10 power). Values below 0.5 take the lightest colour. "
+                "(c) Rows: the same components as in b. For each of 22 Glasser cortical "
+                "sections (columns; 1 to 15 regions per hemisphere, left and right hemispheres "
+                "pooled): the mean squared loading of the section's regions divided by the "
+                "mean squared loading over all 360 regions; 1 = an average cortical region, "
+                "4 = four times that weight. Logarithmic colour scale (1, 2, 4, 8); values at "
+                "or below 1 are white. Dotted lines separate five groups of sections, named "
+                "below the section names. Section "
+                "abbreviations: MT+, MT+ complex and neighbouring visual areas; somatomotor, "
+                "somatosensory and motor; MCC, mid cingulate cortex; FOP, frontal opercular; "
+                "TPOJ, temporo-parieto-occipital junction; ACC, anterior cingulate cortex; "
+                "mPFC, medial prefrontal cortex; DLPFC, dorsolateral prefrontal cortex; assoc., "
+                "association; post., posterior; sup., superior; inf., inferior."
             ),
             naming_df,
             pairs,
@@ -1272,9 +1300,7 @@ def render_pr_a_panels(
             steps = layout.steps_layout(base, base_steps_root=steps_root)
             cell_res.extend(
                 (
-                    panel_a1a_replication_summary(layout, steps_root, c_nam, c_out),
-                    panel_a1b_anatomical_loadings(layout, c_nam, c_out),
-                    panel_a1c_cross_cell_cosines(layout, c_nam, c_out, pool),
+                    panel_a1_components(layout, steps_root, c_nam, c_out, pool),
                     panel_a2a_named_timecourses(layout, steps, c_nam, c_out),
                     panel_a2b_quintiles_and_matched_dt(layout, c_nam, c_out),
                     panel_a2c_class12_kcells(layout, steps, c_nam, c_out),
