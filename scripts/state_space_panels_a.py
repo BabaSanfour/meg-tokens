@@ -306,7 +306,9 @@ def panel_a1a_replication_summary(
     cells, bands = const.FULL_STATE_SPACE_CELLS, const.BAND_NAMES
     gates = (const.SPLIT_HALF_MEDIAN_MIN, const.SPLIT_HALF_Q05_MIN)
     with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(len(cells), len(bands), width="double", panel_height_in=1.4)
+        fig, axes = style.figure_grid(len(cells), len(bands), width="double", panel_height_in=1.6)
+        fig.get_layout_engine().set(w_pad=0.08, h_pad=0.1)
+        fig.supylabel("Split-half |cos|", fontsize=plt.rcParams["axes.labelsize"])
         for row_i, cell in enumerate(cells):
             steps = layout.steps_layout(cell, base_steps_root=steps_root)
             cell_sum = load_table(steps.pca_summary())
@@ -333,20 +335,42 @@ def panel_a1a_replication_summary(
                         zorder=4,
                     )
                 pr = float(b_df["participation_ratio"].iloc[0])
+                ax.text(
+                    0.03,
+                    0.04,
+                    f"PR {pr:.1f}",
+                    ha="left",
+                    va="bottom",
+                    color=style.INK_SECONDARY,
+                    transform=ax.transAxes,
+                )
+                if row_i == 0:
+                    ax.annotate(
+                        style.BAND_SYMBOLS.get(band, band),
+                        (0.5, 1.0),
+                        xycoords="axes fraction",
+                        xytext=(0.0, 14.0),
+                        textcoords="offset points",
+                        ha="center",
+                        va="bottom",
+                        fontsize=plt.rcParams["axes.titlesize"],
+                        fontweight="bold",
+                    )
                 ax.set(
                     ylim=(0.0, 1.05),
                     xticks=range(1, len(b_df) + 1),
                     xticklabels=[f"PC{int(c)}" for c in b_df["component"]],
-                    ylabel=f"{cell_label}\nSplit-half |cos|" if col_i == 0 else "",
-                    title=f"{style.BAND_SYMBOLS.get(band, band)} (PR={pr:.1f})",
+                    title=cell_label if col_i == 0 else "",
                 )
+                ax.label_outer()
         return _finish(
             fig,
             out_dir,
             "panel_A1a_replication_summary",
             (
                 "Split-half replication of the four leading principal components (PCs) in each "
-                "band. Rows: the four combinations of cleaning (DSS, denoising source "
+                "band. Columns: frequency bands, named above the top row. Rows, each named "
+                "above its first panel: the four combinations of cleaning (DSS, denoising source "
                 "separation; ICA, independent component analysis) and source method (sLORETA, "
                 "standardized low-resolution electromagnetic tomography; LCMV, linearly "
                 "constrained minimum variance beamformer); the top row, DSS × sLORETA, is the "
@@ -360,10 +384,10 @@ def panel_a1a_replication_summary(
                 "median over the 200 splits. Dashed lines: the two pass thresholds, median >= "
                 f"{const.SPLIT_HALF_MEDIAN_MIN:.2f} and 5th percentile >= "
                 f"{const.SPLIT_HALF_Q05_MIN:.2f}. A component is replicated when it meets both; "
-                "filled markers are replicated components, open markers are not. PR: "
-                "participation ratio of that method's fit, the effective number of dimensions, "
-                "(sum of component variances)^2 / (sum of squared component variances) over "
-                "all components of the band's grand-average PCA."
+                "filled markers are replicated components, open markers are not. PR (bottom left "
+                "of each panel): participation ratio of that method's fit, the effective number "
+                "of dimensions, (sum of component variances)^2 / (sum of squared component "
+                "variances) over all components of the band's grand-average PCA."
             ),
             naming_df,
             _replicated_pairs(naming_df),
