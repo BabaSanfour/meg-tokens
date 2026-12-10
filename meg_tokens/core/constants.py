@@ -213,7 +213,7 @@ STATE_SPACE_CELLS: Final[tuple[str, ...]] = (DEFAULT_STATE_SPACE_CELL, *ROBUSTNE
 # Cells with Fast - Slow at matched decision time, its checks, its per-bin table, the slopes on
 # log decision time before estimated commitment and before the press, and panel A2b.
 FAST_SLOW_CELLS: Final[tuple[str, ...]] = (*FULL_STATE_SPACE_CELLS, "dss_induced")
-STATE_SPACE_ANALYSIS_STAGES: Final[tuple[str, ...]] = ("pr-a",)
+STATE_SPACE_ANALYSIS_STAGES: Final[tuple[str, ...]] = ("pr-a", "pr-b")
 
 GLASSER_SECTIONS: Final[dict[str, tuple[str, ...]]] = {
     "Primary Visual Cortex (V1)": ("V1",),
@@ -294,7 +294,14 @@ ANTERIOR_INSULA_STEMS: Final[tuple[str, ...]] = ("AVI", "AAIC", "MI")
 
 # State-space statistical inference, naming gate, and evaluation windows
 STATE_SPACE_STATS_SEED_BASE: Final[int] = 20261209
-STATS_SEED_OFFSETS: Final[dict[str, int]] = {"A1": 100, "A2": 200}
+# "A7_B2" seeds Addition 3 (PLAN.md B2: power at commitment against decision time), run with A7.
+STATS_SEED_OFFSETS: Final[dict[str, int]] = {
+    "A1": 100,
+    "A2": 200,
+    "A5": 500,
+    "A7": 700,
+    "A7_B2": 750,
+}
 CLUSTER_N_PERMUTATIONS: Final[int] = 10_000
 CLUSTER_FORMING_ALPHA: Final[float] = 0.05
 FDR_ALPHA: Final[float] = 0.05
@@ -337,3 +344,65 @@ SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_only": (-1.25, 0.0),
 }
 TRAJECTORY_DECIMATE_FACTOR: Final[int] = 6
+
+# Planned literature regions (DM_REGIONS_LITERATURE_2026-12-07.md), reported inside regional maps
+PLANNED_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
+    "M1_S1": ("4", "3a", "3b", "1", "2"),
+    "PMd": ("6d", "6a", "6mp", "6ma", "6v", "6r"),
+    "pre_SMA": ("SCEF", "8BM"),
+    "mid_cingulate": ("24dv", "p24pr", "a24pr"),
+    "ACC": ("a24", "p32", "d32", "a32pr", "p32pr"),
+    "anterior_insula": ANTERIOR_INSULA_STEMS,
+    "visual": (
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V3A",
+        "V3B",
+        "V3CD",
+        "V4t",
+        "MT",
+        "MST",
+        "LO1",
+        "LO2",
+        "LO3",
+    ),
+}
+MOTOR_BETA_ROIS: Final[tuple[str, ...]] = ("M1_S1", "PMd")
+# Lateralization frame -> (band, planned region) whose curve is correlated with every replicated PC
+ALIGNMENT_ROIS: Final[dict[str, tuple[str, str]]] = {
+    "choice": ("beta", "M1_S1"),
+    "evidence_window": ("alpha", "visual"),
+}
+HEMISPHERE_MEASURES: Final[tuple[str, ...]] = ("contra", "ipsi", "contra_minus_ipsi", "bilateral")
+PERI_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-0.1, 0.5)
+PERI_TOKEN_MIN_BEFORE_PRESS_S: Final[float] = 0.15
+
+# A5 evidence-signal regressors: window, lags, folds, and model formulas
+EVIDENCE_WINDOW_S: Final[tuple[float, float]] = (-0.8, 0.0)
+EVIDENCE_LAGS_MS: Final[tuple[int, ...]] = tuple(range(0, 501, 50))
+EVIDENCE_MIN_TRIALS: Final[int] = 30
+EVIDENCE_OUTER_FOLDS: Final[int] = 5
+EVIDENCE_INNER_FOLDS: Final[int] = 4
+EVIDENCE_MODELS: Final[dict[str, tuple[str, ...]]] = {
+    "spd": ("spd",),
+    "e_filt": ("e_filt",),
+    "e_logodds": ("e_logodds",),
+    "e_filt+u": ("e_filt", "u"),
+    "e_filt+u+dv": ("e_filt", "u", "dv"),
+    "e_filt+spd": ("e_filt", "spd"),
+}
+EVIDENCE_GATE_MODELS: Final[tuple[str, ...]] = ("spd", "e_filt")
+EVIDENCE_CONTRASTS: Final[tuple[tuple[str, str], ...]] = (
+    ("e_filt", "spd"),
+    ("e_filt", "e_logodds"),
+    ("e_filt+u+dv", "e_filt+u"),
+)
+# Trial-table scalars at estimated commitment for the commitment-window check
+COMMIT_SCALARS: Final[dict[str, str]] = {
+    "e_filt": "urgency_filtered_evidence_at_decision",
+    "e_logodds": "urgency_logodds_filtered_evidence_at_decision",
+    "spd": "spd",
+}
+DECILE_COUNT: Final[int] = 10
