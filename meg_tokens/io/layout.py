@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from meg_tokens.core import condition_key, normalize_subject_id, parse_run_label
-from meg_tokens.core.constants import DEFAULT_APERIODIC_MODE, DEFAULT_TASK, PARCELLATION
+from meg_tokens.core.constants import (
+    DEFAULT_APERIODIC_MODE,
+    DEFAULT_STATE_SPACE_CELL,
+    DEFAULT_TASK,
+    PARCELLATION,
+)
 
 from .contract import derivative_path
 
@@ -569,3 +574,83 @@ class StateSpaceLayout:
 
     def geometry_summary(self) -> Path:
         return self.output_root / "geometry" / "summary.tsv"
+
+
+def shift_tag(shift_s: float) -> str | None:
+    """Directory tag for a non-zero commitment shift (e.g. 0.1 -> 'shift_plus100ms')."""
+    if shift_s == 0.0:
+        return None
+    ms = int(round(shift_s * 1000.0))
+    prefix = "shift_plus" if ms >= 0 else "shift_minus"
+    return f"{prefix}{abs(ms)}ms"
+
+
+@dataclass(frozen=True)
+class StateSpaceAnalysisLayout:
+    """Output paths under ``BIDS/derivatives/state_space_analysis/``."""
+
+    output_root: Path
+
+    def __init__(self, output_root: str | Path) -> None:
+        object.__setattr__(self, "output_root", Path(output_root))
+
+    def dataset_description(self) -> Path:
+        return self.output_root / "dataset_description.json"
+
+    def config_copy(self) -> Path:
+        return self.output_root / "config.toml"
+
+    def provenance(self, step: str) -> Path:
+        return self.output_root / f"{step}_provenance.json"
+
+    def figures_dir(self, cell: str = DEFAULT_STATE_SPACE_CELL) -> Path:
+        if cell == DEFAULT_STATE_SPACE_CELL:
+            return self.output_root / "figures"
+        return self.output_root / "robustness" / cell / "figures"
+
+    def steps_layout(self, cell: str, *, base_steps_root: str | Path) -> StateSpaceLayout:
+        if cell == DEFAULT_STATE_SPACE_CELL:
+            return StateSpaceLayout(base_steps_root)
+        return StateSpaceLayout(self.output_root / "robustness" / cell / "steps")
+
+    def tables_dir(
+        self,
+        cell: str = DEFAULT_STATE_SPACE_CELL,
+        *,
+        shift_s: float = 0.0,
+    ) -> Path:
+        tag = shift_tag(shift_s)
+        if tag is not None:
+            base = self.output_root / "robustness" / tag
+            return base / "tables" if cell == DEFAULT_STATE_SPACE_CELL else base / cell / "tables"
+        if cell == DEFAULT_STATE_SPACE_CELL:
+            return self.output_root / "tables"
+        return self.output_root / "robustness" / cell / "tables"
+
+    def table(
+        self,
+        subdir: str,
+        filename: str,
+        cell: str = DEFAULT_STATE_SPACE_CELL,
+        *,
+        shift_s: float = 0.0,
+    ) -> Path:
+        return self.tables_dir(cell, shift_s=shift_s) / subdir / filename
+
+    def provenance_layout(
+        self,
+        cells: Sequence[str],
+        *,
+        shift_s: float = 0.0,
+    ) -> StateSpaceLayout:
+        tag = shift_tag(shift_s)
+        if tag is not None:
+            base = self.output_root / "robustness" / tag
+            if DEFAULT_STATE_SPACE_CELL in cells or len(cells) != 1:
+                return StateSpaceLayout(base)
+            return StateSpaceLayout(base / cells[0])
+        if DEFAULT_STATE_SPACE_CELL in cells:
+            return StateSpaceLayout(self.output_root)
+        if len(cells) == 1:
+            return StateSpaceLayout(self.output_root / "robustness" / cells[0])
+        return StateSpaceLayout(self.output_root / "robustness")

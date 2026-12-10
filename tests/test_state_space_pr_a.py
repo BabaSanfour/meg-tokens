@@ -1,0 +1,402 @@
+"""Exact-number synthetic tests for state-space analyses, layout, surface, and panels."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats
+
+from meg_tokens.analysis import state_space_stats as ss
+from meg_tokens.behavior.math import inference as inf
+from meg_tokens.cli.main import build_parser
+from meg_tokens.core import StateSpaceAnalysisConfig, StateSpaceConfig, constants as C
+from meg_tokens.io import (StateSpaceAnalysisLayout, StateSpaceLayout,
+                           index_by_name, save_table, shift_tag)
+from meg_tokens.reports import style, surface
+from meg_tokens.workflows.state_space import _write_h5
+
+
+def _c12(times: np.ndarray, scores: np.ndarray, count: int = 5) -> dict[str, object]:
+    cnt = np.full(scores.shape[:2], count)
+    return {"times": times, "scores": scores, "counts": cnt, "names": C.TWELVE_CONDITIONS}
+
+
+def _make_urgency_class12(*, n_sub: int = 16, sign: float = 1.0, slope: float = 2.0,
+                          rl_diff: float = 0.0, em_diff: float = 0.0,
+                          flip_idx: int | None = None) -> dict[str, object]:
+    times, names = np.linspace(-1.0, 0.0, 21), C.TWELVE_CONDITIONS
+    rl = np.array([1.0 if c.endswith("-right") else -1.0 for c in names])
+    em = np.array([("-easy-" in c) - ("-misleading-" in c) for c in names], dtype=float)
+    d = np.where(np.arange(len(names)) == (-1 if flip_idx is None else flip_idx), -sign, sign)
+    s_idx = np.arange(n_sub)
+    rl_jit = 0.002 * np.where(s_idx % 2 == 0, 1.0, -1.0)[:, None] * rl
+    em_jit = 0.002 * np.where((s_idx // 2) % 2 == 0, 1.0, -1.0)[:, None] * em
+    b_c = slope + 0.5 * rl_diff * rl + 0.5 * em_diff * em
+    eff = d * (b_c + np.linspace(-0.04, 0.04, n_sub)[:, None] + rl_jit + em_jit)
+    sc = np.zeros((n_sub, len(names), times.size, 2))
+    sc[..., 0] = eff[:, :, None] * times
+    return _c12(times, sc, count=10)
+
+
+def _urg_df(specs: list[tuple[str, int, float, bool]]) -> pd.DataFrame:
+    cols = "cell band component test_type contrast_or_class mean_val t equivalence_bound_dz passed"
+    rows = [("dss_sloreta", b, c, *row) for b, c, t_val, ok in specs for row in (
+        ("rise_summary", "min_abs_t", 1.0, t_val, np.nan, ok),
+        ("equivalence", "right_minus_left", 0.0, 0.0, 0.2, True),
+        ("equivalence", "easy_minus_misleading", 0.0, 0.0, 0.2, True))]
+    return pd.DataFrame(rows, columns=cols.split())
+
+
+def _class12_trials_df() -> pd.DataFrame:
+    cols = ("primary_analysis_eligible condition trial_class_name "
+            "choice_side model_time_at_lock_zero_s motor_baseline_ms").split()
+    rows = [(True, C.CONDITION_BY_KEY[sp], cls, C.SIDE_CODE_BY_LABEL[sd], 0.6, 200.0)
+            for sp, cls, sd in (c.split("-") for c in C.TWELVE_CONDITIONS)]
+    return pd.DataFrame(rows, columns=cols)
+
+
+def _commit_records(n_sub: int = 8) -> list[dict[str, object]]:
+    t_dec, t_go = np.array([-0.2, -0.1, 0.0, 0.1]), np.array([-0.5, -0.35, -0.2])
+    conds, classes = np.repeat(["Fast", "Slow"], 15), np.tile(C.TRIAL_CLASSES, 10)
+    is_fast = (conds == "Fast").astype(float)
+    cls_off = np.where(classes == "ambiguous", 0.7, np.where(classes == "misleading", -0.4, 0.0))
+    ids, sides, rng = [f"t{i}" for i in range(30)], np.tile([1, 2], 15), np.random.default_rng(7)
+    y_base, out = 10.0 * is_fast + cls_off, []
+    for s_i in range(n_sub):
+        dt = np.where(conds == "Fast", rng.uniform(700, 1200, 30), rng.uniform(1300, 2200, 30))
+        log_dt = np.log(dt / 1000.0)
+        y_pre = 1.0 + 0.5 * is_fast + 1.0 * log_dt
+        y_c = 2.0 * log_dt + y_base + y_pre
+        dec_sc, go_sc = np.zeros((1, 30, 4, 2)), np.zeros((1, 30, 3, 2))
+        dec_sc[0, :, :, 0], dec_sc[0, :, :, 1] = y_c[:, None], y_base[:, None]
+        dec_sc[0, :, 3, 0], go_sc[0, :, :, 0] = y_c + 3.0 * log_dt, y_pre[:, None]
+        tr = pd.DataFrame(dict(trial_id=ids, primary_analysis_eligible=True, condition=conds,
+                               trial_class_name=classes, choice_side=sides, dt_ms=dt))
+        out.append(dict(
+            subject=f"H{s_i + 1:02d}", bands=["beta"], decision_trials=tr, decision_times=t_dec,
+            decision_scores=dec_sc, decision_trial_ids=ids, go_times=t_go,
+            go_scores=go_sc[:, ::-1], go_trial_ids=ids[::-1],
+            enter_trials=tr, enter_times=t_dec, enter_scores=dec_sc))
+    return out
+
+
+def _tiny_surfaces() -> surface.CorticalSurfaces:
+    rr_lh = np.array([[-2., 0., 0.], [-1., 1., 0.], [-1., 0., 1.], [-2., 1., 1.]])
+    rr_rh, sulc = rr_lh + [3.0, 0.0, 0.0], np.array([1., 1., -1., -1.])
+    tris = np.array([[0, 1, 2], [1, 2, 3]], np.int32)
+    r_lh, r_rh = np.array([0, 0, 0, 1], np.int32), np.array([2, 2, 2, 3], np.int32)
+    return surface.CorticalSurfaces(((rr_lh, tris, r_lh, None), (rr_rh, tris, r_rh, None)),
+                                    ((rr_lh, tris, r_lh, sulc), (rr_rh, tris, r_rh, sulc)))
+
+
+def test_glasser_22_sections_cover_all_180_stems_uniquely() -> None:
+    stems = [s for grp in C.GLASSER_SECTIONS.values() for s in grp]
+    assert (len(C.GLASSER_SECTIONS), len(stems), len(set(stems))) == (22, 180, 180)
+    exp = {"V1": "Primary Visual Cortex (V1)", "4": "Somatosensory and Motor Cortex",
+           "SCEF": "Paracentral Lobular and Mid Cingulate Cortex", "6d": "Premotor Cortex",
+           "AVI": "Insular and Frontal Opercular Cortex",
+           "8BM": "Anterior Cingulate and Medial Prefrontal Cortex"}
+    assert {k: C.GLASSER_SECTION_BY_STEM[k] for k in exp} == exp
+    assert [len(x) for x in (C.GLASSER_VISUAL_SECTIONS, C.GLASSER_PREFRONTAL_SECTIONS,
+            C.URGENCY_GATE_SECTIONS, C.CHOICE_GATE_SECTIONS)] == [5, 4, 5, 4]
+
+
+def test_inference_and_io_shared_helpers() -> None:
+    assert index_by_name(["theta", "alpha", "beta"]) == {"theta": 0, "alpha": 1, "beta": 2}
+    x = np.array([0.0, 1.0, 2.0, 3.0])
+    y = np.array([[1., 3., 5., 7.], [4., 3., np.nan, 1.], [1., np.nan, np.nan, 2.]])
+    sl = inf.ols_slopes(x, y, min_n=3)
+    assert sl[:2] == pytest.approx([2.0, -1.0], abs=1e-12) and np.isnan(sl[2])
+    mat = np.array([[0., 1., 2.], [10., 11., 12.], [22., 21., 20.], [32., 31., 30.]])
+    assert inf.morey_within_sem(mat) == pytest.approx([np.sqrt(0.5), 0.0, np.sqrt(0.5)], abs=1e-12)
+    diffs, w_p = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), inf.wilcoxon_signed_rank_p
+    assert w_p(diffs) == pytest.approx(2.0 / 64.0, abs=1e-12)
+    assert np.isnan(w_p([0.0, 0.0])) and np.isnan(w_p([1.0]))
+    rng0, rng1 = np.random.default_rng(0), np.random.default_rng(0)
+    ci = stats.bootstrap((diffs,), np.mean, method="BCa", n_resamples=200, rng=rng0)
+    lo, hi = inf.bca_confidence_interval(diffs, statistic=np.mean, rng=rng1, n_resamples=200)
+    assert (lo, hi) == pytest.approx((ci.confidence_interval.low, ci.confidence_interval.high))
+    ci_c = inf.bca_confidence_interval([2., 2., 2.], statistic=np.mean, rng=rng1, n_resamples=50)
+    assert lo < 3.5 < hi and ci_c == (2.0, 2.0)
+    assert np.all(np.isnan(inf.bca_confidence_interval([2.0], statistic=np.mean, rng=rng1)))
+    a, b = 2.0 * diffs + 1.0, diffs + 1.0
+    row = inf.subject_summary_row(
+        a, b, sem_key="sem", include_wilcoxon=True, include_n_positive=True,
+        include_equivalence=True,
+    )
+    dz = np.sqrt(3.5)
+    exp = (3.5, np.sqrt(3.5 / 6.0), np.sqrt(21.0), dz, 2.0 / 64.0,
+           dz + float(stats.t.ppf(0.95, 5)) / np.sqrt(6.0))
+    keys = ("mean_diff", "sem", "t", "cohens_dz", "p_wilcoxon", "equivalence_bound_dz")
+    assert row["n_subjects"] == 6 and row["n_positive"] == 6
+    assert tuple(row[k] for k in keys) == pytest.approx(exp, abs=1e-12)
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_urgency_gate_passes_both_signs_and_rejects_flip_or_bias(sign: float) -> None:
+    def _run(**kw) -> pd.DataFrame:
+        dat = {"beta": _make_urgency_class12(sign=sign, **kw)}
+        return ss.evaluate_urgency_gate("dss_sloreta", dat, {"beta": [1]}, min_samples=11)
+
+    urg, key = _run(), "contrast_or_class"
+    by_c = urg.set_index(key)
+    eq = by_c.loc[["right_minus_left", "easy_minus_misleading"]]
+    assert bool(by_c.loc["min_abs_t", "passed"]) and eq["passed"].all()
+    assert float(by_c.loc["min_abs_t", "mean_val"]) == pytest.approx(sign * 2.0, abs=1e-10)
+    assert ss.compute_display_signs(urg, pd.DataFrame())[("beta", 1)] == sign
+    exp_dz = [float(stats.t.ppf(0.95, 15) / 4.0)] * 2
+    assert eq["equivalence_bound_dz"].to_numpy() == pytest.approx(exp_dz, abs=1e-6)
+    assert not bool(_run(flip_idx=3).set_index(key).loc["min_abs_t", "passed"])
+    assert not bool(_run(rl_diff=0.5).set_index(key).loc["right_minus_left", "passed"])
+
+
+def test_naming_gate_g1_ranking_gate_unmet_and_visual_check_schema() -> None:
+    rep_df = pd.DataFrame([("beta", 1, 0.5, True), ("beta", 2, 0.2, True), ("theta", 1, 0.4, True),
+                           ("theta", 2, 0.1, False)], columns="band component evr named".split())
+    src = ["L_4_ROI-lh", "R_4_ROI-rh", "L_V1_ROI-lh", "R_V1_ROI-rh"]
+    comps = {"beta": np.array([[0.9, 0.4, 0.0, 0.0], [0.8, 0.6, 0.0, 0.0]]),
+             "theta": np.array([[0.0, 0.0, 0.9, 0.4], [0.0, 0.0, 0.5, 0.5]])}
+    anat_df, _ = ss.compute_anatomical_loadings(
+        "dss_sloreta", comps, {"beta": src, "theta": src}, {"beta": [1, 2], "theta": [1]})
+    urg_df = _urg_df([("beta", 1, 8.5, True), ("beta", 2, 12.0, True), ("theta", 1, 1.0, False)])
+    naming = ss.build_naming_criteria("dss_sloreta", rep_df, anat_df, urg_df, pd.DataFrame())
+    urg = naming.loc[naming["candidate_label"] == "urgency"].set_index(["band", "component"])
+    cols = ["rank_among_passers", "gate_status", "assigned_quoted_label"]
+    assert tuple(urg.loc[("beta", 2), cols]) == (1, "primary", "urgency")
+    assert tuple(urg.loc[("beta", 1), cols]) == (2, "secondary_passer", "")
+    assert tuple(urg.loc[("theta", 1), cols[1:]]) == ("gate_unmet", "")
+    assert (naming["visual_check_status"] == "pending").all()
+    assert (naming["visual_check_note"] == "").all()
+    prov = naming.query("replicated == True and candidate_label in ('choice', 'evidence')")
+    assert len(prov) == 6 and (prov["gate_status"] == "provisional_pending_a5_a7").all()
+
+
+def test_a2_significance_windows_exact() -> None:
+    times = np.arange(-3, 5) / 10.0
+    win, sv = (times >= 0.0) & (times <= 0.2), 3.0 + np.linspace(-0.3, 0.3, 12)
+    pulse, sc = np.where(win, sv[:, None], 0.0), np.zeros((12, 4, times.size, 2))
+    sc[:, :2, :, 0] = pulse[:, None, :]
+    sc[:, ::2, :, 1] = pulse[:, None, :]
+    sc[:, :2, :, 1] += 0.5 * pulse[:, None, :]
+    proj = {"times": times, "fit_scores": sc, "fit_names": list(C.FIT_GROUP_QUERIES)}
+    cl_df = ss.compute_lock_timecourse_clusters("decision", {"beta": proj}, {"beta": [1, 2]},
+        {("beta", 1): "urgency"}, seed=42, n_permutations=200)
+    fms = cl_df.query("contrast == 'fast_minus_slow'")
+    rl = cl_df.query("contrast == 'right_minus_left'")
+    r1 = fms.loc[fms["component"] == 1].iloc[0]
+    r2 = rl.loc[rl["component"] == 2].iloc[0]
+    assert len(fms) == 2 and np.isnan(rl.loc[rl["component"] == 1, "q_fdr"].iloc[0])
+    assert (r1["t_start_s"], r1["t_end_s"], r2["t_start_s"], r2["t_end_s"]) == pytest.approx(
+        (0.0, 0.2, 0.0, 0.2), abs=1e-12)
+    assert (r1["mean_diff"], r1["cohens_dz"]) == pytest.approx(
+        (3.0, 3.0 / float(np.std(sv, ddof=1))), abs=1e-12)
+    assert float(r2["q_fdr"]) == pytest.approx(float(r2["p_cluster"]), abs=1e-12)
+    assert float(r1["q_fdr"]) < 0.05 and float(r2["q_fdr"]) < 0.05
+    for _, grp in cl_df.groupby("contrast"):
+        pvals = grp["p_cluster"].to_numpy(float)
+        qvals = grp["q_fdr"].to_numpy(float)
+        fin = np.isfinite(pvals)
+        if fin.any():
+            exp_q = stats.false_discovery_control(pvals[fin], method="bh")
+            assert qvals[fin] == pytest.approx(exp_q, abs=1e-12)
+        assert np.all(np.isnan(qvals[~fin]))
+
+
+def test_a2_k_cells_scaling_exact() -> None:
+    scores, c_map = np.zeros((8, 12, 3, 2)), {n: i for i, n in enumerate(C.TWELVE_CONDITIONS)}
+    cells = [(s, c) for s in C.TASK_CONDITION_KEYS for c in C.TRIAL_CLASSES]
+    for idx, (sp, cls) in enumerate(cells, start=1):
+        u_val, sep = float(idx), 1.5 * float(idx) + 0.4
+        r_i, l_i = c_map[f"{sp}-{cls}-right"], c_map[f"{sp}-{cls}-left"]
+        scores[:, [r_i, l_i], :, 0] = u_val
+        scores[:, r_i, :, 1], scores[:, l_i, :, 1] = 0.5 * sep, -0.5 * sep
+    cols = "band component replicated candidate_label gate_status display_sign".split()
+    naming = pd.DataFrame([("beta", 1, True, "urgency", "primary", 1.0),
+                           ("beta", 2, True, "choice", "primary", 1.0)], columns=cols)
+    k_df = ss.compute_k_cells_scaling({"beta": _c12(np.linspace(-0.2, 0.0, 3), scores, 5)}, naming)
+    assert float(k_df["mean_slope"].iloc[0]) == pytest.approx(1.5, abs=1e-12)
+
+
+def test_a2_shared_quintile_matched_dt_exact() -> None:
+    dt_f = np.linspace(600.0, 1400.0, 20)
+    dts, conds = np.concatenate([dt_f, dt_f, np.full(5, 3000.0)]), ["Fast"] * 20 + ["Slow"] * 25
+    y = 2.0 * (dts / 1000.0) + np.where(np.array(conds) == "Fast", 5.0, 2.0)
+    tr = pd.DataFrame(dict(primary_analysis_eligible=True, condition=conds, dt_ms=dts))
+    sc = np.broadcast_to(y[None, :, None, None], (1, dts.size, 3, 1)).copy()
+    base = dict(trials=tr, times=np.linspace(-0.2, 0.0, 3), scores=sc, bands=["beta"])
+    m1 = ss.compute_shared_quintile_fast_vs_slow(
+        "decision", [dict(subject=f"H{i + 1:02d}", **base) for i in range(6)],
+        {"beta": [1]}, {("beta", 1): "urgency"})
+    val = float(m1.set_index("window").loc["commit_200ms", "mean_diff"])
+    assert val == pytest.approx(3.0, abs=1e-10)
+
+
+def test_addition2_commitment_and_rise_ols_decouples_speed_offset() -> None:
+    args = ("dss_sloreta", _commit_records(n_sub=8), {"beta": [1, 2]}, {("beta", 1): "urgency"})
+    col = "mean_beta_log_dt"
+    reg_df, q_df = ss.compute_commitment_dt_regression(*args, n_resamples=200)
+    sub = reg_df.loc[reg_df["speed_scope"] == "all"].set_index(["component", "outcome"])
+    keys = [(1, "commit_level"), (1, "pretoken_to_commit_rise"), (2, "commit_level")]
+    assert [float(sub.loc[k, col]) for k in keys] == pytest.approx([3.0, 2.0, 0.0], abs=1e-10)
+    assert not q_df.empty
+    reg_s, _ = ss.compute_commitment_dt_regression(*args, time_shift_s=0.1, n_resamples=200)
+    assert "press_level" not in set(reg_s["outcome"])
+    sh = reg_s.loc[reg_s["speed_scope"] == "all"].set_index(["component", "outcome"])
+    assert sh.loc[(1, "commit_level"), "window_s"] == "-0.10_0.10s"
+    assert [float(sh.loc[k, col]) for k in keys[:2]] == pytest.approx([4.0, 3.0], abs=1e-10)
+
+
+def test_a3_projected_variance_by_lock_exact_ratios() -> None:
+    evr = np.array([0.4, 0.2, 0.1, 0.05, 0.02])
+    pvr = {lk: r * evr for lk, r in dict(go=0.5, decision=0.8, enter=1.0, feedback=0.2).items()}
+    dat = dict(fit_evr=evr, participation_ratio=3.5,
+               replicated_mask=np.array([True, True, False, False]), projected_variance_ratio=pvr)
+    df = ss.summarize_projected_variance({"dss_sloreta": {"beta": dat}}, top_k=4)
+    dec = df.query("lock == 'decision' and subset == 'replicated'").iloc[0]
+    got = [float(dec[k]) for k in ("ga_fit_evr", "ga_pvr", "ratio_to_fit", "participation_ratio")]
+    assert got == pytest.approx([0.6, 0.48, 0.8, 3.5], abs=1e-12)
+
+
+def test_addition1_trajectory_summary_exact_ci_and_display_sign() -> None:
+    times, vals = np.linspace(-0.5, 0.5, 11), np.arange(1, 11, dtype=float)
+    scores = np.zeros((10, 12, times.size, 3))
+    scores[..., 0], scores[..., 1] = vals[:, None, None], 2.0 * vals[:, None, None]
+    rows = [("beta", c, True, -1.0 if c == 1 else 1.0) for c in (1, 2, 3)]
+    naming = pd.DataFrame(rows, columns="band component replicated display_sign".split())
+    ds, attrs, lm_df = ss.build_class_trajectories(
+        "dss_sloreta", {"decision": {"beta": _c12(times, scores, 4)}},
+        {"decision": [_class12_trials_df()] * 10}, naming,
+        locks=("decision",), smooth_sigma_ms=0.0, decimate_factor=1)
+    dec, b = ds["decision"], ds["decision/beta"]
+    half = float(stats.t.ppf(0.975, 9) * vals.std(ddof=1) / np.sqrt(10))
+    ci_w = float(b["class12_ci95_high"][0, 5, 0] - b["class12_ci95_low"][0, 5, 0])
+    got = (float(b["class12_mean"][0, 5, 0]), ci_w,
+           float(dec["class12_t_first_token_s"][0]), float(dec["class12_t_press_s"][0]))
+    assert got == pytest.approx((-float(vals.mean()), 2.0 * half, -0.4, 0.2), abs=1e-12)
+    assert (dec["times"].shape, b["class12_n_subjects"].shape) == ((11,), (12, 11, 3))
+    assert attrs["cell"] == "dss_sloreta" and attrs["ci_coverage"] == 0.95 and not lm_df.empty
+
+
+def test_settings_layout_and_cli_analysis_routing(tmp_path: Path) -> None:
+    base_txt = '[paths]\nbids_root = "bids"\nbehavior_root = "bids"\noutput_root = "steps"\n'
+    ana_txt = '[analysis]\nanalysis_root = "ana"\ncells = ["dss_sloreta", "ica_lcmv"]\n'
+    base_toml, ana_toml = tmp_path / "ss.toml", tmp_path / "ss_ana.toml"
+    base_toml.write_text(base_txt, encoding="utf-8")
+    ana_toml.write_text(base_txt + ana_txt + "shift_s = 0.1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="analysis"):
+        StateSpaceConfig.from_toml(ana_toml)
+    base, keys = StateSpaceConfig.from_toml(base_toml), {"analysis_root", "cells", "shift_s"}
+    assert not any(hasattr(base, k) for k in keys) and not (keys & set(base.to_dict()))
+    cfg, root = StateSpaceAnalysisConfig.from_toml(ana_toml), (tmp_path / "ana").resolve()
+    assert cfg.state_space == base and cfg.resolved_analysis_root == root
+    assert cfg.cells == ("dss_sloreta", "ica_lcmv") and cfg.shift_s == pytest.approx(0.1)
+    cfg_d = cfg.to_dict()
+    assert cfg_d["state_space"] == base.to_dict() and cfg_d["analysis_root"] == str(root)
+    assert tuple(cfg_d["cells"]) == cfg.cells and cfg_d["shift_s"] == 0.1
+    assert list(map(shift_tag, (0.0, 0.1, -0.05))) == [None, "shift_plus100ms", "shift_minus50ms"]
+    rob, lay = root / "robustness", StateSpaceAnalysisLayout(root)
+    dirs = [lay.tables_dir(c, shift_s=s) for s in (0.0, 0.1) for c in cfg.cells]
+    assert dirs == [root / "tables", rob / "ica_lcmv/tables",
+                    rob / "shift_plus100ms/tables", rob / "shift_plus100ms/ica_lcmv/tables"]
+    prov = [lay.provenance_layout([c], shift_s=0.1).output_root for c in cfg.cells]
+    assert prov == [rob / "shift_plus100ms", rob / "shift_plus100ms/ica_lcmv"]
+    parsed = build_parser().parse_args(["--config", str(ana_toml), "state-space", "analyze",
+                                        "--stage", "pr-a", "--shift-s", "0.1"])
+    assert (parsed.domain, parsed.state_space_command) == ("state-space", "analyze")
+    assert parsed.shift_s == pytest.approx(0.1)
+
+
+def test_style_existing_symbols_unchanged_and_top_signed_exact() -> None:
+    assert style.STREAM_COLORS == {"dss": "#6250d6", "ica": "#c98500"}
+    assert style.STREAM_LABELS == {"dss": "DSS", "ica": "ICA"}
+    assert (style.INK, style.INK_SECONDARY, style.INK_MUTED, style.SURFACE) == (
+        "#0b0b0b", "#52514e", "#9a9992", "#ffffff")
+    assert (style.WIDTH_SINGLE_IN, style.WIDTH_DOUBLE_IN, style.SAVEFIG_DPI,
+            style.PUBLICATION_RC["font.size"]) == (3.42, 7.09, 400, 9)
+    vals = np.array([0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7, -0.8, 0.9, -1.0])
+    r10, r20 = [surface.top_signed(vals, top_fraction=f) for f in (0.10, 0.20)]
+    assert np.flatnonzero(np.all(np.isfinite(r10), axis=1)).tolist() == [9]
+    assert np.flatnonzero(np.all(np.isfinite(r20), axis=1)).tolist() == [8, 9]
+    assert r10[9, 2] > r10[9, 0] and r20[8, 0] > r20[8, 2] and r20[9, 2] > r20[9, 0]
+
+
+def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path) -> None:
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import state_space_panels_a as panels_a
+
+    steps_root, analysis_root = tmp_path / "steps", tmp_path / "analysis"
+    steps, layout = StateSpaceLayout(steps_root), StateSpaceAnalysisLayout(analysis_root)
+
+    def _tsv(sub: str, name: str, cols: str, rows: list[tuple[object, ...]]) -> pd.DataFrame:
+        df = pd.DataFrame(rows, columns=cols.split())
+        save_table(layout.table(sub, name), df)
+        return df
+
+    times, ones4 = np.linspace(-0.5, 0.5, 11), np.ones((4, 4, 11, 3))
+    c12_sc = (times + 0.5 + 0.1 * np.arange(4)[:, None])[:, None, :, None] * np.ones((1, 12, 1, 3))
+    proj = dict(
+        times=times, fit_scores=ones4, class12_scores=c12_sc, err_ev_scores=ones4,
+        err_ch_scores=ones4, class12_names=np.array(C.TWELVE_CONDITIONS, "S"),
+        err_ev_names=np.array(list(C.ERROR_EVIDENCE_SIDE_QUERIES), "S"),
+        err_ch_names=np.array(list(C.ERROR_CHOSEN_SIDE_QUERIES), "S"))
+    _write_h5(steps.pca_band(band="beta"), {
+        "fit_groups": np.array(list(C.FIT_GROUP_QUERIES), "S"),
+        "projections/decision": proj, "projections/enter": proj}, {"band": "beta"})
+    _write_h5(steps.pca_replication(band="beta"), {
+        "loo": {"abs_cosines": np.full((4, 3), 0.95)},
+        "split_half": {"abs_cosines": np.full((6, 3), 0.92)}}, {"band": "beta"})
+    rep_cols = "band component evr pr loo_med sh_med named matched_idx matched_abs_cos rank_shift"
+    rep_rows = [("beta", c, 0.3 / c, 2.5, 0.95, 0.92, True, c, 1.0, 0) for c in (1, 2, 3)]
+    rep_df = _tsv("components", "replication_summary.tsv", rep_cols, rep_rows)
+    src = ["L_AVI_ROI-lh", "L_V1_ROI-lh", "R_4_ROI-rh", "R_V1_ROI-rh"]
+    w = np.array([[0.9, 0.1, 0.4, -0.1], [0.1, 0.9, -0.2, 0.4], [0.2, -0.1, 0.9, -0.3]])
+    anat_df, parcel_df = ss.compute_anatomical_loadings(
+        "dss_sloreta", {"beta": w}, {"beta": src}, {"beta": [1, 2, 3]})
+    urg_df = _urg_df([("beta", 1, 9.0, True), ("beta", 2, 1.0, False), ("beta", 3, 1.0, False)])
+    naming = ss.build_naming_criteria("dss_sloreta", rep_df, anat_df, urg_df, pd.DataFrame())
+    naming.loc[naming["component"] == 1, "visual_check_status"] = "disagree"
+    naming.loc[naming["component"] == 1, "visual_check_note"] = "slow drift"
+    evr = np.array([0.4, 0.2, 0.1])
+    var_in = dict(fit_evr=evr, participation_ratio=2.5, replicated_mask=np.ones(3, bool),
+                  projected_variance_ratio={lk: 0.8 * evr for lk in C.PROJECT_LOCKS})
+    var_df = ss.summarize_projected_variance({"dss_sloreta": {"beta": var_in}}, top_k=3)
+    reg_df, q_df = ss.compute_commitment_dt_regression(
+        "dss_sloreta", _commit_records(4), {"beta": [1]}, {("beta", 1): "urgency"}, n_resamples=200
+    )
+    save_table(layout.table("components", "anatomical_loadings.tsv"), anat_df)
+    save_table(layout.table("components", "parcel_loadings.tsv"), parcel_df)
+    save_table(layout.table("components", "naming_criteria.tsv"), naming)
+    save_table(layout.table("timecourses", "commit_level_vs_dt.tsv"), reg_df)
+    save_table(layout.table("timecourses", "commit_level_dt_quintiles.tsv"), q_df)
+    save_table(layout.table("variance", "projected_variance_by_lock.tsv"), var_df)
+    assert layout.table("components", "naming_criteria.tsv").with_suffix(".json").is_file()
+    _tsv("timecourses", "shared_quintile_fast_vs_slow.tsv",
+         "band component lock window mean_diff ci95_low ci95_high q_fdr",
+         [("beta", 1, "decision", "commit_200ms", 0.4, 0.1, 0.7, 0.01)])
+    _tsv("timecourses", "quintile_slopes.tsv",
+         "band component lock speed window mean_slope_per_s ci95_low ci95_high q_fdr",
+         [("beta", 1, "enter", "pooled", "pre_200ms", 0.2, 0.0, 0.4, 0.04)])
+    _tsv("timecourses", "k_cells_scaling.tsv",
+         "gate_status urgency_component choice_component mean_slope ci95_low ci95_high q_fdr",
+         [("primary_pair", "beta_pc1", "beta_pc2", 0.5, 0.2, 0.8, 0.02)])
+    traj_ds, traj_attrs, _ = ss.build_class_trajectories(
+        "dss_sloreta", {lk: {"beta": _c12(times, c12_sc, 5)} for lk in C.TRAJECTORY_LOCKS},
+        {lk: [_class12_trials_df()] * 4 for lk in C.TRAJECTORY_LOCKS}, naming,
+        smooth_sigma_ms=0.0, decimate_factor=1)
+    _write_h5(layout.table("trajectories", "class12_trajectory_curves.h5"), traj_ds, traj_attrs)
+    outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, surfaces=_tiny_surfaces())
+    stems, fig_dir = {p.stem for p in outputs if p.suffix == ".pdf"}, layout.figures_dir()
+    assert len(stems) == 12
+    req = (C.ASSIGNING_TESTS["urgency"], "display_sign", "Hauk et al. 2011",
+           "Visual inspection disagreed with the pre-registered gate")
+    for stem in stems:
+        cap = (fig_dir / f"{stem}.caption.txt").read_text(encoding="utf-8")
+        assert all(t in cap for t in req) and "bound" not in cap.lower()
+    a2e = (fig_dir / "panel_A2e_commitment_level_vs_dt.caption.txt").read_text(encoding="utf-8")
+    assert all(t in a2e for t in ("20 ms", "170 ms", "200 ms", "fixed commitment threshold"))

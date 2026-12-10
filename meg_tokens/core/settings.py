@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
+import math
 from pathlib import Path
 import tomllib
 from typing import Any, Mapping, Optional, Tuple
@@ -13,8 +14,56 @@ from .constants import EPOCH_LOCKS, STREAMS
 __all__ = [
     "BandChoiceConfig",
     "EpochingConfig",
+    "StateSpaceAnalysisConfig",
     "StateSpaceConfig",
 ]
+
+_STATE_SPACE_SECTIONS: Tuple[str, ...] = ("paths", "data", "pca", "geometry")
+_ANALYSIS_SECTIONS: Tuple[str, ...] = (*_STATE_SPACE_SECTIONS, "analysis")
+_ANALYSIS_FIELDS: frozenset[str] = frozenset({"analysis_root", "cells", "shift_s"})
+
+
+def _read_state_space_toml(path: str | Path) -> tuple[dict[str, Any], Path]:
+    config_path = Path(path).expanduser()
+    if not config_path.is_file():
+        raise FileNotFoundError(f"State-space config does not exist: {config_path}")
+    with config_path.open("rb") as stream:
+        values = tomllib.load(stream)
+    return values, config_path.parent
+
+
+def _resolve_toml_path(value: str | Path, root: Path) -> Path:
+    resolved = Path(value).expanduser()
+    return resolved if resolved.is_absolute() else (root / resolved).resolve()
+
+
+def _parse_state_space_tables(values: Mapping[str, Any], root: Path) -> dict[str, Any]:
+    """Validate and parse [paths], [data], [pca], and [geometry] TOML tables."""
+    unknown_sections = sorted(set(values) - set(_STATE_SPACE_SECTIONS))
+    if unknown_sections:
+        raise ValueError(f"Unknown state-space config sections: {unknown_sections}")
+    if "paths" not in values or not isinstance(values["paths"], Mapping):
+        raise ValueError("State-space config requires a [paths] table")
+
+    known = {item.name for item in fields(StateSpaceConfig)}
+    kwargs: dict[str, Any] = {}
+    for section in _STATE_SPACE_SECTIONS:
+        table = values.get(section, {})
+        if not isinstance(table, Mapping):
+            raise ValueError(f"[{section}] must be a TOML table")
+        unknown = sorted(set(table) - known)
+        if unknown:
+            raise ValueError(f"Unknown fields in [{section}]: {unknown}")
+        duplicates = sorted(set(table) & set(kwargs))
+        if duplicates:
+            raise ValueError(f"Duplicate fields in [{section}]: {duplicates}")
+        kwargs.update(table)
+
+    for required in ("bids_root", "behavior_root", "output_root"):
+        if required not in values["paths"]:
+            raise ValueError(f"[paths] requires {required!r}")
+        kwargs[required] = _resolve_toml_path(kwargs[required], root)
+    return kwargs
 
 
 @dataclass(frozen=True)
@@ -162,7 +211,7 @@ class StateSpaceConfig:
         return None if self.source_method == const.DEFAULT_SOURCE_SPEC else self.source_method
 
     def to_dict(self) -> dict[str, Any]:
-        """JSON-serializable representation of the resolved analysis config."""
+        """JSON-serializable representation of the resolved state-space config."""
         raw = asdict(self)
         for key in ("bids_root", "behavior_root", "output_root"):
             raw[key] = str(raw[key])
@@ -171,37 +220,78 @@ class StateSpaceConfig:
     @classmethod
     def from_toml(cls, path: str | Path) -> "StateSpaceConfig":
         """Load a state-space analysis configuration from a TOML file."""
-        config_path = Path(path).expanduser()
-        if not config_path.is_file():
-            raise FileNotFoundError(f"State-space config does not exist: {config_path}")
-        with config_path.open("rb") as stream:
-            values = tomllib.load(stream)
+        values, root = _read_state_space_toml(path)
+        return cls(**_parse_state_space_tables(values, root))
 
-        allowed_sections = ("paths", "data", "pca", "geometry")
-        unknown_sections = sorted(set(values) - set(allowed_sections))
+
+@dataclass(frozen=True)
+class StateSpaceAnalysisConfig:
+    """Configuration for state-space statistical analyses over completed step outputs."""
+
+    state_space: StateSpaceConfig
+    analysis_root: Optional[Path] = None
+    cells: Tuple[str, ...] = (const.DEFAULT_STATE_SPACE_CELL,)
+    shift_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.state_space, StateSpaceConfig):
+            raise TypeError(
+                f"state_space must be a StateSpaceConfig, got {type(self.state_space).__name__}"
+            )
+        if self.analysis_root is not None:
+            object.__setattr__(self, "analysis_root", Path(self.analysis_root).expanduser())
+        if isinstance(self.cells, str):
+            raise ValueError(f"cells must be a sequence of cell names, got {self.cells!r}")
+        cells = tuple(self.cells)
+        if not cells or set(cells) - set(const.STATE_SPACE_CELLS):
+            raise ValueError(
+                f"cells must be a non-empty subset of {const.STATE_SPACE_CELLS}, got {cells}"
+            )
+        if len(set(cells)) != len(cells):
+            raise ValueError(f"cells must not contain duplicates, got {cells}")
+        object.__setattr__(self, "cells", cells)
+        if isinstance(self.shift_s, bool):
+            raise ValueError(f"shift_s must be a finite float, got {self.shift_s!r}")
+        shift = float(self.shift_s)
+        if not math.isfinite(shift):
+            raise ValueError(f"shift_s must be finite, got {self.shift_s!r}")
+        object.__setattr__(self, "shift_s", shift)
+
+    @property
+    def resolved_analysis_root(self) -> Path:
+        """Output derivative root for state-space statistical analyses."""
+        if self.analysis_root is not None:
+            return self.analysis_root
+        return self.state_space.bids_root / "derivatives" / "state_space_analysis"
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-serializable representation of the resolved statistical analysis config."""
+        return {
+            "state_space": self.state_space.to_dict(),
+            "analysis_root": str(self.analysis_root) if self.analysis_root is not None else None,
+            "cells": list(self.cells),
+            "shift_s": self.shift_s,
+        }
+
+    @classmethod
+    def from_toml(cls, path: str | Path) -> "StateSpaceAnalysisConfig":
+        """Load a state-space statistical analysis configuration from a TOML file."""
+        values, root = _read_state_space_toml(path)
+        unknown_sections = sorted(set(values) - set(_ANALYSIS_SECTIONS))
         if unknown_sections:
             raise ValueError(f"Unknown state-space config sections: {unknown_sections}")
-        if "paths" not in values or not isinstance(values["paths"], Mapping):
-            raise ValueError("State-space config requires a [paths] table")
+        ss_values = {key: val for key, val in values.items() if key != "analysis"}
+        state_space = StateSpaceConfig(**_parse_state_space_tables(ss_values, root))
 
-        known = {item.name for item in fields(cls)}
-        kwargs: dict[str, Any] = {}
-        for section in allowed_sections:
-            table = values.get(section, {})
-            if not isinstance(table, Mapping):
-                raise ValueError(f"[{section}] must be a TOML table")
-            unknown = sorted(set(table) - known)
-            if unknown:
-                raise ValueError(f"Unknown fields in [{section}]: {unknown}")
-            duplicates = sorted(set(table) & set(kwargs))
-            if duplicates:
-                raise ValueError(f"Duplicate fields in [{section}]: {duplicates}")
-            kwargs.update(table)
-
-        root = config_path.parent
-        for required in ("bids_root", "behavior_root", "output_root"):
-            if required not in values["paths"]:
-                raise ValueError(f"[paths] requires {required!r}")
-            resolved = Path(kwargs[required]).expanduser()
-            kwargs[required] = resolved if resolved.is_absolute() else (root / resolved).resolve()
-        return cls(**kwargs)
+        analysis_table = values.get("analysis", {})
+        if not isinstance(analysis_table, Mapping):
+            raise ValueError("[analysis] must be a TOML table")
+        unknown_analysis = sorted(set(analysis_table) - _ANALYSIS_FIELDS)
+        if unknown_analysis:
+            raise ValueError(f"Unknown fields in [analysis]: {unknown_analysis}")
+        analysis_kwargs: dict[str, Any] = dict(analysis_table)
+        if analysis_kwargs.get("analysis_root") is not None:
+            analysis_kwargs["analysis_root"] = _resolve_toml_path(
+                analysis_kwargs["analysis_root"], root
+            )
+        return cls(state_space=state_space, **analysis_kwargs)

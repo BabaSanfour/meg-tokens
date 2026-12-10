@@ -18,6 +18,7 @@ from meg_tokens.core import (
     EpochingConfig,
     ProjectConfig,
     RunSpec,
+    StateSpaceAnalysisConfig,
     StateSpaceConfig,
     condition_key,
     normalize_subject_id,
@@ -27,6 +28,8 @@ from meg_tokens.core.constants import (
     BEHAVIOR_ANALYSIS_CONDITIONS,
     DEFAULT_APERIODIC_MODE,
     DEFAULT_FIT_LOCK,
+    STATE_SPACE_ANALYSIS_STAGES,
+    STATE_SPACE_CELLS,
 )
 
 Handler = Callable[[object, argparse.Namespace], object]
@@ -68,6 +71,25 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     geometry_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
+    analyze_cmd = state_space_commands.add_parser(
+        "analyze",
+        help="Run state-space statistical analyses on completed Steps 1-3 outputs.",
+    )
+    analyze_cmd.add_argument(
+        "--stage",
+        choices=STATE_SPACE_ANALYSIS_STAGES,
+        default=STATE_SPACE_ANALYSIS_STAGES[0],
+    )
+    analyze_cmd.add_argument("--state-space-root", dest="state_space_root")
+    analyze_cmd.add_argument("--analysis-root", dest="analysis_root")
+    analyze_cmd.add_argument(
+        "--cell",
+        dest="cells",
+        nargs="+",
+        choices=STATE_SPACE_CELLS,
+    )
+    analyze_cmd.add_argument("--shift-s", dest="shift_s", type=float)
+    analyze_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
 
     # --- behavior ------------------------------------------------------------
     behavior = domains.add_parser("behavior", help="Behavior ingestion and analysis.")
@@ -427,6 +449,38 @@ def _state_space_geometry(config: StateSpaceConfig, args: argparse.Namespace) ->
     from meg_tokens.workflows.geometry import compute_state_space_geometry
 
     return compute_state_space_geometry(config, config_path=args.config, n_jobs=args.n_jobs)
+
+
+def _state_space_analyze(
+    config: StateSpaceAnalysisConfig | None,
+    args: argparse.Namespace,
+) -> object:
+    from meg_tokens.workflows.state_space_analysis import run_state_space_analysis
+
+    cfg = (
+        config
+        if isinstance(config, StateSpaceAnalysisConfig)
+        else StateSpaceAnalysisConfig.from_toml(args.config)
+    )
+    overrides: dict[str, object] = {}
+    if args.state_space_root is not None:
+        overrides["state_space"] = replace(
+            cfg.state_space,
+            output_root=Path(args.state_space_root).expanduser(),
+        )
+    if args.analysis_root is not None:
+        overrides["analysis_root"] = Path(args.analysis_root).expanduser()
+    if args.cells is not None:
+        overrides["cells"] = tuple(dict.fromkeys(args.cells))
+    if args.shift_s is not None:
+        overrides["shift_s"] = args.shift_s
+    resolved = replace(cfg, **overrides) if overrides else cfg
+    return run_state_space_analysis(
+        resolved,
+        stage=args.stage,
+        config_path=args.config,
+        n_jobs=args.n_jobs,
+    )
 
 
 # --- behavior handlers -------------------------------------------------------
@@ -830,6 +884,7 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("state-space", "trial-tables"): _state_space_trial_tables,
     ("state-space", "pca"): _state_space_pca,
     ("state-space", "geometry"): _state_space_geometry,
+    ("state-space", "analyze"): _state_space_analyze,
     ("behavior", "ingest"): _behavior_ingest,
     ("behavior", "analyze"): _behavior_analyze,
     ("behavior", "characterization"): _behavior_characterization,
@@ -880,11 +935,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parser.error(str(error))
     command = getattr(args, _COMMAND_DEST[args.domain])
     try:
-        cfg = (
-            StateSpaceConfig.from_toml(args.config)
-            if args.domain == "state-space"
-            else _project_from_args(args)
-        )
+        if args.domain == "state-space" and command == "analyze":
+            cfg: object = StateSpaceAnalysisConfig.from_toml(args.config)
+        elif args.domain == "state-space":
+            cfg = StateSpaceConfig.from_toml(args.config)
+        else:
+            cfg = _project_from_args(args)
         result = _HANDLERS[(args.domain, command)](cfg, args)
     except (FileNotFoundError, ValueError) as error:
         parser.error(str(error))

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from itertools import combinations
-from typing import Sequence
+from typing import Any
 
 import numpy as np
 from scipy import stats
@@ -326,3 +327,155 @@ def departure_from_linearity(
             p=float(stats.f.sf(f_value, df_effect, df_error)),
         )
     return {"omnibus": omnibus, "curvature": one_sample_statistics(curvature)}
+
+
+def bca_confidence_interval(
+    values: Sequence[float] | np.ndarray,
+    *,
+    n_resamples: int = 10_000,
+    coverage: float = 0.95,
+    statistic: Callable[..., Any] = np.median,
+    rng: np.random.Generator | None = None,
+) -> tuple[float, float]:
+    """Two-sided bias-corrected accelerated (BCa) bootstrap confidence interval."""
+    arr = np.asarray(values, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    if arr.size < 2:
+        return float("nan"), float("nan")
+    if _spread(arr) == 0.0:
+        val = float(statistic(arr))
+        return val, val
+    result = stats.bootstrap(
+        (arr,),
+        statistic,
+        confidence_level=coverage,
+        n_resamples=n_resamples,
+        method="BCa",
+        rng=rng,
+    )
+    return float(result.confidence_interval.low), float(result.confidence_interval.high)
+
+
+def wilcoxon_signed_rank_p(values: Sequence[float] | np.ndarray) -> float:
+    """Two-sided Wilcoxon signed-rank p-value against zero."""
+    arr = np.asarray(values, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    if arr.size < 2 or not np.any(arr != 0.0):
+        return float("nan")
+    result = stats.wilcoxon(arr, zero_method="wilcox", alternative="two-sided")
+    return float(result.pvalue)
+
+
+def ols_slopes(x: np.ndarray, y: np.ndarray, *, min_n: int = 2) -> np.ndarray:
+    """Vectorized OLS slope along the last axis over finite ``(x, y)`` pairs."""
+    xa, ya = np.broadcast_arrays(np.asarray(x, dtype=float), np.asarray(y, dtype=float))
+    if xa.ndim == 0:
+        raise ValueError("x and y must be at least 1D")
+    if xa.shape[-1] == 0:
+        return np.full(xa.shape[:-1], np.nan, dtype=float)
+    fin = np.isfinite(xa) & np.isfinite(ya)
+    n_fin = np.sum(fin, axis=-1, keepdims=True)
+    denom = np.maximum(n_fin, 1)
+    xs = np.where(fin, xa, 0.0)
+    ys = np.where(fin, ya, 0.0)
+    dx = np.where(fin, xs - np.sum(xs, axis=-1, keepdims=True) / denom, 0.0)
+    dy = np.where(fin, ys - np.sum(ys, axis=-1, keepdims=True) / denom, 0.0)
+    sxx = np.sum(dx * dx, axis=-1)
+    sxy = np.sum(dx * dy, axis=-1)
+    x_hi = np.max(np.where(fin, xs, -np.inf), axis=-1)
+    x_lo = np.min(np.where(fin, xs, np.inf), axis=-1)
+    ok = (n_fin[..., 0] >= min_n) & (x_hi > x_lo) & (sxx > 0.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(ok, sxy / sxx, np.nan)
+
+
+def morey_within_sem(matrix: np.ndarray) -> np.ndarray:
+    """Cousineau-Morey (2008) within-subject SEM across K columns of ``(n_subjects, K)``."""
+    arr = np.asarray(matrix, dtype=float)
+    if arr.ndim != 2:
+        raise ValueError("matrix must be a 2D (n_subjects, n_conditions) array")
+    _, k_bins = arr.shape
+    complete = arr[np.all(np.isfinite(arr), axis=1)]
+    if complete.shape[0] < 2 or k_bins < 2:
+        return np.full(k_bins, np.nan, dtype=float)
+    centred = complete - complete.mean(axis=1, keepdims=True) + float(complete.mean())
+    factor = np.sqrt(k_bins / float(k_bins - 1))
+    return np.std(centred, axis=0, ddof=1) / np.sqrt(complete.shape[0]) * factor
+
+
+def subject_summary_row(
+    values: Sequence[float] | np.ndarray,
+    values_b: Sequence[float] | np.ndarray | None = None,
+    *,
+    mean_key: str = "mean_diff",
+    sem_key: str | None = None,
+    include_q_fdr: bool = True,
+    include_wilcoxon: bool = False,
+    include_n_positive: bool = False,
+    include_equivalence: bool = False,
+    bca_rng: np.random.Generator | None = None,
+    bca_n_resamples: int = 10_000,
+    bca_statistic: Callable[..., Any] = np.mean,
+    after_n: Mapping[str, Any] | None = None,
+    suffix: str = "",
+) -> dict[str, Any]:
+    """Build a flat subject-level summary row for one-sample or paired statistics."""
+    a = np.asarray(values, dtype=float)
+    if values_b is None:
+        st = one_sample_statistics(a)
+        mean_v = float(st["mean"])
+        sem_v = float(st["sem"])
+        diffs = a[np.isfinite(a)]
+    else:
+        b = np.asarray(values_b, dtype=float)
+        st = paired_subject_statistics(a, b)
+        mean_v = float(st["mean_difference"])
+        sem_v = float(st["sem_difference"])
+        finite = np.isfinite(a) & np.isfinite(b)
+        diffs = a[finite] - b[finite]
+
+    row: dict[str, Any] = {f"n_subjects{suffix}": int(st["n_subjects"])}
+    if after_n:
+        row.update(after_n)
+    row[f"{mean_key}{suffix}"] = mean_v
+    if sem_key is not None:
+        row[f"{sem_key}{suffix}"] = sem_v
+    row[f"ci95_low{suffix}"] = float(st.get("ci95_low", np.nan))
+    row[f"ci95_high{suffix}"] = float(st.get("ci95_high", np.nan))
+    if bca_rng is not None:
+        bca_low, bca_high = bca_confidence_interval(
+            diffs,
+            n_resamples=bca_n_resamples,
+            statistic=bca_statistic,
+            rng=bca_rng,
+        )
+        row[f"bca_low{suffix}"] = bca_low
+        row[f"bca_high{suffix}"] = bca_high
+    row[f"t{suffix}"] = float(st["t"])
+    row[f"p{suffix}"] = float(st["p"])
+    if include_wilcoxon:
+        row[f"p_wilcoxon{suffix}"] = wilcoxon_signed_rank_p(diffs)
+    if include_q_fdr:
+        row[f"q_fdr{suffix}"] = float("nan")
+    row[f"cohens_dz{suffix}"] = float(st["cohens_dz"])
+    if include_n_positive:
+        row[f"n_positive{suffix}"] = int(np.sum(diffs > 0.0))
+    if include_equivalence:
+        row[f"equivalence_bound{suffix}"] = float(st.get("equivalence_bound", np.nan))
+        row[f"equivalence_bound_dz{suffix}"] = float(st.get("equivalence_bound_dz", np.nan))
+    return row
+
+
+__all__ = [
+    "bca_confidence_interval",
+    "confidence_interval",
+    "departure_from_linearity",
+    "equivalence_bound",
+    "morey_within_sem",
+    "ols_slopes",
+    "one_sample_statistics",
+    "paired_subject_statistics",
+    "repeated_measures_anova",
+    "subject_summary_row",
+    "wilcoxon_signed_rank_p",
+]

@@ -41,6 +41,7 @@ from .results import WorkflowResult
 from .settings import (
     BandChoiceConfig,
     EpochingConfig,
+    StateSpaceAnalysisConfig,
     StateSpaceConfig,
 )
 
@@ -71,6 +72,7 @@ __all__ = [
     "SINGLE_TRIAL_COMPONENTS",
     "SLOW_CONDITION",
     "STREAMS",
+    "StateSpaceAnalysisConfig",
     "StateSpaceConfig",
     "TASK_CONDITIONS",
     "TASK_CONDITION_KEYS",

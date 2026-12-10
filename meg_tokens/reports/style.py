@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Final, Iterator, Literal, Mapping, Sequence
 
-import matplotlib.pyplot as plt
-import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+import matplotlib.pyplot as plt
+import numpy as np
 
 STREAM_COLORS: Final[Mapping[str, str]] = {
     "dss": "#6250d6",  # violet
@@ -113,3 +114,72 @@ def panel_label(
         color=INK,
         annotation_clip=False,
     )
+
+
+SPEED_COLORS: Final[Mapping[str, str]] = {"Fast": "#e34948", "Slow": "#4a3aa7"}
+CLASS_COLORS: Final[Mapping[str, str]] = {
+    "easy": "#1baf7a",
+    "ambiguous": "#2a78d6",
+    "misleading": "#eb6834",
+}
+OUTCOME_COLORS: Final[Mapping[str, str]] = {"correct": "#3a9a3a", "error": "#c62828"}
+SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
+BAND_SYMBOLS: Final[Mapping[str, str]] = {
+    "theta": "θ",
+    "alpha": "α",
+    "beta": "β",
+    "gamma": "γ",
+    "highgamma": "high-γ",
+}
+PNG_DPI: Final[int] = 220
+
+PAPER_PANEL_RC: Final[dict[str, object]] = {
+    **PUBLICATION_RC,
+    "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+    "font.size": 6.5,
+    "axes.labelsize": 7.0,
+    "axes.titlesize": 7.0,
+    "axes.titlelocation": "left",
+    "axes.titlecolor": INK_SECONDARY,
+    "axes.titleweight": "normal",
+    "axes.titlepad": 4.0,
+    "xtick.labelsize": 6.5,
+    "ytick.labelsize": 6.5,
+    "legend.fontsize": 6.5,
+    "legend.frameon": False,
+    "axes.linewidth": 0.6,
+    "lines.linewidth": 1.1,
+    "lines.markersize": 3.0,
+    "axes.unicode_minus": True,
+    "savefig.dpi": SAVEFIG_DPI,
+}
+
+
+@contextmanager
+def apply_paper_panel_style() -> Iterator[None]:
+    """Scoped Nature-style rcParams for standalone MEG panels."""
+    with plt.rc_context(PAPER_PANEL_RC):
+        yield
+
+
+def save_panel(
+    fig: Figure,
+    out_dir: str | Path,
+    stem: str,
+    *,
+    caption: str | None = None,
+    close: bool = True,
+) -> tuple[Path, Path]:
+    """Save a standalone panel as vector PDF (400 DPI) and PNG (220 DPI) plus caption."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    pdf_path = out / f"{stem}.pdf"
+    png_path = out / f"{stem}.png"
+    with apply_paper_panel_style():
+        fig.savefig(pdf_path, dpi=SAVEFIG_DPI)
+        fig.savefig(png_path, dpi=PNG_DPI)
+    if caption is not None:
+        (out / f"{stem}.caption.txt").write_text(caption.rstrip() + "\n", encoding="utf-8")
+    if close:
+        plt.close(fig)
+    return pdf_path, png_path
