@@ -2,6 +2,9 @@
 # Run state-space analyses and panels via sbatch from a clean checkout (never on a login node):
 #   EXPECTED_COMMIT=<meg-sha> COCO_PIPE_EXPECTED_COMMIT=<coco-sha> \
 #     sbatch scripts/state_space_analysis.sh <config.toml> [all|pr-a|panels-a] [args...]
+# PR-B (needs PR-A on the same cells; give it more memory and time on the command line):
+#     sbatch --mem=96G --time=24:00:00 scripts/state_space_analysis.sh <config.toml> \
+#         [all-b|pr-b|panels-b] [args...]
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=state-space-analysis
 #SBATCH --cpus-per-task=6
@@ -10,7 +13,7 @@
 #SBATCH --output=logs/state-space-analysis-%j.out
 
 set -euo pipefail
-CONFIG="${1:?usage: sbatch scripts/state_space_analysis.sh <config.toml> [all|pr-a|panels-a]}"
+CONFIG="${1:?usage: sbatch scripts/state_space_analysis.sh <config.toml> <stage>}"
 STAGE="${2:-all}"
 EXTRA=()
 [ "$#" -le 2 ] || EXTRA=("${@:3}")
@@ -21,7 +24,7 @@ if [ ! -x "${VENV}/bin/python" ]; then
     echo "ERROR: venv python not found or not executable: ${VENV}/bin/python" >&2
     exit 1
 fi
-if [[ ! "$STAGE" =~ ^(pr-a|panels-a|all)$ ]]; then
+if [[ ! "$STAGE" =~ ^(pr-a|panels-a|all|pr-b|panels-b|all-b)$ ]]; then
     echo "Unknown stage: $STAGE" >&2
     exit 2
 fi
@@ -77,14 +80,21 @@ PANEL_ARGS=(--config "$CONFIG" --cells "${CELLS[@]}")
 [ -z "$ANALYSIS_ROOT" ] || PANEL_ARGS+=(--analysis-root "$ANALYSIS_ROOT")
 [ -z "$STATE_SPACE_ROOT" ] || PANEL_ARGS+=(--state-space-root "$STATE_SPACE_ROOT")
 run_analyze() {
-    echo "=== stage=pr-a${1:+ $*} started=$(date -Iseconds) ==="
+    local stage="$1"
+    shift
+    echo "=== stage=${stage}${1:+ $*} started=$(date -Iseconds) ==="
     /usr/bin/time -v "${VENV}/bin/meg-tokens" --config "$CONFIG" state-space analyze \
-        --stage pr-a --n-jobs "$N_JOBS" ${EXTRA[@]+"${EXTRA[@]}"} ${@+"$@"}
+        --stage "$stage" --n-jobs "$N_JOBS" ${EXTRA[@]+"${EXTRA[@]}"} ${@+"$@"}
 }
-if [ "$STAGE" != "panels-a" ]; then
-    run_analyze
+ANALYZE_STAGE=""
+case "$STAGE" in
+    pr-a|all) ANALYZE_STAGE=pr-a ;;
+    pr-b|all-b) ANALYZE_STAGE=pr-b ;;
+esac
+if [ -n "$ANALYZE_STAGE" ]; then
+    run_analyze "$ANALYZE_STAGE"
     if [ "${SKIP_COMMIT_SHIFT:-0}" != "1" ] && [ "$RUN_SHIFT" = "1" ]; then
-        run_analyze --shift-s 0.1
+        run_analyze "$ANALYZE_STAGE" --shift-s 0.1
     fi
 fi
 if [ "$STAGE" = "panels-a" ]; then
@@ -96,5 +106,10 @@ elif [ "$STAGE" = "all" ] && [ "${SKIP_PANELS:-0}" != "1" ]; then
     echo "=== stage=panels-a started=$(date -Iseconds) ==="
     /usr/bin/time -v "${VENV}/bin/python" \
         "${REPO_ROOT}/scripts/state_space_panels_a.py" "${PANEL_ARGS[@]}"
+fi
+if [ "$STAGE" = "panels-b" ] || { [ "$STAGE" = "all-b" ] && [ "${SKIP_PANELS:-0}" != "1" ]; }; then
+    echo "=== stage=panels-b started=$(date -Iseconds) ==="
+    /usr/bin/time -v "${VENV}/bin/python" \
+        "${REPO_ROOT}/scripts/state_space_panels_b.py" --config "$CONFIG"
 fi
 echo "finished=$(date -Iseconds)"
