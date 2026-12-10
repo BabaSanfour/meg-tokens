@@ -78,7 +78,7 @@ def _fit_predict(
     beta = np.linalg.pinv(np.einsum("ntp,ntr->tpr", xt, xt)) @ np.einsum(
         "ntp,ntq->tpq", xt, y[train]
     )
-    y_bar = y[train].sum(0) / np.maximum(mt.sum(0), 1)
+    y_bar = (y[train] * mt).sum(0) / np.maximum(mt.sum(0), 1)
     resid = (y[test] - np.einsum("ntp,tpq->ntq", xd[test], beta)) * m[test][..., None]
     dev = (y[test] - y_bar) * m[test][..., None]
     return (resid**2).sum(0), (dev**2).sum(0)
@@ -111,7 +111,7 @@ def nested_cv_r2(
         lag_idx.append(best)
         fold = np.stack([_fit_predict(x[lg], y0, masks[lg], train, test) for lg in range(n_lag)])
         ss[:, :n_lag] += fold.transpose(1, 0, 2, 3)
-        ss[:, n_lag] += np.take_along_axis(fold, best[None, None, None, :], axis=0)[:, 0]
+        ss[:, n_lag] += np.take_along_axis(fold, best[None, None, None, :], axis=0)[0]
     r2 = 1.0 - ss[0] / ss[1]
     return {"nested": r2[n_lag], "fixed": r2[:n_lag], "lag_idx": np.asarray(lag_idx)}
 
@@ -350,6 +350,7 @@ def comparison_table(
         "unit_gain": (("e_filt_unit_gain", "spd_pooled"),),
     }
     nested = r2.loc[r2["lag_ms"].isna() & r2["target_type"].ne("pair")]
+    nested = nested.assign(target=nested["target"].astype(str))
     is_rep = [
         tt == "roi" or int(t) in replicated.get(b, ())
         for b, tt, t in zip(nested["band"], nested["target_type"], nested["target"])
