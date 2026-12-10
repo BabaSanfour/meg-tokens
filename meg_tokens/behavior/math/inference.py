@@ -356,13 +356,15 @@ def bca_confidence_interval(
     return float(result.confidence_interval.low), float(result.confidence_interval.high)
 
 
-def wilcoxon_signed_rank_p(values: Sequence[float] | np.ndarray) -> float:
-    """Two-sided Wilcoxon signed-rank p-value against zero."""
+def wilcoxon_signed_rank_p(
+    values: Sequence[float] | np.ndarray, alternative: str = "two-sided"
+) -> float:
+    """Wilcoxon signed-rank p-value against zero (``alternative`` as in SciPy)."""
     arr = np.asarray(values, dtype=float)
     arr = arr[np.isfinite(arr)]
     if arr.size < 2 or not np.any(arr != 0.0):
         return float("nan")
-    result = stats.wilcoxon(arr, zero_method="wilcox", alternative="two-sided")
+    result = stats.wilcoxon(arr, zero_method="wilcox", alternative=alternative)
     return float(result.pvalue)
 
 
