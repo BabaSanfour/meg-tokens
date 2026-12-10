@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
+import json
 import math
 from pathlib import Path
 import tomllib
@@ -273,6 +274,17 @@ class StateSpaceAnalysisConfig:
             "cells": list(self.cells),
             "shift_s": self.shift_s,
         }
+
+    def to_toml(self) -> str:
+        """TOML text of the resolved configuration that ``from_toml`` reads back."""
+        data = {k: v for k, v in self.state_space.to_dict().items() if v is not None}
+        paths = {k: data.pop(k) for k in ("bids_root", "behavior_root", "output_root")}
+        analysis = {k: v for k, v in self.to_dict().items() if k != "state_space" and v is not None}
+        tables = (("paths", paths), ("data", data), ("analysis", analysis))
+        return "\n".join(
+            f"[{name}]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in table.items())
+            for name, table in tables
+        )
 
     @classmethod
     def from_toml(cls, path: str | Path) -> "StateSpaceAnalysisConfig":

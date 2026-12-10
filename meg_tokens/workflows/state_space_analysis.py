@@ -402,9 +402,35 @@ def _run_pr_a_cell(
     }
 
 
-def run_pr_a(
-    config: StateSpaceAnalysisConfig, *, config_path: str | Path | None = None, n_jobs: int = 1
-) -> WorkflowResult:
+def _write_stage_provenance(
+    config: StateSpaceAnalysisConfig,
+    layout: StateSpaceAnalysisLayout,
+    cells: list[str],
+    step: str,
+    *,
+    t0: float,
+    started_utc: str,
+    env_at_start: Mapping[str, Any],
+    health: Mapping[str, Any],
+) -> list[Path]:
+    """Write the resolved run (CLI overrides applied) as TOML, then the provenance JSON."""
+    run_layout = layout.provenance_layout(cells, shift_s=config.shift_s)
+    run_layout.output_root.mkdir(parents=True, exist_ok=True)
+    run_layout.config_copy().write_text(config.to_toml(), encoding="utf-8")
+    prov = write_step_provenance(
+        run_layout,
+        step=step,
+        config=config,
+        config_path=None,
+        elapsed_s=time.perf_counter() - t0,
+        started_utc=started_utc,
+        env_at_start=env_at_start,
+        health=health,
+    )
+    return [run_layout.config_copy(), prov]
+
+
+def run_pr_a(config: StateSpaceAnalysisConfig, *, n_jobs: int = 1) -> WorkflowResult:
     """Run analyses A1 and A2: loading, variance, time-course and decision-time tables."""
     t0, started_utc = time.perf_counter(), datetime.now(timezone.utc).isoformat()
     env_at_start = runtime_provenance(packages=STATE_SPACE_PACKAGES)
@@ -449,24 +475,22 @@ def run_pr_a(
         )
         outputs.extend(cell_out)
 
-    outputs.append(
-        write_step_provenance(
-            layout.provenance_layout(target_cells, shift_s=config.shift_s),
-            step="pr_a",
-            config=config,
-            config_path=config_path,
-            elapsed_s=time.perf_counter() - t0,
-            started_utc=started_utc,
-            env_at_start=env_at_start,
-            health={
-                "stage": "pr-a",
-                "cells": target_cells,
-                "shift_s": config.shift_s,
-                "n_jobs": workers,
-                "seeds": {"a1": _seed("A1"), "a2": _seed("A2")},
-                "by_cell": health_by_cell,
-            },
-        )
+    outputs += _write_stage_provenance(
+        config,
+        layout,
+        target_cells,
+        "pr_a",
+        t0=t0,
+        started_utc=started_utc,
+        env_at_start=env_at_start,
+        health={
+            "stage": "pr-a",
+            "cells": target_cells,
+            "shift_s": config.shift_s,
+            "n_jobs": workers,
+            "seeds": {"a1": _seed("A1"), "a2": _seed("A2")},
+            "by_cell": health_by_cell,
+        },
     )
     return WorkflowResult(
         stage="state_space_analysis_pr_a", outputs=tuple(outputs), settings=config.to_dict()
@@ -477,12 +501,11 @@ def run_state_space_analysis(
     config: StateSpaceAnalysisConfig,
     *,
     stage: str = "pr-a",
-    config_path: str | Path | None = None,
     n_jobs: int = 1,
 ) -> WorkflowResult:
     """Dispatch one state-space statistical analysis stage."""
     if stage == "pr-a":
-        return run_pr_a(config, config_path=config_path, n_jobs=n_jobs)
+        return run_pr_a(config, n_jobs=n_jobs)
     raise ValueError(f"Unknown state-space analysis stage: {stage!r}")
 
 

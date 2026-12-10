@@ -475,12 +475,7 @@ def _state_space_analyze(
     if args.shift_s is not None:
         overrides["shift_s"] = args.shift_s
     resolved = replace(cfg, **overrides) if overrides else cfg
-    return run_state_space_analysis(
-        resolved,
-        stage=args.stage,
-        config_path=args.config,
-        n_jobs=args.n_jobs,
-    )
+    return run_state_space_analysis(resolved, stage=args.stage, n_jobs=args.n_jobs)
 
 
 # --- behavior handlers -------------------------------------------------------
