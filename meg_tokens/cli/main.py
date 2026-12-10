@@ -260,27 +260,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="default: enter, go, decision, feedback",
     )
 
-    leakage = meg_commands.add_parser(
-        "leakage",
-        help=(
-            "Deep-structure cross-talk and point-spread leakage per run and stream, "
-            "or cohort summary."
-        ),
-    )
-    leakage.add_argument("--subjects", nargs=1)
-    leakage.add_argument(
-        "--summary",
-        help="directory of leakage_*.json files to summarise into --out",
-    )
-    leakage.add_argument("--out", required=True)
-    leakage.add_argument(
-        "--source-root",
-        help="read source models, forwards and inverses from this root (default: bids_root)",
-    )
-    leakage.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
-    leakage.add_argument("--bands", nargs="+", default=["beta"])
-    leakage.add_argument("--per-run", action="store_true")
-
     checks = meg_commands.add_parser(
         "checks",
         help="The report's cleaning checks for a subject (every staged run).",
@@ -662,26 +641,6 @@ def _meg_beamformer_power(project: ProjectConfig, args: argparse.Namespace) -> o
     )
 
 
-def _meg_leakage(project: ProjectConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.io import save_sidecar
-    from meg_tokens.workflows.leakage import subject, summary
-
-    if args.summary:
-        save_sidecar(args.out, summary(Path(args.summary)))
-        return Path(args.out)
-    if not args.subjects:
-        raise SystemExit("--subjects is required unless --summary is given")
-    return subject(
-        project,
-        args.subjects[0],
-        Path(args.out),
-        streams=args.streams,
-        bands=args.bands,
-        per_run=args.per_run,
-        source_root=args.source_root,
-    )
-
-
 def _meg_checks(project: ProjectConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.checks import cleaning_checks
 
@@ -853,7 +812,6 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("meg", "source"): _meg_source,
     ("meg", "band-power"): _meg_band_power,
     ("meg", "beamformer-power"): _meg_beamformer_power,
-    ("meg", "leakage"): _meg_leakage,
     ("meg", "band-power-merge"): _meg_band_power_merge,
     ("meg", "band-power-tasks"): _meg_band_power_tasks,
     ("meg", "erp"): _meg_erp,

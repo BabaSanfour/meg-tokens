@@ -58,13 +58,11 @@ MINDIST_MM = 5.0
 # A volume source has no surface to be normal to, so its orientation is free.
 LOOSE = {"surface": 0.2, "volume": 1.0}
 DEPTH = 0.8
-# How analyses apply the operator (docs/meg.md, Decisions), and so how the
-# deep structures' leakage is measured.
+# How analyses apply the operator (docs/meg.md, Decisions).
 METHOD = "sLORETA"
 LAMBDA2 = 1.0
 BEAMFORMER_REG = 0.05
 IMAGINARY_TOLERANCE = 1e-6
-GHOST_CHUNK = 1024
 
 
 def preprocess_emptyroom(path: str | Path) -> tuple[mne.io.BaseRaw, dict]:
@@ -105,9 +103,6 @@ def empirical_band_covariance(
     """Empirical magnetometer covariance in ``band`` over valid samples.
 
     Valid samples exclude BAD annotations and FIR edge/jump spillover.
-    Shared by the pooled and the per-run band LCMV filters
-    (``workflows/beamformer_power``, ``workflows/leakage``), so both use the same
-    data-covariance estimator.
     """
     from meg_tokens.meg.band_power import band_passed
 
@@ -486,93 +481,3 @@ def resolution_matrix(
             block[:, 1, :] = 0.0
             block[:, 2, :] = projected
     return resmat
-
-
-def leakage_from_resolution(
-    resmat: np.ndarray,
-    src: mne.SourceSpaces,
-    structures: dict[str, np.ndarray],
-) -> dict[str, dict[str, float | int]]:
-    """Deep-structure cross-talk shares and point-spread peaks via MNE resolution helpers.
-
-    Uses MNE's ``get_cross_talk`` and ``get_point_spread``.
-    Unassigned volume sources (if any) are tracked separately from cortex under
-    ``unassigned_volume``. Empty structures report ``NaN`` for shares and peak
-    fractions (never 0).
-    """
-    n_cortex = int(src[0]["nuse"] + src[1]["nuse"])
-    n_sources = int(sum(space["nuse"] for space in src))
-    # Region map: -1 = cortex, 0..len(structures)-1 = named deep structure, -2 = unassigned volume.
-    region = np.full(n_sources, -2, dtype=int)
-    region[:n_cortex] = -1
-    for index, where in enumerate(structures.values()):
-        region[n_cortex + where] = index
-    unassigned_mask = region == -2
-
-    # Chunked cortical point-spread peak count (ghosts) using only normal columns (2::3).
-    ghosts = np.zeros(len(structures), dtype=int)
-    for start in range(0, n_cortex, GHOST_CHUNK):
-        chunk_idx = list(range(start, min(start + GHOST_CHUNK, n_cortex)))
-        psf_c = mne.minimum_norm.get_point_spread(
-            resmat,
-            src,
-            chunk_idx,
-            mode=None,
-            vector=False,
-            verbose=False,
-        )
-        peaks_c = np.abs(psf_c.data[:, 2::3]).argmax(axis=0)
-        hit = region[peaks_c]
-        for index in range(len(structures)):
-            ghosts[index] += int(np.sum(hit == index))
-
-    record: dict[str, dict[str, float | int]] = {}
-    for index, (name, where) in enumerate(structures.items()):
-        if where.size == 0:
-            record[name] = {
-                "own": float("nan"),
-                "cortex": float("nan"),
-                "other_deep": float("nan"),
-                "unassigned_volume": float("nan"),
-                "found": float("nan"),
-                "found_in_cortex": float("nan"),
-                "ghosts": int(ghosts[index]),
-                "n_sources": 0,
-            }
-            continue
-        idx = (n_cortex + where).tolist()
-        ctf = mne.minimum_norm.get_cross_talk(
-            resmat,
-            src,
-            idx,
-            mode=None,
-            vector=False,
-            verbose=False,
-        )
-        energy = (ctf.data**2).sum(axis=1)
-        total = float(energy.sum())
-        own_e = float(energy[region == index].sum())
-        cortex_e = float(energy[:n_cortex].sum())
-        unassigned_e = float(energy[unassigned_mask].sum())
-        other_e = float(total - own_e - cortex_e - unassigned_e)
-
-        psf = mne.minimum_norm.get_point_spread(
-            resmat,
-            src,
-            idx,
-            mode=None,
-            vector=False,
-            verbose=False,
-        )
-        peaks = np.abs(psf.data).argmax(axis=0)
-        record[name] = {
-            "own": round(own_e / total, 4),
-            "cortex": round(cortex_e / total, 4),
-            "other_deep": round(other_e / total, 4),
-            "unassigned_volume": round(unassigned_e / total, 4),
-            "found": round(float(np.mean(region[peaks] == index)), 4),
-            "found_in_cortex": round(float(np.mean(peaks < n_cortex)), 4),
-            "ghosts": int(ghosts[index]),
-            "n_sources": int(where.size),
-        }
-    return record

@@ -13,7 +13,6 @@ from meg_tokens.meg.sources import (
     deep_structures,
     empirical_band_covariance,
     inverse,
-    leakage_from_resolution,
     resolution_matrix,
     valid_sample_mask,
 )
@@ -252,48 +251,12 @@ def test_valid_sample_mask_and_band_covariances():
     np.testing.assert_allclose(emp_cov.data, x @ x.T / n_valid, rtol=1e-13, atol=1e-15)
 
 
-def test_leakage_from_resolution_handles_mixed_space_signed_lcmv_unassigned_and_empty():
-    def _surf(vertno):
-        return {
-            "type": "surf",
-            "id": 101,
-            "nuse": len(vertno),
-            "vertno": np.array(vertno),
-            "inuse": np.ones(max(vertno) + 1, int),
-            "rr": np.zeros((max(vertno) + 1, 3)),
-            "nn": np.tile([0.0, 0.0, 1.0], (max(vertno) + 1, 1)),
-            "subject_his_id": "S",
-        }
-
-    vol = {
-        "type": "vol",
-        "id": 103,
-        "nuse": 3,
-        "vertno": np.array([0, 1, 2]),
-        "inuse": np.ones(3, int),
-        "rr": np.zeros((3, 3)),
-        "nn": np.tile([0.0, 0.0, 1.0], (3, 1)),
-        "subject_his_id": "S",
-    }
-    src = mne.SourceSpaces([_surf([0, 1]), _surf([0, 1]), vol])
-    structures = {
-        "StructA": np.array([0]),
-        "StructB": np.array([1]),
-        "EmptyStruct": np.array([], dtype=int),
-    }
-
-    res_lcmv = np.zeros((7, 21))
-    res_lcmv[0, 2], res_lcmv[4, 2], res_lcmv[4, 12] = 10.0, 1.0, -2.0
-    res_lcmv[4, 15], res_lcmv[4, 18], res_lcmv[5, 15], res_lcmv[4, 5] = 1.0, 2.0, -5.0, 9.0
-
-    rec = leakage_from_resolution(res_lcmv, src, structures)
-    assert np.isclose(rec["StructA"]["own"], 4 / 91, atol=1e-4)
-    assert np.isclose(rec["StructA"]["cortex"], 82 / 91, atol=1e-4)
-    assert np.isclose(rec["StructA"]["other_deep"], 1 / 91, atol=1e-4)
-    assert np.isclose(rec["StructA"]["unassigned_volume"], 4 / 91, atol=1e-4)
-    assert rec["StructA"]["ghosts"] == 1 and rec["StructA"]["found"] == round(1 / 3, 4)
-    assert np.isnan(rec["EmptyStruct"]["own"]) and rec["EmptyStruct"]["n_sources"] == 0
-
+def test_resolution_matrix_rejects_mismatched_lcmv_channel_order():
     bad_filters = {"ch_names": ["M1", "M2"], "noise_cov": {"names": ["M2", "M1"], "bads": []}}
     with pytest.raises(ValueError, match="channel order"):
-        resolution_matrix(mne.create_info(["M1", "M2"], 600.0, "mag"), bad_filters, None, np.eye(2))
+        resolution_matrix(
+            mne.create_info(["M1", "M2"], 600.0, "mag"),
+            bad_filters,
+            None,
+            np.eye(2),
+        )
