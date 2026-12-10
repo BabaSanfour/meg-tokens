@@ -12,7 +12,7 @@ import h5py
 import matplotlib
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
-from matplotlib.colors import Normalize, to_rgb
+from matplotlib.colors import LogNorm, Normalize, to_rgb
 from matplotlib.patches import Ellipse
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
@@ -395,7 +395,7 @@ def panel_a1a_replication_summary(
 
 
 def panel_a1b_anatomical_loadings(layout: Layout, naming_df: DF, out_dir: Path) -> PanelOut:
-    """Panel A1b: 22-section Glasser squared weight share relative to the section parcel count."""
+    """Panel A1b: weight per region of each Glasser section, relative to the cortex average."""
     anat_df = load_table(layout.table("components", "anatomical_loadings.tsv"))
     pairs, sections = _replicated_pairs(naming_df), list(const.GLASSER_SECTIONS)
     n_parcels = np.array([len(const.GLASSER_SECTIONS[sec]) for sec in sections], dtype=float)
@@ -415,10 +415,12 @@ def panel_a1b_anatomical_loadings(layout: Layout, naming_df: DF, out_dir: Path) 
         ("Prefrontal", 4),
     )
     ends = np.cumsum([n for _, n in groups])
-    label = "Share ÷ parcel fraction (1 = uniform)"
+    label = "Weight per region, relative to the cortex average (1 = average)"
     with style.apply_paper_panel_style():
         fig, ax = plt.subplots(figsize=(style.WIDTH_DOUBLE_IN, 4.2), layout="constrained")
-        im = ax.imshow(mat, aspect="auto", cmap="Blues", vmin=0.0, vmax=5.0)
+        # Doubling scale from the cortex average (1, white) up; values below 1 stay white.
+        norm = LogNorm(vmin=1.0, vmax=max(float(mat.max()), 2.0))
+        im = ax.imshow(mat, aspect="auto", cmap="Blues", norm=norm)
         for end in ends[:-1]:
             ax.axhline(end - 0.5, color=style.INK_SECONDARY, lw=0.6, ls=":")
         for (name, n), end in zip(groups, ends, strict=True):
@@ -434,21 +436,23 @@ def panel_a1b_anatomical_loadings(layout: Layout, naming_df: DF, out_dir: Path) 
         ax.set(yticks=range(len(sections)), xticks=range(len(xlabels)), title=label)
         ax.set_yticklabels(sections)
         ax.set_xticklabels(xlabels, rotation=35, ha="right")
-        fig.colorbar(im, ax=ax, fraction=0.025, pad=0.02, extend="max", label=label)
+        cbar = fig.colorbar(im, ax=ax, fraction=0.025, pad=0.02, label="× cortex average")
+        ticks = [t for t in (1, 2, 4, 8, 16) if t <= norm.vmax]
+        cbar.set_ticks(ticks, labels=[str(t) for t in ticks])
+        cbar.minorticks_off()
         return _finish(
             fig,
             out_dir,
             "panel_A1b_anatomical_loadings",
             (
-                "For every replicated component, the share of its squared loadings over the 360 "
-                "regions that falls in each of 22 Glasser cortical sections, with left and right "
-                "hemispheres pooled, divided by the section's parcel fraction. The parcel "
-                "fraction is the section's number of parcels divided by the 180 parcels of one "
-                "hemisphere (1/180 for primary visual cortex, 15/180 for anterior cingulate and "
-                "medial prefrontal cortex), so that large sections are not favoured by their "
-                "size alone. A value of 1 (uniform) is the share a component with equal squared "
-                "weight on every region would give to that section; values above 5 take the "
-                "darkest colour. Dotted lines separate five groups of sections, named at the "
+                "For every replicated component (columns), the mean squared loading of the "
+                "regions in each of 22 Glasser cortical sections (rows; 1 to 15 regions per "
+                "hemisphere, left and right hemispheres pooled), divided by the mean squared "
+                "loading over all 360 regions. A value of 1 means the regions of that section "
+                "carry, on average, the same weight as an average cortical region; 4 means four "
+                "times that weight. The colour scale is logarithmic: each doubling of the value "
+                "(1, 2, 4, 8) adds the same step of colour, and values at or below 1 are white. "
+                "Dotted lines separate five groups of sections, named at the "
                 "right: visual; sensorimotor and premotor; opercular, auditory and insular; "
                 "temporal, parietal and posterior cingulate; prefrontal."
             ),
