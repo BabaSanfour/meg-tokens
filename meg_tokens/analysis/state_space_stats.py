@@ -70,7 +70,7 @@ def _comp_prefix(
     return out
 
 
-def _shifted_time_mask(
+def shifted_time_mask(
     times: Sequence[float] | np.ndarray, time_shift_s: float
 ) -> tuple[np.ndarray, np.ndarray]:
     shifted = np.asarray(times, dtype=float) - float(time_shift_s)
@@ -826,7 +826,7 @@ def compute_lock_timecourse_clusters(
         if not comps:
             continue
         proj = projections_by_band[band]
-        t_use, t_mask = _shifted_time_mask(proj["times"], time_shift_s)
+        t_use, t_mask = shifted_time_mask(proj["times"], time_shift_s)
         fit_map = _fit_contrasts(
             np.asarray(proj["fit_scores"], dtype=float)[:, :, t_mask], proj["fit_names"]
         )

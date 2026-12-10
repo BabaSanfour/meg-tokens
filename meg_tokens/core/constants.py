@@ -331,6 +331,9 @@ MIN_ERROR_TRIALS_PER_SIDE: Final[int] = 5
 SIX_CONDITIONS: Final[tuple[str, ...]] = tuple(
     f"{trial_class}-{side}" for trial_class in TRIAL_CLASSES for side in SIDE_LABELS
 )
+UNCHOSEN_LEAD_ERROR_QUERY: Final[str] = (
+    f"{ELIGIBLE_QUERY} and error_lead_favoured_unchosen == True"
+)
 
 A2_SCALAR_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_500ms": CHOICE_GATE_WINDOW_S,

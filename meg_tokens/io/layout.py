@@ -608,6 +608,10 @@ class StateSpaceAnalysisLayout:
             return self.output_root / "figures"
         return self.output_root / "robustness" / cell / "figures"
 
+    def steps_config(self, cell: str) -> Path:
+        """Steps TOML of a robustness cell, written by ``state_space_robustness_steps.sh``."""
+        return self.output_root / "robustness" / cell / "steps_config.toml"
+
     def steps_layout(self, cell: str, *, base_steps_root: str | Path) -> StateSpaceLayout:
         if cell == DEFAULT_STATE_SPACE_CELL:
             return StateSpaceLayout(base_steps_root)

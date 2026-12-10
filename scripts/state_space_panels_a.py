@@ -1260,7 +1260,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             cfg = replace(cfg, analysis_root=Path(a_root))
         a_root = str(cfg.resolved_analysis_root)
         s_root = s_root or str(cfg.state_space.output_root)
-        subj = subj or str(cfg.state_space.bids_root.parent / "IRM")
+        subj = subj or str(cfg.subjects_dir)
     if not a_root or not s_root:
         p.error("Provide --config or both --analysis-root and --state-space-root.")
     for path in render_pr_a_panels(a_root, s_root, subjects_dir=subj, cells=args.cells):
