@@ -586,6 +586,13 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         },
         {"band": "beta"},
     )
+    # Step 1: two participants with motor baselines 400 and 500 ms (A2a and A2d shading).
+    save_table(steps.trial_summary(), pd.DataFrame({"subject": ["H01", "H02"], "lock": "decision"}))
+    for sub, mb in (("H01", 400.0), ("H02", 500.0)):
+        save_table(
+            steps.trial_table(subject=sub, lock="decision"),
+            pd.DataFrame({"motor_baseline_ms": [mb]}),
+        )
     step2_cols = "band component participation_ratio split_half_median_abs_cos split_half_pass"
     for cell in C.FULL_STATE_SPACE_CELLS:
         cell_steps = layout.steps_layout(cell, base_steps_root=steps_root)

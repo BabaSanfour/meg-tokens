@@ -13,7 +13,9 @@ import matplotlib
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LogNorm, Normalize, to_rgb
-from matplotlib.patches import Ellipse
+from matplotlib.lines import Line2D
+from matplotlib.patches import Ellipse, Patch
+from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import ScaledTranslation, blended_transform_factory
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
@@ -29,11 +31,11 @@ from meg_tokens.io import (
     require_file,
 )
 from meg_tokens.reports import style, surface
+from behavior_figures import within_subject_error
 
 DF = pd.DataFrame
 Pair = tuple[str, int]
 PanelOut = tuple[Path, Path]
-LOCK_TITLES = {"decision": "Estimated commitment lock", "enter": "Button-press lock"}
 
 SPEED_DEF = (
     "Before the button press, tokens move every 200 ms in both conditions; after the press, "
@@ -194,23 +196,20 @@ def _resolve_cell_comp(
     return None if sub.empty else sub.iloc[0]
 
 
-def _mean_sem_band(
-    ax: Axes,
-    times: np.ndarray,
-    vals: np.ndarray,
-    *,
-    color: str,
-    ls: Any = "-",
-    label: str | None = None,
+def _condition_curves(
+    ax: Axes, times: np.ndarray, curves: Sequence[tuple[np.ndarray, dict]]
 ) -> None:
-    if not vals.size:
-        return
-    n_ok = np.sum(np.isfinite(vals), axis=0)
+    """Mean curves with within-participant 95% CI bands (Cousineau–Morey) across the curves.
+
+    Each curve is a (participants × time) array with its line keywords (color, ls, label).
+    """
+    stack = np.stack([vals for vals, _ in curves], axis=1)
+    half = np.array([within_subject_error(stack[:, :, t]) for t in range(stack.shape[2])]).T
     with np.errstate(all="ignore"):
-        mean, sd = np.nanmean(vals, axis=0), np.nanstd(vals, axis=0, ddof=1)
-    sem = np.where(n_ok >= 2, sd / np.sqrt(np.maximum(n_ok, 1)), np.nan)
-    ax.plot(times, mean, color=color, ls=ls, label=label)
-    ax.fill_between(times, mean - sem, mean + sem, color=color, alpha=0.14, lw=0)
+        means = np.nanmean(stack, axis=0)
+    for mean, hw, (_, kw) in zip(means, half, curves, strict=True):
+        ax.plot(times, mean, **kw)
+        ax.fill_between(times, mean - hw, mean + hw, color=kw["color"], alpha=0.14, lw=0)
 
 
 def _draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> None:
@@ -226,9 +225,10 @@ def _draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> Non
         return
     ymin, ymax = ax.get_ylim()
     span = ymax - ymin if ymax > ymin else 1.0
-    for row_i, (contrast, grp) in enumerate(sig.groupby("contrast")):
-        y_bar, col = ymin + (0.04 + 0.035 * row_i) * span, colors.get(str(contrast), style.INK)
-        for row in grp.itertuples(index=False):
+    # One fixed row per contrast, in the order of ``colors``.
+    for row_i, (contrast, col) in enumerate(colors.items()):
+        y_bar = ymin + (0.04 + 0.035 * row_i) * span
+        for row in sig.loc[sig["contrast"] == contrast].itertuples(index=False):
             ax.plot([row.t_start_s, row.t_end_s], [y_bar, y_bar], color=col, lw=1.8)
 
 
@@ -273,29 +273,52 @@ def _forest_ci_ax(
     ax.invert_yaxis()
 
 
-def _render_lock_grid(
+def _commit_to_press_s(steps: Steps) -> float:
+    """Mean over participants of the motor baseline (estimated commitment to press), in s."""
+    summary = load_table(require_file(steps.trial_summary(), purpose="Step 1 trial summary"))
+    per_subject = [
+        load_table(steps.trial_table(subject=sub, lock="decision"))["motor_baseline_ms"].mean()
+        for sub in _where(summary, lock="decision")["subject"].astype(str)
+    ]
+    return float(np.mean(per_subject)) / 1000.0
+
+
+def _render_commitment_grid(
     naming_df: DF,
     out_dir: Path,
     stem: str,
     lead: str,
-    draw_lock: Any,
-    *,
-    xlabel_bottom: bool = False,
+    draw: Any,
+    key: Sequence[Any],
+    press_s: float,
 ) -> PanelOut:
+    """One small plot per replicated component, 5 per row, time 0 at estimated commitment."""
     pairs = _replicated_pairs(naming_df)
+    n_cols = 5
+    n_rows = max(-(-len(pairs) // n_cols), 1)
     with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(max(len(pairs), 1), 2, width="double", panel_height_in=1.15)
-        for r_i, (band, comp) in enumerate(pairs):
-            meta = _component_meta(naming_df, band, comp)
-            for c_i, lock in enumerate(("decision", "enter")):
-                ax = axes[r_i, c_i]
-                draw_lock(ax, band, comp, lock, meta)
-                ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
-                ax.set(
-                    ylabel=meta["title"] if c_i == 0 else "",
-                    title=LOCK_TITLES[lock] if r_i == 0 else "",
-                    xlabel="Time (s)" if xlabel_bottom and r_i == len(pairs) - 1 else "",
-                )
+        fig, axes = plt.subplots(
+            n_rows, n_cols, sharex=True, figsize=(style.WIDTH_DOUBLE_IN, 1.2 * n_rows + 0.6)
+        )
+        axes = np.atleast_2d(axes)
+        for ax in axes.ravel()[len(pairs) :]:
+            ax.set_axis_off()
+        for ax, (band, comp) in zip(axes.ravel(), pairs):
+            ax.axvspan(0.0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0, zorder=0)
+            ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
+            draw(ax, band, comp, _component_meta(naming_df, band, comp))
+            ax.set_title(_component_meta(naming_df, band, comp)["title"], loc="left")
+            ax.set_xticks((-1.0, 0.0, 1.0, 2.0))
+            # Whole-number y ticks in steps of 1, 2, 5 or 10, three to five per panel.
+            ax.yaxis.set_major_locator(
+                MaxNLocator(nbins=5, steps=(1, 2, 5, 10), integer=True, min_n_ticks=3)
+            )
+        fig.supxlabel("Time (s)", fontsize=plt.rcParams["axes.labelsize"])
+        fig.supylabel("Score (a.u.)", fontsize=plt.rcParams["axes.labelsize"])
+        shade = Patch(color=style.INK_MUTED, alpha=0.15, lw=0, label="Commitment to press")
+        fig.legend(
+            handles=[*key, shade], loc="outside upper center", ncol=len(key) + 1, frameon=False
+        )
         return _finish(fig, out_dir, stem, lead, naming_df, pairs)
 
 
@@ -649,47 +672,77 @@ def panel_a1f_loading_brain_maps(
 
 
 def panel_a2a_named_timecourses(
-    layout: Layout, steps: Steps, naming_df: DF, out_dir: Path
+    layout: Layout, steps: Steps, naming_df: DF, out_dir: Path, press_s: float
 ) -> PanelOut:
-    """Panel A2a: Commitment- and press-locked condition time courses with cluster bars."""
-    cl_by_lock = {
-        lk: load_table(layout.table("timecourses", f"lock-{lk}_clusters.tsv"))
-        for lk in ("decision", "enter")
-    }
-    bar_colors = {"fast_minus_slow": style.SPEED_COLORS["Fast"], "right_minus_left": style.INK}
+    """Panel A2a: commitment-locked condition time courses with cluster bars."""
+    clusters = load_table(layout.table("timecourses", "lock-decision_clusters.tsv"))
+    bar_colors = {"fast_minus_slow": style.INK_MUTED, "right_minus_left": style.INK}
+    conditions = [
+        (key, const.CONDITION_BY_KEY[key], side)
+        for key in const.TASK_CONDITION_KEYS
+        for side in const.SIDE_LABELS
+    ]
 
-    def _draw(ax: Axes, band: str, comp: int, lock: str, meta: Any) -> None:
+    def _draw(ax: Axes, band: str, comp: int, meta: Any) -> None:
         pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
         with h5py.File(pca_path, "r") as handle:
-            grp = handle[f"projections/{lock}"]
+            grp = handle["projections/decision"]
             f_idx, times = index_by_name(handle["fit_groups"]), grp["times"][:]
             sc = meta["display_sign"] * grp["fit_scores"][:, :, :, comp - 1]
-        for sp_key in const.TASK_CONDITION_KEYS:
-            sp_lbl = const.CONDITION_BY_KEY[sp_key]
-            for side in const.SIDE_LABELS:
-                _mean_sem_band(
-                    ax,
-                    times,
-                    sc[:, f_idx[f"{sp_key}-{side}"]],
-                    color=style.SPEED_COLORS[sp_lbl],
-                    ls=style.SIDE_LINESTYLES[side],
-                    label=f"{sp_lbl} {side}",
-                )
-        sub = _where(cl_by_lock[lock], band=band, component=comp)
+        curves = [
+            (
+                sc[:, f_idx[f"{key}-{side}"]],
+                {"color": style.SPEED_COLORS[label], "ls": style.SIDE_LINESTYLES[side]},
+            )
+            for key, label, side in conditions
+        ]
+        _condition_curves(ax, times, curves)
+        sub = _where(clusters, band=band, component=comp)
         if not sub.empty:
             _draw_cluster_bars(ax, sub.loc[sub["contrast"].isin(bar_colors)], bar_colors)
 
-    return _render_lock_grid(
+    key = [
+        Line2D(
+            [],
+            [],
+            color=style.SPEED_COLORS[label],
+            ls=style.SIDE_LINESTYLES[side],
+            label=f"{label} {side}",
+        )
+        for _, label, side in conditions
+    ] + [
+        Line2D(
+            [],
+            [],
+            color=bar_colors["fast_minus_slow"],
+            lw=3.5,
+            solid_capstyle="butt",
+            label="Fast − Slow",
+        ),
+        Line2D(
+            [],
+            [],
+            color=bar_colors["right_minus_left"],
+            lw=3.5,
+            solid_capstyle="butt",
+            label="Right − Left",
+        ),
+    ]
+    return _render_commitment_grid(
         naming_df,
         out_dir,
         "panel_A2a_named_timecourses",
         (
-            "Mean component scores with one standard error across participants. Fast is red, "
-            "Slow is purple, Right is solid and Left is dashed. The left panels align time to "
-            f"estimated commitment. The right panels align time to the button press. {CLUSTER_NOTE}"
+            "Mean scores of the replicated components of the main analysis, time 0 at estimated "
+            "commitment (button press minus the participant's simple reaction time; grey: "
+            f"commitment to press, {1000 * press_s:.0f} ms on average across participants). Fast "
+            "is red, Slow is purple; Right is solid, Left is dashed. Bands: within-participant "
+            "95% confidence intervals (Cousineau–Morey) across the four conditions. Bars below "
+            f"the curves: Fast − Slow (grey) and Right − Left (black). {CLUSTER_NOTE}"
         ),
         _draw,
-        xlabel_bottom=True,
+        key,
+        press_s,
     )
 
 
@@ -773,7 +826,7 @@ def panel_a2c_class12_kcells(
                         label=f"{t_cls} {side}",
                     )
             classes.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
-            classes.set(title=meta["title"], xlabel="Time relative to press (s)")
+            classes.set(title=meta["title"], xlabel="Time (s)")
         else:
             classes.text(
                 0.5, 0.5, 'No component named "urgency"', ha="center", transform=classes.transAxes
@@ -840,42 +893,51 @@ def panel_a2c_class12_kcells(
 
 
 def panel_a2d_pc_error_decoupling(
-    layout: Layout, naming_df: DF, out_dir: Path, *, cell: str
+    layout: Layout, naming_df: DF, out_dir: Path, press_s: float, *, cell: str
 ) -> PanelOut:
     """Panel A2d: Plot the participant curves used in the error cluster tests."""
     err_df = load_table(layout.table("timecourses", "error_decoupling.tsv", cell))
-    err_df = _where(err_df, subset="all_errors")
+    err_df = _where(err_df, subset="all_errors", lock="decision")
     err_colors = {
         "err_ev_diff": style.CLASS_COLORS["ambiguous"],
         "err_ch_diff": style.OUTCOME_COLORS["error"],
         "err_ch_minus_err_ev": style.INK,
     }
-    specs = (
-        ("err_ev_diff", "Evidence side"),
-        ("err_ch_diff", "Chosen side"),
-    )
+    specs = (("err_ev_diff", "Evidence side"), ("err_ch_diff", "Chosen side"))
 
-    def _draw(ax: Axes, band: str, comp: int, lock: str, _meta: Any) -> None:
-        grp = handle[f"{lock}/{band}/pc{comp}"]
-        times = grp["times"][:]
-        for contrast, label in specs:
-            _mean_sem_band(ax, times, grp[contrast][:], color=err_colors[contrast], label=label)
+    def _draw(ax: Axes, band: str, comp: int, _meta: Any) -> None:
+        grp = handle[f"decision/{band}/pc{comp}"]
+        curves = [(grp[c][:], {"color": err_colors[c]}) for c, _ in specs]
+        _condition_curves(ax, grp["times"][:], curves)
         ax.axhline(0.0, color=style.INK_MUTED, lw=0.6)
-        _draw_cluster_bars(ax, _where(err_df, band=band, component=comp, lock=lock), err_colors)
+        _draw_cluster_bars(ax, _where(err_df, band=band, component=comp), err_colors)
 
+    key = [Line2D([], [], color=err_colors[c], label=label) for c, label in specs] + [
+        Line2D(
+            [],
+            [],
+            color=err_colors["err_ch_minus_err_ev"],
+            lw=3.5,
+            solid_capstyle="butt",
+            label="Chosen − evidence",
+        )
+    ]
     path = layout.table("timecourses", "error_decoupling_curves.h5", cell)
     with h5py.File(path, "r") as handle:
-        return _render_lock_grid(
+        return _render_commitment_grid(
             naming_df,
             out_dir,
             "panel_A2d_pc_error_decoupling",
             (
-                "Error-trial Right minus Left contrasts grouped by the side favoured by the "
-                "evidence signal (blue) or the side chosen (red). Curves use the participants "
-                "included in each test. Time is aligned to estimated commitment or the button "
-                f"press. {CLUSTER_NOTE}"
+                "Error trials: Right minus Left score, grouped by the side favoured by the "
+                "evidence signal (blue) or the side chosen (red), time 0 at estimated commitment "
+                f"(grey: commitment to press, {1000 * press_s:.0f} ms on average). Curves use the "
+                "participants included in each test. Bands: within-participant 95% confidence "
+                f"intervals (Cousineau–Morey) across the two curves. {CLUSTER_NOTE}"
             ),
             _draw,
+            key,
+            press_s,
         )
 
 
@@ -1313,16 +1375,17 @@ def render_pr_a_panels(
         )
     )
     written = []
+    steps = layout.steps_layout(base, base_steps_root=steps_root)
+    press_s = _commit_to_press_s(steps)
     for cell in pool:
         c_nam = load_table(layout.table("components", "naming_criteria.tsv", cell))
         c_out = layout.figures_dir(cell)
-        cell_res = [panel_a2d_pc_error_decoupling(layout, c_nam, c_out, cell=cell)]
+        cell_res = [panel_a2d_pc_error_decoupling(layout, c_nam, c_out, press_s, cell=cell)]
         if cell == base:
-            steps = layout.steps_layout(base, base_steps_root=steps_root)
             cell_res.extend(
                 (
                     panel_a1_components(layout, steps_root, c_nam, c_out, pool),
-                    panel_a2a_named_timecourses(layout, steps, c_nam, c_out),
+                    panel_a2a_named_timecourses(layout, steps, c_nam, c_out, press_s),
                     panel_a2b_quintiles_and_matched_dt(layout, c_nam, c_out),
                     panel_a2c_class12_kcells(layout, steps, c_nam, c_out),
                     panel_a2e_commitment_level_vs_dt(layout, c_nam, c_out, pool),
