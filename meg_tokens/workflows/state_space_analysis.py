@@ -568,6 +568,8 @@ PR_B_TABLES: dict[str, list[str]] = {
         "planned_roi_summary.tsv": "band frame roi_group lock contrast n_subjects t_start_s "
         "t_end_s mean_diff_db ci95_low ci95_high cohens_dz p_cluster q_fdr "
         "half_peak_dt_spearman_r half_peak_dt_p",
+        "planned_roi_curves.tsv": "band frame roi_group lock time_s n_subjects mean_diff_db "
+        "sem_diff_db",
         "lateralization_vs_pc_corr.tsv": "roi_band roi_group frame pc_band component "
         "assigned_label lock n_subjects mean_r ci95_low ci95_high t p q_fdr cohens_dz",
         "error_decoupling_180pairs.tsv": f"band lock subset frame contrast {_PAIR} mean_diff_db "
@@ -891,9 +893,8 @@ def _run_pr_b_cell(
     outputs: list[Path] = []
 
     def emit(subdir: str, name: str, frame: pd.DataFrame) -> None:
-        cols = PR_B_TABLES.get(name, list(frame.columns))
         path = layout.table(subdir, name, cell, shift_s=shift)
-        outputs.append(save_table(path, frame[cols]))
+        outputs.append(save_table(path, frame[PR_B_TABLES[name]]))
 
     naming = load_table(
         require_file(
