@@ -168,8 +168,6 @@ PCA_N_COMPONENTS: Final[int] = 20
 SINGLE_TRIAL_COMPONENTS: Final[int] = 20
 TOP_K_COMPONENTS: Final[int] = 4
 
-LOO_MEDIAN_MIN: Final[float] = 0.90
-LOO_MIN_MIN: Final[float] = 0.80
 SPLIT_HALF_N: Final[int] = 200
 SPLIT_HALF_SEED: Final[int] = 0
 SPLIT_HALF_MEDIAN_MIN: Final[float] = 0.80

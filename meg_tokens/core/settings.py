@@ -126,8 +126,6 @@ class StateSpaceConfig:
     n_components: int = const.PCA_N_COMPONENTS
     single_trial_components: int = const.SINGLE_TRIAL_COMPONENTS
     top_k: int = const.TOP_K_COMPONENTS
-    loo_median_min: float = const.LOO_MEDIAN_MIN
-    loo_min_min: float = const.LOO_MIN_MIN
     split_half_n: int = const.SPLIT_HALF_N
     split_half_seed: int = const.SPLIT_HALF_SEED
     split_half_median_min: float = const.SPLIT_HALF_MEDIAN_MIN
@@ -186,7 +184,7 @@ class StateSpaceConfig:
             )
         if self.split_half_n < 1:
             raise ValueError("split_half_n must be positive")
-        for key in ("loo_median_min", "loo_min_min", "split_half_median_min", "split_half_q05_min"):
+        for key in ("split_half_median_min", "split_half_q05_min"):
             val = float(getattr(self, key))
             object.__setattr__(self, key, val)
             if not 0.0 <= val <= 1.0:

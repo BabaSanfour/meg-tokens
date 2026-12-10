@@ -163,7 +163,6 @@ def summarize_replication(
         band_df = summary_df.loc[summary_df["band"] == band].sort_values("component")
         n_top = len(band_df)
         rep = replication_by_band[band]
-        loo_cos = np.asarray(rep["loo_abs_cosines"], dtype=float)
         sh_cos = np.asarray(rep["split_half_abs_cosines"], dtype=float)
         if reference_components_by_band is None:
             m_idx = np.arange(1, n_top + 1, dtype=int)
@@ -190,9 +189,6 @@ def summarize_replication(
             m_sign = match["signs"].astype(float)
             r_shift = match["rank_shifts"].astype(int)
         for pos, row in enumerate(band_df.itertuples(index=False)):
-            loo_lo, loo_hi = bca_confidence_interval(
-                loo_cos[:, pos], statistic=np.median, rng=rng, n_resamples=n_resamples
-            )
             sh_lo, sh_hi = bca_confidence_interval(
                 sh_cos[:, pos], statistic=np.median, rng=rng, n_resamples=n_resamples
             )
@@ -202,8 +198,6 @@ def summarize_replication(
                     "component": int(row.component),
                     "evr": float(row.evr),
                     "pr": float(row.participation_ratio),
-                    "loo_med": float(row.loo_median_abs_cos),
-                    "loo_min": float(row.loo_min_abs_cos),
                     "sh_med": float(row.split_half_median_abs_cos),
                     "sh_q05": float(row.split_half_q05_abs_cos),
                     "named": bool(row.named),
@@ -212,8 +206,6 @@ def summarize_replication(
                     "matched_abs_cos": float(m_abs[pos]),
                     "rank_shift": int(r_shift[pos]),
                     "matched_sign": float(m_sign[pos]),
-                    "loo_med_ci95_low": loo_lo,
-                    "loo_med_ci95_high": loo_hi,
                     "sh_med_ci95_low": sh_lo,
                     "sh_med_ci95_high": sh_hi,
                 }

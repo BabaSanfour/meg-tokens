@@ -300,61 +300,71 @@ def _render_lock_grid(
 
 
 def panel_a1a_replication_summary(
-    layout: Layout, steps: Steps, naming_df: DF, out_dir: Path
+    layout: Layout, steps_root: str | Path, naming_df: DF, out_dir: Path
 ) -> PanelOut:
-    """Panel A1a: LOO and 200-split-half replication distributions across bands."""
-    rep_df = load_table(layout.table("components", "replication_summary.tsv"))
-    bands = [b for b in const.BAND_NAMES if not rep_df.empty and b in set(rep_df["band"])]
-    rows = (
-        ("loo/abs_cosines", "loo_med", (const.LOO_MEDIAN_MIN, const.LOO_MIN_MIN), "LOO |cos|"),
-        (
-            "split_half/abs_cosines",
-            "sh_med",
-            (const.SPLIT_HALF_MEDIAN_MIN, const.SPLIT_HALF_Q05_MIN),
-            "Split-half |cos|",
-        ),
-    )
+    """Panel A1a: 200-split-half replication per band for each of the 2 × 2 method cells."""
+    cells, bands = const.FULL_STATE_SPACE_CELLS, const.BAND_NAMES
+    gates = (const.SPLIT_HALF_MEDIAN_MIN, const.SPLIT_HALF_Q05_MIN)
     with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(2, max(len(bands), 1), width="double", panel_height_in=1.4)
-        for col_i, band in enumerate(bands):
-            b_df = _where(rep_df, band=band).sort_values("component")
-            rep_h5 = require_file(steps.pca_replication(band=band), purpose="Step 2 replication")
-            with h5py.File(rep_h5, "r") as handle:
-                arrs = {k: handle[k][:] for k, *_ in rows}
-            hdr = f"{style.BAND_SYMBOLS.get(band, band)} (PR={float(b_df['pr'].iloc[0]):.1f})"
-            for row_i, (h5_key, med_col, gates, ylabel) in enumerate(rows):
-                ax, arr = axes[row_i, col_i], arrs.get(h5_key)
+        fig, axes = style.figure_grid(len(cells), len(bands), width="double", panel_height_in=1.4)
+        for row_i, cell in enumerate(cells):
+            steps = layout.steps_layout(cell, base_steps_root=steps_root)
+            cell_sum = load_table(steps.pca_summary())
+            stream, method = cell.split("_")
+            cell_label = f"{style.STREAM_LABELS[stream]} × {style.SOURCE_METHOD_LABELS[method]}"
+            for col_i, band in enumerate(bands):
+                b_df = _where(cell_sum, band=band).sort_values("component")
+                rep_h5 = require_file(
+                    steps.pca_replication(band=band), purpose=f"{cell} Step 2 replication"
+                )
+                with h5py.File(rep_h5, "r") as handle:
+                    arr = handle["split_half/abs_cosines"][:]
+                ax = axes[row_i, col_i]
                 for g_val in gates:
                     ax.axhline(g_val, color=style.INK_MUTED, ls="--", lw=0.6)
                 for pos, row in enumerate(b_df.itertuples(index=False), 1):
-                    if arr is not None and pos <= arr.shape[1]:
-                        x_j = pos + np.linspace(-0.14, 0.14, arr.shape[0])
-                        ax.scatter(
-                            x_j, arr[:, pos - 1], s=3, color=style.INK_MUTED, alpha=0.35, lw=0
-                        )
-                    fc = style.INK if row.named else style.SURFACE
+                    x_j = pos + np.linspace(-0.14, 0.14, arr.shape[0])
+                    ax.scatter(x_j, arr[:, pos - 1], s=3, color=style.INK_MUTED, alpha=0.35, lw=0)
                     ax.scatter(
                         [pos],
-                        [float(getattr(row, med_col))],
+                        [row.split_half_median_abs_cos],
                         s=22,
-                        color=fc,
+                        color=style.INK if row.split_half_pass else style.SURFACE,
                         edgecolor=style.INK,
                         zorder=4,
                     )
+                pr = float(b_df["participation_ratio"].iloc[0])
                 ax.set(
                     ylim=(0.0, 1.05),
                     xticks=range(1, len(b_df) + 1),
                     xticklabels=[f"PC{int(c)}" for c in b_df["component"]],
-                    ylabel=ylabel if col_i == 0 else "",
-                    title=hdr if row_i == 0 else "",
+                    ylabel=f"{cell_label}\nSplit-half |cos|" if col_i == 0 else "",
+                    title=f"{style.BAND_SYMBOLS.get(band, band)} (PR={pr:.1f})",
                 )
         return _finish(
             fig,
             out_dir,
             "panel_A1a_replication_summary",
             (
-                "Leave-one-participant-out (top) and 200-split-half (bottom) absolute loading "
-                "cosines across bands; filled markers pass both replication gates."
+                "Split-half replication of the four leading principal components (PCs) in each "
+                "band. Rows: the four combinations of cleaning (DSS, denoising source "
+                "separation; ICA, independent component analysis) and source method (sLORETA, "
+                "standardized low-resolution electromagnetic tomography; LCMV, linearly "
+                "constrained minimum variance beamformer); the top row, DSS × sLORETA, is the "
+                "main analysis. Each row's PC1-PC4 are that method's own components, ranked by "
+                "its own fit, so the same PC number can denote different components in "
+                "different rows; panel A1c matches components across methods. In each of 200 "
+                "random splits, the 32 participants were divided into two groups of 16, the PCA "
+                "was refitted on each group's mean, and each refitted component was matched to "
+                "the full-sample component of that method. Grey dots: absolute cosine between "
+                "the two groups' matched loading vectors, one dot per split. Large markers: "
+                "median over the 200 splits. Dashed lines: the two pass thresholds, median >= "
+                f"{const.SPLIT_HALF_MEDIAN_MIN:.2f} and 5th percentile >= "
+                f"{const.SPLIT_HALF_Q05_MIN:.2f}. A component is replicated when it meets both; "
+                "filled markers are replicated components, open markers are not. PR: "
+                "participation ratio of that method's fit, the effective number of dimensions, "
+                "(sum of component variances)^2 / (sum of squared component variances) over "
+                "all components of the band's grand-average PCA."
             ),
             naming_df,
             _replicated_pairs(naming_df),
@@ -1188,7 +1198,7 @@ def render_pr_a_panels(
             steps = layout.steps_layout(base, base_steps_root=steps_root)
             cell_res.extend(
                 (
-                    panel_a1a_replication_summary(layout, steps, c_nam, c_out),
+                    panel_a1a_replication_summary(layout, steps_root, c_nam, c_out),
                     panel_a1b_anatomical_loadings(layout, c_nam, c_out),
                     panel_a1c_cross_cell_cosines(layout, c_nam, c_out, pool),
                     panel_a2a_named_timecourses(layout, steps, c_nam, c_out),

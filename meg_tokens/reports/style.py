@@ -16,6 +16,7 @@ STREAM_COLORS: Final[Mapping[str, str]] = {
     "ica": "#c98500",  # dark yellow
 }
 STREAM_LABELS: Final[Mapping[str, str]] = {"dss": "DSS", "ica": "ICA"}
+SOURCE_METHOD_LABELS: Final[Mapping[str, str]] = {"sloreta": "sLORETA", "lcmv": "LCMV"}
 # MEG cleaning streams: before cleaning is drawn in INK_SECONDARY (a reference
 # line rather than a data series) and the raw recording in INK_MUTED. The two
 # stay apart under colour-vision deficiency (ΔE 32.7, protan) and in normal

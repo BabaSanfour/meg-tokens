@@ -289,20 +289,18 @@ def _subject_lock_means(
 
 
 def _fit_band_worker(clean_means: np.ndarray, *, config: StateSpaceConfig) -> dict[str, Any]:
-    """Run grand-average PCA fit and LOO / split-half replication for one band."""
+    """Run grand-average PCA fit and split-half replication for one band."""
     summary = fit_pca(clean_means, n_components=config.n_components)
-    loo_res, sh_res = pca_replication(
+    sh_res = pca_replication(
         clean_means,
         summary["components"],
         top_k=config.top_k,
-        loo_median_min=config.loo_median_min,
-        loo_min_min=config.loo_min_min,
         n_splits=config.split_half_n,
         seed=config.split_half_seed,
         split_half_median_min=config.split_half_median_min,
         split_half_q05_min=config.split_half_q05_min,
     )
-    return {"summary": summary, "loo": loo_res, "split_half": sh_res}
+    return {"summary": summary, "split_half": sh_res}
 
 
 def fit_state_space_basis(
@@ -414,7 +412,6 @@ def fit_state_space_basis(
     summary_frames: list[pd.DataFrame] = []
     for band, keep, res in zip(bands, keep_regions_by_band, fit_band_res, strict=True):
         summary = res["summary"]
-        loo_res = res["loo"]
         sh_res = res["split_half"]
         kept_sources = cortex_sources[keep]
         dropped_sources = cortex_sources[~keep]
@@ -445,11 +442,11 @@ def fit_state_space_basis(
         outputs.append(
             _write_h5(
                 run_layout.pca_replication(band=band),
-                {"loo": loo_res, "split_half": sh_res},
+                {"split_half": sh_res},
                 {"band": band},
             )
         )
-        n_top = loo_res["passed"].size
+        n_top = sh_res["passed"].size
         summary_frames.append(
             pd.DataFrame(
                 {
@@ -459,15 +456,11 @@ def fit_state_space_basis(
                     "n_components_stored": summary["components"].shape[0],
                     "evr": summary["explained_variance_ratio"][:n_top],
                     "participation_ratio": summary["participation_ratio"],
-                    "loo_median_abs_cos": loo_res["median_abs_cos"],
-                    "loo_min_abs_cos": loo_res["min_abs_cos"],
-                    "loo_n_rank_changed": (loo_res["rank_shifts"] != 0).sum(axis=0),
-                    "loo_pass": loo_res["passed"],
                     "split_half_median_abs_cos": sh_res["median_abs_cos"],
                     "split_half_q05_abs_cos": sh_res["q05_abs_cos"],
                     "split_half_min_abs_cos": sh_res["min_abs_cos"],
                     "split_half_pass": sh_res["passed"],
-                    "named": loo_res["passed"] & sh_res["passed"],
+                    "named": sh_res["passed"],
                 }
             )
         )

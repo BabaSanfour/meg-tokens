@@ -4,11 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from coco_pipe.dim_reduction import (
-    DimReduction,
-    leave_one_out_stability,
-    split_half_stability,
-)
+from coco_pipe.dim_reduction import DimReduction, split_half_stability
 import numpy as np
 
 from meg_tokens.core.constants import PCA_METHOD, PCA_PARAMS
@@ -34,14 +30,12 @@ def pca_replication(
     components: np.ndarray,
     *,
     top_k: int,
-    loo_median_min: float,
-    loo_min_min: float,
     n_splits: int,
     seed: int,
     split_half_median_min: float,
     split_half_q05_min: float,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Run leave-one-participant-out and split-half replication via ``coco-pipe``."""
+) -> dict[str, Any]:
+    """Run split-half replication of the leading ``top_k`` components via ``coco-pipe``."""
     n_regions = fit_means.shape[-1]
     k = min(top_k, components.shape[0])
 
@@ -52,8 +46,6 @@ def pca_replication(
             .get_components()
         )
 
-    loo = leave_one_out_stability(fit_means, _fit_components, components, n_reference=k)
-    loo["passed"] = (loo["median_abs_cos"] >= loo_median_min) & (loo["min_abs_cos"] >= loo_min_min)
     sh = split_half_stability(
         fit_means,
         _fit_components,
@@ -65,7 +57,7 @@ def pca_replication(
     sh["passed"] = (sh["median_abs_cos"] >= split_half_median_min) & (
         sh["q05_abs_cos"] >= split_half_q05_min
     )
-    return loo, sh
+    return sh
 
 
 __all__ = ["fit_pca", "pca_replication"]

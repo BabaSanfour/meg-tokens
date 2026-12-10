@@ -274,11 +274,11 @@ def test_replication_matches_from_main_against_full_cell_basis() -> None:
     cell[-1] *= -1
     sources = [f"region_{i}" for i in range(5)]
     cols = (
-        "band component evr participation_ratio loo_median_abs_cos loo_min_abs_cos "
-        "split_half_median_abs_cos split_half_q05_abs_cos named"
+        "band component evr participation_ratio split_half_median_abs_cos "
+        "split_half_q05_abs_cos named"
     )
     summary = pd.DataFrame(
-        [("beta", i, 0.2, 4, 1.0, 1.0, 1.0, 1.0, True) for i in range(1, 5)],
+        [("beta", i, 0.2, 4, 1.0, 1.0, True) for i in range(1, 5)],
         columns=cols.split(),
     )
     cosine = np.ones((3, 4))
@@ -287,7 +287,7 @@ def test_replication_matches_from_main_against_full_cell_basis() -> None:
         summary,
         {"beta": cell},
         {"beta": sources},
-        {"beta": {"loo_abs_cosines": cosine, "split_half_abs_cosines": cosine}},
+        {"beta": {"split_half_abs_cosines": cosine}},
         reference_components_by_band={"beta": main},
         reference_sources_by_band={"beta": sources},
     )
@@ -589,16 +589,22 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         },
         {"band": "beta"},
     )
-    _write_h5(
-        steps.pca_replication(band="beta"),
-        {
-            "loo": {"abs_cosines": np.full((4, 3), 0.95)},
-            "split_half": {"abs_cosines": np.full((6, 3), 0.92)},
-        },
-        {"band": "beta"},
-    )
-    rep_cols = "band component evr pr loo_med sh_med named matched_idx matched_abs_cos rank_shift"
-    rep_rows = [("beta", c, 0.3 / c, 2.5, 0.95, 0.92, True, c, 1.0, 0) for c in (1, 2, 3)]
+    step2_cols = "band component participation_ratio split_half_median_abs_cos split_half_pass"
+    for cell in C.FULL_STATE_SPACE_CELLS:
+        cell_steps = layout.steps_layout(cell, base_steps_root=steps_root)
+        cell_steps.pca_summary().parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(
+            [(band, c, 2.5, 0.92, c < 3) for band in C.BAND_NAMES for c in (1, 2, 3)],
+            columns=step2_cols.split(),
+        ).to_csv(cell_steps.pca_summary(), sep="\t", index=False)
+        for band in C.BAND_NAMES:
+            _write_h5(
+                cell_steps.pca_replication(band=band),
+                {"split_half": {"abs_cosines": np.full((6, 3), 0.92)}},
+                {"band": band},
+            )
+    rep_cols = "band component evr pr sh_med named matched_idx matched_abs_cos rank_shift"
+    rep_rows = [("beta", c, 0.3 / c, 2.5, 0.92, True, c, 1.0, 0) for c in (1, 2, 3)]
     rep_df = _tsv("components", "replication_summary.tsv", rep_cols, rep_rows)
     src = ["L_AVI_ROI-lh", "L_V1_ROI-lh", "R_4_ROI-rh", "R_V1_ROI-rh"]
     w = np.array([[0.9, 0.1, 0.4, -0.1], [0.1, 0.9, -0.2, 0.4], [0.2, -0.1, 0.9, -0.3]])
@@ -710,6 +716,11 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, cells=(cell,))
     assert {path.parent for path in outputs} == {layout.figures_dir(cell)}
     assert {path.stem for path in outputs} == {"panel_A2d_pc_error_decoupling"}
+    layout.steps_layout("ica_lcmv", base_steps_root=steps_root).pca_replication(
+        band="theta"
+    ).unlink()
+    with pytest.raises(FileNotFoundError, match="ica_lcmv Step 2 replication"):
+        panels_a.panel_a1a_replication_summary(layout, steps_root, naming, fig_dir)
 
 
 def test_missing_participant_file_raises(tmp_path: Path) -> None:

@@ -274,8 +274,8 @@ decision-time quintiles are formed by `build_quintile_groups` using `pd.qcut`.
   against Step 1's trial table. Split means are aggregated directly in xarray in
   `float64`, and one grand-average PCA per band (`n_components = 20`,
   `covariance_eigh` solver) is fitted on the 4 groups in `FIT_GROUP_QUERIES`
-  over `fit_window_s` (−1.25 to +1.2 s). Leave-one-participant-out and
-  reference-matched split-half stability (`split_half_n >= 1`, default 200;
+  over `fit_window_s` (−1.25 to +1.2 s). Reference-matched split-half
+  stability (`split_half_n >= 1`, default 200;
   refits keep 20 components) match each refit to the full-fit components with
   `coco-pipe` `match_components` and evaluate the leading `top_k` (default 4)
   components. Projected split scores (`*_scores`) are stored in `float64` while

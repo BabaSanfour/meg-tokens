@@ -264,8 +264,7 @@ decision-time quintiles with `build_quintile_groups` (`pd.qcut`). Step 2
 participant with `DataContainer.aggregate` by `(condition, run)`, reads each
 band once into a `DataContainer`, aggregates split means directly in xarray
 (`float64`), stores projected split scores (`*_scores`) in `float64` while
-keeping `single_trials` in `float32`, and checks leave-one-participant-out and
-split-half stability on the leading `top_k` (default `4`) components. Step 3
+keeping `single_trials` in `float32`, and checks split-half stability on the leading `top_k` (default `4`) components. Step 3
 (`state-space geometry`) reads condition means directly from Step 2's
 `projections/<lock>/fit_scores`, smooths with
 `smooth_sigmas_ms = (25.0, 10.0, 50.0)` (first value primary), and writes

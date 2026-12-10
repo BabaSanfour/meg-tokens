@@ -414,6 +414,24 @@ def test_step2_fit_and_project_end_to_end(tmp_path):
     _, health, basis = fit_state_space_basis(cfg, meg, run, subjects, workers=1)
     assert health["n_runs_total"] == 8
     assert health["n_runs_below_min_trials"] == 8
+    pca_summary = pd.read_csv(run.pca_summary(), sep="\t")
+    assert list(pca_summary.columns) == [
+        "band",
+        "component",
+        "n_regions",
+        "n_components_stored",
+        "evr",
+        "participation_ratio",
+        "split_half_median_abs_cos",
+        "split_half_q05_abs_cos",
+        "split_half_min_abs_cos",
+        "split_half_pass",
+        "named",
+    ]
+    assert_array_equal(pca_summary["named"], pca_summary["split_half_pass"])
+    with h5py.File(run.pca_replication(band="alpha"), "r") as h:
+        assert list(h) == ["split_half"]
+        assert h["split_half/abs_cosines"].shape == (2, 2)
     project_state_space_locks(cfg, meg, run, subjects, **basis, workers=1)
     mu = np.array([15.0, 10.0, 0.0, 0.0])
     comp = np.eye(2, 4)
@@ -430,23 +448,21 @@ def test_step2_fit_and_project_end_to_end(tmp_path):
 
 
 def test_pca_replication_applies_pass_thresholds(monkeypatch):
-    loo_cos = {"median_abs_cos": np.array([0.95, 0.85]), "min_abs_cos": np.array([0.85, 0.85])}
-    sh_cos = {"median_abs_cos": np.array([0.85, 0.85]), "q05_abs_cos": np.array([0.65, 0.55])}
-    monkeypatch.setattr(pca_mod, "leave_one_out_stability", lambda *_, **__: dict(loo_cos))
+    sh_cos = {
+        "median_abs_cos": np.array([0.85, 0.85, 0.75]),
+        "q05_abs_cos": np.array([0.65, 0.55, 0.65]),
+    }
     monkeypatch.setattr(pca_mod, "split_half_stability", lambda *_, **__: dict(sh_cos))
-    loo, sh = pca_replication(
+    sh = pca_replication(
         np.zeros((4, 2, 2, 3)),
-        np.eye(2, 3),
-        top_k=2,
-        loo_median_min=0.90,
-        loo_min_min=0.80,
+        np.eye(3),
+        top_k=3,
         n_splits=2,
         seed=0,
         split_half_median_min=0.80,
         split_half_q05_min=0.60,
     )
-    assert_array_equal(loo["passed"], [True, False])
-    assert_array_equal(sh["passed"], [True, False])
+    assert_array_equal(sh["passed"], [True, False, False])
 
 
 def test_state_space_config_validation(tmp_path):

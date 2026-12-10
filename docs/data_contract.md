@@ -376,11 +376,14 @@ choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
   `err_ch_scores`, `quintile_scores` on `go` and `enter`, stored in `float64`,
   plus group counts and per-component `projected_variance_ratio`).
   `band-<band>_replication.h5` (root attribute `band` only; stability settings
-  are recorded in `pca_provenance.json`) holds leave-one-participant-out (`loo`)
-  and reference-matched split-half (`split_half`, `split_half_n >= 1`, default
-  200; refits keep 20 components) stability outputs evaluated on the leading
-  `top_k` (default 4) components via `coco-pipe` `match_components`, so row `i`
-  refers to the same full-fit component in both stability analyses.
+  are recorded in `pca_provenance.json`) holds reference-matched split-half
+  stability outputs (`split_half`, `split_half_n >= 1`, default 200; refits keep
+  20 components) evaluated on the leading `top_k` (default 4) components via
+  `coco-pipe` `match_components`, so column `i` refers to full-fit component
+  `i` in every split. `pca/summary.tsv` marks a component as replicated
+  (`split_half_pass`, copied to `named`) when the median absolute cosine over
+  splits is at least `split_half_median_min` (0.80) and the 5th percentile is at
+  least `split_half_q05_min` (0.60).
   `single_trials/*_scores.h5` stores centred 20-component
   single-trial scores in `float32` (`bands × trials × times × 20`).
 - **Step 3 (`state-space geometry`).** Computes per-participant trajectory

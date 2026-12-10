@@ -146,7 +146,6 @@ def _load_step2_cell_bundle(
         )
         with h5py.File(rep_path, "r") as h:
             bundle["replication"][band] = {
-                "loo_abs_cosines": h["loo/abs_cosines"][:],
                 "split_half_abs_cosines": h["split_half/abs_cosines"][:],
             }
     return bundle
