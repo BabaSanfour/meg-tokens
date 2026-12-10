@@ -30,6 +30,7 @@ from meg_tokens.behavior.math.inference import (
 )
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
+from meg_tokens.meg.evoked import build_quintile_groups
 
 
 def _sign(signs: Mapping[tuple[str, int], float] | None, band: str, comp: int) -> float:
@@ -101,7 +102,7 @@ def _append_cluster_rows(
         random_state=child,
         n_jobs=n_jobs,
     )
-    rows.extend({**prefix, **row, "q_fdr": np.nan} for row in table.to_dict("records"))
+    rows.extend({**prefix, **row} for row in table.to_dict("records"))
 
 
 def _balanced_error_contrast(
@@ -132,6 +133,17 @@ def _balanced_error_contrast(
     return out
 
 
+def _cluster_component_fdr(table: pd.DataFrame, family: Sequence[str]) -> pd.DataFrame:
+    keys = [*family, "band", "component"]
+    p_component = table["p_cluster"].mask(
+        table["cluster_idx"].eq(0) & table["cluster_forming_t"].notna(), 1.0
+    )
+    components = table[keys].assign(p_component=p_component)
+    components = components.groupby(keys, as_index=False)["p_component"].min()
+    adjusted = grouped_bh_fdr(components, family, p_col="p_component", alpha=const.FDR_ALPHA)
+    return table.merge(adjusted[[*keys, "q_fdr"]], on=keys, validate="many_to_one")
+
+
 def summarize_replication(
     cell: str,
     summary_df: pd.DataFrame,
@@ -144,7 +156,7 @@ def summarize_replication(
     seed: int = const.STATE_SPACE_STATS_SEED_BASE + const.STATS_SEED_OFFSETS["A1"],
     n_resamples: int = const.BOOTSTRAP_N_RESAMPLES,
 ) -> pd.DataFrame:
-    """Summarize LOO/split-half replication with BCa CIs and cross-cell cosines."""
+    """Summarize local replication and map each main PC rank to a local loading match."""
     rng = np.random.default_rng(seed)
     rows: list[dict[str, Any]] = []
     for band in summary_df["band"].drop_duplicates().tolist():
@@ -169,8 +181,8 @@ def summarize_replication(
             c_idx = [i for i, name in enumerate(cell_src) if name in ref_pos]
             r_idx = [ref_pos[cell_src[i]] for i in c_idx]
             match = match_components(
-                np.asarray(components_by_band[band], dtype=float)[:, c_idx],
                 np.asarray(reference_components_by_band[band], dtype=float)[:, r_idx],
+                np.asarray(components_by_band[band], dtype=float)[:, c_idx],
                 n_reference=n_top,
             )
             m_idx = match["matched_indices"].astype(int) + 1
@@ -387,12 +399,8 @@ def evaluate_urgency_gate(
             va = np.mean(slopes[:, idx_a], axis=1)
             vb = np.mean(slopes[:, idx_b], axis=1)
             row = _urg_row(band, comp, "equivalence", label, va, vb)
-            eq_b = row["equivalence_bound"]
             eq_dz = row["equivalence_bound_dz"]
-            row["passed"] = bool(
-                (np.isfinite(eq_dz) and eq_dz < equivalence_dz_max)
-                or (row["n_subjects"] >= 2 and eq_b == 0.0)
-            )
+            row["passed"] = bool(np.isfinite(eq_dz) and eq_dz < equivalence_dz_max)
             extra_rows.append(row)
     return pd.concat([rise_df, pd.DataFrame(extra_rows)], ignore_index=True)
 
@@ -732,9 +740,7 @@ def compute_lock_timecourse_clusters(
     df = pd.DataFrame(rows)
     if df.empty:
         return df
-    return grouped_bh_fdr(
-        df, ("lock", "contrast"), p_col="p_cluster", q_col="q_fdr", alpha=const.FDR_ALPHA
-    )
+    return _cluster_component_fdr(df, ("lock", "contrast"))
 
 
 def compute_lock_scalar_windows(
@@ -786,7 +792,7 @@ def compute_quintile_slopes(
     display_signs: Mapping[tuple[str, int], float] | None = None,
 ) -> pd.DataFrame:
     """Regress quintile-mean PC scores on quintile_dt_ms (s) and test nonlinearity."""
-    win_map = const.QUINTILE_WINDOWS_S[lock] if windows_s is None else windows_s
+    win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
     rows: list[dict[str, Any]] = []
     for band, comps in replicated_components.items():
         if not comps:
@@ -858,13 +864,12 @@ def compute_shared_quintile_fast_vs_slow(
     n_bins: int = const.QUINTILE_COUNT,
 ) -> pd.DataFrame:
     """Compute M-1 matched-DT shared-quintile Fast minus Slow streaming one subject at a time."""
-    win_map = (
-        {"commit_200ms": const.COMMITMENT_WINDOW_S, "pre_500ms": const.CHOICE_GATE_WINDOW_S}
-        if windows_s is None
-        else windows_s
-    )
-    accum: dict[tuple[str, int, str], list[tuple[float, int]]] = defaultdict(list)
+    win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
+    accum: dict[tuple[str, int, str], list[float]] = defaultdict(list)
+    bin_counts: dict[tuple[str, int, str], list[int]] = defaultdict(list)
+    n_total = 0
     for rec in subject_records:
+        n_total += 1
         elig = rec["trials"].reset_index(drop=True).query(const.ELIGIBLE_QUERY)
         elig = elig.dropna(subset=["dt_ms"])
         elig = elig.loc[elig["condition"].isin(const.TASK_CONDITIONS)]
@@ -907,18 +912,25 @@ def compute_shared_quintile_fast_vs_slow(
                         s_m = in_bin & (~is_fast)
                         if f_m.any() and s_m.any():
                             bin_diffs.append(float(vals[f_m].mean() - vals[s_m].mean()))
-                    if bin_diffs:
-                        accum[(band, comp_i, w_name)].append(
-                            (float(np.mean(bin_diffs)), len(bin_diffs))
-                        )
+                    key = (band, comp_i, w_name)
+                    bin_counts[key].append(len(bin_diffs))
+                    if len(bin_diffs) == n_bins:
+                        accum[key].append(float(np.mean(bin_diffs)))
     rows: list[dict[str, Any]] = []
     for band, comp in _comp_keys(replicated_components):
         for w_name in win_map:
-            entries = accum[(band, comp, w_name)]
-            diffs = [val for val, _ in entries]
-            n_common = float(np.mean([nb for _, nb in entries])) if entries else float("nan")
+            key = (band, comp, w_name)
+            diffs = accum[key]
+            n_common = sum(bin_counts[key]) / n_total if n_total else np.nan
             pre = _comp_prefix(band, comp, assigned_labels, lock, window=w_name)
-            rows.append({**pre, **subject_summary_row(diffs, after_n={"n_common_bins": n_common})})
+            rows.append(
+                {
+                    **pre,
+                    **subject_summary_row(diffs),
+                    "n_common_bins": n_common,
+                    "n_subjects_excluded": n_total - len(diffs),
+                }
+            )
     df = pd.DataFrame(rows)
     if df.empty:
         return df
@@ -931,8 +943,8 @@ def compute_k_cells_scaling(
     *,
     window_s: tuple[float, float] = const.COMMITMENT_WINDOW_S,
     time_shift_s: float = 0.0,
-) -> pd.DataFrame:
-    """Compute B1 commitment-window Right-Left separation vs urgency level across 6 cells."""
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return candidate-pair scaling tests and a separate named-pair table."""
     win_tag = f"{window_s[0] + time_shift_s:.2f}_{window_s[1] + time_shift_s:.2f}s"
 
     def _k_row(
@@ -947,66 +959,50 @@ def compute_k_cells_scaling(
         }
         return {**pre, **subject_summary_row(vals, mean_key="mean_slope")}
 
-    if naming_df.empty:
-        scoped = naming_df
-        urg_rows = pd.DataFrame()
-    else:
-        scoped = naming_df.loc[naming_df["band"].isin(set(decision_class12_by_band))]
-        urg_rows = scoped.loc[
-            (scoped["candidate_label"] == "urgency") & (scoped["gate_status"] == "primary")
-        ]
-    if urg_rows.empty:
-        df = pd.DataFrame([_k_row("gate_unmet", "", "")])
-        return grouped_bh_fdr(df, p_col="p", q_col="q_fdr", alpha=const.FDR_ALPHA)
-    choice_status = {
-        (str(r.band), int(r.component)): str(r.gate_status)
-        for r in scoped.loc[scoped["candidate_label"] == "choice"].itertuples(index=False)
-    }
+    scoped = naming_df.loc[naming_df["band"].isin(decision_class12_by_band)]
     sign_map, rep_map = _naming_maps(scoped)
-    rep_pairs = [k for k, is_rep in rep_map.items() if is_rep]
     cells = [(sp, cls) for sp in const.TASK_CONDITION_KEYS for cls in const.TRIAL_CLASSES]
-
-    def _cell_matrix(band: str, comp: int, *, mode: str) -> np.ndarray | None:
+    levels, separations = {}, {}
+    for (band, comp), replicated in rep_map.items():
+        if not replicated:
+            continue
         dat = decision_class12_by_band[band]
         times_s = np.asarray(dat["times"], dtype=float) - float(time_shift_s)
         win = window_mask(times_s, window_s, tol=const.WINDOW_TOL_S)
-        if not win.any():
-            return None
         sc = np.asarray(dat["scores"], dtype=float)[:, :, win, comp - 1].mean(axis=2)
         cnt = np.asarray(dat["counts"], dtype=int)
         idx = index_by_name(dat["names"])
         sign = _sign(sign_map, band, comp)
-        mat = np.full((sc.shape[0], len(cells)), np.nan, dtype=float)
-        for ci, (sp, cls) in enumerate(cells):
-            ri = idx[f"{sp}-{cls}-right"]
-            li = idx[f"{sp}-{cls}-left"]
-            ok = (cnt[:, ri] >= 1) & (cnt[:, li] >= 1)
-            val = 0.5 * (sc[ok, ri] + sc[ok, li]) if mode == "mean" else sc[ok, ri] - sc[ok, li]
-            mat[ok, ci] = sign * val
-        return mat
+        right = [idx[f"{speed}-{cls}-right"] for speed, cls in cells]
+        left = [idx[f"{speed}-{cls}-left"] for speed, cls in cells]
+        valid = (cnt[:, right] >= 1) & (cnt[:, left] >= 1)
+        tag = f"{band}_pc{comp}"
+        levels[tag] = np.where(valid, 0.5 * sign * (sc[:, right] + sc[:, left]), np.nan)
+        separations[tag] = np.where(valid, sign * (sc[:, right] - sc[:, left]), np.nan)
 
-    rows: list[dict[str, Any]] = []
-    for u_row in urg_rows.itertuples(index=False):
-        u_band = str(u_row.band)
-        u_comp = int(u_row.component)
-        u_level = _cell_matrix(u_band, u_comp, mode="mean")
-        if u_level is None:
-            continue
-        u_tag = f"{u_band}_pc{u_comp}"
-        for c_band, c_comp in rep_pairs:
-            if (c_band, c_comp) == (u_band, u_comp):
-                continue
-            c_sep = _cell_matrix(c_band, c_comp, mode="diff")
-            if c_sep is None:
-                continue
-            slopes = ols_slopes(u_level, c_sep, min_n=3)
-            c_stat = choice_status.get((c_band, c_comp), "gate_unmet")
-            pair_status = "primary_pair" if c_stat == "primary" else c_stat
-            rows.append(_k_row(pair_status, u_tag, f"{c_band}_pc{c_comp}", slopes))
-    df = pd.DataFrame(rows)
-    if df.empty:
-        return df
-    return grouped_bh_fdr(df, p_col="p", q_col="q_fdr", alpha=const.FDR_ALPHA)
+    rows = [
+        _k_row("candidate", u, c, ols_slopes(level, sep, min_n=len(cells)))
+        for u, level in levels.items()
+        for c, sep in separations.items()
+    ]
+    candidates = pd.DataFrame(rows, columns=list(_k_row("candidate", "", "")))
+    candidates = grouped_bh_fdr(candidates, p_col="p", alpha=const.FDR_ALPHA)
+    indexed = candidates.set_index(["urgency_component", "choice_component"], drop=False)
+    primary = scoped.loc[scoped["gate_status"] == "primary"]
+    named = {
+        label: [f"{row.band}_pc{row.component}" for row in grp.itertuples(index=False)]
+        for label, grp in primary.groupby("candidate_label")
+    }
+    named_rows = []
+    for u in named.get("urgency", [""]):
+        for c in named.get("choice", [""]):
+            if (u, c) in indexed.index:
+                row = indexed.loc[(u, c), :].to_dict()
+                row["gate_status"] = "same_component_dual_pass" if u == c else "primary_pair"
+            else:
+                row = _k_row("gate_unmet", u, c)
+            named_rows.append(row)
+    return candidates, pd.DataFrame(named_rows)
 
 
 def compute_error_decoupling(
@@ -1023,10 +1019,11 @@ def compute_error_decoupling(
     seed: int = const.STATE_SPACE_STATS_SEED_BASE + const.STATS_SEED_OFFSETS["A2"] + 50,
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
     n_jobs: int = 1,
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, dict[str, dict[str, np.ndarray]]]:
     """Run temporal cluster tests on err_ev, err_ch, and unchosen-lead error trials."""
     seed_seq = np.random.SeedSequence(seed)
     rows: list[dict[str, Any]] = []
+    curves: dict[str, dict[str, np.ndarray]] = {}
     for band, comps in replicated_components.items():
         if not comps:
             continue
@@ -1050,27 +1047,31 @@ def compute_error_decoupling(
         for comp in comps:
             comp_i = int(comp)
             sign = _sign(display_signs, band, comp_i)
+            sample = {"times": t_use}
+            curves[f"{lock}/{band}/pc{comp_i}"] = sample
             for c_name, arr in all_specs:
+                data = sign * arr[:, :, comp_i - 1]
+                data = data[np.isfinite(data).all(axis=1)]
+                if c_name in ("err_ev_diff", "err_ch_diff"):
+                    sample[c_name] = data
                 pre = _comp_prefix(
                     band, comp_i, assigned_labels, lock, subset="all_errors", contrast=c_name
                 )
-                _append_cluster_rows(
-                    rows, sign * arr[:, :, comp_i - 1], t_use, pre, seed_seq, n_permutations, n_jobs
-                )
+                _append_cluster_rows(rows, data, t_use, pre, seed_seq, n_permutations, n_jobs)
 
     if unchosen_subject_records is not None:
         unchosen_curves: dict[tuple[str, int], list[np.ndarray]] = {
             k: [] for k in _comp_keys(replicated_components)
         }
-        t_use_ref: np.ndarray | None = None
+        t_use_ref, _ = _shifted_time_mask(
+            next(iter(err_ev_by_band.values()))["times"], time_shift_s
+        )
         for rec in unchosen_subject_records:
             trials: pd.DataFrame = rec["trials"].reset_index(drop=True)
-            if "error_lead_favoured_unchosen" not in trials.columns:
-                continue
             sub_tr = trials.query(const.UNCHOSEN_LEAD_ERROR_QUERY)
             if sub_tr.empty:
                 continue
-            t_use_ref, t_mask = _shifted_time_mask(rec["times"], time_shift_s)
+            _, t_mask = _shifted_time_mask(rec["times"], time_shift_s)
             r_pos = sub_tr.loc[sub_tr["choice_side"] == 1].index.to_numpy(dtype=int)
             l_pos = sub_tr.loc[sub_tr["choice_side"] == 2].index.to_numpy(dtype=int)
             if r_pos.size < min_error_trials or l_pos.size < min_error_trials:
@@ -1092,27 +1093,21 @@ def compute_error_decoupling(
                         unchosen_curves[(band, comp_i)].append(
                             sign * (r_arr.mean(axis=0) - l_arr.mean(axis=0))
                         )
-        if t_use_ref is not None:
-            for (band, comp), curves in unchosen_curves.items():
-                if len(curves) < 2:
-                    continue
-                pre = _comp_prefix(
-                    band,
-                    comp,
-                    assigned_labels,
-                    lock,
-                    subset="unchosen_lead_errors",
-                    contrast="err_ch_diff",
-                )
-                _append_cluster_rows(
-                    rows, np.stack(curves, axis=0), t_use_ref, pre, seed_seq, n_permutations, n_jobs
-                )
+        for (band, comp), participant_curves in unchosen_curves.items():
+            pre = _comp_prefix(
+                band,
+                comp,
+                assigned_labels,
+                lock,
+                subset="unchosen_lead_errors",
+                contrast="err_ch_diff",
+            )
+            data = np.asarray(participant_curves).reshape(len(participant_curves), t_use_ref.size)
+            _append_cluster_rows(rows, data, t_use_ref, pre, seed_seq, n_permutations, n_jobs)
     df = pd.DataFrame(rows)
     if df.empty:
-        return df
-    return grouped_bh_fdr(
-        df, ("lock", "subset", "contrast"), p_col="p_cluster", q_col="q_fdr", alpha=const.FDR_ALPHA
-    )
+        return df, curves
+    return _cluster_component_fdr(df, ("lock", "subset", "contrast")), curves
 
 
 def build_class_trajectories(
@@ -1129,6 +1124,12 @@ def build_class_trajectories(
     """Build descriptive class12/class6 oriented trajectories, 95% CIs, and landmarks."""
     top_k = const.TOP_K_COMPONENTS
     sign_map, rep_map = _naming_maps(naming_df)
+    urgency_bands = set(
+        naming_df.loc[
+            naming_df["candidate_label"].eq("urgency") & naming_df["gate_status"].eq("primary"),
+            "band",
+        ]
+    )
     bands_present = sorted({b for lk in locks for b in class12_by_lock_band.get(lk, ())})
     h5_attrs: dict[str, Any] = {
         "cell": cell,
@@ -1156,31 +1157,26 @@ def build_class_trajectories(
         return mean, sem, mean - half, mean + half, n_ok
 
     for lock in locks:
-        lock_bands = class12_by_lock_band.get(lock)
-        if not lock_bands:
-            continue
+        lock_bands = class12_by_lock_band[lock]
         raw_times = np.asarray(next(iter(lock_bands.values()))["times"], dtype=float)
         dt = float(np.median(np.diff(raw_times))) if raw_times.size > 1 else 1.0 / 600.0
         sfreq = 1.0 / dt if dt > 0.0 else 600.0
         use_dec = decimate_factor > 1 and sfreq > 150.0 and raw_times.size >= 60
         times_out = raw_times[::decimate_factor] if use_dec else raw_times.copy()
 
-        trials_list = list(trials_by_lock.get(lock, ()))
+        trials_list = trials_by_lock[lock]
         c12_lm = np.full((3, len(trials_list), len(const.TWELVE_CONDITIONS)), np.nan, dtype=float)
         for s_i, tr_df in enumerate(trials_list):
+            if missing := {"model_time_at_lock_zero_s", "motor_baseline_ms"} - set(tr_df):
+                raise KeyError(f"{lock} trial table is missing landmark columns {sorted(missing)}")
             for c_i, cname in enumerate(const.TWELVE_CONDITIONS):
                 sub_tr = tr_df.query(const.TWELVE_CONDITION_QUERIES[cname])
                 if sub_tr.empty:
                     continue
-                if "model_time_at_lock_zero_s" in sub_tr.columns:
-                    c12_lm[0, s_i, c_i] = float(
-                        np.nanmean(TOKEN_INTERVAL_S - sub_tr["model_time_at_lock_zero_s"])
-                    )
-                mb_s = (
-                    float(np.nanmean(sub_tr["motor_baseline_ms"])) / 1000.0
-                    if "motor_baseline_ms" in sub_tr.columns
-                    else 0.0
+                c12_lm[0, s_i, c_i] = float(
+                    np.nanmean(TOKEN_INTERVAL_S - sub_tr["model_time_at_lock_zero_s"])
                 )
+                mb_s = float(np.nanmean(sub_tr["motor_baseline_ms"])) / 1000.0
                 c12_lm[1, s_i, c_i] = float(time_shift_s) if lock == "decision" else -mb_s
                 c12_lm[2, s_i, c_i] = mb_s if lock == "decision" else 0.0
         c6_lm = 0.5 * (c12_lm[:, :, fast6] + c12_lm[:, :, slow6])
@@ -1210,6 +1206,15 @@ def build_class_trajectories(
             ks = range(1, k_use + 1)
             signs = np.array([_sign(sign_map, band, k) for k in ks], dtype=float)
             reps = np.array([rep_map.get((band, k), False) for k in ks], dtype=bool)
+            omission = ""
+            if reps.sum() < 2:
+                omission = "insufficient_components"
+            elif band not in urgency_bands:
+                omission = "gate_unmet"
+            if not reps.any():
+                landmark_rows.append(
+                    {"cell": cell, "band": band, "lock": lock, "plane_2d_omission": omission}
+                )
             sc *= signs[None, None, None, :]
             if sigma_samples > 0.0:
                 fin = np.isfinite(sc)
@@ -1266,6 +1271,7 @@ def build_class_trajectories(
                         "t_press_s": float(t12_lm[2, c_i]),
                         "component": k_pos + 1,
                         "display_sign": float(signs[k_pos]),
+                        "plane_2d_omission": omission,
                     }
                     for lm_name, idx in zip(lm_names, lm_idx, strict=True):
                         for s_name, arr3 in lm_arrs:
@@ -1276,27 +1282,21 @@ def build_class_trajectories(
 
 
 def _fit_log_dt_slope(y: np.ndarray, meta: pd.DataFrame, *, include_speed: bool) -> float:
-    log_dt = np.log(meta["dt_ms"].to_numpy(dtype=float) / 1000.0)
-    if np.ptp(log_dt) <= 0.0:
-        return float("nan")
-    cols: dict[str, np.ndarray] = {"log_dt": log_dt}
+    cols = {"log_dt": np.log(meta["dt_ms"].to_numpy(dtype=float) / 1000.0)}
     if include_speed:
-        is_fast = (meta["condition"] == const.FAST_CONDITION).to_numpy(dtype=float)
-        if np.ptp(is_fast) > 0.0:
-            cols["is_fast"] = is_fast
+        cols["is_fast"] = meta["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=float)
     cls_dummies = pd.get_dummies(
         pd.Categorical(meta["trial_class_name"], categories=const.TRIAL_CLASSES),
         drop_first=True,
         dtype=float,
     )
-    for col in cls_dummies.columns:
-        vals = cls_dummies[col].to_numpy(dtype=float)
-        if np.ptp(vals) > 0.0:
-            cols[f"cls_{col}"] = vals
-    design = sm.add_constant(pd.DataFrame(cols), has_constant="add")
-    if len(y) <= design.shape[1] + 2:
+    predictors = np.column_stack([*cols.values(), cls_dummies.to_numpy()])
+    if len(y) <= predictors.shape[1] + 2:
         return float("nan")
-    return float(sm.OLS(y, design.to_numpy(dtype=float)).fit().params[1])
+    design = sm.add_constant(predictors, has_constant="add")
+    if np.linalg.matrix_rank(design) == np.linalg.matrix_rank(np.delete(design, 1, axis=1)):
+        return float("nan")
+    return float(sm.OLS(y, design).fit().params[1])
 
 
 def compute_commitment_dt_regression(
@@ -1320,11 +1320,12 @@ def compute_commitment_dt_regression(
     if time_shift_s == 0.0:
         outcomes.append("press_level")
     scopes = ("all", const.FAST_CONDITION, const.SLOW_CONDITION)
-    q_speeds = (const.FAST_CONDITION, const.SLOW_CONDITION, "pooled")
+    q_speeds = (*const.TASK_CONDITIONS, "pooled")
     comp_keys = _comp_keys(replicated_components)
     slope_store: dict[tuple[str, int, str, str], list[tuple[float, int]]] = defaultdict(list)
     subj_slope_paired: dict[tuple[str, int, str], list[tuple[float, float]]] = defaultdict(list)
     q_store: dict[tuple[str, int, str, str], list[np.ndarray]] = defaultdict(list)
+    n_total = 0
 
     def _eligible_mask(df: pd.DataFrame) -> np.ndarray:
         idx = df.query(const.ELIGIBLE_QUERY).index
@@ -1332,9 +1333,21 @@ def compute_commitment_dt_regression(
         ok = df.index.isin(idx) & np.isfinite(dt_vals) & (dt_vals > 0.0)
         ok &= df["condition"].isin(const.TASK_CONDITIONS).to_numpy(dtype=bool)
         ok &= df["trial_class_name"].isin(const.TRIAL_CLASSES).to_numpy(dtype=bool)
-        if "choice_side" in df.columns:
-            ok &= df["choice_side"].isin(const.SIDE_NAMES).to_numpy(dtype=bool)
+        ok &= df["choice_side"].isin(const.SIDE_NAMES).to_numpy(dtype=bool)
         return ok
+
+    def _dt_bins(trials: pd.DataFrame, eligible: np.ndarray) -> dict[str, list[np.ndarray]]:
+        valid = trials.loc[eligible]
+        within_speed = valid.groupby("condition").filter(lambda group: len(group) >= n_quantiles)
+        groups, _ = build_quintile_groups(within_speed, n_quantiles=n_quantiles)
+        bins = {
+            speed: [groups[f"{const.CONDITION_KEYS[speed]}-q{i + 1}"] for i in range(n_quantiles)]
+            for speed in const.TASK_CONDITIONS
+        }
+        if len(valid) >= n_quantiles:
+            pooled = pd.qcut(valid["dt_ms"].rank(method="first"), n_quantiles, labels=False)
+            bins["pooled"] = [pooled.index[pooled.eq(i)].to_numpy() for i in range(n_quantiles)]
+        return bins
 
     def _load_lock(
         rec: Mapping[str, Any], key: str, win: tuple[float, float], shift_s: float = 0.0
@@ -1360,23 +1373,27 @@ def compute_commitment_dt_regression(
         return sign * win_arr.mean(axis=1), fin
 
     for rec in subject_records:
+        n_total += 1
         band_pos = index_by_name(rec["bands"])
         dec_pack = _load_lock(rec, "decision", commit_window_s, shift)
         if dec_pack is None:
             continue
         dec_trials, dec_scores, dec_mask, dec_elig = dec_pack
+        dec_bins = _dt_bins(dec_trials, dec_elig)
         go_times = np.asarray(rec["go_times"], dtype=float)
         go_mask = window_mask(go_times, pretoken_window_s, tol=const.WINDOW_TOL_S)
         has_go = bool(go_mask.any())
         go_scores = np.asarray(rec["go_scores"], dtype=float)
-        go_match = pd.Index([str(x) for x in rec["go_trial_ids"]]).get_indexer(
-            [str(x) for x in rec["decision_trial_ids"]]
-        )
+        go_ids = pd.Index(rec["go_trial_ids"])
+        go_trials = rec["go_trials"].set_index("trial_id", verify_integrity=True).loc[go_ids]
+        go_elig = _eligible_mask(go_trials)
+        go_match = go_ids.get_indexer(dec_trials["trial_id"])
         ent_pack = (
             _load_lock(rec, "enter", commit_window_s)
             if (time_shift_s == 0.0 and "enter_scores" in rec and "enter_trials" in rec)
             else None
         )
+        ent_bins = _dt_bins(ent_pack[0], ent_pack[3]) if ent_pack is not None else {}
 
         for band, comps in replicated_components.items():
             if not comps or band not in band_pos:
@@ -1389,7 +1406,9 @@ def compute_commitment_dt_regression(
                 dec_val, dec_fin = _window_trials(dec_scores[bp], dec_mask, k, sign, dec_elig)
                 rise_val = np.full(dec_val.shape, np.nan, dtype=float)
                 if has_go:
-                    go_val_all, go_fin_all = _window_trials(go_scores[bp], go_mask, k, sign)
+                    go_val_all, go_fin_all = _window_trials(
+                        go_scores[bp], go_mask, k, sign, go_elig
+                    )
                     cand_pos = np.flatnonzero(dec_fin & (go_match >= 0))
                     matched = go_match[cand_pos]
                     ok_go = go_fin_all[matched]
@@ -1413,32 +1432,21 @@ def compute_commitment_dt_regression(
                     for scope in scopes:
                         sc_mask = ok_mask if scope == "all" else ok_mask & (cond == scope)
                         n_tr = int(sc_mask.sum())
-                        slope = (
-                            _fit_log_dt_slope(
-                                vals[sc_mask], tr_df.loc[sc_mask], include_speed=(scope == "all")
-                            )
-                            if n_tr >= 6
-                            else float("nan")
+                        slope = _fit_log_dt_slope(
+                            vals[sc_mask], tr_df.loc[sc_mask], include_speed=(scope == "all")
                         )
                         if np.isfinite(slope):
                             slope_store[(band, comp_i, out_name, scope)].append((slope, n_tr))
                         by_outcome[(out_name, scope)] = slope
 
-                    for sp in q_speeds:
-                        sp_mask = ok_mask if sp == "pooled" else ok_mask & (cond == sp)
-                        if int(sp_mask.sum()) < n_quantiles:
-                            continue
-                        dt_sub = dt_s[sp_mask]
-                        val_sub = vals[sp_mask]
-                        ranks = pd.Series(dt_sub).rank(method="first")
-                        q_lbl = pd.qcut(ranks, q=n_quantiles, labels=False).to_numpy(dtype=int)
-                        q_pairs = [
-                            (dt_sub[q_lbl == q].mean(), val_sub[q_lbl == q].mean())
-                            for q in range(n_quantiles)
-                        ]
-                        q_store[(band, comp_i, out_name, sp)].append(
-                            np.asarray(q_pairs, dtype=float)
-                        )
+                    bins = ent_bins if out_name == "press_level" else dec_bins
+                    for sp, groups in bins.items():
+                        q_pairs = np.full((n_quantiles, 2), np.nan)
+                        for q, group in enumerate(groups):
+                            positions = group[ok_mask[group]]
+                            if positions.size:
+                                q_pairs[q] = (dt_s[positions].mean(), vals[positions].mean())
+                        q_store[(band, comp_i, out_name, sp)].append(q_pairs)
                 if ent_pack is not None:
                     for scope in scopes:
                         c_s = by_outcome.get(("commit_level", scope), float("nan"))
@@ -1493,7 +1501,12 @@ def compute_commitment_dt_regression(
         }
         return {
             **pre,
-            **subject_summary_row(vals_a, vals_b, after_n={"mean_n_trials": mean_n}, **reg_kw),
+            **subject_summary_row(
+                vals_a,
+                vals_b,
+                after_n={"mean_n_trials": mean_n, "n_subjects_excluded": n_total - len(vals_a)},
+                **reg_kw,
+            ),
         }
 
     reg_rows: list[dict[str, Any]] = []
@@ -1508,9 +1521,7 @@ def compute_commitment_dt_regression(
         for band, comp in comp_keys:
             for scope in scopes:
                 pairs = subj_slope_paired[(band, comp, scope)]
-                if not pairs:
-                    continue
-                pa = np.asarray(pairs, dtype=float)
+                pa = np.asarray(pairs, dtype=float).reshape(-1, 2)
                 reg_rows.append(
                     _reg_row(band, comp, "commit_minus_press", scope, pa[:, 0], pa[:, 1])
                 )
@@ -1571,12 +1582,12 @@ def summarize_projected_variance(
                 ("replicated", np.flatnonzero(rep_mask[:n_top])),
                 ("top4", np.arange(n_top)),
                 ("top20", np.arange(n_comp)),
-                *[(f"pc{i + 1}", np.array([i])) for i in range(n_top)],
+                *[(f"pc{i + 1}", np.array([i])) for i in range(n_comp)],
             ]
             pvr_map = dat["projected_variance_ratio"]
             lock_series = [
                 ("enter_fit", fit_evr),
-                *((lk, pvr_map[lk]) for lk in locks if lk in pvr_map),
+                *((lk, pvr_map[lk]) for lk in locks),
             ]
             for lock_name, vec in lock_series:
                 v_arr = np.asarray(vec, dtype=float)

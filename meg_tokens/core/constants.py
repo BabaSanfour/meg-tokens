@@ -330,12 +330,8 @@ UNCHOSEN_LEAD_ERROR_QUERY: Final[str] = (
 )
 
 A2_SCALAR_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
-    "pre_500ms": (-0.5, 0.0),
+    "pre_500ms": CHOICE_GATE_WINDOW_S,
     "post_130ms": (0.0, 0.13),
-}
-QUINTILE_WINDOWS_S: Final[dict[str, dict[str, tuple[float, float]]]] = {
-    "enter": {"pre_500ms": (-0.5, 0.0), "pre_200ms": (-0.2, 0.0), "post_130ms": (0.0, 0.13)},
-    "go": {"pre_go": (-0.5, -0.2), "post_go_500ms": (0.0, 0.5), "post_go_1000ms": (0.2, 1.0)},
 }
 COMMITMENT_WINDOW_S: Final[tuple[float, float]] = (-0.2, 0.0)
 COMMITMENT_SHIFT_S: Final[float] = 0.1

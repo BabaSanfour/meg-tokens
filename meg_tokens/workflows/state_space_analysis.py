@@ -83,8 +83,7 @@ def _split_view(
             "names": d[f"{prefix}_names"],
             **{k: d[f"{prefix}_{k}"] for k in extra},
         }
-        for b in bands
-        if (d := proj_lock.get(b)) is not None and f"{prefix}_scores" in d
+        for b, d in ((band, proj_lock[band]) for band in bands)
     }
 
 
@@ -125,15 +124,15 @@ def _load_step2_cell_bundle(
                     "fit_counts": grp["fit_counts"][:],
                     "fit_names": fit_names,
                 }
-                for pfx in ("class12", "err_ev", "err_ch", "quintile"):
-                    if f"{pfx}_scores" in grp:
-                        entry[f"{pfx}_scores"] = grp[f"{pfx}_scores"][:]
-                        entry[f"{pfx}_counts"] = grp[f"{pfx}_counts"][:]
-                        entry[f"{pfx}_names"] = _read_strs(grp[f"{pfx}_names"])
-                if "quintile_dt_ms" in grp:
+                splits = ("class12", "err_ev", "err_ch")
+                if lock in const.QUINTILE_LOCKS:
+                    splits += ("quintile",)
                     entry["quintile_dt_ms"] = grp["quintile_dt_ms"][:]
-                if "projected_variance_ratio" in grp:
-                    pvr_by_lock[lock] = grp["projected_variance_ratio"][:]
+                for pfx in splits:
+                    entry[f"{pfx}_scores"] = grp[f"{pfx}_scores"][:]
+                    entry[f"{pfx}_counts"] = grp[f"{pfx}_counts"][:]
+                    entry[f"{pfx}_names"] = _read_strs(grp[f"{pfx}_names"])
+                pvr_by_lock[lock] = grp["projected_variance_ratio"][:]
                 projections.setdefault(lock, {})[band] = entry
             band_sum = summary_df.loc[summary_df["band"] == band].sort_values("component")
             bundle["variance"][band] = {
@@ -183,13 +182,17 @@ def _iter_commitment_dt_subjects(
         go_st = require_file(
             steps.pca_single_trials(subject=sub, lock="go"), purpose="Step 2 single trials"
         )
-        dec = _read_st_h5(dec_st, top_k, with_bands=True, with_ids=True)
+        go_tr = require_file(
+            steps.trial_table(subject=sub, lock="go"), purpose="Step 1 trial table"
+        )
+        dec = _read_st_h5(dec_st, top_k, with_bands=True)
         go = _read_st_h5(go_st, top_k, with_ids=True)
         bands = dec.pop("bands")
         rec: dict[str, Any] = {
             "subject": sub,
             "bands": bands,
             "decision_trials": load_table(dec_tr),
+            "go_trials": load_table(go_tr),
             **{f"decision_{k}": v for k, v in dec.items()},
             **{f"go_{k}": v for k, v in go.items()},
         }
@@ -241,12 +244,15 @@ def _run_pr_a_cell(
     if ss.subjects and list(ss.subjects) != subjects:
         raise ValueError(f"config subjects {list(ss.subjects)} differ from Step 2 {subjects}")
     outputs: list[Path] = []
+    unavailable_cluster_tests: dict[str, int] = {}
     dec_enter = ["decision"] if shift_s != 0.0 else ["decision", "enter"]
 
     def emit(subdir: str, name: str, df: pd.DataFrame | list[pd.DataFrame]) -> None:
         if isinstance(df, list) and not df:
             return
         frame = pd.concat(df, ignore_index=True) if isinstance(df, list) else df
+        if "cluster_idx" in frame:
+            unavailable_cluster_tests[name] = int(frame["n_subjects"].lt(2).sum())
         outputs.append(save_table(layout.table(subdir, name, cell, shift_s=shift_s), frame))
 
     if shift_s == 0.0:
@@ -348,34 +354,37 @@ def _run_pr_a_cell(
             ],
         )
     if "decision" in projs:
-        emit(
-            "timecourses",
-            "k_cells_scaling.tsv",
-            stats.compute_k_cells_scaling(
-                _split_view(projs["decision"], bands, "class12"), naming_df, time_shift_s=shift_s
-            ),
+        pairs, named_pairs = stats.compute_k_cells_scaling(
+            _split_view(projs["decision"], bands, "class12"), naming_df, time_shift_s=shift_s
         )
-    emit(
-        "timecourses",
-        "error_decoupling.tsv",
-        [
-            stats.compute_error_decoupling(
-                lk,
-                _split_view(projs[lk], bands, "err_ev"),
-                _split_view(projs[lk], bands, "err_ch"),
-                replicated,
-                labels,
-                display_signs=signs,
-                n_jobs=workers,
-                unchosen_subject_records=_iter_single_trial_lock(steps, subjects, lk, ss.top_k)
-                if include_st
-                else None,
-                time_shift_s=shift_s if lk == "decision" else 0.0,
-                seed=seed_a2 + 50 + idx_e * 10,
-            )
-            for idx_e, lk in enumerate(dec_enter)
-            if lk in projs
-        ],
+        emit("timecourses", "k_cells_scaling.tsv", pairs)
+        emit("timecourses", "k_cells_named_pair.tsv", named_pairs)
+    error_frames: list[pd.DataFrame] = []
+    error_samples: dict[str, Any] = {}
+    for idx_e, lk in enumerate(dec_enter):
+        table, samples = stats.compute_error_decoupling(
+            lk,
+            _split_view(projs[lk], bands, "err_ev"),
+            _split_view(projs[lk], bands, "err_ch"),
+            replicated,
+            labels,
+            display_signs=signs,
+            n_jobs=workers,
+            unchosen_subject_records=_iter_single_trial_lock(steps, subjects, lk, ss.top_k)
+            if include_st
+            else None,
+            time_shift_s=shift_s if lk == "decision" else 0.0,
+            seed=seed_a2 + 50 + idx_e * 10,
+        )
+        error_frames.append(table)
+        error_samples.update(samples)
+    emit("timecourses", "error_decoupling.tsv", error_frames)
+    outputs.append(
+        _write_h5(
+            layout.table("timecourses", "error_decoupling_curves.h5", cell, shift_s=shift_s),
+            error_samples,
+            {"cell": cell, "time_shift_s": shift_s},
+        )
     )
     traj_locks = ["decision"] if shift_s != 0.0 else list(const.TRAJECTORY_LOCKS)
     traj_c12 = {lk: _split_view(projs[lk], bands, "class12") for lk in traj_locks if lk in projs}
@@ -424,6 +433,7 @@ def _run_pr_a_cell(
         "include_single_trials": include_st,
         "n_replicated": sum(len(v) for v in replicated.values()),
         "n_urgency_primary": int(is_urg.sum()),
+        "untestable_cluster_tests": unavailable_cluster_tests,
         "n_outputs": len(outputs),
     }
 

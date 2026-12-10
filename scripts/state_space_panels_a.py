@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +39,13 @@ SPEED_DEF = (
     "remaining tokens move every 20 ms in Fast blocks and every 170 ms in Slow blocks."
 )
 SIGN_NOTE = (
-    "Principal-component sign is arbitrary; each component is shown with the sign that makes "
-    '"urgency" rise before the button press.'
+    'Principal component sign is arbitrary. Components that pass the "urgency" rise test '
+    "are shown rising before the press. Otherwise a qualifying Right − Left difference "
+    "is shown positive, or the component's mean pre-press slope is shown nonnegative."
+)
+CLUSTER_NOTE = (
+    "Bars mark intervals with a cluster permutation p value below 0.05 and a "
+    "Benjamini–Hochberg adjusted component p value below 0.05."
 )
 VISUAL_CAVEAT = (
     "Posterior alpha or visual-cortex components may respond to each token as a lateralised "
@@ -171,30 +177,20 @@ def _replicated_pairs(naming_df: DF) -> list[Pair]:
     )
 
 
-def _focus_urgency(naming_df: DF, pairs: Sequence[Pair]) -> Pair:
+def _focus_urgency(naming_df: DF) -> Pair | None:
     urg = _where(naming_df, candidate_label="urgency", gate_status="primary")
     if not urg.empty:
         return str(urg.iloc[0]["band"]), int(urg.iloc[0]["component"])
-    return pairs[0] if pairs else ("beta", 1)
+    return None
 
 
 def _resolve_cell_comp(
     rep_df: DF,
     band: str,
     base_comp: int,
-    *,
-    naming_df: DF | None = None,
-    prefer_label: str | None = None,
-) -> tuple[int, float, int] | None:
-    if naming_df is not None and prefer_label:
-        hit = _where(naming_df, band=band, candidate_label=prefer_label, gate_status="primary")
-        if not hit.empty:
-            return int(hit.iloc[0]["component"]), np.nan, 0
-    sub = _where(rep_df, band=band, matched_idx=base_comp)
-    if sub.empty:
-        return None
-    best = sub.sort_values("matched_abs_cos", ascending=False).iloc[0]
-    return int(best["component"]), float(best["matched_abs_cos"]), int(best["rank_shift"])
+) -> pd.Series | None:
+    sub = _where(rep_df, band=band, component=base_comp)
+    return None if sub.empty else sub.iloc[0]
 
 
 def _mean_sem_band(
@@ -206,6 +202,8 @@ def _mean_sem_band(
     ls: Any = "-",
     label: str | None = None,
 ) -> None:
+    if not vals.size:
+        return
     n_ok = np.sum(np.isfinite(vals), axis=0)
     with np.errstate(all="ignore"):
         mean, sd = np.nanmean(vals, axis=0), np.nanstd(vals, axis=0, ddof=1)
@@ -220,6 +218,7 @@ def _draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> Non
     sig = clusters_df.loc[
         np.isfinite(clusters_df["q_fdr"])
         & (clusters_df["q_fdr"] < const.FDR_ALPHA)
+        & (clusters_df["p_cluster"] < const.FDR_ALPHA)
         & np.isfinite(clusters_df["t_start_s"])
     ]
     if sig.empty:
@@ -275,7 +274,6 @@ def _forest_ci_ax(
 
 
 def _render_lock_grid(
-    steps: Steps,
     naming_df: DF,
     out_dir: Path,
     stem: str,
@@ -289,17 +287,15 @@ def _render_lock_grid(
         fig, axes = style.figure_grid(max(len(pairs), 1), 2, width="double", panel_height_in=1.15)
         for r_i, (band, comp) in enumerate(pairs):
             meta = _component_meta(naming_df, band, comp)
-            pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
-            with h5py.File(pca_path, "r") as handle:
-                for c_i, lock in enumerate(("decision", "enter")):
-                    ax = axes[r_i, c_i]
-                    draw_lock(ax, handle, handle[f"projections/{lock}"], band, comp, lock, meta)
-                    ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
-                    ax.set(
-                        ylabel=meta["title"] if c_i == 0 else "",
-                        title=LOCK_TITLES[lock] if r_i == 0 else "",
-                        xlabel="Time (s)" if xlabel_bottom and r_i == len(pairs) - 1 else "",
-                    )
+            for c_i, lock in enumerate(("decision", "enter")):
+                ax = axes[r_i, c_i]
+                draw_lock(ax, band, comp, lock, meta)
+                ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
+                ax.set(
+                    ylabel=meta["title"] if c_i == 0 else "",
+                    title=LOCK_TITLES[lock] if r_i == 0 else "",
+                    xlabel="Time (s)" if xlabel_bottom and r_i == len(pairs) - 1 else "",
+                )
         return _finish(fig, out_dir, stem, lead, naming_df, pairs)
 
 
@@ -377,9 +373,17 @@ def panel_a1b_anatomical_loadings(layout: Layout, naming_df: DF, out_dir: Path) 
         mat[:, c_i] = [float(shares.get(sec, 0.0)) for sec in sections]
     xlabels = [_component_meta(naming_df, b, c)["title"] for b, c in pairs]
     with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(1, 1, width="double", panel_height_in=4.2)
-        ax = axes[0, 0]
+        fig, (ax, bars) = plt.subplots(
+            1,
+            2,
+            sharey=True,
+            figsize=(style.WIDTH_DOUBLE_IN, 4.2),
+            width_ratios=(4, 1),
+            layout="constrained",
+        )
         im = ax.imshow(mat, aspect="auto", cmap="Greys", vmin=0.0, vmax=max(float(mat.max()), 0.1))
+        bars.barh(np.arange(len(sections)), mat.mean(axis=1), color=style.INK)
+        bars.set(xlabel="Mean share")
         for div in (4.5, 7.5, 11.5, 17.5):
             ax.axhline(div, color=style.INK_SECONDARY, lw=0.6, ls=":")
         ax.set(
@@ -395,9 +399,10 @@ def panel_a1b_anatomical_loadings(layout: Layout, naming_df: DF, out_dir: Path) 
             out_dir,
             "panel_A1b_anatomical_loadings",
             (
-                "Squared loading share across all 22 Glasser (2016) cortical sections for every "
-                "replicated component; dotted lines mark visual (#1-5), sensorimotor/premotor (#6-8), "
-                "insular/opercular (#12), and prefrontal (#19-22) divisions."
+                "Squared loading share across 22 Glasser cortical sections for every replicated "
+                "component. The bars show the mean share across components in each section. "
+                "Dotted lines mark visual, sensorimotor and premotor, insular and opercular, "
+                "and prefrontal sections."
             ),
             naming_df,
             pairs,
@@ -405,12 +410,14 @@ def panel_a1b_anatomical_loadings(layout: Layout, naming_df: DF, out_dir: Path) 
         )
 
 
-def panel_a1c_cross_cell_cosines(layout: Layout, naming_df: DF, out_dir: Path) -> PanelOut:
+def panel_a1c_cross_cell_cosines(
+    layout: Layout, naming_df: DF, out_dir: Path, cells: Sequence[str]
+) -> PanelOut:
     """Panel A1c: Cross-method Hungarian loading cosine matrix across available cells."""
     pairs = _replicated_pairs(naming_df)
     cell_frames = {
         c: df
-        for c in const.STATE_SPACE_CELLS
+        for c in cells
         if (p := layout.table("components", "replication_summary.tsv", c)).is_file()
         and not (df := load_table(p)).empty
     }
@@ -420,7 +427,8 @@ def panel_a1c_cross_cell_cosines(layout: Layout, naming_df: DF, out_dir: Path) -
     for c_i, cell in enumerate(cells):
         for r_i, (band, comp) in enumerate(pairs):
             if (match := _resolve_cell_comp(cell_frames[cell], band, comp)) is not None:
-                _, mat[r_i, c_i], shifts[r_i, c_i] = match
+                mat[r_i, c_i] = float(match["matched_abs_cos"])
+                shifts[r_i, c_i] = int(match["rank_shift"])
     with style.apply_paper_panel_style():
         fig_h = max(2.2, 0.24 * len(pairs))
         fig, axes = style.figure_grid(1, 1, width="single", panel_height_in=fig_h)
@@ -469,7 +477,9 @@ def panel_a1f_loading_brain_maps(
     sources = parcel_df["source"].astype(str).drop_duplicates().tolist()
     if surfaces is None:
         if subjects_dir is None or not Path(subjects_dir).is_dir():
-            return None
+            raise FileNotFoundError(
+                f"A1f requires the fsaverage subjects directory: {subjects_dir}"
+            )
         surfaces = surface.load_fsaverage_surfaces(subjects_dir, sources)
     with style.apply_paper_panel_style():
         fig, axes = style.figure_grid(len(pairs), 5, width="double", panel_height_in=1.05)
@@ -484,6 +494,9 @@ def panel_a1f_loading_brain_maps(
                 top_fraction=0.10,
                 title=_component_meta(naming_df, band, comp)["title"],
             )
+            dorsal = axes[r_i, 0]
+            for x, hemisphere in ((0.05, "L"), (0.95, "R")):
+                dorsal.text(x, 0.08, hemisphere, ha="center", transform=dorsal.transAxes)
         for c_i, c_title in enumerate(("LH lateral", "RH lateral", "LH medial", "RH medial"), 1):
             axes[0, c_i].set_title(c_title)
         sm = plt.cm.ScalarMappable(norm=Normalize(-1.0, 1.0), cmap=surface.LOADING_CMAP)
@@ -520,9 +533,12 @@ def panel_a2a_named_timecourses(
     }
     bar_colors = {"fast_minus_slow": style.SPEED_COLORS["Fast"], "right_minus_left": style.INK}
 
-    def _draw(ax: Axes, handle: Any, grp: Any, band: str, comp: int, lock: str, meta: Any) -> None:
-        f_idx, times = index_by_name(handle["fit_groups"]), grp["times"][:]
-        sc = meta["display_sign"] * grp["fit_scores"][:, :, :, comp - 1]
+    def _draw(ax: Axes, band: str, comp: int, lock: str, meta: Any) -> None:
+        pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
+        with h5py.File(pca_path, "r") as handle:
+            grp = handle[f"projections/{lock}"]
+            f_idx, times = index_by_name(handle["fit_groups"]), grp["times"][:]
+            sc = meta["display_sign"] * grp["fit_scores"][:, :, :, comp - 1]
         for sp_key in const.TASK_CONDITION_KEYS:
             sp_lbl = const.CONDITION_BY_KEY[sp_key]
             for side in const.SIDE_LABELS:
@@ -539,14 +555,13 @@ def panel_a2a_named_timecourses(
             _draw_cluster_bars(ax, sub.loc[sub["contrast"].isin(bar_colors)], bar_colors)
 
     return _render_lock_grid(
-        steps,
         naming_df,
         out_dir,
         "panel_A2a_named_timecourses",
         (
-            "Participant-averaged component time courses (+/- SEM) across Fast (red) and Slow "
-            "(blue) blocks and Right (solid) vs Left (dashed) choices, locked to estimated "
-            "commitment (left) and button press (right); bottom bars show clusters with BH-adjusted p < 0.05."
+            "Mean component scores with one standard error across participants. Fast is red, "
+            "Slow is purple, Right is solid and Left is dashed. The left panels align time to "
+            f"estimated commitment. The right panels align time to the button press. {CLUSTER_NOTE}"
         ),
         _draw,
         xlabel_bottom=True,
@@ -561,8 +576,7 @@ def panel_a2b_quintiles_and_matched_dt(layout: Layout, naming_df: DF, out_dir: P
     with style.apply_paper_panel_style():
         fig_h = max(2.4, 0.25 * len(pairs))
         fig, axes = style.figure_grid(1, 2, width="double", panel_height_in=fig_h)
-        sub = _where(m1_df, lock="decision", window="commit_200ms")
-        sub = m1_df if sub.empty else sub
+        sub = _where(m1_df, lock="decision", window="pre_500ms")
         _forest_ci_ax(
             axes[0, 0],
             sub,
@@ -572,14 +586,17 @@ def panel_a2b_quintiles_and_matched_dt(layout: Layout, naming_df: DF, out_dir: P
             title="Matched-DT Fast − Slow (M-1)",
             xlabel="Score difference (Fast − Slow)",
         )
-        sub_q = _where(qs_df, lock="enter", speed="pooled", window="pre_200ms")
-        sub_q = qs_df.head(len(pairs)) if sub_q.empty else sub_q
+        sub_q = _where(qs_df, speed="pooled", window="pre_500ms").sort_values(
+            ["band", "component", "lock"]
+        )
         _forest_ci_ax(
             axes[0, 1],
             sub_q,
-            _df_titles(naming_df, sub_q),
+            _df_titles(
+                naming_df, sub_q.replace({"lock": {"go": "go cue", "enter": "press"}}), "lock"
+            ),
             "mean_slope_per_s",
-            title="Press-locked DT quintile slope",
+            title="Decision-time quintile slopes by lock",
             xlabel="Slope (score / s)",
         )
         return _finish(
@@ -587,9 +604,10 @@ def panel_a2b_quintiles_and_matched_dt(layout: Layout, naming_df: DF, out_dir: P
             out_dir,
             "panel_A2b_quintiles_and_matched_dt",
             (
-                "Shared-quintile matched-decision-time Fast minus Slow contrast (M-1, left; "
-                "independent urgency-versus-clock result outside the naming gate) and press-locked "
-                "decision-time quintile slopes with 95% confidence intervals (right)."
+                "Fast minus Slow after matching decision-time quintiles, from 0.5 s before "
+                "estimated commitment to estimated commitment (left). Slopes across decision-time "
+                "quintiles in the 0.5 s before the go cue and before the press (right). "
+                "Bars show 95% confidence intervals across participants."
             ),
             naming_df,
             pairs,
@@ -601,16 +619,20 @@ def panel_a2c_class12_kcells(
 ) -> PanelOut:
     """Panel A2c: Press-locked class12 curves and B1 k_cells scaling slopes."""
     k_df = load_table(layout.table("timecourses", "k_cells_scaling.tsv"))
+    named = load_table(layout.table("timecourses", "k_cells_named_pair.tsv"))
     pairs = _replicated_pairs(naming_df)
-    band, comp = _focus_urgency(naming_df, pairs)
-    meta = _component_meta(naming_df, band, comp)
+    focus = _focus_urgency(naming_df)
     with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(1, 2, width="double", panel_height_in=2.4)
-        pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
-        with h5py.File(pca_path, "r") as handle:
-            grp = handle["projections/enter"]
-            times, c_idx = grp["times"][:], index_by_name(grp["class12_names"])
-            sc = meta["display_sign"] * grp["class12_scores"][:, :, :, comp - 1]
+        fig, axes = style.figure_grid(1, 3, width="double", panel_height_in=2.4)
+        classes, candidates, named_ax = axes[0]
+        if focus is not None:
+            band, comp = focus
+            meta = _component_meta(naming_df, band, comp)
+            pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
+            with h5py.File(pca_path, "r") as handle:
+                grp = handle["projections/enter"]
+                times, c_idx = grp["times"][:], index_by_name(grp["class12_names"])
+                sc = meta["display_sign"] * grp["class12_scores"][:, :, :, comp - 1]
             for t_cls in const.TRIAL_CLASSES:
                 for side in const.SIDE_LABELS:
                     curve = 0.5 * (
@@ -618,50 +640,74 @@ def panel_a2c_class12_kcells(
                     )
                     with np.errstate(all="ignore"):
                         mean_c = np.nanmean(curve, axis=0)
-                    axes[0, 0].plot(
+                    classes.plot(
                         times,
                         mean_c,
                         color=style.CLASS_COLORS[t_cls],
                         ls=style.SIDE_LINESTYLES[side],
                         label=f"{t_cls} {side}",
                     )
-        axes[0, 0].axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
-        axes[0, 0].set(
-            title=f"{meta['title']} class trajectories", xlabel="Time relative to press (s)"
-        )
-        valid_k = k_df.loc[k_df["gate_status"] != "gate_unmet"] if not k_df.empty else k_df
+            classes.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
+            classes.set(title=meta["title"], xlabel="Time relative to press (s)")
+        else:
+            classes.text(
+                0.5, 0.5, 'No component named "urgency"', ha="center", transform=classes.transAxes
+            )
+            classes.set_axis_off()
+        if not k_df.empty:
+            slopes = k_df.pivot(
+                index="urgency_component", columns="choice_component", values="mean_slope"
+            )
+            values = slopes.to_numpy(float)
+            lim = float(np.max(np.abs(values[np.isfinite(values)]), initial=0.0)) or 1.0
+            im = candidates.imshow(values, cmap="RdBu_r", vmin=-lim, vmax=lim)
+            candidates.set(
+                xticks=range(len(slopes.columns)),
+                yticks=range(len(slopes.index)),
+                xlabel="Right − Left component",
+                ylabel="Mean level component",
+                title="Replicated pairs",
+            )
+            candidates.set_xticklabels(slopes.columns, rotation=90, fontsize=5)
+            candidates.set_yticklabels(slopes.index, fontsize=5)
+            fig.colorbar(im, ax=candidates, label="Mean slope", shrink=0.55)
+        else:
+            candidates.set_axis_off()
+        valid_k = named.loc[named["gate_status"] != "gate_unmet"]
         if not valid_k.empty:
             lbls = [
-                f"{r.urgency_component} → {r.choice_component} ({r.gate_status})"
+                f"{r.urgency_component} → {r.choice_component}"
                 for r in valid_k.itertuples(index=False)
             ]
             _forest_ci_ax(
-                axes[0, 1],
+                named_ax,
                 valid_k,
                 lbls,
                 "mean_slope",
-                title="Separation vs urgency level",
+                title="“Choice” separation and “urgency” level",
                 xlabel="Slope (95% CI)",
             )
         else:
-            axes[0, 1].text(
+            named_ax.text(
                 0.5,
                 0.5,
-                "No component passed",
+                "No named pair",
                 ha="center",
                 va="center",
-                transform=axes[0, 1].transAxes,
+                transform=named_ax.transAxes,
             )
-            axes[0, 1].axis("off")
+            named_ax.set_axis_off()
         return _finish(
             fig,
             out_dir,
             "panel_A2c_class12_kcells",
             (
-                "Press-locked trial-class trajectories (left; Easy green, Ambiguous blue, Misleading "
-                "orange; Right solid, Left dashed) and, at commitment, the slope of Right − Left "
-                "separation on the urgency level across the six class-by-side cells (right; empty "
-                "when no component passes the naming test, with no substitute)."
+                "Press-locked scores for the “urgency” component (left, when named). Easy is "
+                "green, Ambiguous is blue and Misleading is orange. Right is solid and Left is "
+                "dashed. The middle panel shows the slope of Right − Left separation on mean "
+                "score at estimated commitment across the six speed × trial-class cells, "
+                "for each replicated component pair. The right panel shows the slope for the "
+                "named pair when both names have been assigned."
             ),
             naming_df,
             pairs,
@@ -669,57 +715,47 @@ def panel_a2c_class12_kcells(
 
 
 def panel_a2d_pc_error_decoupling(
-    layout: Layout, steps: Steps, naming_df: DF, out_dir: Path
+    layout: Layout, naming_df: DF, out_dir: Path, *, cell: str
 ) -> PanelOut:
-    """Panel A2d: Error-trial err_ev vs err_ch trajectories and decoupling clusters."""
-    err_p = layout.table("timecourses", "error_decoupling.tsv")
-    err_df = load_table(err_p)
+    """Panel A2d: Plot the participant curves used in the error cluster tests."""
+    err_df = load_table(layout.table("timecourses", "error_decoupling.tsv", cell))
+    err_df = _where(err_df, subset="all_errors")
     err_colors = {
         "err_ev_diff": style.CLASS_COLORS["ambiguous"],
         "err_ch_diff": style.OUTCOME_COLORS["error"],
         "err_ch_minus_err_ev": style.INK,
     }
     specs = (
-        ("err_ev", "err-ev", style.CLASS_COLORS["ambiguous"], "Evidence side"),
-        ("err_ch", "err-ch", style.OUTCOME_COLORS["error"], "Chosen side"),
+        ("err_ev_diff", "Evidence side"),
+        ("err_ch_diff", "Chosen side"),
     )
 
-    def _draw(ax: Axes, _h: Any, grp: Any, band: str, comp: int, lock: str, meta: Any) -> None:
+    def _draw(ax: Axes, band: str, comp: int, lock: str, _meta: Any) -> None:
+        grp = handle[f"{lock}/{band}/pc{comp}"]
         times = grp["times"][:]
-        for prefix, suf, col, lbl in specs:
-            sc = meta["display_sign"] * grp[f"{prefix}_scores"][:, :, :, comp - 1].astype(float)
-            if f"{prefix}_counts" in grp:
-                sc = np.where(grp[f"{prefix}_counts"][:][:, :, None] >= 1, sc, np.nan)
-            n_idx = index_by_name(grp[f"{prefix}_names"])
-            diffs = [
-                sc[:, n_idx[f"{sp}-{suf}_right"]] - sc[:, n_idx[f"{sp}-{suf}_left"]]
-                for sp in const.TASK_CONDITION_KEYS
-            ]
-            with np.errstate(all="ignore"):
-                diff = np.nanmean(diffs, axis=0)
-            _mean_sem_band(ax, times, diff, color=col, label=lbl)
+        for contrast, label in specs:
+            _mean_sem_band(ax, times, grp[contrast][:], color=err_colors[contrast], label=label)
         ax.axhline(0.0, color=style.INK_MUTED, lw=0.6)
-        sub = _where(err_df, band=band, component=comp, lock=lock)
-        if not sub.empty and "subset" in sub:
-            sub = _where(sub, subset="all_errors")
-        _draw_cluster_bars(ax, sub, err_colors)
+        _draw_cluster_bars(ax, _where(err_df, band=band, component=comp, lock=lock), err_colors)
 
-    return _render_lock_grid(
-        steps,
-        naming_df,
-        out_dir,
-        "panel_A2d_pc_error_decoupling",
-        (
-            "Error-trial Right minus Left contrasts aligned by evidence side (blue) and chosen "
-            "side (red) on commitment and press locks; pre-press chosen-side error alignment is a "
-            'gate-assignment fact for "choice" whereas evidence-side alignment is independent.'
-        ),
-        _draw,
-    )
+    path = layout.table("timecourses", "error_decoupling_curves.h5", cell)
+    with h5py.File(path, "r") as handle:
+        return _render_lock_grid(
+            naming_df,
+            out_dir,
+            "panel_A2d_pc_error_decoupling",
+            (
+                "Error-trial Right minus Left contrasts grouped by the side favoured by the "
+                "evidence signal (blue) or the side chosen (red). Curves use the participants "
+                "included in each test. Time is aligned to estimated commitment or the button "
+                f"press. {CLUSTER_NOTE}"
+            ),
+            _draw,
+        )
 
 
 def panel_a2e_commitment_level_vs_dt(
-    layout: Layout, naming_df: DF, out_dir: Path
+    layout: Layout, naming_df: DF, out_dir: Path, cells: Sequence[str]
 ) -> PanelOut | None:
     """Panel A2e: Commitment level and pre-token rise vs log(dt)."""
     t_tbl = "commit_level_vs_dt.tsv"
@@ -728,19 +764,30 @@ def panel_a2e_commitment_level_vs_dt(
     reg_df, q_df, pairs = load_table(reg_p), load_table(q_p), _replicated_pairs(naming_df)
     if reg_df.empty or not pairs:
         return None
-    f_band, f_comp = _focus_urgency(naming_df, pairs)
-    f_title = _component_meta(naming_df, f_band, f_comp)["title"]
+    focus = _focus_urgency(naming_df)
     base = const.DEFAULT_STATE_SPACE_CELL
-    fq = _where(q_df, band=f_band, component=f_comp)
-    fq = fq.loc[fq["speed"].isin(const.TASK_CONDITIONS)] if not fq.empty else fq
-    q_specs = (
-        ("commit_level", f"{f_title}: level at commitment"),
-        ("pretoken_to_commit_rise", f"{f_title}: rise to commitment"),
-    )
+    q_specs = {
+        "commit_level": "Level at estimated commitment",
+        "pretoken_to_commit_rise": "Rise to estimated commitment",
+        "press_level": "Level at the press",
+    }
     with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(2, 2, width="double", panel_height_in=2.1)
-        for col_i, (out_name, title) in enumerate(q_specs):
-            ax, sub_q = axes[0, col_i], _where(fq, outcome=out_name)
+        fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 5.4), layout="constrained")
+        mosaic = [
+            [
+                "commit_level",
+                "commit_level",
+                "pretoken_to_commit_rise",
+                "pretoken_to_commit_rise",
+                "press_level",
+                "press_level",
+            ],
+            ["regression", "regression", "regression", "robustness", "robustness", "robustness"],
+        ]
+        axes = fig.subplot_mosaic(mosaic)
+        fq = q_df.iloc[:0] if focus is None else _where(q_df, band=focus[0], component=focus[1])
+        for out_name, title in q_specs.items():
+            ax, sub_q = axes[out_name], _where(fq, outcome=out_name)
             for sp in const.TASK_CONDITIONS:
                 sp_df = _where(sub_q, speed=sp).sort_values("quintile")
                 if not sp_df.empty:
@@ -752,19 +799,20 @@ def panel_a2e_commitment_level_vs_dt(
                         marker="o",
                         label=sp,
                     )
-            if not sub_q.empty:
-                q1 = float(_where(sub_q, quintile=1)["mean_score"].mean())
-                ax.axhline(
-                    q1, color=style.INK_MUTED, ls="--", lw=0.7, label="fixed-threshold prediction"
-                )
             ax.set(title=title, xlabel="Decision time (s)", ylabel="Oriented score")
-            ax.legend()
+            if focus is None:
+                ax.text(
+                    0.5, 0.5, 'No component named "urgency"', ha="center", transform=ax.transAxes
+                )
+                ax.set_axis_off()
+            elif ax.lines:
+                ax.legend(title=_component_meta(naming_df, *focus)["title"])
         all_reg = _where(reg_df, speed_scope="all")
         all_reg = all_reg.loc[
             all_reg["outcome"].isin(("commit_level", "pretoken_to_commit_rise", "press_level"))
         ]
         _forest_ci_ax(
-            axes[1, 0],
+            axes["regression"],
             all_reg,
             _df_titles(naming_df, all_reg, "outcome"),
             "mean_beta_log_dt",
@@ -775,45 +823,65 @@ def panel_a2e_commitment_level_vs_dt(
         rob_specs = [
             (base, base, 0.0),
             (f"{base} (+0.1 s)", base, const.COMMITMENT_SHIFT_S),
-            *((c, c, 0.0) for c in const.FULL_STATE_SPACE_CELLS if c != base),
+            *((c, c, 0.0) for c in cells if c in const.FULL_STATE_SPACE_CELLS and c != base),
         ]
         rob_rows: list[dict[str, Any]] = []
+        unavailable = []
         for tag, cid, sh in rob_specs:
+            if focus is None:
+                break
+            f_band, f_comp = focus
             p_c = layout.table("timecourses", t_tbl, cid, shift_s=sh)
             if not p_c.is_file():
                 continue
             df_c = load_table(p_c)
-            if df_c.empty:
-                continue
+            match_sign = 1.0
             if cid == base:
-                m = None
+                matched = f_comp
             else:
                 rp = layout.table("components", "replication_summary.tsv", cid)
-                np_c = layout.table("components", "naming_criteria.tsv", cid)
-                m = _resolve_cell_comp(
+                match = _resolve_cell_comp(
                     load_table(rp) if rp.is_file() else pd.DataFrame(),
                     f_band,
                     f_comp,
-                    prefer_label="urgency",
-                    naming_df=load_table(np_c) if np_c.is_file() else pd.DataFrame(),
                 )
-            t_c = f_comp if cid == base else (m[0] if m else None)
-            if t_c is not None:
-                hit = _where(
-                    df_c, band=f_band, component=t_c, outcome="commit_level", speed_scope="all"
-                )
-                if not hit.empty:
-                    rob_rows.append({**hit.iloc[0].to_dict(), "tag": tag})
+                if match is None:
+                    unavailable.append(tag)
+                    continue
+                matched, match_sign = int(match["matched_idx"]), float(match["matched_sign"])
+            hit = _where(
+                df_c, band=f_band, component=matched, outcome="commit_level", speed_scope="all"
+            )
+            if hit.empty:
+                unavailable.append(tag)
+                continue
+            row = hit.iloc[0].to_dict()
+            factor = _component_meta(naming_df, *focus)["display_sign"]
+            factor *= match_sign * float(row["display_sign"])
+            if factor < 0:
+                row["mean_beta_log_dt"] *= -1
+                row["ci95_low"], row["ci95_high"] = -row["ci95_high"], -row["ci95_low"]
+            rob_rows.append({**row, "tag": f"{tag} (PC{matched})"})
         if rob_rows:
             rob_df = pd.DataFrame(rob_rows)
             _forest_ci_ax(
-                axes[1, 1],
+                axes["robustness"],
                 rob_df,
                 rob_df["tag"].tolist(),
                 "mean_beta_log_dt",
                 ref_label="fixed-threshold prediction",
                 title="+0.1 s shift & 2×2 cells",
                 xlabel="Slope on log(dt)",
+            )
+        else:
+            axes["robustness"].set_axis_off()
+        extra = ""
+        if focus is None:
+            extra = 'Quintile curves require a component named "urgency".'
+        elif unavailable:
+            extra = (
+                "No tested slope was available for the loading-matched component in "
+                f"{', '.join(unavailable)}."
             )
         return _finish(
             fig,
@@ -828,6 +896,7 @@ def panel_a2e_commitment_level_vs_dt(
             ),
             naming_df,
             pairs,
+            extra=extra,
         )
 
 
@@ -848,8 +917,9 @@ def _select_2d_pairs(naming_df: DF, band: str) -> list[tuple[int, int]]:
     if not pairs_2d and {"urgency", "evidence"} <= prim.keys():
         if prim["urgency"] != prim["evidence"]:
             pairs_2d.append((prim["urgency"], prim["evidence"]))
-    if not pairs_2d:
-        first = prim.get("urgency", comps[0])
+    provisional = sub["gate_status"].eq("provisional_pending_a5_a7").any()
+    if not pairs_2d and "urgency" in prim and provisional:
+        first = prim["urgency"]
         pairs_2d.append((first, next(c for c in comps if c != first)))
     return pairs_2d
 
@@ -864,6 +934,7 @@ def _plot_traj_ax(
     sp_key: str,
     lock: str,
     ndim: int,
+    view: tuple[int, int],
 ) -> None:
     b_grp, times = l_grp[band], l_grp["times"][:]
     t_ft, t_cm, t_pr = (l_grp[f"class12_t_{k}_s"][:] for k in ("first_token", "commit", "press"))
@@ -875,10 +946,9 @@ def _plot_traj_ax(
         if not cname.startswith(f"{sp_key}-"):
             continue
         _, t_cls, side = cname.split("-")
-        t0 = t_ft[c_i] if np.isfinite(t_ft[c_i]) else times[0]
-        t1 = t_pr[c_i] if np.isfinite(t_pr[c_i]) else times[-1]
-        mask = (times >= t0) & (times <= t1)
-        mask = mask if int(mask.sum()) >= 2 else np.ones(times.size, dtype=bool)
+        mask = (times >= t_ft[c_i]) & (times <= t_pr[c_i])
+        if mask.sum() < 2:
+            continue
         pts = np.column_stack([mean[c_i, mask, ci] for ci in c_pos])
         col, rgb = style.CLASS_COLORS[t_cls], to_rgb(style.CLASS_COLORS[t_cls])
         segs = np.stack([pts[:-1], pts[1:]], axis=1)
@@ -913,7 +983,7 @@ def _plot_traj_ax(
         if all_pts:
             st = np.concatenate(all_pts, axis=0)
             ax.auto_scale_xyz(st[:, 0], st[:, 1], st[:, 2])
-        ax.view_init(elev=16, azim=-66)
+        ax.view_init(elev=view[0], azim=view[1])
         ax.grid(False)
         for fn, t in zip((ax.set_xlabel, ax.set_ylabel, ax.set_zlabel), titles):
             fn(t, fontsize=5.5)
@@ -930,7 +1000,7 @@ def _render_trajectories(
     specs: list[tuple[str, tuple[int, ...], str]] = []
     shown, rep_pairs = [], _replicated_pairs(naming_df)
     with h5py.File(h5_path, "r") as handle:
-        locks = [lk for lk in const.TRAJECTORY_LOCKS if lk in handle]
+        locks = const.TRAJECTORY_LOCKS
         for band in const.BAND_NAMES:
             if not locks or band not in handle[locks[0]]:
                 continue
@@ -943,12 +1013,31 @@ def _render_trajectories(
                 b_p = _where(naming_df, band=band, gate_status="primary")
                 prim = {str(r.candidate_label): int(r.component) for r in b_p.itertuples(False)}
                 named = [prim[k] for k in const.COMPONENT_CANDIDATE_LABELS if k in prim]
-                groups = [tuple(list(dict.fromkeys([*named, *rep]))[:3])]
+                named = list(dict.fromkeys(named))
+                groups = [tuple(named if len(named) == 3 else rep[:3])]
             for comps in groups:
                 specs.extend((band, comps, lk) for lk in locks)
                 shown.extend((band, c) for c in comps)
         if not specs:
-            return None
+            with style.apply_paper_panel_style():
+                fig, axes = style.figure_grid(1, 1, width="double", panel_height_in=1.6)
+                ax = axes[0, 0]
+                ax.text(
+                    0.5,
+                    0.5,
+                    "No component set met the criteria for this view",
+                    ha="center",
+                    transform=ax.transAxes,
+                )
+                ax.set_axis_off()
+                return _finish(
+                    fig,
+                    out_dir,
+                    stem,
+                    "No component set met the criteria for this view.",
+                    naming_df,
+                    [],
+                )
         with style.apply_paper_panel_style():
             fig, axes = (
                 style.figure_grid(len(specs), 2, width="double", panel_height_in=1.6)
@@ -958,13 +1047,23 @@ def _render_trajectories(
             for r_i, (band, comps, lock) in enumerate(specs):
                 titles = [_component_meta(naming_df, band, c)["title"] for c in comps]
                 c_pos = [c - 1 for c in comps]
+                view = (16, -66)
+                if ndim == 3 and (planes := _select_2d_pairs(naming_df, band)):
+                    plane = planes[0]
+                    if all(c in comps for c in plane):
+                        axes_in_plane = tuple(sorted(comps.index(c) for c in plane))
+                        view = {(0, 1): (80, -66), (0, 2): (10, -90), (1, 2): (10, 0)}[
+                            axes_in_plane
+                        ]
                 for sp_i, sp_key in enumerate(const.TASK_CONDITION_KEYS):
                     ax = (
                         axes[r_i, sp_i]
                         if ndim == 2
                         else fig.add_subplot(len(specs), 2, r_i * 2 + sp_i + 1, projection="3d")
                     )
-                    _plot_traj_ax(ax, handle[lock], band, c_pos, titles, sp_i, sp_key, lock, ndim)
+                    _plot_traj_ax(
+                        ax, handle[lock], band, c_pos, titles, sp_i, sp_key, lock, ndim, view
+                    )
             return _finish(fig, out_dir, stem, lead, naming_df, shown)
 
 
@@ -985,8 +1084,10 @@ def panel_a2f_trajectory_planes_2d(
         stem="panel_A2f_trajectory_planes_2d",
         lead=(
             f"Descriptive 2D state-space trajectory planes ({cell}, no statistical test) from "
-            "first token (square) through estimated commitment (circle, 95% participant CI "
-            "ellipse) to button press (diamond, 95% CI ellipse) on commitment and press locks."
+            "first token (square) through estimated commitment (circle) to the button press "
+            "(diamond). Ellipse widths show per-axis 95% participant intervals at estimated "
+            'commitment and the press. When only "urgency" has a name, the other axis is the '
+            "highest-ranked remaining replicated component."
         ),
     )
 
@@ -1010,12 +1111,11 @@ def panel_a2g_trajectories_3d(
     )
 
 
-def panel_a3_projected_variance_by_lock(layout: Layout, naming_df: DF, out_dir: Path) -> PanelOut:
+def panel_a3_projected_variance_by_lock(
+    layout: Layout, naming_df: DF, out_dir: Path, cells: Sequence[str]
+) -> PanelOut:
     """Panel A3: Shared press-basis grand-average projected variance ratio across locks."""
-    paths = [
-        layout.table("variance", "projected_variance_by_lock.tsv", c)
-        for c in const.STATE_SPACE_CELLS
-    ]
+    paths = [layout.table("variance", "projected_variance_by_lock.tsv", c) for c in cells]
     frames = [df for p in paths if p.is_file() and not (df := load_table(p)).empty]
     var_df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     lock_order = ("enter_fit", *const.PROJECT_LOCKS)
@@ -1065,36 +1165,53 @@ def render_pr_a_panels(
     surfaces: surface.CorticalSurfaces | None = None,
     cells: Sequence[str] | None = None,
 ) -> list[Path]:
-    """Render all 12 PR-A standalone panels and 2×2 supplement trajectory/brain-map panels."""
+    """Render standalone panels for the requested analysis cells."""
     layout, base = Layout(analysis_root), const.DEFAULT_STATE_SPACE_CELL
-    naming_df = load_table(layout.table("components", "naming_criteria.tsv", base))
-    steps, out_dir = layout.steps_layout(base, base_steps_root=steps_root), layout.figures_dir(base)
-    base_res = (
-        panel_a1a_replication_summary(layout, steps, naming_df, out_dir),
-        panel_a1b_anatomical_loadings(layout, naming_df, out_dir),
-        panel_a1c_cross_cell_cosines(layout, naming_df, out_dir),
-        panel_a2a_named_timecourses(layout, steps, naming_df, out_dir),
-        panel_a2b_quintiles_and_matched_dt(layout, naming_df, out_dir),
-        panel_a2c_class12_kcells(layout, steps, naming_df, out_dir),
-        panel_a2d_pc_error_decoupling(layout, steps, naming_df, out_dir),
-        panel_a2e_commitment_level_vs_dt(layout, naming_df, out_dir),
-        panel_a3_projected_variance_by_lock(layout, naming_df, out_dir),
-    )
-    written = [p for r in base_res if r is not None for p in r]
-    pool = cells if cells is not None else const.FULL_STATE_SPACE_CELLS
-    for cell in (base, *(c for c in pool if c != base)):
-        p_nam = layout.table("components", "naming_criteria.tsv", cell)
-        c_nam = naming_df if cell == base else (load_table(p_nam) if p_nam.is_file() else None)
-        if c_nam is None or c_nam.empty:
-            continue
-        c_out = layout.figures_dir(cell)
-        cell_res = (
-            panel_a1f_loading_brain_maps(
-                layout, c_nam, c_out, cell=cell, surfaces=surfaces, subjects_dir=subjects_dir
-            ),
-            panel_a2f_trajectory_planes_2d(layout, c_nam, c_out, cell=cell),
-            panel_a2g_trajectories_3d(layout, c_nam, c_out, cell=cell),
+    if layout.output_root.resolve().is_relative_to(Path(steps_root).resolve()):
+        raise ValueError("Panel output root is inside the locked state-space inputs")
+    pool = (
+        tuple(cells)
+        if cells is not None
+        else tuple(
+            c
+            for c in const.STATE_SPACE_CELLS
+            if c == base or layout.table("components", "naming_criteria.tsv", c).is_file()
         )
+    )
+    written = []
+    for cell in pool:
+        c_nam = load_table(layout.table("components", "naming_criteria.tsv", cell))
+        c_out = layout.figures_dir(cell)
+        cell_res = [panel_a2d_pc_error_decoupling(layout, c_nam, c_out, cell=cell)]
+        if cell == base:
+            steps = layout.steps_layout(base, base_steps_root=steps_root)
+            cell_res.extend(
+                (
+                    panel_a1a_replication_summary(layout, steps, c_nam, c_out),
+                    panel_a1b_anatomical_loadings(layout, c_nam, c_out),
+                    panel_a1c_cross_cell_cosines(layout, c_nam, c_out, pool),
+                    panel_a2a_named_timecourses(layout, steps, c_nam, c_out),
+                    panel_a2b_quintiles_and_matched_dt(layout, c_nam, c_out),
+                    panel_a2c_class12_kcells(layout, steps, c_nam, c_out),
+                    panel_a2e_commitment_level_vs_dt(layout, c_nam, c_out, pool),
+                    panel_a3_projected_variance_by_lock(layout, c_nam, c_out, pool),
+                )
+            )
+        if cell in const.FULL_STATE_SPACE_CELLS:
+            cell_res.extend(
+                (
+                    panel_a1f_loading_brain_maps(
+                        layout,
+                        c_nam,
+                        c_out,
+                        cell=cell,
+                        surfaces=surfaces,
+                        subjects_dir=subjects_dir,
+                    ),
+                    panel_a2f_trajectory_planes_2d(layout, c_nam, c_out, cell=cell),
+                    panel_a2g_trajectories_3d(layout, c_nam, c_out, cell=cell),
+                )
+            )
         written.extend(p for r in cell_res if r is not None for p in r)
     return written
 
@@ -1111,7 +1228,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     a_root, s_root, subj = args.analysis_root, args.steps_root, args.subjects_dir
     if args.config:
         cfg = StateSpaceAnalysisConfig.from_toml(args.config)
-        a_root = a_root or str(cfg.resolved_analysis_root)
+        if a_root is not None:
+            cfg = replace(cfg, analysis_root=Path(a_root))
+        a_root = str(cfg.resolved_analysis_root)
         s_root = s_root or str(cfg.state_space.output_root)
         subj = subj or str(cfg.state_space.bids_root.parent / "IRM")
     if not a_root or not s_root:

@@ -260,9 +260,12 @@ class StateSpaceAnalysisConfig:
     @property
     def resolved_analysis_root(self) -> Path:
         """Output derivative root for state-space statistical analyses."""
-        if self.analysis_root is not None:
-            return self.analysis_root
-        return self.state_space.bids_root / "derivatives" / "state_space_analysis"
+        derivatives = self.state_space.bids_root / "derivatives"
+        root = self.analysis_root or derivatives / "state_space_analysis"
+        locked_roots = (derivatives / "state_space", self.state_space.output_root)
+        if any(root.resolve().is_relative_to(locked.resolve()) for locked in locked_roots):
+            raise ValueError(f"Analysis output root {root} is inside the locked state-space inputs")
+        return root
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-serializable representation of the resolved statistical analysis config."""
