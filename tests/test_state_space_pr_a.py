@@ -128,10 +128,7 @@ def _tiny_surfaces() -> surface.CorticalSurfaces:
     rr_rh, sulc = rr_lh + [3.0, 0.0, 0.0], np.array([1.0, 1.0, -1.0, -1.0])
     tris = np.array([[0, 1, 2], [1, 2, 3]], np.int32)
     r_lh, r_rh = np.array([0, 0, 0, 1], np.int32), np.array([2, 2, 2, 3], np.int32)
-    return surface.CorticalSurfaces(
-        ((rr_lh, tris, r_lh, None), (rr_rh, tris, r_rh, None)),
-        ((rr_lh, tris, r_lh, sulc), (rr_rh, tris, r_rh, sulc)),
-    )
+    return (rr_lh, tris, r_lh, sulc), (rr_rh, tris, r_rh, sulc)
 
 
 def test_glasser_22_sections_cover_all_180_stems_uniquely() -> None:

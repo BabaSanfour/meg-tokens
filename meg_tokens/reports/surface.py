@@ -1,9 +1,8 @@
-"""Matplotlib cortical surface brain-map renderer on fsaverage."""
+"""Matplotlib cortical brain maps on the fsaverage inflated surface."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -12,17 +11,18 @@ from matplotlib.collections import PolyCollection
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 import numpy as np
 
-SurfaceMesh = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]
+# Vertex coordinates, triangles, parcel index of each vertex (-1: none), sulcal depth.
+SurfaceMesh = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+# Left and right hemisphere meshes.
+CorticalSurfaces = tuple[SurfaceMesh, SurfaceMesh]
 LOADING_CMAP = LinearSegmentedColormap.from_list("loading_div", ["#2a78d6", "#f0efec", "#e34948"])
-BARE_CORTEX_RGB = np.array([0.90, 0.90, 0.89], dtype=float)
-
-
-@dataclass(frozen=True)
-class CorticalSurfaces:
-    """Left and right cortical surface meshes for dorsal (white) and side (inflated) views."""
-
-    white: tuple[SurfaceMesh, SurfaceMesh]
-    inflated: tuple[SurfaceMesh, SurfaceMesh]
+# (hemisphere, medial) of each view, in drawing order.
+VIEWS: tuple[tuple[Literal["lh", "rh"], bool], ...] = (
+    ("lh", False),
+    ("rh", False),
+    ("lh", True),
+    ("rh", True),
+)
 
 
 def load_fsaverage_surfaces(
@@ -32,7 +32,7 @@ def load_fsaverage_surfaces(
     spacing: str = "oct6",
     parc: str = "HCPMMP1",
 ) -> CorticalSurfaces:
-    """Load fsaverage white/inflated meshes, sulcal depth, and parcel vertex indices."""
+    """Load fsaverage inflated meshes, sulcal depth, and parcel vertex indices."""
     import mne
 
     kw = {"subjects_dir": subjects_dir, "verbose": False}
@@ -40,19 +40,17 @@ def load_fsaverage_surfaces(
     labels = mne.read_labels_from_annot("fsaverage", parc, **kw)
     src_idx = {str(name): i for i, name in enumerate(sources)}
     surf_dir = Path(subjects_dir) / "fsaverage" / "surf"
-    white, infl = [], []
+    meshes = []
     for i, hemi in enumerate(("lh", "rh")):
-        rr_w = np.asarray(mne.read_surface(surf_dir / f"{hemi}.white")[0], float)
-        rr_i = np.asarray(mne.read_surface(surf_dir / f"{hemi}.inflated")[0], float)
+        rr = np.asarray(mne.read_surface(surf_dir / f"{hemi}.inflated")[0], float)
         sulc = np.asarray(mne.surface.read_curvature(surf_dir / f"{hemi}.sulc", binary=False))
         tris = np.asarray(src[i]["use_tris"], dtype=np.int32)
-        reg = np.full(len(rr_w), -1, dtype=np.int32)
+        reg = np.full(len(rr), -1, dtype=np.int32)
         for lb in labels:
             if lb.hemi == hemi and lb.name in src_idx:
                 reg[lb.vertices] = src_idx[lb.name]
-        white.append((rr_w, tris, reg, None))
-        infl.append((rr_i, tris, reg, sulc))
-    return CorticalSurfaces((white[0], white[1]), (infl[0], infl[1]))
+        meshes.append((rr, tris, reg, sulc))
+    return meshes[0], meshes[1]
 
 
 def top_signed(
@@ -74,49 +72,36 @@ def top_signed(
     return rgb
 
 
-def surface_view(
+def side_view(
     ax: Axes,
-    surfaces: CorticalSurfaces | Sequence[SurfaceMesh],
+    surfaces: CorticalSurfaces,
     region_rgb: np.ndarray,
-    forward: Sequence[float] = (0.0, 0.0, 1.0),
-    up: Sequence[float] = (0.0, 1.0, 0.0),
+    hemi: Literal["lh", "rh"],
     *,
-    hemis: Sequence[int] = (0, 1),
-    inflated: bool = False,
+    medial: bool = False,
 ) -> PolyCollection:
-    """Project cortical surface triangles onto a 2D matplotlib Axes."""
-    if isinstance(surfaces, CorticalSurfaces):
-        surfaces = surfaces.inflated if inflated else surfaces.white
-    fwd = np.asarray(forward, float) / np.linalg.norm(forward)
-    up_v = np.asarray(up, float) - np.dot(up, fwd) * fwd
-    up_v = up_v / np.linalg.norm(up_v)
-    right = np.cross(up_v, fwd)
-    a, b, exp = (0.6, 0.4, 0.8) if inflated else (0.5, 0.5, 0.7)
-    polys_l, colors_l, depth_l = [], [], []
-    for h_idx in hemis:
-        rr, tris, reg, sulc = surfaces[h_idx]
-        verts = rr[tris]
-        normals = np.cross(verts[:, 1] - verts[:, 0], verts[:, 2] - verts[:, 0])
-        norms = np.linalg.norm(normals, axis=1, keepdims=True)
-        dot = (normals / np.where(norms > 0.0, norms, 1.0)) @ fwd
-        shade = a + b * np.clip(np.abs(dot) if inflated else dot, 0.0, 1.0) ** exp
-        if inflated and sulc is not None:
-            colors = np.where(sulc[tris].mean(1) > 0.0, 0.84, 0.93)[:, None].repeat(3, 1)
-        else:
-            colors = np.broadcast_to(BARE_CORTEX_RGB, (len(tris), 3)).copy()
-        tri_reg = reg[tris]
-        known = np.flatnonzero(np.all(tri_reg >= 0, axis=1))
-        if known.size:
-            assigned = region_rgb[tri_reg[known, 0]]
-            painted = np.all(np.isfinite(assigned), axis=1)
-            colors[known[painted]] = assigned[painted]
-        colors_l.append(np.clip(colors * shade[:, None], 0.0, 1.0))
-        polys_l.append(np.stack([verts @ right, verts @ up_v], axis=-1))
-        depth_l.append((verts @ fwd).mean(axis=1))
-    order = np.argsort(np.concatenate(depth_l))
+    """Project one hemisphere, seen from its lateral or medial side, onto a 2D Axes."""
+    fwd = np.array([1.0 if (hemi == "rh") != medial else -1.0, 0.0, 0.0])
+    up = np.array([0.0, 0.0, 1.0])
+    right = np.cross(up, fwd)
+    rr, tris, reg, sulc = surfaces[0 if hemi == "lh" else 1]
+    verts = rr[tris]
+    normals = np.cross(verts[:, 1] - verts[:, 0], verts[:, 2] - verts[:, 0])
+    norms = np.linalg.norm(normals, axis=1, keepdims=True)
+    dot = (normals / np.where(norms > 0.0, norms, 1.0)) @ fwd
+    shade = 0.6 + 0.4 * np.clip(np.abs(dot), 0.0, 1.0) ** 0.8
+    # Sulci (positive sulcal depth) in darker grey than gyri.
+    colors = np.where(sulc[tris].mean(1) > 0.0, 0.84, 0.93)[:, None].repeat(3, 1)
+    tri_reg = reg[tris]
+    known = np.flatnonzero(np.all(tri_reg >= 0, axis=1))
+    if known.size:
+        assigned = region_rgb[tri_reg[known, 0]]
+        painted = np.all(np.isfinite(assigned), axis=1)
+        colors[known[painted]] = assigned[painted]
+    order = np.argsort((verts @ fwd).mean(axis=1))
     pc = PolyCollection(
-        np.concatenate(polys_l)[order],
-        facecolors=np.concatenate(colors_l)[order],
+        np.stack([verts @ right, verts @ up], axis=-1)[order],
+        facecolors=np.clip(colors * shade[:, None], 0.0, 1.0)[order],
         edgecolors="none",
         antialiased=False,
         rasterized=True,
@@ -128,54 +113,28 @@ def surface_view(
     return pc
 
 
-def side_view(
-    ax: Axes,
-    surfaces: CorticalSurfaces | Sequence[SurfaceMesh],
-    region_rgb: np.ndarray,
-    hemi: Literal["lh", "rh"],
-    *,
-    medial: bool = False,
-) -> PolyCollection:
-    """Render one lateral or medial hemisphere view on inflated cortical surfaces."""
-    towards = 1.0 if (hemi == "rh") != medial else -1.0
-    return surface_view(
-        ax,
-        surfaces,
-        region_rgb,
-        (towards, 0.0, 0.0),
-        (0.0, 0.0, 1.0),
-        hemis=(0 if hemi == "lh" else 1,),
-        inflated=True,
-    )
-
-
 def render_loading_views(
     axes: Sequence[Axes],
     surfaces: CorticalSurfaces,
     values: Sequence[float] | np.ndarray,
     *,
     top_fraction: float = 0.10,
-    title: str | None = None,
 ) -> list[PolyCollection]:
-    """Render dorsal, LH/RH lateral, and LH/RH medial top-fraction signed loading maps."""
+    """Render the top-fraction signed loading map in each of VIEWS, one per Axes."""
     rgb = top_signed(values, top_fraction=top_fraction)
-    pcs = [surface_view(axes[0], surfaces, rgb)] + [
-        side_view(axes[i], surfaces, rgb, h, medial=m)
-        for i, (h, m) in enumerate((("lh", False), ("rh", False), ("lh", True), ("rh", True)), 1)
+    return [
+        side_view(ax, surfaces, rgb, hemi, medial=medial)
+        for ax, (hemi, medial) in zip(axes, VIEWS, strict=True)
     ]
-    if title:
-        axes[0].set_title(title)
-    return pcs
 
 
 __all__ = [
-    "BARE_CORTEX_RGB",
     "CorticalSurfaces",
     "LOADING_CMAP",
     "SurfaceMesh",
+    "VIEWS",
     "load_fsaverage_surfaces",
     "render_loading_views",
     "side_view",
-    "surface_view",
     "top_signed",
 ]

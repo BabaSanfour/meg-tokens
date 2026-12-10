@@ -573,7 +573,7 @@ def panel_a1f_loading_brain_maps(
     surfaces: surface.CorticalSurfaces | None = None,
     subjects_dir: str | Path | None = None,
 ) -> PanelOut | None:
-    """Panel A1f: Top-10% cortical loading brain maps from parcel_loadings.tsv."""
+    """Supplementary figure: top-10% loading maps of the replicated components, two columns."""
     parcel_df = load_table(layout.table("components", "parcel_loadings.tsv", cell))
     pairs = _replicated_pairs(naming_df)
     if not pairs or parcel_df.empty:
@@ -585,41 +585,62 @@ def panel_a1f_loading_brain_maps(
                 f"A1f requires the fsaverage subjects directory: {subjects_dir}"
             )
         surfaces = surface.load_fsaverage_surfaces(subjects_dir, sources)
+    # Left column one row longer than the right; the colour bar takes the right's free row.
+    n_rows, n_views = len(pairs) // 2 + 1, len(surface.VIEWS)
     with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(len(pairs), 5, width="double", panel_height_in=1.05)
-        for r_i, (band, comp) in enumerate(pairs):
-            sub = _where(parcel_df, band=band, component=comp)
-            w_map = dict(zip(sub["source"].astype(str), sub["oriented_weight"], strict=False))
-            vals = np.array([float(w_map.get(s, np.nan)) for s in sources], dtype=float)
-            surface.render_loading_views(
-                axes[r_i],
-                surfaces,
-                vals,
-                top_fraction=0.10,
-                title=_component_meta(naming_df, band, comp)["title"],
-            )
-            dorsal = axes[r_i, 0]
-            for x, hemisphere in ((0.05, "L"), (0.95, "R")):
-                dorsal.text(x, 0.08, hemisphere, ha="center", transform=dorsal.transAxes)
-        for c_i, c_title in enumerate(("LH lateral", "RH lateral", "LH medial", "RH medial"), 1):
-            axes[0, c_i].set_title(c_title)
-        sm = plt.cm.ScalarMappable(norm=Normalize(-1.0, 1.0), cmap=surface.LOADING_CMAP)
-        fig.colorbar(
-            sm,
-            ax=axes.ravel().tolist(),
-            orientation="horizontal",
-            fraction=0.02,
-            pad=0.02,
-            label="Top 10% oriented loading weight (scaled per component)",
+        fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 0.55 * n_rows + 0.3))
+        # One grid, so every brain has the same size; the middle column holds the right labels.
+        grid = fig.subplots(
+            n_rows, 2 * n_views + 1, width_ratios=(1,) * n_views + (0.6,) + (1,) * n_views
         )
+        for ax in grid.ravel():
+            ax.set_axis_off()
+        columns = ((grid[:, :n_views], pairs[:n_rows]), (grid[:, n_views + 1 :], pairs[n_rows:]))
+        for axes, chunk in columns:
+            for ax, (hemi, medial) in zip(axes[0], surface.VIEWS, strict=True):
+                side = "Left" if hemi == "lh" else "Right"
+                ax.set_title(
+                    f"{side} {'medial' if medial else 'lateral'}",
+                    color=style.INK,
+                    fontweight="bold",
+                )
+            for r_i, (band, comp) in enumerate(chunk):
+                sub_df = _where(parcel_df, band=band, component=comp)
+                w_map = dict(
+                    zip(sub_df["source"].astype(str), sub_df["oriented_weight"], strict=False)
+                )
+                vals = np.array([float(w_map.get(s, np.nan)) for s in sources], dtype=float)
+                surface.render_loading_views(axes[r_i], surfaces, vals, top_fraction=0.10)
+                label = axes[r_i, 0].text(
+                    -0.05,
+                    0.5,
+                    _component_meta(naming_df, band, comp)["title"],
+                    ha="right",
+                    va="center",
+                    fontsize=plt.rcParams["ytick.labelsize"],
+                    transform=axes[r_i, 0].transAxes,
+                )
+                # Right-column labels sit in the middle grid column, outside the layout.
+                label.set_in_layout(axes is columns[0][0])
+        # Colour bar across the two middle views of the right column's first free row.
+        free = columns[1][0][len(columns[1][1]), 1]
+        cax = free.inset_axes((0.0, 0.45, 2.0, 0.15))
+        cax.set_in_layout(False)
+        sm = plt.cm.ScalarMappable(norm=Normalize(-1.0, 1.0), cmap=surface.LOADING_CMAP)
+        cbar = fig.colorbar(sm, cax=cax, orientation="horizontal", label="Scaled loading")
+        cbar.set_ticks((-1.0, 0.0, 1.0))
         return _finish(
             fig,
             out_dir,
             "panel_A1f_loading_brain_maps",
             (
-                f"Cortical surface maps of the top 10% HCP-MMP1 parcels by absolute loading weight "
-                f"({style.STATE_SPACE_CELL_LABELS[cell]}), shown across dorsal, lateral, and "
-                "medial views in blue and red by sign (descriptive, no statistical test)."
+                "Cortical maps of the replicated components of the main analysis "
+                f"({style.STATE_SPACE_CELL_LABELS[cell]}), one row per component, on the "
+                "inflated fsaverage surface seen from the lateral and medial sides of each "
+                "hemisphere (light grey: gyri; dark grey: sulci). Coloured: the 10% of the 360 "
+                "HCP-MMP1 regions with the largest absolute loading on that component; the colour "
+                "is the loading divided by the largest absolute loading among them (blue "
+                "negative, red positive). Descriptive maps, no statistical test."
             ),
             naming_df,
             pairs,
