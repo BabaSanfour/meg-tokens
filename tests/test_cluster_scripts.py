@@ -20,7 +20,8 @@ from meg_tokens.cli import build_parser
 SCRIPTS = Path(__file__).parents[1] / "scripts"
 CLI_MARKER = re.compile(r'(?:meg-tokens|meg_tokens\.cli\.main)"?\s+(--config\b)')
 VALUE_ARRAY_RE = re.compile(
-    r"((?:--bands|--streams|--locks|--conditions|--subjects)\s+)"
+    r"((?:--bands|--closed-loop-bands|--buried-cortex-bands"
+    r"|--streams|--locks|--conditions|--subjects)\s+)"
     r'"?\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"?'
 )
 CONDITIONAL_ARRAY_RE = re.compile(
@@ -38,6 +39,8 @@ CHOICE_VALUES = {
     "--stream": "dss",
     "--streams": "dss",
     "--bands": "alpha",
+    "--closed-loop-bands": "beta",
+    "--buried-cortex-bands": "beta",
     "--band": "alpha",
     "--conditions": "fast",
     "--stage": "benchmark-injection",

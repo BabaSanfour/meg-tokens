@@ -485,11 +485,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     ds_leak_agg.add_argument(
-        "--bands",
-        nargs="+",
-        required=True,
+        "--closed-loop-bands",
+        dest="closed_loop_bands",
+        nargs="*",
+        default=(),
         choices=BAND_NAMES,
-        help="Frequency bands to aggregate.",
+        help="Frequency bands to aggregate for the closed-loop suite (e.g. beta gamma).",
+    )
+    ds_leak_agg.add_argument(
+        "--buried-cortex-bands",
+        dest="buried_cortex_bands",
+        nargs="*",
+        default=(),
+        choices=BAND_NAMES,
+        help="Frequency bands to aggregate for the buried-cortex suite (e.g. beta theta).",
     )
     ds_leak_agg.add_argument(
         "--subjects",
@@ -1055,11 +1064,14 @@ def _deep_sources_leakage_test_aggregate(
     from meg_tokens.analysis.deep_sources_simulation import default_benchmark_dir
     from meg_tokens.workflows.deep_sources_leakage_test import aggregate_leakage_test
 
-    benchmark_dir = args.benchmark_dir or default_benchmark_dir(project.bids_root)
+    benchmark_dir = args.benchmark_dir or (
+        default_benchmark_dir(project.bids_root) if args.closed_loop_bands else None
+    )
     return aggregate_leakage_test(
         args.out_dir,
+        closed_loop_bands=args.closed_loop_bands,
+        buried_cortex_bands=args.buried_cortex_bands,
         benchmark_dir=benchmark_dir,
-        bands=args.bands,
         subjects=args.subjects,
         bids_root=project.bids_root,
     )

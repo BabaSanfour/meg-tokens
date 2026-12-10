@@ -384,21 +384,17 @@ def test_reaggregate_stored_benchmark_exact(tmp_path):
             "stored-benchmark reproduction test."
         )
 
-    if not bench_dir.is_dir() or not (bench_dir / "report").is_dir():
-        pytest.skip(f"Stored benchmark directory unavailable: {bench_dir}")
-    if not any(path.is_file() for path in bench_dir.glob("VERIFIED_*")):
-        pytest.skip(f"Stored benchmark directory lacks a VERIFIED_* marker: {bench_dir}")
-
+    dss.require_verified_benchmark_dir(bench_dir)
+    ref_report = bench_dir / "bands_final" / "report"
+    assert ref_report.is_dir(), f"Stored benchmark report directory missing: {ref_report}"
     osc_files = sorted((bench_dir / "osc").glob("sub-*_proc-*_band-*_osc.json"))
-    if not osc_files:
-        pytest.skip(f"No stored per-subject JSONs under {bench_dir / 'osc'}")
+    assert osc_files, f"No stored per-subject JSONs under {bench_dir / 'osc'}"
     subjects = tuple(
         sorted({path.name.split("_", 1)[0].removeprefix("sub-") for path in osc_files})
     )
 
     dsb.aggregate_benchmark(bench_dir, tmp_path, subjects=subjects)
 
-    ref_report = bench_dir / "report"
     new_report = tmp_path / "report"
     for name in STORED_BENCHMARK_TSVS:
         ref_bytes = (ref_report / name).read_bytes()

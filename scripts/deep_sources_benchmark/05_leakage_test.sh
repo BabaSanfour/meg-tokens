@@ -9,7 +9,7 @@
 #       <config.toml> leakage-test
 # Submit aggregation:
 #   EXPECTED_COMMIT=<meg-sha> COCO_PIPE_EXPECTED_COMMIT=<coco-sha> \
-#     OUT_DIR=/path/to/out BANDS="beta" \
+#     OUT_DIR=/path/to/out CLOSED_LOOP_BANDS="beta gamma" BURIED_CORTEX_BANDS="beta theta" \
 #     sbatch scripts/deep_sources_benchmark/05_leakage_test.sh <config.toml> aggregate
 # File-count inventory (counts .h5 files without opening them):
 #   OUT_DIR=/path/to/out BAND=beta \
@@ -26,7 +26,8 @@ set -euo pipefail
 CONFIG="${1:?usage: sbatch scripts/deep_sources_benchmark/05_leakage_test.sh <config.toml> [leakage-test|buried-cortex|aggregate|inventory]}"
 MODE="${2:-${MODE:-leakage-test}}"
 BAND="${BAND:-beta}"
-BANDS="${BANDS:-$BAND}"
+CLOSED_LOOP_BANDS="${CLOSED_LOOP_BANDS-beta gamma}"
+BURIED_CORTEX_BANDS="${BURIED_CORTEX_BANDS-beta theta}"
 REPO="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 source "${REPO}/scripts/deep_sources_benchmark/_common.sh"
 
@@ -72,12 +73,14 @@ case "$MODE" in
             --benchmark-dir "$BENCHMARK_DIR" --out-dir "$OUT_DIR" --n-jobs "$N_JOBS"
         ;;
     aggregate)
-        read -r -a band_list <<< "${BANDS//,/ }"
-        echo "bands=${band_list[*]}"
+        read -r -a cl_band_list <<< "${CLOSED_LOOP_BANDS//,/ }"
+        read -r -a bc_band_list <<< "${BURIED_CORTEX_BANDS//,/ }"
+        echo "closed_loop_bands=${cl_band_list[*]:-(none)} buried_cortex_bands=${bc_band_list[*]:-(none)}"
         /usr/bin/time -v "${VENV}/bin/meg-tokens" \
             --config "$CONFIG" deep-sources leakage-test-aggregate \
             --benchmark-dir "$BENCHMARK_DIR" --out-dir "$OUT_DIR" \
-            --bands "${band_list[@]}"
+            --closed-loop-bands ${cl_band_list[@]+"${cl_band_list[@]}"} \
+            --buried-cortex-bands ${bc_band_list[@]+"${bc_band_list[@]}"}
         ;;
     *)
         echo "ERROR: unknown mode '$MODE' (expected leakage-test, buried-cortex, aggregate, inventory)" >&2

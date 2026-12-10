@@ -42,6 +42,7 @@ from meg_tokens.analysis.deep_sources_simulation import (
 )
 from meg_tokens.core import ProjectConfig, WorkflowResult
 from meg_tokens.core.constants import (
+    BAND_NAMES,
     BURIED_CORTEX_HDF5_COMPRESSION,
     BURIED_CORTEX_MOMENTS_NAM,
     CEREBELLUM_STRUCTURES,
@@ -349,16 +350,15 @@ def run_leakage_test_subject_band(
     stream: str,
     band: str,
     out_dir: str | Path,
-    benchmark_dir: str | Path | None = None,
+    benchmark_dir: str | Path,
     n_jobs: int = 1,
 ) -> WorkflowResult:
     """Run closed-loop leakage-test simulation for one subject, stream, and band."""
+    if benchmark_dir is None:
+        raise ValueError("benchmark_dir is required")
     max_workers = resolve_n_jobs(n_jobs)
-    verified_dir = (
-        require_verified_benchmark_dir(benchmark_dir) if benchmark_dir is not None else None
-    )
     run_assets = load_run1_assets(
-        project, subject, stream, band=band, benchmark_dir=verified_dir,
+        project, subject, stream, band=band, benchmark_dir=benchmark_dir,
     )
     er_rfft = np.fft.rfft(run_assets.er_clean, axis=1)
     n_er = int(run_assets.er_clean.shape[1])
@@ -539,16 +539,15 @@ def run_buried_cortex_subject_band(
     stream: str,
     band: str,
     out_dir: str | Path,
-    benchmark_dir: str | Path | None = None,
+    benchmark_dir: str | Path,
     n_jobs: int = 1,
 ) -> WorkflowResult:
     """Run buried (insula/operculum: 10/20/40 nAm) and medial (20 nAm) cortex controls."""
+    if benchmark_dir is None:
+        raise ValueError("benchmark_dir is required")
     max_workers = resolve_n_jobs(n_jobs)
-    verified_dir = (
-        require_verified_benchmark_dir(benchmark_dir) if benchmark_dir is not None else None
-    )
     run_assets = load_run1_assets(
-        project, subject, stream, band=band, benchmark_dir=verified_dir,
+        project, subject, stream, band=band, benchmark_dir=benchmark_dir,
     )
     er_rfft = np.fft.rfft(run_assets.er_clean, axis=1)
     n_er = int(run_assets.er_clean.shape[1])
@@ -766,6 +765,10 @@ def _sensitivity_flag(det_by_moment: Mapping[float, float]) -> str:
     return "ADEQUATE"
 
 
+def _np_mean(values: pd.Series) -> float:
+    return float(np.mean(values.to_numpy(dtype=np.float64)))
+
+
 def _cohort_auc_db(grp: pd.DataFrame, n_sq: float) -> float:
     return float(
         stats.mannwhitneyu(
@@ -965,7 +968,7 @@ def _aggregate_closed_loop(
 
     null_sub_df = null_df.groupby(
         ["method", "stream", "unit", "subject_idx"], sort=False, as_index=False
-    ).agg(surplus=("surplus", "mean"), leak_sd=("leak_sd", "mean"))
+    ).agg(surplus=("surplus", _np_mean), leak_sd=("leak_sd", _np_mean))
     unit_fpr = block_df.groupby(["method", "stream", "unit"], sort=False, as_index=False).agg(
         null_fpr=("reject_two", "mean"),
         null_fpr_one_sided=("reject_one", "mean"),
@@ -973,10 +976,10 @@ def _aggregate_closed_loop(
     null_surplus_df = (
         null_sub_df.groupby(["method", "stream", "unit"], sort=False, as_index=False)
         .agg(
-            surplus_med_db=("surplus", np.median),
-            surplus_mean_db=("surplus", "mean"),
+            surplus_med_db=("surplus", "median"),
+            surplus_mean_db=("surplus", _np_mean),
             surplus_iqr_db=("surplus", stats.iqr),
-            leak_sd_med_db=("leak_sd", np.median),
+            leak_sd_med_db=("leak_sd", "median"),
         )
         .merge(unit_fpr, on=["method", "stream", "unit"], how="left", sort=False)
     )
@@ -1173,11 +1176,10 @@ def _aggregate_closed_loop(
             kind="mergesort",
         )
         worst_df = (
-            merged_cl.groupby(
-                ["unit", "method", "stream", "moment_nam"], sort=False, as_index=False
-            )
-            .first()
+            merged_cl.groupby(["unit", "method", "stream", "moment_nam"], sort=False)
+            .head(1)
             .drop(columns=["_u_rank", "_m_rank", "_s_rank", "_mem_rank"])
+            .reset_index(drop=True)
         )
         cl_min = merged_cl.groupby(
             ["unit", "method", "stream", "moment_nam"], sort=False, as_index=False
@@ -1470,15 +1472,15 @@ def _aggregate_buried_cortex(
         inj_parcel=("inj_parcel_idx", _first_mode_parcel),
         target_parcel=("target_parcel", "first"),
         moment_nam=("moment_nam", "first"),
-        single_win_auc_db_med=("sw_auc", np.median),
-        fpr_at_p95_med=("fpr", np.median),
-        dle_excess_mm_med=("dle", np.median),
+        single_win_auc_db_med=("sw_auc", "median"),
+        fpr_at_p95_med=("fpr", "median"),
+        dle_excess_mm_med=("dle", "median"),
         peak_in_target_frac=("peak_in_target", "mean"),
         peak_in_deep_frac=("peak_in_deep", "mean"),
         peak_cortex_unassigned_frac=("peak_cortex_unassigned", "mean"),
-        d_ins_op_mm_med=("d_ins_op_mm", np.median),
-        d_hemi_mm_med=("d_hemi_mm", np.median),
-        opercular_ctf_frac_med=("opercular_ctf_frac", np.median),
+        d_ins_op_mm_med=("d_ins_op_mm", "median"),
+        d_hemi_mm_med=("d_hemi_mm", "median"),
+        opercular_ctf_frac_med=("opercular_ctf_frac", "median"),
     )
     summary_df["band"] = band
     summary_df["n_subjects"] = n_sub
@@ -1491,8 +1493,10 @@ def _aggregate_buried_cortex(
         summary_df[summary_df["kind"] == "opercular"],
         on=["band", "method", "stream", "target_parcel", "moment_nam"],
         suffixes=("_ins", "_op"),
-        how="inner",
+        how="left",
         sort=False,
+        validate="one_to_one",
+        indicator=True,
     )
     ins_op["_m_rank"] = ins_op["method"].map({m: i for i, m in enumerate(SOURCE_METHODS)})
     ins_op["_s_rank"] = ins_op["stream"].map({s: i for i, s in enumerate(STREAMS)})
@@ -1502,6 +1506,16 @@ def _aggregate_buried_cortex(
     ins_op = ins_op.sort_values(
         ["_m_rank", "_s_rank", "_ins_rank", "moment_nam"], kind="mergesort"
     ).reset_index(drop=True)
+    missing_op = ins_op[ins_op["_merge"] != "both"]
+    if not missing_op.empty:
+        first = missing_op.iloc[0]
+        raise KeyError((
+            first["method"],
+            first["stream"],
+            "opercular",
+            first["target_parcel"],
+            float(first["moment_nam"]),
+        ))
     requires = (
         (ins_op["fpr_at_p95_med_op"] >= ins_op["fpr_at_p95_med_ins"] - DEEP_THRESHOLD_ATOL)
         | (
@@ -1538,10 +1552,10 @@ def _aggregate_buried_cortex(
             measured_parcel=("measured_parcel", "first"),
             relation=("relation", "first"),
             moment_nam=("moment_nam", "first"),
-            fpr_at_p95_med=("fpr", np.median),
-            ctf_weight_med=("ctf_weight", np.median),
+            fpr_at_p95_med=("fpr", "median"),
+            ctf_weight_med=("ctf_weight", "median"),
             peak_in_measured_frac=("peak_in_measured", "mean"),
-            d_hemi_mm_med=("d_hemi_mm", np.median),
+            d_hemi_mm_med=("d_hemi_mm", "median"),
         )
         medial_df["band"] = band
         medial_df["n_subjects"] = n_sub
@@ -1557,7 +1571,8 @@ def _aggregate_buried_cortex(
 def aggregate_leakage_test(
     out_dir: str | Path,
     *,
-    bands: Sequence[str],
+    closed_loop_bands: Sequence[str] = (),
+    buried_cortex_bands: Sequence[str] = (),
     benchmark_dir: str | Path | None = None,
     bids_root: str | Path | None = None,
     subjects: Sequence[str] | None = None,
@@ -1565,67 +1580,91 @@ def aggregate_leakage_test(
     n_perm: int = DEEP_PERM_RESAMPLES,
 ) -> WorkflowResult:
     """Aggregate closed-loop leakage-test and buried-cortex HDF5 files into report TSVs."""
-    band_tuple = tuple(bands)
+    cl_bands = tuple(closed_loop_bands)
+    bc_bands = tuple(buried_cortex_bands)
+    if not cl_bands and not bc_bands:
+        raise ValueError("Provide at least one band in closed_loop_bands or buried_cortex_bands")
+    bad_bands = [b for b in (*cl_bands, *bc_bands) if b not in BAND_NAMES]
+    if bad_bands:
+        raise ValueError(f"Unknown bands {bad_bands}; expected subset of {BAND_NAMES}")
     subject_tuple = tuple(resolve_subjects(bids_root, subjects))
 
     root = Path(out_dir)
-    if benchmark_dir is None:
-        if bids_root is None:
-            raise ValueError(
-                "Provide benchmark_dir or bids_root to locate verified benchmark outputs"
-            )
-        benchmark_root = require_verified_benchmark_dir(default_benchmark_dir(bids_root))
-    else:
-        benchmark_root = require_verified_benchmark_dir(benchmark_dir)
+    benchmark_root: Path | None = None
+    if cl_bands or benchmark_dir is not None:
+        if benchmark_dir is None:
+            if bids_root is None:
+                raise ValueError(
+                    "Provide benchmark_dir or bids_root to locate verified benchmark outputs"
+                )
+            benchmark_root = require_verified_benchmark_dir(default_benchmark_dir(bids_root))
+        else:
+            benchmark_root = require_verified_benchmark_dir(benchmark_dir)
     rep_dir = root / "report"
 
     cl_by_band = {
         b: _collect_suite_paths(root, "closed_loop", "closed_loop", b, subject_tuple)
-        for b in band_tuple
+        for b in cl_bands
     }
-    bm_by_band = {
-        b: _collect_suite_paths(benchmark_root, "osc", "osc", b, subject_tuple, ext="json")
-        for b in band_tuple
-    }
+    bm_by_band = (
+        {
+            b: _collect_suite_paths(benchmark_root, "osc", "osc", b, subject_tuple, ext="json")
+            for b in cl_bands
+        }
+        if cl_bands and benchmark_root is not None
+        else {}
+    )
     bc_by_band = {
         b: _collect_suite_paths(root, "buried_cortex", "buried_cortex", b, subject_tuple)
-        for b in band_tuple
+        for b in bc_bands
     }
 
-    nc_frames, ns_frames, sn_frames, pc_frames = [], [], [], []
-    sum_frames, ins_frames, med_frames = [], [], []
-    for cur_band in band_tuple:
-        nc_df, ns_df, sn_df, pc_df = _aggregate_closed_loop(
-            cl_by_band[cur_band], bm_by_band[cur_band], band=cur_band, n_boot=n_boot, n_perm=n_perm,
+    tables: list[tuple[str, pd.DataFrame]] = []
+    if cl_bands:
+        nc_frames, ns_frames, sn_frames, pc_frames = [], [], [], []
+        for cur_band in cl_bands:
+            nc_df, ns_df, sn_df, pc_df = _aggregate_closed_loop(
+                cl_by_band[cur_band],
+                bm_by_band[cur_band],
+                band=cur_band,
+                n_boot=n_boot,
+                n_perm=n_perm,
+            )
+            nc_frames.append(nc_df)
+            ns_frames.append(ns_df)
+            sn_frames.append(sn_df)
+            pc_frames.append(pc_df)
+
+        all_null_cal = pd.concat(nc_frames, ignore_index=True)
+        total_tests = int(all_null_cal["n_tests"].sum())
+        overall_fpr = float(int(all_null_cal["n_reject"].sum()) / total_tests)
+        overall_thresh = binomial_fpr_upper_bound(total_tests)
+        all_null_cal["overall_n_tests"] = total_tests
+        all_null_cal["overall_fpr"] = overall_fpr
+        all_null_cal["overall_fpr_threshold"] = overall_thresh
+        all_null_cal["overall_fpr_pass"] = bool(
+            overall_fpr <= overall_thresh + DEEP_THRESHOLD_ATOL
         )
-        nc_frames.append(nc_df)
-        ns_frames.append(ns_df)
-        sn_frames.append(sn_df)
-        pc_frames.append(pc_df)
+        tables.extend((
+            ("closed_loop_null_calibration", all_null_cal),
+            ("closed_loop_null_surplus", pd.concat(ns_frames, ignore_index=True)),
+            ("closed_loop_sensitivity", pd.concat(sn_frames, ignore_index=True)),
+            ("closed_loop_cerebellum_positive_control", pd.concat(pc_frames, ignore_index=True)),
+        ))
 
-        sum_df, ins_df, med_df = _aggregate_buried_cortex(bc_by_band[cur_band], band=cur_band)
-        sum_frames.append(sum_df)
-        ins_frames.append(ins_df)
-        med_frames.append(med_df)
+    if bc_bands:
+        sum_frames, ins_frames, med_frames = [], [], []
+        for cur_band in bc_bands:
+            sum_df, ins_df, med_df = _aggregate_buried_cortex(bc_by_band[cur_band], band=cur_band)
+            sum_frames.append(sum_df)
+            ins_frames.append(ins_df)
+            med_frames.append(med_df)
+        tables.extend((
+            ("buried_cortex_summary", pd.concat(sum_frames, ignore_index=True)),
+            ("buried_cortex_insula_verdict", pd.concat(ins_frames, ignore_index=True)),
+            ("buried_cortex_medial_spillover", pd.concat(med_frames, ignore_index=True)),
+        ))
 
-    all_null_cal = pd.concat(nc_frames, ignore_index=True)
-    total_tests = int(all_null_cal["n_tests"].sum())
-    overall_fpr = float(int(all_null_cal["n_reject"].sum()) / total_tests)
-    overall_thresh = binomial_fpr_upper_bound(total_tests)
-    all_null_cal["overall_n_tests"] = total_tests
-    all_null_cal["overall_fpr"] = overall_fpr
-    all_null_cal["overall_fpr_threshold"] = overall_thresh
-    all_null_cal["overall_fpr_pass"] = bool(overall_fpr <= overall_thresh + DEEP_THRESHOLD_ATOL)
-
-    tables = (
-        ("closed_loop_null_calibration", all_null_cal),
-        ("closed_loop_null_surplus", pd.concat(ns_frames, ignore_index=True)),
-        ("closed_loop_sensitivity", pd.concat(sn_frames, ignore_index=True)),
-        ("closed_loop_cerebellum_positive_control", pd.concat(pc_frames, ignore_index=True)),
-        ("buried_cortex_summary", pd.concat(sum_frames, ignore_index=True)),
-        ("buried_cortex_insula_verdict", pd.concat(ins_frames, ignore_index=True)),
-        ("buried_cortex_medial_spillover", pd.concat(med_frames, ignore_index=True)),
-    )
     outputs = tuple(
         save_table(rep_dir / f"{stem}.tsv", frame, sidecar=False, format_cells=True)
         for stem, frame in tables
@@ -1636,8 +1675,9 @@ def aggregate_leakage_test(
         settings={
             "out_dir": str(root),
             "report_dir": str(rep_dir),
-            "bands": list(band_tuple),
-            "benchmark_dir": str(benchmark_root),
+            "closed_loop_bands": list(cl_bands),
+            "buried_cortex_bands": list(bc_bands),
+            "benchmark_dir": str(benchmark_root) if benchmark_root is not None else None,
             "n_subjects": len(subject_tuple),
             "n_boot": int(n_boot),
             "n_perm": int(n_perm),

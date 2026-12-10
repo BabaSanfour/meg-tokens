@@ -122,7 +122,8 @@ def test_verified_benchmark_dir_required_for_leakage_test(tmp_path):
         dslt.aggregate_leakage_test(
             out_dir,
             benchmark_dir=bench_dir,
-            bands=("beta",),
+            closed_loop_bands=("beta",),
+            buried_cortex_bands=("beta",),
             subjects=("H01",),
         )
     proj = SimpleNamespace(bids_root=tmp_path, subjects_dir=tmp_path, task="tokens")
@@ -243,7 +244,7 @@ def leakage_test_n32_report(tmp_path_factory):
                     else (
                         lcb.get(mom, 1.0 + zi)
                         if name == "Left-Cerebellum-Cortex"
-                        else 1.0 + zi
+                        else (3.0 + zi if name == "Left-Caudate" else 1.0 + zi)
                     )
                 ),
             }
@@ -292,7 +293,8 @@ def leakage_test_n32_report(tmp_path_factory):
     dslt.aggregate_leakage_test(
         root,
         benchmark_dir=root,
-        bands=("beta",),
+        closed_loop_bands=("beta",),
+        buried_cortex_bands=("beta",),
         subjects=subs,
         n_boot=200,
         n_perm=2000,
@@ -364,7 +366,10 @@ def test_aggregate_leakage_test_n32(leakage_test_n32_report):
     bs_40 = sens[("sloreta", "dss", "Brain-Stem", "Brain-Stem", 40.0)]
     assert caud_20["sensitivity_flag"] == "UNDERPOWERED"
     assert caud_40["q80_nam"] == "40.0"
-    assert (w3["q80_nam"], w3["worst_member"]) == (">40", "Left-Putamen")
+    assert float(caud_40["attenuation_ratio"]) > 0.0
+    assert (w3["q80_nam"], w3["worst_member"], w3["attenuation_ratio"]) == (
+        ">40", "Left-Putamen", "NaN",
+    )
     assert bs_40["sensitivity_flag"] == "not computed"
     h01_p = root / "closed_loop" / "sub-H01_proc-dss_band-beta_closed_loop.h5"
     for ds_key in ("null/sloreta/obs_db_mean", "injections/sloreta/obs_db_mean"):
@@ -376,7 +381,8 @@ def test_aggregate_leakage_test_n32(leakage_test_n32_report):
                 dslt.aggregate_leakage_test(
                     root,
                     benchmark_dir=root,
-                    bands=("beta",),
+                    closed_loop_bands=("beta",),
+                    buried_cortex_bands=("beta",),
                     subjects=subs,
                     n_boot=20,
                     n_perm=100,
@@ -412,3 +418,28 @@ def test_aggregate_buried_cortex_n32(leakage_test_n32_report):
     assert bc_m[("sloreta", "dss", "L_8BM_ROI-lh", "R_8BM_ROI-rh")]["relation"] == (
         "contralateral_homologue"
     )
+
+
+def test_aggregate_leakage_test_disjoint_bands(leakage_test_n32_report, tmp_path):
+    root, subs, _ = leakage_test_n32_report
+    cl_dir = tmp_path / "cl_only"
+    cl_dir.mkdir()
+    (cl_dir / "closed_loop").symlink_to(root / "closed_loop")
+    cl_res = dslt.aggregate_leakage_test(
+        cl_dir,
+        benchmark_dir=root,
+        closed_loop_bands=("beta",),
+        subjects=subs,
+        n_boot=20,
+        n_perm=100,
+    )
+    assert len(cl_res.outputs) == 4
+    bc_dir = tmp_path / "bc_only"
+    bc_dir.mkdir()
+    (bc_dir / "buried_cortex").symlink_to(root / "buried_cortex")
+    bc_res = dslt.aggregate_leakage_test(
+        bc_dir, buried_cortex_bands=("beta",), subjects=subs, n_boot=20, n_perm=100,
+    )
+    assert len(bc_res.outputs) == 3
+    with pytest.raises(ValueError, match="At least one band|Provide at least one band"):
+        dslt.aggregate_leakage_test(tmp_path, subjects=subs)
