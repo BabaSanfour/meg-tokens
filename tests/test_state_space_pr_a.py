@@ -392,7 +392,7 @@ def test_a2_shared_quintile_matched_dt_exact() -> None:
     )
     row = m1.set_index("window").loc["pre_500ms"]
     assert float(row["mean_diff"]) == pytest.approx(3.0, abs=1e-10)
-    assert tuple(row[["n_subjects", "n_subjects_excluded", "n_common_bins"]]) == (6, 1, 30 / 7)
+    assert tuple(row[["n_subjects", "n_subjects_excluded", "mean_n_common_bins"]]) == (6, 1, 30 / 7)
 
 
 def test_addition2_commitment_and_rise_ols_decouples_speed_offset() -> None:

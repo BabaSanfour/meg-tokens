@@ -1085,9 +1085,10 @@ def panel_a2f_trajectory_planes_2d(
         lead=(
             f"Descriptive 2D state-space trajectory planes ({cell}, no statistical test) from "
             "first token (square) through estimated commitment (circle) to the button press "
-            "(diamond). Ellipse widths show per-axis 95% participant intervals at estimated "
-            'commitment and the press. When only "urgency" has a name, the other axis is the '
-            "highest-ranked remaining replicated component."
+            "(diamond). Ellipse width and height show the 95% confidence interval of the mean "
+            "across participants on each axis, at estimated commitment and at the press. "
+            'When only "urgency" has a name, the other axis is the highest-ranked remaining '
+            "replicated component."
         ),
     )
 

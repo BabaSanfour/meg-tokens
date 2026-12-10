@@ -927,7 +927,7 @@ def compute_shared_quintile_fast_vs_slow(
                 {
                     **pre,
                     **subject_summary_row(diffs),
-                    "n_common_bins": n_common,
+                    "mean_n_common_bins": n_common,
                     "n_subjects_excluded": n_total - len(diffs),
                 }
             )
