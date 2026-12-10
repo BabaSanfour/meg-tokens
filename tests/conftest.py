@@ -498,8 +498,6 @@ def synth_deep_mixed():
         subjects_dir=Path("."),
         operator=clean_op,
         rank=20,
-        fwd_path=Path("fwd.fif"),
-        inv_path=Path("inv.fif"),
         fwd=fwd,
         inv=inv,
         fwd_clean=fwd_c,

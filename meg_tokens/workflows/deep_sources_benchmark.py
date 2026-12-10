@@ -342,7 +342,7 @@ def run_injection_subject_band(
         null_res.pop("lcmv_filters_0"),
         {"deep": deep_groups},
     )
-    ctf_w = {method: res["deep"][0] for method, res in ctf_by_method.items()}
+    ctf_w = {method: res["deep"] for method, res in ctf_by_method.items()}
 
     n_ctx_labels = len(assets.labels)
     label_names = [label.name for label in assets.labels]

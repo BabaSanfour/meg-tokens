@@ -193,7 +193,7 @@ def _leakage_test_rep_task(
 ) -> dict[str, Any]:
     er_rng, ctx_rng = task
     er_seg_r = phase_randomised_emptyroom(er_rfft, n_er, n_sim, er_rng)
-    raw_leak_r, _ = simulate_cortical_null_raw(
+    raw_leak_r = simulate_cortical_null_raw(
         assets.sim_info, assets.fwd_ctx_mag, assets.labels, w_base_hat, w_targ_hat,
         er_seg_r, snr_meas, band, onsets, base_len, targ_len, ctx_rng,
     )
@@ -259,8 +259,6 @@ def run_leakage_test_recording(
 
     return {
         "snr_meas": snr_meas,
-        "w_base_hat": w_base_hat,
-        "w_targ_hat": w_targ_hat,
         "lcmv_imag_ratio_max": imag_max,
         "methods": method_out,
     }
@@ -298,7 +296,7 @@ def _leakage_test_null_task(
 ) -> tuple[dict[str, Any], np.ndarray | None]:
     block_idx, er_obs_rng, ctx_obs_rng, leak_er_rngs, leak_rngs = task
     er_obs = phase_randomised_emptyroom(er_rfft, n_er, n_sim, er_obs_rng)
-    raw_b, _ = simulate_cortical_null_raw(
+    raw_b = simulate_cortical_null_raw(
         run_assets.sim_info, run_assets.fwd_ctx_mag, run_assets.labels, w_base, w_targ,
         er_obs, float(run_assets.snr_rec), band, onsets, base_len, targ_len, ctx_obs_rng,
     )
@@ -622,10 +620,8 @@ def run_buried_cortex_subject_band(
     )
     ctf_data = {
         method: {
-            "ctf_insula_ctx360": ctf_raw[method]["insula"][0],
-            "ctf_insula_row_energy": ctf_raw[method]["insula"][1],
-            "ctf_medial_ctx360": ctf_raw[method]["medial"][0],
-            "ctf_medial_row_energy": ctf_raw[method]["medial"][1],
+            "ctf_insula_ctx360": ctf_raw[method]["insula"],
+            "ctf_medial_ctx360": ctf_raw[method]["medial"],
         }
         for method in SOURCE_METHODS
     }
@@ -706,7 +702,6 @@ def run_buried_cortex_subject_band(
             method: {
                 "null_ctx_base_power": null_pooled[method]["base_power"][:, :n_ctx],
                 "null_ctx_targ_power": null_pooled[method]["targ_power"][:, :n_ctx],
-                "tau_pow_ctx": null_pooled[method]["tau_pow"][:n_ctx],
                 **bc_methods[method],
                 **ctf_data[method],
             }

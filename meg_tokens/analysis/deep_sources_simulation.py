@@ -99,8 +99,6 @@ class SubjectRun1Assets:
     subjects_dir: Path
     operator: np.ndarray
     rank: int
-    fwd_path: Path
-    inv_path: Path
     fwd: mne.Forward
     inv: mne.minimum_norm.InverseOperator
     fwd_clean: mne.Forward
@@ -118,7 +116,6 @@ class SubjectRun1Assets:
     structures: dict[str, np.ndarray]
     avg_mat: Any
     er_clean: np.ndarray
-    noise_cov_path: Path | None = None
     band_noise_cov: mne.Covariance | None = None
     snr_rec: float | None = None
     er_band_power: float | None = None
@@ -325,7 +322,7 @@ def simulate_cortical_null_raw(
     base_len: int,
     targ_len: int,
     rng: np.random.Generator,
-) -> tuple[mne.io.RawArray, float]:
+) -> mne.io.RawArray:
     """Generate one SNR-matched cortex-only null block via MNE forward simulation."""
     sfreq = float(info["sfreq"])
     n_sim = int(er_seg.shape[1])
@@ -382,8 +379,7 @@ def simulate_cortical_null_raw(
     tr_er = float(np.trace(cov_er_sim.data))
     tr_ctx = float(np.trace(cov_ctx_sim.data))
     scale_sim = float(np.sqrt(float(snr_rec) * tr_er / tr_ctx))
-    raw_null = mne.io.RawArray(scale_sim * y_ctx + er_seg, info.copy(), verbose=False)
-    return raw_null, float(scale_sim * pre)
+    return mne.io.RawArray(scale_sim * y_ctx + er_seg, info.copy(), verbose=False)
 
 
 def simulate_burst_raw(
@@ -527,7 +523,7 @@ def _null_block_task(
     targ_len: int,
 ) -> dict[str, Any]:
     block_idx, er_seg, rolled, block_rng = task
-    raw_b, _ = simulate_cortical_null_raw(
+    raw_b = simulate_cortical_null_raw(
         assets.sim_info,
         assets.fwd_ctx_mag,
         assets.labels,
@@ -656,10 +652,10 @@ def resolution_ctf_by_method(
     assets: SubjectRun1Assets,
     lcmv_filters: mne.beamformer.Beamformer,
     target_sets: Mapping[str, Sequence[Sequence[int]]],
-) -> dict[str, dict[str, tuple[np.ndarray, np.ndarray]]]:
-    """Compute normalised cortical CTF weights and row energy per method."""
+) -> dict[str, dict[str, np.ndarray]]:
+    """Compute normalised cortical CTF weights per method, freeing resolution matrices."""
     n_labels = len(assets.labels)
-    out: dict[str, dict[str, tuple[np.ndarray, np.ndarray]]] = {}
+    out: dict[str, dict[str, np.ndarray]] = {}
     specs = (
         ("sloreta", assets.inv, assets.inv["src"]),
         ("lcmv", lcmv_filters, assets.fwd["src"]),
@@ -669,11 +665,10 @@ def resolution_ctf_by_method(
         n_cortex = int(src_ref[0]["nuse"] + src_ref[1]["nuse"])
         ctx_ind = assets.avg_mat[:n_labels, :n_cortex].copy()
         ctx_ind.data = np.ones_like(ctx_ind.data)
-        method_out: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        method_out: dict[str, np.ndarray] = {}
         for key, targets in target_sets.items():
             index_groups = [np.asarray(group, dtype=int).tolist() for group in targets]
             weights = np.zeros((len(index_groups), n_labels), dtype=np.float64)
-            row_energy = np.zeros(len(index_groups), dtype=np.float64)
             for row_i, idx in enumerate(index_groups):
                 ctf = mne.minimum_norm.get_cross_talk(
                     resmat,
@@ -693,8 +688,7 @@ def resolution_ctf_by_method(
                         f"Zero cortical CTF energy for {method} target '{key}' row {row_i}"
                     )
                 weights[row_i] = raw / total
-                row_energy[row_i] = total
-            method_out[key] = (weights, row_energy)
+            method_out[key] = weights
         out[method] = method_out
         del resmat
     return out
@@ -859,7 +853,6 @@ def load_run1_assets(
     er_mag = er_raw_pre.get_data(picks=mag_names).astype(np.float64, copy=False)
     er_clean = np.ascontiguousarray(operator @ er_mag, dtype=np.float64)
 
-    noise_cov_path: Path | None = None
     band_noise_cov: mne.Covariance | None = None
     er_band_power: float | None = None
     if band is not None:
@@ -883,8 +876,6 @@ def load_run1_assets(
         subjects_dir=subjects_dir,
         operator=operator,
         rank=int(rank),
-        fwd_path=fwd_path,
-        inv_path=inv_path,
         fwd=fwd,
         inv=inv,
         fwd_clean=fwd_clean,
@@ -902,7 +893,6 @@ def load_run1_assets(
         structures=structures,
         avg_mat=avg_mat,
         er_clean=er_clean,
-        noise_cov_path=noise_cov_path,
         band_noise_cov=band_noise_cov,
         snr_rec=snr_val,
         er_band_power=er_band_power,

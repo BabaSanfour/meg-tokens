@@ -68,7 +68,7 @@ def test_leakage_test_snr_option_b(synth_deep_mixed, monkeypatch):
     s = synth_deep_mixed
     n_ctx = len(s.labels)
     onsets, bl, tl, _ = dss.make_trial_grid(s.sfreq, s.er_clean.shape[1], 100)
-    raw_obs, _ = dss.simulate_cortical_null_raw(
+    raw_obs = dss.simulate_cortical_null_raw(
         s.info,
         s.fwd_ctx_mag,
         s.labels,
