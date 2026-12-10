@@ -396,46 +396,62 @@ def panel_a1a_replication_summary(
 
 
 def panel_a1b_anatomical_loadings(layout: Layout, naming_df: DF, out_dir: Path) -> PanelOut:
-    """Panel A1b: 22-section Glasser squared weight share heatmap."""
+    """Panel A1b: 22-section Glasser squared weight share relative to the section parcel count."""
     anat_df = load_table(layout.table("components", "anatomical_loadings.tsv"))
     pairs, sections = _replicated_pairs(naming_df), list(const.GLASSER_SECTIONS)
+    n_parcels = np.array([len(const.GLASSER_SECTIONS[sec]) for sec in sections], dtype=float)
     mat = np.zeros((len(sections), max(len(pairs), 1)), dtype=float)
     for c_i, (band, comp) in enumerate(pairs):
         sub = _where(anat_df, band=band, component=comp)
         shares = dict(zip(sub["region_group"], sub["weight_sq_share"], strict=False))
         mat[:, c_i] = [float(shares.get(sec, 0.0)) for sec in sections]
+    mat /= (n_parcels / n_parcels.sum())[:, None]
     xlabels = [_component_meta(naming_df, b, c)["title"] for b, c in pairs]
+    # Section groups in the order of const.GLASSER_SECTIONS: (name, number of sections).
+    groups = (
+        ("Visual", 5),
+        ("Sensorimotor\nand premotor", 3),
+        ("Opercular, auditory\nand insular", 4),
+        ("Temporal, parietal and\nposterior cingulate", 6),
+        ("Prefrontal", 4),
+    )
+    ends = np.cumsum([n for _, n in groups])
+    label = "Share ÷ parcel fraction (1 = uniform)"
     with style.apply_paper_panel_style():
-        fig, (ax, bars) = plt.subplots(
-            1,
-            2,
-            sharey=True,
-            figsize=(style.WIDTH_DOUBLE_IN, 4.2),
-            width_ratios=(4, 1),
-            layout="constrained",
-        )
-        im = ax.imshow(mat, aspect="auto", cmap="Greys", vmin=0.0, vmax=max(float(mat.max()), 0.1))
-        bars.barh(np.arange(len(sections)), mat.mean(axis=1), color=style.INK)
-        bars.set(xlabel="Mean share")
-        for div in (4.5, 7.5, 11.5, 17.5):
-            ax.axhline(div, color=style.INK_SECONDARY, lw=0.6, ls=":")
-        ax.set(
-            yticks=range(len(sections)),
-            xticks=range(len(xlabels)),
-            title="Squared loading share across 22 Glasser cortical sections",
-        )
+        fig, ax = plt.subplots(figsize=(style.WIDTH_DOUBLE_IN, 4.2), layout="constrained")
+        im = ax.imshow(mat, aspect="auto", cmap="Blues", vmin=0.0, vmax=5.0)
+        for end in ends[:-1]:
+            ax.axhline(end - 0.5, color=style.INK_SECONDARY, lw=0.6, ls=":")
+        for (name, n), end in zip(groups, ends, strict=True):
+            ax.text(
+                1.01,
+                end - (n + 1) / 2,
+                name,
+                ha="left",
+                va="center",
+                color=style.INK_SECONDARY,
+                transform=ax.get_yaxis_transform(),
+            )
+        ax.set(yticks=range(len(sections)), xticks=range(len(xlabels)), title=label)
         ax.set_yticklabels(sections, fontsize=5.8)
         ax.set_xticklabels(xlabels, rotation=35, ha="right", fontsize=5.8)
-        fig.colorbar(im, ax=ax, fraction=0.025, pad=0.02, label="Weight squared share")
+        fig.colorbar(im, ax=ax, fraction=0.025, pad=0.02, extend="max", label=label)
         return _finish(
             fig,
             out_dir,
             "panel_A1b_anatomical_loadings",
             (
-                "Squared loading share across 22 Glasser cortical sections for every replicated "
-                "component. The bars show the mean share across components in each section. "
-                "Dotted lines mark visual, sensorimotor and premotor, insular and opercular, "
-                "and prefrontal sections."
+                "For every replicated component, the share of its squared loadings over the 360 "
+                "regions that falls in each of 22 Glasser cortical sections, with left and right "
+                "hemispheres pooled, divided by the section's parcel fraction. The parcel "
+                "fraction is the section's number of parcels divided by the 180 parcels of one "
+                "hemisphere (1/180 for primary visual cortex, 15/180 for anterior cingulate and "
+                "medial prefrontal cortex), so that large sections are not favoured by their "
+                "size alone. A value of 1 (uniform) is the share a component with equal squared "
+                "weight on every region would give to that section; values above 5 take the "
+                "darkest colour. Dotted lines separate five groups of sections, named at the "
+                "right: visual; sensorimotor and premotor; opercular, auditory and insular; "
+                "temporal, parietal and posterior cingulate; prefrontal."
             ),
             naming_df,
             pairs,
