@@ -370,11 +370,20 @@ PLANNED_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
     ),
 }
 MOTOR_BETA_ROIS: Final[tuple[str, ...]] = ("M1_S1", "PMd")
-# Lateralization frame -> (band, planned region) whose curve is correlated with every replicated PC
-ALIGNMENT_ROIS: Final[dict[str, tuple[str, str]]] = {
-    "choice": ("beta", "M1_S1"),
-    "evidence_window": ("alpha", "visual"),
-}
+# (frame, band, planned region) curves correlated with every replicated PC; the first sets
+# choice_a7_pass, the others are descriptive
+ALIGNMENT_ROIS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("choice", "beta", "M1_S1"),
+    ("choice", "beta", "PMd"),
+    ("evidence_window", "alpha", "visual"),
+    ("token_by_token", "alpha", "visual"),
+)
+STIMULUS_MODES: Final[tuple[str, ...]] = (
+    "evidence_window",
+    "leading_timevarying",
+    "token_by_token",
+    "peri_token",
+)
 HEMISPHERE_MEASURES: Final[tuple[str, ...]] = ("contra", "ipsi", "contra_minus_ipsi", "bilateral")
 PERI_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-0.1, 0.5)
 PERI_TOKEN_MIN_BEFORE_PRESS_S: Final[float] = 0.15
