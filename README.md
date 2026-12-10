@@ -83,7 +83,7 @@ python -m venv .venv
 ```
 
 Python 3.12 is the floor (`coco-pipe` requires >=3.12; `coco-pipe`, pinned at
-`3eb7ee1`, also requires `mne-bids>=0.21`) and 3.13 is what the desktop and
+`9cdf52c`, also requires `mne-bids>=0.21`) and 3.13 is what the desktop and
 `fir` run.
 
 **`pyddm` lives in the `modeling` extra.** A bare `pip install -e .` yields an

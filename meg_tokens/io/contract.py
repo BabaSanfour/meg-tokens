@@ -1,4 +1,4 @@
-"""Derivative path, tabular, and JSON sidecar I/O contract.
+"""Derivative path, tabular, JSON, and HDF5 I/O contract.
 
 The project uses MNE-native files for raw/epochs/source objects, HDF5 for
 analysis tensors, and TSV/CSV tables with JSON sidecars.
@@ -7,14 +7,16 @@ analysis tensors, and TSV/CSV tables with JSON sidecars.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Mapping, Optional, Union
+from typing import Any, Optional, Union
 
+import h5py
 import numpy as np
 import pandas as pd
+from coco_pipe.io import atomic_path
 
 from meg_tokens.core.constants import DEFAULT_TASK
-
 
 PathLike = Union[str, Path]
 
@@ -100,7 +102,8 @@ def sidecar_path(array_path: PathLike) -> Path:
     return path.with_name(f"{path.name}.json")
 
 
-def _json_default(value: Any) -> Any:
+def json_default(value: Any) -> Any:
+    """Convert NumPy values, paths, and mappings to JSON-serializable objects."""
     if isinstance(value, np.ndarray):
         return value.tolist()
     if isinstance(value, np.generic):
@@ -112,27 +115,74 @@ def _json_default(value: Any) -> Any:
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
+def save_json(
+    path: PathLike,
+    payload: Any,
+    *,
+    sort_keys: bool = False,
+) -> Path:
+    """Atomically write formatted JSON with a trailing newline."""
+    out_path = Path(path)
+    ensure_dir(out_path.parent)
+    text = json.dumps(payload, indent=2, sort_keys=sort_keys, default=json_default) + "\n"
+    with atomic_path(out_path) as tmp:
+        Path(tmp).write_text(text, encoding="utf-8")
+    return out_path
+
+
+def save_sidecar(path: PathLike, metadata: Mapping[str, Any]) -> Path:
+    """Write a JSON sidecar next to any derivative file or file base."""
+    return save_json(sidecar_path(path), metadata, sort_keys=True)
+
+
+def _format_cell(value: Any) -> str:
+    """Format a scalar cell value for compact report tables."""
+    if value is None or value is pd.NA:
+        return "n/a"
+    if isinstance(value, (bool, np.bool_)):
+        return "True" if bool(value) else "False"
+    if isinstance(value, (int, np.integer)):
+        return str(int(value))
+    if isinstance(value, (float, np.floating)):
+        val = float(value)
+        return "NaN" if np.isnan(val) else f"{val:.6g}"
+    return str(value)
+
+
 def save_table(
     path: PathLike,
-    table: pd.DataFrame,
+    table: pd.DataFrame | Sequence[Mapping[str, Any]],
     *,
     metadata: Optional[Mapping[str, Any]] = None,
+    sidecar: bool = True,
+    format_cells: bool = False,
 ) -> Path:
-    """Save a tabular derivative with a JSON sidecar."""
+    """Atomically save a tabular derivative with an optional JSON sidecar."""
     out_path = Path(path)
     ensure_dir(out_path.parent)
     sep = "\t" if out_path.suffix == ".tsv" else ","
-    table.to_csv(out_path, index=False, sep=sep)
-    save_sidecar(
-        out_path,
-        {
-            "format": "tsv+json" if sep == "\t" else "csv+json",
-            "schema_version": 1,
-            "n_rows": int(len(table)),
-            "columns": list(table.columns),
-            "metadata": metadata or {},
-        },
-    )
+    if isinstance(table, pd.DataFrame):
+        frame = table.map(_format_cell) if format_cells else table
+    else:
+        cols = list(dict.fromkeys(key for row in table for key in row))
+        if format_cells:
+            rows = [{col: _format_cell(row.get(col)) for col in cols} for row in table]
+            frame = pd.DataFrame(rows, columns=cols)
+        else:
+            frame = pd.DataFrame(table, columns=cols)
+    with atomic_path(out_path) as tmp:
+        frame.to_csv(tmp, index=False, sep=sep, lineterminator="\n")
+    if sidecar:
+        save_sidecar(
+            out_path,
+            {
+                "format": "tsv+json" if sep == "\t" else "csv+json",
+                "schema_version": 1,
+                "n_rows": int(len(frame)),
+                "columns": list(frame.columns),
+                "metadata": metadata or {},
+            },
+        )
     return out_path
 
 
@@ -147,11 +197,80 @@ def load_table(
     return pd.read_csv(table_path, sep=sep, converters=converters, low_memory=False)
 
 
-def save_sidecar(path: PathLike, metadata: Mapping[str, Any]) -> Path:
-    """Write a JSON sidecar next to any derivative file or file base."""
-    out_path = sidecar_path(path)
+def _is_str_sequence(value: Any) -> bool:
+    return isinstance(value, (list, tuple)) and bool(value) and isinstance(value[0], str)
+
+
+def _write_h5_group(
+    group: h5py.Group,
+    mapping: Mapping[str, Any],
+    *,
+    compress_min_size: int | None,
+    compression_opts: int,
+) -> None:
+    str_dtype = h5py.string_dtype(encoding="utf-8")
+    for key, value in mapping.items():
+        if isinstance(value, Mapping):
+            _write_h5_group(
+                group.create_group(key),
+                value,
+                compress_min_size=compress_min_size,
+                compression_opts=compression_opts,
+            )
+            continue
+        if isinstance(value, str):
+            group.create_dataset(key, data=value, dtype=str_dtype)
+            continue
+        create_kwargs: dict[str, Any] = {}
+        if _is_str_sequence(value):
+            data: Any = np.asarray(value, dtype=object)
+            create_kwargs["dtype"] = str_dtype
+        elif isinstance(value, np.ndarray):
+            is_obj_str = (
+                value.dtype == object
+                and value.size > 0
+                and isinstance(value.flat[0], str)
+            )
+            if value.dtype.kind == "U" or is_obj_str:
+                data = np.asarray(value, dtype=object)
+                create_kwargs["dtype"] = str_dtype
+            else:
+                data = value
+        else:
+            data = np.asarray(value)
+            if data.dtype.kind == "U":
+                data = np.asarray(value, dtype=object)
+                create_kwargs["dtype"] = str_dtype
+        if (
+            compress_min_size is not None
+            and isinstance(data, np.ndarray)
+            and data.ndim >= 2
+            and data.size > compress_min_size
+        ):
+            create_kwargs["compression"] = "gzip"
+            create_kwargs["compression_opts"] = int(compression_opts)
+        group.create_dataset(key, data=data, **create_kwargs)
+
+
+def write_hdf5_tree(
+    path: PathLike,
+    tree: Mapping[str, Any],
+    *,
+    attrs: Optional[Mapping[str, Any]] = None,
+    compress_min_size: Optional[int] = None,
+    compression_opts: int = 4,
+) -> Path:
+    """Atomically write nested dicts, arrays, strings, and scalars to an HDF5 file."""
+    out_path = Path(path)
     ensure_dir(out_path.parent)
-    with out_path.open("w", encoding="utf-8") as f:
-        json.dump(metadata, f, indent=2, sort_keys=True, default=_json_default)
-        f.write("\n")
+    with atomic_path(out_path) as tmp:
+        with h5py.File(tmp, "w") as handle:
+            _write_h5_group(
+                handle,
+                tree,
+                compress_min_size=compress_min_size,
+                compression_opts=compression_opts,
+            )
+            if attrs:
+                handle.attrs.update(attrs)
     return out_path

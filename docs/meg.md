@@ -237,7 +237,7 @@ filters), and slices validated epoch windows.
 (`meg_tokens/workflows/{trial_tables,state_space,geometry}.py`, configured
 through `config/state_space.toml.template` with default
 `output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`) runs
-through `coco-pipe` (pinned at `3eb7ee1` in `pyproject.toml`, which requires
+through `coco-pipe` (pinned at `9cdf52c` in `pyproject.toml`, which requires
 `mne-bids>=0.21`), while this repository handles MEG preprocessing, source
 inversion, band power, and storage. When `subjects` is omitted from the TOML
 file, Steps 1–3 discover participants with staged MEG via

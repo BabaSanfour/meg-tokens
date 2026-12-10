@@ -19,7 +19,7 @@ import pandas as pd
 
 from meg_tokens.analysis.pca import fit_pca, pca_replication
 from meg_tokens.core import StateSpaceConfig, WorkflowResult, constants as const
-from meg_tokens.io import DerivativeLayout, StateSpaceLayout, require_file
+from meg_tokens.io import DerivativeLayout, StateSpaceLayout, require_file, write_hdf5_tree
 from meg_tokens.io.provenance import (
     STATE_SPACE_PACKAGES,
     runtime_provenance,
@@ -52,21 +52,6 @@ def _read_trials(run_layout: StateSpaceLayout, subject: str, lock: str) -> pd.Da
         purpose=f"{subject} {lock} trial table",
     )
     return pd.read_csv(path, sep="\t", low_memory=False)
-
-
-def _write_h5(path: Path, datasets: Mapping[str, Any], attrs: Mapping[str, Any]) -> Path:
-    """Write flat or one-level grouped HDF5 datasets and root attributes."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with h5py.File(path, "w") as handle:
-        for key, val in datasets.items():
-            if isinstance(val, Mapping):
-                grp = handle.create_group(key)
-                for sub_key, sub_val in val.items():
-                    grp.create_dataset(sub_key, data=sub_val)
-            else:
-                handle.create_dataset(key, data=val)
-        handle.attrs.update(attrs)
-    return path
 
 
 def _load_band_container(
@@ -409,7 +394,9 @@ def fit_state_space_basis(
             "baseline_window_s": list(const.DB_RUN_BASELINE_S),
             "min_trials_flag": int(const.RUN_BASELINE_MIN_TRIALS),
         }
-        outputs.append(_write_h5(run_layout.pca_run_baselines(), rb_datasets, rb_attrs))
+        outputs.append(
+            write_hdf5_tree(run_layout.pca_run_baselines(), rb_datasets, attrs=rb_attrs)
+        )
 
     summary_frames: list[pd.DataFrame] = []
     for band, keep, res in zip(bands, keep_regions_by_band, fit_band_res, strict=True):
@@ -419,7 +406,7 @@ def fit_state_space_basis(
         kept_sources = cortex_sources[keep]
         dropped_sources = cortex_sources[~keep]
         outputs.append(
-            _write_h5(
+            write_hdf5_tree(
                 run_layout.pca_band(band=band),
                 {
                     **summary,
@@ -430,7 +417,7 @@ def fit_state_space_basis(
                     "dropped_sources": np.array(dropped_sources, dtype="S"),
                     "fit_times": fit_times,
                 },
-                {
+                attrs={
                     "band": band,
                     "stream": config.stream,
                     "source_method": config.source_method,
@@ -443,10 +430,10 @@ def fit_state_space_basis(
             )
         )
         outputs.append(
-            _write_h5(
+            write_hdf5_tree(
                 run_layout.pca_replication(band=band),
                 {"loo": loo_res, "split_half": sh_res},
-                {"band": band},
+                attrs={"band": band},
             )
         )
         n_top = loo_res["passed"].size

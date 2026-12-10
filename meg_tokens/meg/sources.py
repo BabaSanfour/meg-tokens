@@ -12,20 +12,24 @@ by whichever analysis needs it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import mne
 import numpy as np
 from mne.io.constants import FIFF
 
-from meg_tokens.core.constants import BAND_NAMES
+from meg_tokens.core import RunSpec
+from meg_tokens.core.constants import BAND_NAMES, VOLUME_LABELS
+from meg_tokens.io import DerivativeLayout, require_file
 from meg_tokens.meg.preprocessing import (
     HEAD_COILS,
     RESAMPLE_HZ,
     apply_temporal_trunk,
     magnetometer_names,
     read_staged_raw,
+    stream_paths,
 )
 
 COVARIANCE_METHOD = "diagonal_fixed"
@@ -33,27 +37,8 @@ BAND_COVARIANCE_METHOD = "shrunk"
 BEM_CONDUCTIVITY = (0.3,)
 BEM_ICO = 4
 SPACING = "oct6"
-# Deep structures of the mixed source space, from FreeSurfer's aseg, on a 5 mm grid.
-VOLUME_LABELS = (
-    "Left-Accumbens-area",
-    "Left-Pallidum",
-    "Left-Caudate",
-    "Left-Putamen",
-    "Left-Amygdala",
-    "Left-Hippocampus",
-    "Left-Thalamus-Proper",
-    "Left-Cerebellum-Cortex",
-    "Brain-Stem",
-    "Right-Accumbens-area",
-    "Right-Pallidum",
-    "Right-Caudate",
-    "Right-Putamen",
-    "Right-Amygdala",
-    "Right-Hippocampus",
-    "Right-Thalamus-Proper",
-    "Right-Cerebellum-Cortex",
-)
 VOLUME_SPACING_MM = 5.0
+ASEG_FILE = "aseg.mgz"
 MINDIST_MM = 5.0
 # A volume source has no surface to be normal to, so its orientation is free.
 LOOSE = {"surface": 0.2, "volume": 1.0}
@@ -176,7 +161,7 @@ def head_model(
     src += mne.setup_volume_source_space(
         subject,
         pos=VOLUME_SPACING_MM,
-        mri="aseg.mgz",
+        mri=ASEG_FILE,
         bem=bem,
         volume_label=list(VOLUME_LABELS),
         subjects_dir=subjects_dir,
@@ -189,7 +174,7 @@ def head_model(
 
 def aseg_path(subject: str, subjects_dir: str | Path) -> Path:
     """Path to a FreeSurfer subject's ``aseg.mgz`` volume."""
-    return Path(subjects_dir) / subject / "mri" / "aseg.mgz"
+    return Path(subjects_dir) / subject / "mri" / ASEG_FILE
 
 
 def deep_structures(
@@ -223,6 +208,21 @@ def deep_structures(
         verbose=False,
     )
     return {name: np.flatnonzero(weights[index] > 0) for index, name in enumerate(VOLUME_LABELS)}
+
+
+def volume_structure_map(
+    n_vol: int,
+    structures: Mapping[str, np.ndarray],
+    *,
+    names: Sequence[str] | None = None,
+    unassigned: int = -1,
+) -> np.ndarray:
+    """Map each volume source index ``0..n_vol-1`` to its structure index or ``unassigned``."""
+    mapping = np.full(int(n_vol), int(unassigned), dtype=int)
+    order = tuple(structures) if names is None else tuple(names)
+    for index, name in enumerate(order):
+        mapping[structures[name]] = index
+    return mapping
 
 
 def cleaning_operator(
@@ -263,6 +263,30 @@ def cleaning_operator(
         # How sharply the fitted map falls to zero beyond the recorded rank.
         "operator_rank_gap": rank_gap,
     }
+
+
+def load_cleaning_map(
+    layout: DerivativeLayout,
+    run: RunSpec,
+    stream: str,
+) -> tuple[mne.io.BaseRaw, np.ndarray, int, dict]:
+    """Read a stream's cleaned run, artifact estimate, and rank, and fit its cleaning map."""
+    paths = stream_paths(layout, run.subject, run.condition, run.run, stream)
+    label = f"{run.subject} {run.condition} {run.run} {stream}"
+    raw = mne.io.read_raw_fif(
+        require_file(paths["cleaned"], purpose=f"{label} cleaned"),
+        preload=True,
+        verbose=False,
+    )
+    artifact = mne.io.read_raw_fif(
+        require_file(paths["artifact"], purpose=f"{label} artifact"),
+        preload=True,
+        verbose=False,
+    )
+    sidecar = require_file(paths["sidecar"], purpose=f"{label} sidecar")
+    rank = json.loads(sidecar.read_text(encoding="utf-8"))["rank"]
+    operator, record = cleaning_operator(raw, artifact, rank)
+    return raw, operator, rank, record
 
 
 def cleaned_forward(info: mne.Info, fwd: mne.Forward, operator: np.ndarray) -> mne.Forward:

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Final, Iterator, Literal, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Final, Iterator, Literal, Mapping, Sequence
 
 import matplotlib.pyplot as plt
 import numpy as np
+from coco_pipe.io import atomic_path
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
@@ -113,3 +115,22 @@ def panel_label(
         color=INK,
         annotation_clip=False,
     )
+
+
+def save_figure(
+    fig: Figure,
+    path: str | Path,
+    *,
+    dpi: int = SAVEFIG_DPI,
+    bbox_inches: str | None = "tight",
+    **kwargs: Any,
+) -> Path:
+    """Atomically save a Matplotlib figure via ``coco_pipe.io.atomic_path``."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    save_kwargs: dict[str, Any] = {"dpi": dpi, "bbox_inches": bbox_inches, **kwargs}
+    if "format" not in save_kwargs and target.suffix:
+        save_kwargs["format"] = target.suffix.lstrip(".")
+    with atomic_path(target) as tmp:
+        fig.savefig(tmp, **save_kwargs)
+    return target

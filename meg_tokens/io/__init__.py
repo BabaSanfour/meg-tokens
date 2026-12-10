@@ -3,11 +3,14 @@
 from .contract import (
     derivative_path,
     ensure_dir,
+    json_default,
     load_table,
     require_file,
+    save_json,
     save_sidecar,
     save_table,
     sidecar_path,
+    write_hdf5_tree,
 )
 from .layout import DerivativeLayout, StateSpaceLayout
 from .provenance import (
@@ -22,11 +25,14 @@ __all__ = [
     "StateSpaceLayout",
     "derivative_path",
     "ensure_dir",
+    "json_default",
     "load_table",
     "require_file",
     "runtime_provenance",
+    "save_json",
     "save_sidecar",
     "save_table",
     "sidecar_path",
+    "write_hdf5_tree",
     "write_step_provenance",
 ]
