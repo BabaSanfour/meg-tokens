@@ -902,7 +902,8 @@ below the choice table).
 
 Archived cohort deep-structure cross-talk across all 512 rebuilt mixed-space
 operators (source rebuild `4cbbecd`, one-layer BEM; computed by the retired
-resolution-matrix leakage workflow, archived in
+resolution-matrix leakage workflow (`workflows/leakage.py` at `e6d5d62`, removed
+in `f40d8fe`), archived in
 `/nearline/rrg-kjerbi/hamza97/meg-tokens/meg-rebuild-leakage.tar` and
 summarised in `meg-rebuild-checkpoint3.tar`; median over the 32 participants
 of each participant's 8-run median; 1,199–1,777 deep sources per participant,

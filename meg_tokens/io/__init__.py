@@ -3,7 +3,6 @@
 from .contract import (
     derivative_path,
     ensure_dir,
-    json_default,
     load_table,
     require_file,
     save_json,
@@ -14,18 +13,19 @@ from .contract import (
 )
 from .layout import DerivativeLayout, StateSpaceLayout
 from .provenance import (
+    DEEP_SOURCES_PACKAGES,
     STATE_SPACE_PACKAGES,
     runtime_provenance,
     write_step_provenance,
 )
 
 __all__ = [
+    "DEEP_SOURCES_PACKAGES",
     "DerivativeLayout",
     "STATE_SPACE_PACKAGES",
     "StateSpaceLayout",
     "derivative_path",
     "ensure_dir",
-    "json_default",
     "load_table",
     "require_file",
     "runtime_provenance",

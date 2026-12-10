@@ -122,13 +122,12 @@ def save_figure(
     path: str | Path,
     *,
     dpi: int = SAVEFIG_DPI,
-    bbox_inches: str | None = "tight",
     **kwargs: Any,
 ) -> Path:
     """Atomically save a Matplotlib figure via ``coco_pipe.io.atomic_path``."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    save_kwargs: dict[str, Any] = {"dpi": dpi, "bbox_inches": bbox_inches, **kwargs}
+    save_kwargs: dict[str, Any] = {"dpi": dpi, "bbox_inches": "tight", **kwargs}
     if "format" not in save_kwargs and target.suffix:
         save_kwargs["format"] = target.suffix.lstrip(".")
     with atomic_path(target) as tmp:

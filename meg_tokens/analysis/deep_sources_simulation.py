@@ -9,7 +9,6 @@ reconstruction, leakage/spillover/AUC scoring, and evoked null synthesis.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import warnings
 from collections.abc import Callable, Mapping, Sequence
@@ -22,6 +21,7 @@ import h5py
 import mne
 import numpy as np
 from coco_pipe.dim_reduction import window_mask
+from coco_pipe.io import read_json
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 from scipy import signal, stats
 from scipy.spatial import KDTree
@@ -729,6 +729,17 @@ def score_null_leakage_gain(
     return summary
 
 
+def mannwhitney_auc(
+    pos: Sequence[float] | np.ndarray,
+    neg: Sequence[float] | np.ndarray,
+) -> float:
+    """Return the Mann-Whitney U ROC-AUC comparing ``pos`` against ``neg``."""
+    pos_arr = np.asarray(pos, dtype=np.float64)
+    neg_arr = np.asarray(neg, dtype=np.float64)
+    stat = stats.mannwhitneyu(pos_arr, neg_arr, nan_policy="raise").statistic
+    return float(stat / (pos_arr.size * neg_arr.size))
+
+
 def score_injection(
     null_rec: Mapping[str, Any],
     inj_rec: Mapping[str, Any],
@@ -766,10 +777,7 @@ def score_injection(
 
     pos_db = inj_db[:, target_col]
     neg_db = null_db[:, target_col]
-    auc_db = float(
-        stats.mannwhitneyu(pos_db, neg_db, nan_policy="raise").statistic
-        / (pos_db.size * neg_db.size)
-    )
+    auc_db = mannwhitney_auc(pos_db, neg_db)
     dle_mm = float(M_TO_MM * np.linalg.norm(all_rr[v_peak] - pos_head))
     return {
         "inj_sensor_power_ratio": power_ratio,
@@ -805,7 +813,7 @@ def load_run1_assets(
             bench_root / "osc" / f"sub-{subject}_proc-{stream}_band-{band}_osc.json",
             purpose=f"narrowband benchmark JSON for SNR lookup ({subject} {stream} {band})",
         )
-        snr_val = float(json.loads(snr_json.read_text(encoding="utf-8"))["snr_rec"])
+        snr_val = float(read_json(snr_json)["snr_rec"])
 
     layout = DerivativeLayout(project.bids_root, task=project.task)
     subjects_dir = Path(project.subjects_dir)

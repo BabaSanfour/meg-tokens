@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import itertools
-import json
 from collections.abc import Collection, Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -12,6 +11,7 @@ from typing import Any
 import mne
 import numpy as np
 import pandas as pd
+from coco_pipe.io import read_json
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 from scipy import stats
 from scipy.spatial import KDTree
@@ -23,6 +23,7 @@ from meg_tokens.analysis.deep_sources_simulation import (
     default_benchmark_dir,
     inject_and_reconstruct,
     load_run1_assets,
+    mannwhitney_auc,
     nearest_centroid_vertex,
     require_verified_benchmark_dir,
     resolution_ctf_by_method,
@@ -62,7 +63,14 @@ from meg_tokens.core.constants import (
     SOURCE_METHODS,
     VOLUME_LABELS,
 )
-from meg_tokens.io import require_file, runtime_provenance, save_json, save_table, write_hdf5_tree
+from meg_tokens.io import (
+    DEEP_SOURCES_PACKAGES,
+    require_file,
+    runtime_provenance,
+    save_json,
+    save_table,
+    write_hdf5_tree,
+)
 from meg_tokens.meg.meg_bids import resolve_subjects
 from meg_tokens.meg.sources import (
     ASEG_FILE,
@@ -73,7 +81,6 @@ from meg_tokens.meg.sources import (
     volume_structure_map,
 )
 
-_PROVENANCE_PACKAGES: tuple[str, ...] = ("mne", "coco-pipe")
 _VOLUME_INDEX: dict[str, int] = {name: idx for idx, name in enumerate(VOLUME_LABELS)}
 _TASK_GRID_SPECS: dict[str, tuple[str, tuple[str, ...] | None]] = {
     "benchmark-injection": ("all", DEEP_BENCHMARK_DEFAULT_BANDS),
@@ -401,7 +408,7 @@ def run_injection_subject_band(
     save_json(
         json_path,
         {
-            **runtime_provenance(packages=_PROVENANCE_PACKAGES),
+            **runtime_provenance(packages=DEEP_SOURCES_PACKAGES),
             "subject": subject,
             "stream": stream,
             "band": band,
@@ -566,7 +573,7 @@ def run_gamma_map_subject(
     save_json(
         json_path,
         {
-            **runtime_provenance(packages=_PROVENANCE_PACKAGES),
+            **runtime_provenance(packages=DEEP_SOURCES_PACKAGES),
             "subject": subject,
             "stream": stream,
             "evoked_floor_hits": evoked_floor_hits,
@@ -935,7 +942,7 @@ def run_controls_subject_band(
     save_json(
         json_path,
         {
-            **runtime_provenance(packages=_PROVENANCE_PACKAGES),
+            **runtime_provenance(packages=DEEP_SOURCES_PACKAGES),
             "subject": subject,
             "stream": stream,
             "band": band,
@@ -1041,21 +1048,6 @@ def evaluate_decision_rule(
     return verdicts
 
 
-def _iqr_valid(series: pd.Series) -> float:
-    valid = series.dropna()
-    return float(stats.iqr(valid)) if valid.size else float("nan")
-
-
-def _mannwhitney_auc(
-    pos: Sequence[float] | np.ndarray,
-    neg: Sequence[float] | np.ndarray,
-) -> float:
-    pos_arr = np.asarray(pos, dtype=np.float64)
-    neg_arr = np.asarray(neg, dtype=np.float64)
-    stat = stats.mannwhitneyu(pos_arr, neg_arr, nan_policy="raise").statistic
-    return float(stat / (pos_arr.size * neg_arr.size))
-
-
 def _worst_other_volume(values: np.ndarray, self_idx: int) -> tuple[float, str]:
     masked = values.copy()
     masked[self_idx] = -1.0
@@ -1108,7 +1100,7 @@ def _build_null_table(inj_records: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
             null_db_iqr=("null_db", stats.iqr),
             ctx_driver_db_med=("ctx_driver_db", "median"),
             leakage_gain_med=("leakage_gain", "median"),
-            leakage_gain_iqr=("leakage_gain", _iqr_valid),
+            leakage_gain_iqr=("leakage_gain", partial(stats.iqr, nan_policy="omit")),
             n_valid_gain=("leakage_gain", "count"),
             n_fallback_abs_denom=("used_abs_fallback", "sum"),
             n_nan_denom=("is_nan_denom", "sum"),
@@ -1196,7 +1188,7 @@ def _build_injection_table(
             mat[_VOLUME_INDEX[str(row.structure)], :] = fpr_med
 
     agg["cohort_auc_db"] = [
-        _mannwhitney_auc(pos, neg) for pos, neg in zip(agg["inj_db"], agg["null_db"], strict=True)
+        mannwhitney_auc(pos, neg) for pos, neg in zip(agg["inj_db"], agg["null_db"], strict=True)
     ]
     incoming = [
         _worst_other_volume(
@@ -1314,7 +1306,7 @@ def _build_gamma_map_table(gmap_records: Sequence[Mapping[str, Any]]) -> pd.Data
         extra_rows.append((
             float(np.mean(null_e > 0.0)),
             float(np.median(null_e / null_tot)),
-            _mannwhitney_auc(inj_e, null_e),
+            mannwhitney_auc(inj_e, null_e),
             best_in_val,
             best_in_src,
             out_val,
@@ -1411,7 +1403,7 @@ def _build_controls_table(ctrl_records: Sequence[Mapping[str, Any]]) -> pd.DataF
         .reset_index()
     )
     near_agg["cohort_auc_or_attr_frac"] = [
-        _mannwhitney_auc(pos, neg)
+        mannwhitney_auc(pos, neg)
         for pos, neg in zip(near_agg["inj_db"], near_agg["null_db"], strict=True)
     ]
     near_agg["moment_nam"] = DEEP_BENCHMARK_MOMENT_NAM
@@ -1467,9 +1459,9 @@ def aggregate_benchmark(
     inj_paths = sorted((in_root / "osc").glob("sub-*_proc-*_band-*_osc.json"))
     gmap_paths = sorted((in_root / "gmap").glob("sub-*_proc-*_gmap.json"))
     ctrl_paths = sorted((in_root / "ctrl").glob("sub-*_proc-*_band-*_ctrl.json"))
-    inj_records = [json.loads(p.read_text(encoding="utf-8")) for p in inj_paths]
-    gmap_records = [json.loads(p.read_text(encoding="utf-8")) for p in gmap_paths]
-    ctrl_records = [json.loads(p.read_text(encoding="utf-8")) for p in ctrl_paths]
+    inj_records = [read_json(p) for p in inj_paths]
+    gmap_records = [read_json(p) for p in gmap_paths]
+    ctrl_records = [read_json(p) for p in ctrl_paths]
 
     for stage, recs, expected_subs, bands in (
         ("injection", inj_records, expected_cohort, tuple(BANDS)),
@@ -1522,7 +1514,7 @@ def aggregate_benchmark(
         write_hdf5_tree(
             report_dir / "table3_spillover_matrices.h5",
             t3_tree,
-            attrs=runtime_provenance(packages=_PROVENANCE_PACKAGES, hdf5=True),
+            attrs=runtime_provenance(packages=DEEP_SOURCES_PACKAGES, hdf5=True),
         )
     )
 

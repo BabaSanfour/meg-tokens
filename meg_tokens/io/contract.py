@@ -102,7 +102,7 @@ def sidecar_path(array_path: PathLike) -> Path:
     return path.with_name(f"{path.name}.json")
 
 
-def json_default(value: Any) -> Any:
+def _json_default(value: Any) -> Any:
     """Convert NumPy values, paths, and mappings to JSON-serializable objects."""
     if isinstance(value, np.ndarray):
         return value.tolist()
@@ -124,7 +124,7 @@ def save_json(
     """Atomically write formatted JSON with a trailing newline."""
     out_path = Path(path)
     ensure_dir(out_path.parent)
-    text = json.dumps(payload, indent=2, sort_keys=sort_keys, default=json_default) + "\n"
+    text = json.dumps(payload, indent=2, sort_keys=sort_keys, default=_json_default) + "\n"
     with atomic_path(out_path) as tmp:
         Path(tmp).write_text(text, encoding="utf-8")
     return out_path

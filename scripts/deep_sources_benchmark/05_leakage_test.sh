@@ -1,7 +1,9 @@
 #!/bin/bash
-# Leakage-test & buried-cortex array, cohort aggregation, and file-count inventory.
-# Modes: leakage-test (default), buried-cortex, aggregate, inventory.
+# Leakage-test & buried-cortex array and cohort aggregation.
+# Modes: leakage-test (default), buried-cortex, aggregate.
 #
+# Never run on a login node; submit via sbatch from a clean git checkout:
+#   mkdir -p logs
 # Submit array (leakage-test or buried-cortex):
 #   EXPECTED_COMMIT=<meg-sha> COCO_PIPE_EXPECTED_COMMIT=<coco-sha> \
 #     OUT_DIR=/path/to/out BAND=beta \
@@ -11,9 +13,6 @@
 #   EXPECTED_COMMIT=<meg-sha> COCO_PIPE_EXPECTED_COMMIT=<coco-sha> \
 #     OUT_DIR=/path/to/out CLOSED_LOOP_BANDS="beta gamma" BURIED_CORTEX_BANDS="beta theta" \
 #     sbatch scripts/deep_sources_benchmark/05_leakage_test.sh <config.toml> aggregate
-# File-count inventory (counts .h5 files without opening them):
-#   OUT_DIR=/path/to/out BAND=beta \
-#     bash scripts/deep_sources_benchmark/05_leakage_test.sh <config.toml> inventory
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=deep-leak
@@ -23,29 +22,13 @@
 #SBATCH --output=logs/deep-leak-%A_%a.out
 
 set -euo pipefail
-CONFIG="${1:?usage: sbatch scripts/deep_sources_benchmark/05_leakage_test.sh <config.toml> [leakage-test|buried-cortex|aggregate|inventory]}"
+CONFIG="${1:?usage: sbatch scripts/deep_sources_benchmark/05_leakage_test.sh <config.toml> [leakage-test|buried-cortex|aggregate]}"
 MODE="${2:-${MODE:-leakage-test}}"
 BAND="${BAND:-beta}"
 CLOSED_LOOP_BANDS="${CLOSED_LOOP_BANDS-beta gamma}"
 BURIED_CORTEX_BANDS="${BURIED_CORTEX_BANDS-beta theta}"
 REPO="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 source "${REPO}/scripts/deep_sources_benchmark/_common.sh"
-
-if [ "$MODE" = "inventory" ]; then
-    : "${OUT_DIR:?OUT_DIR must be set for inventory}"
-    for subdir in closed_loop buried_cortex; do
-        dir="$OUT_DIR/$subdir"
-        count=0
-        if [ -d "$dir" ]; then
-            count="$(
-                find "$dir" -maxdepth 1 -type f -name "sub-*_proc-*_band-${BAND}_*.h5" \
-                    | wc -l | tr -d '[:space:]'
-            )"
-        fi
-        printf '%s\tband=%s\tpresent=%d\n' "$subdir" "$BAND" "$count"
-    done
-    exit 0
-fi
 
 setup_blas_threads
 require_safe_out_dir
@@ -83,7 +66,7 @@ case "$MODE" in
             --buried-cortex-bands ${bc_band_list[@]+"${bc_band_list[@]}"}
         ;;
     *)
-        echo "ERROR: unknown mode '$MODE' (expected leakage-test, buried-cortex, aggregate, inventory)" >&2
+        echo "ERROR: unknown mode '$MODE' (expected leakage-test, buried-cortex, aggregate)" >&2
         exit 2
         ;;
 esac

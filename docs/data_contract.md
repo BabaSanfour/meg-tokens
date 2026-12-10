@@ -303,7 +303,7 @@ excluded by `ignore_datatypes`. Steps 1–3 stop with a missing-file error if a
 discovered participant lacks band power. Each step copies the TOML file to
 `config.toml` and writes `<step>_provenance.json` (`trial_tables`, `pca`,
 `geometry`) recording git and package provenance (including `coco-pipe`, pinned
-at `3eb7ee1`, and `mne-bids>=0.21`, required by `coco-pipe`) through
+at `9cdf52c`, and `mne-bids>=0.21`, required by `coco-pipe`) through
 `meg_tokens/io/provenance.py` (`coco_pipe.utils.get_environment_info`),
 timings, resolved settings, and run-health counts.
 

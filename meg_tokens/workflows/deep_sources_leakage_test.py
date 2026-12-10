@@ -5,7 +5,6 @@ Numerical arrays and minimal run attributes are stored inside HDF5 files only.
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from functools import partial
@@ -16,6 +15,7 @@ import h5py
 import mne
 import numpy as np
 import pandas as pd
+from coco_pipe.io import read_json
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 from scipy import stats
 from scipy.spatial import KDTree
@@ -28,6 +28,7 @@ from meg_tokens.analysis.deep_sources_simulation import (
     inject_and_reconstruct,
     load_run1_assets,
     make_trial_grid,
+    mannwhitney_auc,
     nearest_centroid_vertex,
     power_to_db,
     reconstruct_narrowband,
@@ -79,12 +80,16 @@ from meg_tokens.core.constants import (
     STREAMS,
     VOLUME_LABELS,
 )
-from meg_tokens.io import runtime_provenance, save_table, write_hdf5_tree
+from meg_tokens.io import (
+    DEEP_SOURCES_PACKAGES,
+    runtime_provenance,
+    save_table,
+    write_hdf5_tree,
+)
 from meg_tokens.meg.band_power import half_length
 from meg_tokens.meg.meg_bids import resolve_subjects
 from meg_tokens.workflows.deep_sources_benchmark import require_complete_cohort
 
-_PROVENANCE_PACKAGES: tuple[str, ...] = ("mne", "coco-pipe")
 _MERGED_MEMBER_INDICES: tuple[tuple[int, ...], ...] = tuple(
     tuple(VOLUME_LABELS.index(member) for member in members)
     for members in MERGED_DEEP_UNITS.values()
@@ -444,7 +449,7 @@ def run_leakage_test_subject_band(
         "null_snr_meas": [r["snr_meas"] for r in null_results],
         "inj_snr_meas": [r["snr_meas"] for r in inj_results],
         "lcmv_imag_ratio_max": float(max(r["lcmv_imag_ratio_max"] for r in all_records)),
-        **runtime_provenance(packages=_PROVENANCE_PACKAGES, hdf5=True),
+        **runtime_provenance(packages=DEEP_SOURCES_PACKAGES, hdf5=True),
     }
     h5_tree = {
         "null": _stack_method_records(null_results),
@@ -681,7 +686,7 @@ def run_buried_cortex_subject_band(
         "seed": int(CLOSED_LOOP_SEED),
         "snr_rec": float(run_assets.snr_rec),
         "lcmv_imag_ratio_max": float(imag_max),
-        **runtime_provenance(packages=_PROVENANCE_PACKAGES, hdf5=True),
+        **runtime_provenance(packages=DEEP_SOURCES_PACKAGES, hdf5=True),
     }
     h5_tree: dict[str, Any] = {
         "meta": {
@@ -767,17 +772,6 @@ def _sensitivity_flag(det_by_moment: Mapping[float, float]) -> str:
 
 def _np_mean(values: pd.Series) -> float:
     return float(np.mean(values.to_numpy(dtype=np.float64)))
-
-
-def _cohort_auc_db(grp: pd.DataFrame, n_sq: float) -> float:
-    return float(
-        stats.mannwhitneyu(
-            grp["inj_db"].to_numpy(dtype=np.float64),
-            grp["null_b0_db"].to_numpy(dtype=np.float64),
-            nan_policy="raise",
-        ).statistic
-        / n_sq
-    )
 
 
 def _collect_suite_paths(
@@ -878,7 +872,7 @@ def _load_closed_loop_frames(
     for stream in STREAMS:
         open_acc: dict[str, list[np.ndarray]] = {m: [] for m in SOURCE_METHODS}
         for jp in benchmark_paths_by_stream[stream]:
-            payload = json.loads(jp.read_text(encoding="utf-8"))
+            payload = read_json(jp)
             n_blocks_open = int(payload["n_null_blocks"])
             if n_blocks_open <= 1:
                 raise ValueError(f"Expected >1 null blocks in {jp}, got {n_blocks_open}")
@@ -1460,7 +1454,6 @@ def _aggregate_buried_cortex(
     summary_sub_df, medial_sub_df, label_names, insula_idx, n_sub = _load_buried_cortex_frames(
         paths_by_stream
     )
-    n_sq = float(n_sub * n_sub)
 
     def _first_mode_parcel(values: pd.Series) -> str:
         return label_names[Counter(int(v) for v in values).most_common(1)[0][0]]
@@ -1485,7 +1478,8 @@ def _aggregate_buried_cortex(
     summary_df["band"] = band
     summary_df["n_subjects"] = n_sub
     summary_df["cohort_auc_db"] = [
-        _cohort_auc_db(grp, n_sq) for _, grp in summary_sub_df.groupby(sum_group_cols, sort=False)
+        mannwhitney_auc(grp["inj_db"], grp["null_b0_db"])
+        for _, grp in summary_sub_df.groupby(sum_group_cols, sort=False)
     ]
     summary_df = summary_df[list(_BURIED_SUMMARY_COLS)]
 
@@ -1560,7 +1554,7 @@ def _aggregate_buried_cortex(
         medial_df["band"] = band
         medial_df["n_subjects"] = n_sub
         medial_df["cohort_auc_db"] = [
-            _cohort_auc_db(grp, n_sq)
+            mannwhitney_auc(grp["inj_db"], grp["null_b0_db"])
             for _, grp in medial_sub_df.groupby(med_group_cols, sort=False)
         ]
         medial_df = medial_df[list(_MEDIAL_SPILLOVER_COLS)]

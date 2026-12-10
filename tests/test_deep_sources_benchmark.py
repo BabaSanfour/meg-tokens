@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -12,6 +11,7 @@ import h5py
 import mne
 import numpy as np
 import pytest
+from coco_pipe.io import read_json
 from mne.io.constants import FIFF
 
 from meg_tokens.analysis import deep_sources_simulation as dss
@@ -289,7 +289,7 @@ def test_omitted_ctf_and_nearest_controls(synth_deep_mixed, tmp_path, monkeypatc
     out = dsb.run_controls_subject_band(
         proj, subject="H01", stream="dss", band="beta", out_dir=tmp_path
     )
-    payload = json.loads(out.outputs[0].read_text(encoding="utf-8"))
+    payload = read_json(out.outputs[0])
     ref_info = mne.pick_info(raw_info, [len(mags)], copy=True, verbose=False)
     ref_info["chs"][0]["kind"] = FIFF.FIFFV_MEG_CH
     g_ref = mne.make_forward_solution(
