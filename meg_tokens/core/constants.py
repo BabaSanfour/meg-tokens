@@ -297,7 +297,7 @@ CHOICE_GATE_SECTIONS: Final[tuple[str, ...]] = (
     "Premotor Cortex",
     "Superior Parietal Cortex",
 )
-ANTERIOR_INSULA_STEMS: Final[tuple[str, ...]] = ("AVI", "AAIC", "MI", "PoI1", "PoI2")
+ANTERIOR_INSULA_STEMS: Final[tuple[str, ...]] = ("AVI", "AAIC", "MI")
 
 # State-space statistical inference, naming gate, and evaluation windows
 STATE_SPACE_STATS_SEED_BASE: Final[int] = 20261209

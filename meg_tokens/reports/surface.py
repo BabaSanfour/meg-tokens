@@ -20,12 +20,18 @@ BARE_CORTEX_RGB = np.array([0.90, 0.90, 0.89], dtype=float)
 @dataclass(frozen=True)
 class CorticalSurfaces:
     """Left and right cortical surface meshes for dorsal (white) and side (inflated) views."""
+
     white: tuple[SurfaceMesh, SurfaceMesh]
     inflated: tuple[SurfaceMesh, SurfaceMesh]
 
 
-def load_fsaverage_surfaces(subjects_dir: str | Path, sources: Sequence[str], *,
-                            spacing: str = "oct6", parc: str = "HCPMMP1") -> CorticalSurfaces:
+def load_fsaverage_surfaces(
+    subjects_dir: str | Path,
+    sources: Sequence[str],
+    *,
+    spacing: str = "oct6",
+    parc: str = "HCPMMP1",
+) -> CorticalSurfaces:
     """Load fsaverage white/inflated meshes, sulcal depth, and parcel vertex indices."""
     import mne
 
@@ -49,8 +55,12 @@ def load_fsaverage_surfaces(subjects_dir: str | Path, sources: Sequence[str], *,
     return CorticalSurfaces((white[0], white[1]), (infl[0], infl[1]))
 
 
-def top_signed(values: Sequence[float] | np.ndarray, *, top_fraction: float = 0.10,
-               cmap: LinearSegmentedColormap = LOADING_CMAP) -> np.ndarray:
+def top_signed(
+    values: Sequence[float] | np.ndarray,
+    *,
+    top_fraction: float = 0.10,
+    cmap: LinearSegmentedColormap = LOADING_CMAP,
+) -> np.ndarray:
     """Map top ``top_fraction`` entries by ``|value|`` to diverging RGB (NaN elsewhere)."""
     vals = np.asarray(values, dtype=float)
     rgb = np.full((vals.size, 3), np.nan)
@@ -65,9 +75,14 @@ def top_signed(values: Sequence[float] | np.ndarray, *, top_fraction: float = 0.
 
 
 def surface_view(
-    ax: Axes, surfaces: CorticalSurfaces | Sequence[SurfaceMesh], region_rgb: np.ndarray,
-    forward: Sequence[float] = (0.0, 0.0, 1.0), up: Sequence[float] = (0.0, 1.0, 0.0),
-    *, hemis: Sequence[int] = (0, 1), inflated: bool = False,
+    ax: Axes,
+    surfaces: CorticalSurfaces | Sequence[SurfaceMesh],
+    region_rgb: np.ndarray,
+    forward: Sequence[float] = (0.0, 0.0, 1.0),
+    up: Sequence[float] = (0.0, 1.0, 0.0),
+    *,
+    hemis: Sequence[int] = (0, 1),
+    inflated: bool = False,
 ) -> PolyCollection:
     """Project cortical surface triangles onto a 2D matplotlib Axes."""
     if isinstance(surfaces, CorticalSurfaces):
@@ -99,8 +114,13 @@ def surface_view(
         polys_l.append(np.stack([verts @ right, verts @ up_v], axis=-1))
         depth_l.append((verts @ fwd).mean(axis=1))
     order = np.argsort(np.concatenate(depth_l))
-    pc = PolyCollection(np.concatenate(polys_l)[order], facecolors=np.concatenate(colors_l)[order],
-                        edgecolors="none", antialiased=False, rasterized=True)
+    pc = PolyCollection(
+        np.concatenate(polys_l)[order],
+        facecolors=np.concatenate(colors_l)[order],
+        edgecolors="none",
+        antialiased=False,
+        rasterized=True,
+    )
     ax.add_collection(pc)
     ax.autoscale_view()
     ax.set_aspect("equal")
@@ -108,27 +128,54 @@ def surface_view(
     return pc
 
 
-def side_view(ax: Axes, surfaces: CorticalSurfaces | Sequence[SurfaceMesh], region_rgb: np.ndarray,
-              hemi: Literal["lh", "rh"], *, medial: bool = False) -> PolyCollection:
+def side_view(
+    ax: Axes,
+    surfaces: CorticalSurfaces | Sequence[SurfaceMesh],
+    region_rgb: np.ndarray,
+    hemi: Literal["lh", "rh"],
+    *,
+    medial: bool = False,
+) -> PolyCollection:
     """Render one lateral or medial hemisphere view on inflated cortical surfaces."""
     towards = 1.0 if (hemi == "rh") != medial else -1.0
-    return surface_view(ax, surfaces, region_rgb, (towards, 0.0, 0.0), (0.0, 0.0, 1.0),
-                        hemis=(0 if hemi == "lh" else 1,), inflated=True)
+    return surface_view(
+        ax,
+        surfaces,
+        region_rgb,
+        (towards, 0.0, 0.0),
+        (0.0, 0.0, 1.0),
+        hemis=(0 if hemi == "lh" else 1,),
+        inflated=True,
+    )
 
 
-def render_loading_views(axes: Sequence[Axes], surfaces: CorticalSurfaces,
-                         values: Sequence[float] | np.ndarray, *, top_fraction: float = 0.10,
-                         title: str | None = None) -> list[PolyCollection]:
+def render_loading_views(
+    axes: Sequence[Axes],
+    surfaces: CorticalSurfaces,
+    values: Sequence[float] | np.ndarray,
+    *,
+    top_fraction: float = 0.10,
+    title: str | None = None,
+) -> list[PolyCollection]:
     """Render dorsal, LH/RH lateral, and LH/RH medial top-fraction signed loading maps."""
     rgb = top_signed(values, top_fraction=top_fraction)
     pcs = [surface_view(axes[0], surfaces, rgb)] + [
         side_view(axes[i], surfaces, rgb, h, medial=m)
-        for i, (h, m) in enumerate((("lh", False), ("rh", False), ("lh", True), ("rh", True)), 1)]
+        for i, (h, m) in enumerate((("lh", False), ("rh", False), ("lh", True), ("rh", True)), 1)
+    ]
     if title:
         axes[0].set_title(title)
     return pcs
 
 
 __all__ = [
-    "BARE_CORTEX_RGB", "CorticalSurfaces", "LOADING_CMAP", "SurfaceMesh",
-    "load_fsaverage_surfaces", "render_loading_views", "side_view", "surface_view", "top_signed"]
+    "BARE_CORTEX_RGB",
+    "CorticalSurfaces",
+    "LOADING_CMAP",
+    "SurfaceMesh",
+    "load_fsaverage_surfaces",
+    "render_loading_views",
+    "side_view",
+    "surface_view",
+    "top_signed",
+]

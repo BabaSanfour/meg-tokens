@@ -918,9 +918,7 @@ def compute_shared_quintile_fast_vs_slow(
             diffs = [val for val, _ in entries]
             n_common = float(np.mean([nb for _, nb in entries])) if entries else float("nan")
             pre = _comp_prefix(band, comp, assigned_labels, lock, window=w_name)
-            rows.append(
-                {**pre, **subject_summary_row(diffs, after_n={"n_common_bins": n_common})}
-            )
+            rows.append({**pre, **subject_summary_row(diffs, after_n={"n_common_bins": n_common})})
     df = pd.DataFrame(rows)
     if df.empty:
         return df
@@ -1495,9 +1493,7 @@ def compute_commitment_dt_regression(
         }
         return {
             **pre,
-            **subject_summary_row(
-                vals_a, vals_b, after_n={"mean_n_trials": mean_n}, **reg_kw
-            ),
+            **subject_summary_row(vals_a, vals_b, after_n={"mean_n_trials": mean_n}, **reg_kw),
         }
 
     reg_rows: list[dict[str, Any]] = []

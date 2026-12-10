@@ -36,7 +36,8 @@ for path_var in BIDS_ROOT S R; do
     [[ "${!path_var}" == /* ]] || die "${path_var} must be an absolute path, got: ${!path_var}"
 done
 STEP1_MEM="${STEP1_MEM:-16G}"
-STEP2_MEM="${STEP2_MEM:-96G}"
+# The PR #4 check run peaked at 95.99 GiB in Step 2 (DSS x sLORETA); LCMV and induced need more.
+STEP2_MEM="${STEP2_MEM:-128G}"
 STEP3_MEM="${STEP3_MEM:-64G}"
 EXPECTED_COMMIT="${EXPECTED_COMMIT:?set EXPECTED_COMMIT to the 40-char meg-tokens commit hash}"
 COCO_PIPE_EXPECTED_COMMIT="${COCO_PIPE_EXPECTED_COMMIT:?set COCO_PIPE_EXPECTED_COMMIT hash}"
