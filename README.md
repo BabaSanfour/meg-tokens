@@ -255,8 +255,8 @@ participant lacks band power.
 
 Fit, 12-class, and error groups are defined as MNE-style metadata query strings
 in `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4 speed ×
-choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
-`ERROR_EVIDENCE_SIDE_QUERIES`, and `ERROR_CHOSEN_SIDE_QUERIES`, each including
+choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
+`ERROR_CHOSEN_SIDE_QUERIES`, each including
 `primary_analysis_eligible == True` and using `Fast`/`Slow` condition labels).
 Steps 2–3 evaluate them with `trials.query` or `DataContainer.select`, and build
 decision-time quintiles with `build_quintile_groups` (`pd.qcut`). Step 2

@@ -974,56 +974,6 @@ def panel_a2h_quintile_timecourses(
     )
 
 
-def panel_a2d_pc_error_decoupling(
-    layout: Layout, naming_df: DF, out_dir: Path, press_s: float, *, cell: str
-) -> PanelOut:
-    """Panel A2d: Plot the participant curves used in the error cluster tests."""
-    err_df = load_table(layout.table("timecourses", "error_decoupling.tsv", cell))
-    err_df = _where(err_df, subset="all_errors", lock="decision")
-    err_colors = {
-        "err_ev_diff": style.CLASS_COLORS["ambiguous"],
-        "err_ch_diff": style.OUTCOME_COLORS["error"],
-        "err_ch_minus_err_ev": style.INK,
-    }
-    specs = (("err_ev_diff", "Evidence side"), ("err_ch_diff", "Chosen side"))
-
-    def _draw(ax: Axes, band: str, comp: int, _meta: Any) -> None:
-        grp = handle[f"decision/{band}/pc{comp}"]
-        curves = [(grp[c][:], {"color": err_colors[c]}) for c, _ in specs]
-        _condition_curves(ax, grp["times"][:], curves)
-        ax.axhline(0.0, color=style.INK_MUTED, lw=0.6)
-        _draw_cluster_bars(ax, _where(err_df, band=band, component=comp), err_colors)
-
-    key = [Line2D([], [], color=err_colors[c], label=label) for c, label in specs] + [
-        Line2D(
-            [],
-            [],
-            color=err_colors["err_ch_minus_err_ev"],
-            lw=3.5,
-            solid_capstyle="butt",
-            label="Chosen − evidence",
-        )
-    ]
-    path = layout.table("timecourses", "error_decoupling_curves.h5", cell)
-    with h5py.File(path, "r") as handle:
-        return _render_component_grid(
-            naming_df,
-            out_dir,
-            "panel_A2d_pc_error_decoupling",
-            (
-                "Error trials: Right minus Left score, grouped by the side favoured by the "
-                "evidence signal (blue) or the side chosen (red), time 0 at estimated commitment "
-                f"(grey: commitment to press, {1000 * press_s:.0f} ms on average). Curves use the "
-                "participants included in each test. Bands: within-participant 95% confidence "
-                f"intervals (Cousineau–Morey) across the two curves. {CLUSTER_NOTE}"
-            ),
-            _draw,
-            key,
-            xticks=(-1.0, 0.0, 1.0, 2.0),
-            press_s=press_s,
-        )
-
-
 def panel_a2e_commitment_level_vs_dt(
     layout: Layout, naming_df: DF, out_dir: Path, cells: Sequence[str]
 ) -> PanelOut | None:
@@ -1463,7 +1413,7 @@ def render_pr_a_panels(
     for cell in pool:
         c_nam = load_table(layout.table("components", "naming_criteria.tsv", cell))
         c_out = layout.figures_dir(cell)
-        cell_res = [panel_a2d_pc_error_decoupling(layout, c_nam, c_out, press_s, cell=cell)]
+        cell_res: list[PanelOut | None] = []
         if cell == base:
             cell_res.extend(
                 (

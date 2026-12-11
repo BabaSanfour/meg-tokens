@@ -115,11 +115,10 @@ def _balanced_error_contrast(
 ) -> np.ndarray:
     """Speed-balanced right-minus-left error contrast with ``>= min_trials`` per side."""
     idx_map = index_by_name(names)
-    sfx = "err-ev" if any("err-ev_" in k for k in idx_map) else "err-ch"
     pairs = [
-        (idx_map[f"{sp}-{sfx}_right"], idx_map[f"{sp}-{sfx}_left"])
+        (idx_map[f"{sp}-err-ch_right"], idx_map[f"{sp}-err-ch_left"])
         for sp in const.TASK_CONDITION_KEYS
-        if f"{sp}-{sfx}_right" in idx_map and f"{sp}-{sfx}_left" in idx_map
+        if f"{sp}-err-ch_right" in idx_map and f"{sp}-err-ch_left" in idx_map
     ]
     out = np.full((scores.shape[0], *scores.shape[2:]), np.nan, dtype=float)
     for subj in range(scores.shape[0]):
@@ -1210,111 +1209,6 @@ def compute_fast_slow_checks(
     return pd.DataFrame(rows)
 
 
-def compute_error_decoupling(
-    lock: str,
-    err_ev_by_band: Mapping[str, Mapping[str, Any]],
-    err_ch_by_band: Mapping[str, Mapping[str, Any]],
-    replicated_components: Mapping[str, Sequence[int]],
-    assigned_labels: Mapping[tuple[str, int], str],
-    *,
-    unchosen_subject_records: Iterable[Mapping[str, Any]] | None = None,
-    display_signs: Mapping[tuple[str, int], float] | None = None,
-    time_shift_s: float = 0.0,
-    min_error_trials: int = const.MIN_ERROR_TRIALS_PER_SIDE,
-    seed: int = const.STATE_SPACE_STATS_SEED_BASE + const.STATS_SEED_OFFSETS["A2"] + 50,
-    n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
-    n_jobs: int = 1,
-) -> tuple[pd.DataFrame, dict[str, dict[str, np.ndarray]]]:
-    """Run temporal cluster tests on err_ev, err_ch, and unchosen-lead error trials."""
-    seed_seq = np.random.SeedSequence(seed)
-    rows: list[dict[str, Any]] = []
-    curves: dict[str, dict[str, np.ndarray]] = {}
-    for band, comps in replicated_components.items():
-        if not comps:
-            continue
-        ev = err_ev_by_band[band]
-        ec = err_ch_by_band[band]
-        t_use, t_mask = _shifted_time_mask(ev["times"], time_shift_s)
-        ev_diff, ec_diff = (
-            _balanced_error_contrast(
-                np.asarray(src["scores"], dtype=float)[:, :, t_mask],
-                np.asarray(src["counts"], dtype=int),
-                src["names"],
-                min_trials=min_error_trials,
-            )
-            for src in (ev, ec)
-        )
-        all_specs = (
-            ("err_ev_diff", ev_diff),
-            ("err_ch_diff", ec_diff),
-            ("err_ch_minus_err_ev", ec_diff - ev_diff),
-        )
-        for comp in comps:
-            comp_i = int(comp)
-            sign = _sign(display_signs, band, comp_i)
-            sample = {"times": t_use}
-            curves[f"{lock}/{band}/pc{comp_i}"] = sample
-            for c_name, arr in all_specs:
-                data = sign * arr[:, :, comp_i - 1]
-                data = data[np.isfinite(data).all(axis=1)]
-                if c_name in ("err_ev_diff", "err_ch_diff"):
-                    sample[c_name] = data
-                pre = _comp_prefix(
-                    band, comp_i, assigned_labels, lock, subset="all_errors", contrast=c_name
-                )
-                _append_cluster_rows(rows, data, t_use, pre, seed_seq, n_permutations, n_jobs)
-
-    if unchosen_subject_records is not None:
-        unchosen_curves: dict[tuple[str, int], list[np.ndarray]] = {
-            k: [] for k in _comp_keys(replicated_components)
-        }
-        t_use_ref, _ = _shifted_time_mask(
-            next(iter(err_ev_by_band.values()))["times"], time_shift_s
-        )
-        for rec in unchosen_subject_records:
-            trials: pd.DataFrame = rec["trials"].reset_index(drop=True)
-            sub_tr = trials.query(const.UNCHOSEN_LEAD_ERROR_QUERY)
-            if sub_tr.empty:
-                continue
-            _, t_mask = _shifted_time_mask(rec["times"], time_shift_s)
-            r_pos = sub_tr.loc[sub_tr["choice_side"] == 1].index.to_numpy(dtype=int)
-            l_pos = sub_tr.loc[sub_tr["choice_side"] == 2].index.to_numpy(dtype=int)
-            if r_pos.size < min_error_trials or l_pos.size < min_error_trials:
-                continue
-            scores = np.asarray(rec["scores"], dtype=float)
-            band_pos = index_by_name(rec["bands"])
-            for band, comps in replicated_components.items():
-                if not comps or band not in band_pos:
-                    continue
-                b_sc = scores[band_pos[band]][:, t_mask]
-                for comp in comps:
-                    comp_i = int(comp)
-                    r_arr = b_sc[r_pos, :, comp_i - 1]
-                    l_arr = b_sc[l_pos, :, comp_i - 1]
-                    r_arr = r_arr[np.all(np.isfinite(r_arr), axis=1)]
-                    l_arr = l_arr[np.all(np.isfinite(l_arr), axis=1)]
-                    if r_arr.shape[0] >= min_error_trials and l_arr.shape[0] >= min_error_trials:
-                        sign = _sign(display_signs, band, comp_i)
-                        unchosen_curves[(band, comp_i)].append(
-                            sign * (r_arr.mean(axis=0) - l_arr.mean(axis=0))
-                        )
-        for (band, comp), participant_curves in unchosen_curves.items():
-            pre = _comp_prefix(
-                band,
-                comp,
-                assigned_labels,
-                lock,
-                subset="unchosen_lead_errors",
-                contrast="err_ch_diff",
-            )
-            data = np.asarray(participant_curves).reshape(len(participant_curves), t_use_ref.size)
-            _append_cluster_rows(rows, data, t_use_ref, pre, seed_seq, n_permutations, n_jobs)
-    df = pd.DataFrame(rows)
-    if df.empty:
-        return df, curves
-    return _cluster_component_fdr(df, ("lock", "subset", "contrast")), curves
-
-
 def build_class_trajectories(
     cell: str,
     class12_by_lock_band: Mapping[str, Mapping[str, Mapping[str, Any]]],
@@ -1821,7 +1715,6 @@ __all__ = [
     "compute_anatomical_loadings",
     "compute_commitment_dt_regression",
     "compute_display_signs",
-    "compute_error_decoupling",
     "compute_fast_slow_bins",
     "compute_fast_slow_checks",
     "compute_lock_scalar_windows",

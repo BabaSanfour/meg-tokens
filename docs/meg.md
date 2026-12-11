@@ -247,8 +247,8 @@ file, Steps 1–3 discover participants with staged MEG via
 on `fir`), and stop with a missing-file error if any discovered participant
 lacks band power. Fit, 12-class, and error groups are defined as MNE-style
 query strings in `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4
-speed × choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
-`ERROR_EVIDENCE_SIDE_QUERIES`, and `ERROR_CHOSEN_SIDE_QUERIES`), each including
+speed × choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
+`ERROR_CHOSEN_SIDE_QUERIES`), each including
 `primary_analysis_eligible == True` and using the trial-table condition spelling
 (`Fast`/`Slow`), and evaluated via `trials.query` or `DataContainer.select`;
 decision-time quintiles are formed by `build_quintile_groups` using `pd.qcut`.

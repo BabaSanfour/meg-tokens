@@ -129,15 +129,6 @@ FIT_GROUP_QUERIES: Final[dict[str, str]] = {
     for sd in SIDE_LABELS
 }
 
-ERROR_EVIDENCE_SIDE_QUERIES: Final[dict[str, str]] = {
-    f"{CONDITION_KEYS[sp]}-err-ev_{sd}": (
-        f"{ELIGIBLE_QUERY} and condition == '{sp}' "
-        f"and isCorrect == False and evidence_side_at_decision == '{sd}'"
-    )
-    for sp in TASK_CONDITIONS
-    for sd in SIDE_LABELS
-}
-
 ERROR_CHOSEN_SIDE_QUERIES: Final[dict[str, str]] = {
     f"{CONDITION_KEYS[sp]}-err-ch_{sd}": (
         f"{ELIGIBLE_QUERY} and condition == '{sp}' "
@@ -331,9 +322,6 @@ MIN_ERROR_TRIALS_PER_SIDE: Final[int] = 5
 
 SIX_CONDITIONS: Final[tuple[str, ...]] = tuple(
     f"{trial_class}-{side}" for trial_class in TRIAL_CLASSES for side in SIDE_LABELS
-)
-UNCHOSEN_LEAD_ERROR_QUERY: Final[str] = (
-    f"{ELIGIBLE_QUERY} and error_lead_favoured_unchosen == True"
 )
 
 A2_SCALAR_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {

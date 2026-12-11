@@ -171,7 +171,6 @@ def _subject_lock_means(
     if basis is not None:
         for prefix, queries in (
             ("class12", const.TWELVE_CONDITION_QUERIES),
-            ("err_ev", const.ERROR_EVIDENCE_SIDE_QUERIES),
             ("err_ch", const.ERROR_CHOSEN_SIDE_QUERIES),
         ):
             splits[prefix] = {

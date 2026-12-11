@@ -320,8 +320,8 @@ timings, resolved settings, and run-health counts.
 
 Fit, 12-class, and error groups are defined as MNE-style query strings in
 `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4 speed ×
-choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
-`ERROR_EVIDENCE_SIDE_QUERIES`, and `ERROR_CHOSEN_SIDE_QUERIES`), each including
+choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
+`ERROR_CHOSEN_SIDE_QUERIES`), each including
 `primary_analysis_eligible == True` and using the trial-table condition spelling
 (`Fast`/`Slow`). Steps 2–3 select groups with `trials.query` or
 `DataContainer.select`; decision-time quintiles are built by
@@ -372,8 +372,8 @@ choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
   holds `components` (20 × regions), `mean`, `explained_variance_ratio`,
   `explained_variance`, `participation_ratio`, `fit_counts`, `subjects`,
   `fit_groups`, `sources`, `dropped_sources`, `fit_times`, and
-  `projections/<lock>/` (`fit_scores`, `class12_scores`, `err_ev_scores`,
-  `err_ch_scores`, `quintile_scores` on `go` and `enter`, stored in `float64`,
+  `projections/<lock>/` (`fit_scores`, `class12_scores`, `err_ch_scores`,
+  `quintile_scores` on `go` and `enter`, stored in `float64`,
   plus group counts and per-component `projected_variance_ratio`).
   `band-<band>_replication.h5` (root attribute `band` only; stability settings
   are recorded in `pca_provenance.json`) holds reference-matched split-half

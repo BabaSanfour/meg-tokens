@@ -125,7 +125,7 @@ def _load_step2_cell_bundle(
                     "fit_counts": grp["fit_counts"][:],
                     "fit_names": fit_names,
                 }
-                splits = ("class12", "err_ev", "err_ch")
+                splits = ("class12", "err_ch")
                 if lock in const.QUINTILE_LOCKS:
                     splits += ("quintile",)
                 for pfx in splits:
@@ -351,33 +351,6 @@ def _run_pr_a_cell(
         if not sc_df.empty:
             scalar_frames.append(sc_df)
     emit("timecourses", "lock_scalar_windows.tsv", scalar_frames)
-    error_frames: list[pd.DataFrame] = []
-    error_samples: dict[str, Any] = {}
-    for idx_e, lk in enumerate(dec_enter):
-        table, samples = stats.compute_error_decoupling(
-            lk,
-            _split_view(projs[lk], bands, "err_ev"),
-            _split_view(projs[lk], bands, "err_ch"),
-            replicated,
-            labels,
-            display_signs=signs,
-            n_jobs=workers,
-            unchosen_subject_records=_iter_single_trial_lock(steps, subjects, lk, ss.top_k)
-            if include_st
-            else None,
-            time_shift_s=shift_s if lk == "decision" else 0.0,
-            seed=seed_a2 + 50 + idx_e * 10,
-        )
-        error_frames.append(table)
-        error_samples.update(samples)
-    emit("timecourses", "error_decoupling.tsv", error_frames)
-    outputs.append(
-        _write_h5(
-            layout.table("timecourses", "error_decoupling_curves.h5", cell, shift_s=shift_s),
-            error_samples,
-            {"cell": cell, "time_shift_s": shift_s},
-        )
-    )
     traj_locks = ["decision"] if shift_s != 0.0 else list(const.TRAJECTORY_LOCKS)
     traj_c12 = {lk: _split_view(projs[lk], bands, "class12") for lk in traj_locks if lk in projs}
     if traj_c12:

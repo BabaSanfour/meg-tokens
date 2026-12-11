@@ -253,7 +253,6 @@ def test_condition_group_queries_select_expected_trials():
                 "trial_class_name": tc,
                 "choice_side": sn,
                 "chosen_side_label": sl,
-                "evidence_side_at_decision": "left" if sl == "right" else "right",
                 "isCorrect": tc != "misleading",
                 "primary_analysis_eligible": True,
             }
@@ -275,12 +274,6 @@ def test_condition_group_queries_select_expected_trials():
     assert select(C.TWELVE_CONDITION_QUERIES) == {
         name: [i] for i, name in enumerate(C.TWELVE_CONDITIONS)
     }
-    assert select(C.ERROR_EVIDENCE_SIDE_QUERIES) == {
-        "fast-err-ev_right": [5],
-        "fast-err-ev_left": [4],
-        "slow-err-ev_right": [11],
-        "slow-err-ev_left": [10],
-    }
     assert select(C.ERROR_CHOSEN_SIDE_QUERIES) == {
         "fast-err-ch_right": [4],
         "fast-err-ch_left": [5],
@@ -298,7 +291,6 @@ def test_queries_and_quintiles_exclude_ineligible_trials():
         choice_side=sides,
         chosen_side_label=["right" if s == 1 else "left" for s in sides],
         isCorrect=[i not in {1, 7, 10, 11, 12} for i in range(13)],
-        evidence_side_at_decision=["right"] * 5 + ["left"] * 5 + ["right", "left", "left"],
         dt_ms=dts + [10.0, 5000.0, 20.0],
         primary_analysis_eligible=[True] * 10 + [False, False, pd.NA],
     )
@@ -306,14 +298,7 @@ def test_queries_and_quintiles_exclude_ineligible_trials():
         selected = {int(i) for q in query_map.values() for i in trials.query(q).index}
         assert selected == set(range(10))
 
-    ev = {k: trials.query(q).index.tolist() for k, q in C.ERROR_EVIDENCE_SIDE_QUERIES.items()}
     ch = {k: trials.query(q).index.tolist() for k, q in C.ERROR_CHOSEN_SIDE_QUERIES.items()}
-    assert ev == {
-        "fast-err-ev_right": [1],
-        "fast-err-ev_left": [],
-        "slow-err-ev_right": [],
-        "slow-err-ev_left": [7],
-    }
     assert ch == {
         "fast-err-ch_right": [],
         "fast-err-ch_left": [1],

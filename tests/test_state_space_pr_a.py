@@ -697,10 +697,8 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         times=times,
         fit_scores=ones4,
         class12_scores=c12_sc,
-        err_ev_scores=ones4,
         err_ch_scores=ones4,
         class12_names=np.array(C.TWELVE_CONDITIONS, "S"),
-        err_ev_names=np.array(list(C.ERROR_EVIDENCE_SIDE_QUERIES), "S"),
         err_ch_names=np.array(list(C.ERROR_CHOSEN_SIDE_QUERIES), "S"),
     )
     # Decision-time fifths (A2h): fifth k scores k in both blocks. A2h reads the fifths' decision
@@ -724,7 +722,7 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
             },
             {"band": band},
         )
-    # Step 1: two participants with motor baselines 400 and 500 ms (A2a and A2d shading).
+    # Step 1: two participants with motor baselines 400 and 500 ms (A2a shading).
     save_table(steps.trial_summary(), pd.DataFrame({"subject": ["H01", "H02"], "lock": "decision"}))
     for sub, mb in (("H01", 400.0), ("H02", 500.0)):
         save_table(
@@ -806,22 +804,6 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
                 ("beta", 1, lk, "q5_minus_q1_pooled", 0.1, 0.3, 0.005, 0.01),
             ],
         )
-    errors = _tsv(
-        "timecourses",
-        "error_decoupling.tsv",
-        f"{cl_cols} subset",
-        [("beta", 1, "decision", "err_ch_minus_err_ev", -0.3, -0.1, 0.01, 0.02, "all_errors")],
-    )
-    error_curves = {
-        f"{lk}/beta/pc{pc}": {
-            "times": times,
-            "err_ev_diff": np.ones((4, times.size)),
-            "err_ch_diff": np.zeros((4, times.size)),
-        }
-        for lk in C.TRAJECTORY_LOCKS
-        for pc in (1, 2, 3)
-    }
-    _write_h5(layout.table("timecourses", "error_decoupling_curves.h5"), error_curves, {})
     traj_ds, traj_attrs, _ = ss.build_class_trajectories(
         "dss_sloreta",
         {lk: {"beta": _c12(times, c12_sc, 5)} for lk in C.TRAJECTORY_LOCKS},
@@ -833,7 +815,7 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     _write_h5(layout.table("trajectories", "class12_trajectory_curves.h5"), traj_ds, traj_attrs)
     outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, surfaces=_tiny_surfaces())
     stems, fig_dir = {p.stem for p in outputs if p.suffix == ".pdf"}, layout.figures_dir()
-    assert len(stems) == 11
+    assert len(stems) == 10
     assert {"panel_A2h_quintiles_go", "panel_A2h_quintiles_press"} <= stems
     req = (
         'β PC1 was named "urgency" because its score rose over the 1 s before the press',
@@ -858,18 +840,14 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     )
     a2e = (fig_dir / "panel_A2e_commitment_level_vs_dt.caption.txt").read_text(encoding="utf-8")
     assert all(t in a2e for t in ("20 ms", "170 ms", "200 ms", "fixed commitment threshold"))
-    # Group cells: A2d in both; A2b only in the evoked-removed cell.
+    # Group cells: A2b only in the evoked-removed cell, no panel in the other.
     for cell in C.GROUP_STATE_SPACE_CELLS:
         save_table(layout.table("components", "naming_criteria.tsv", cell), naming)
-        save_table(layout.table("timecourses", "error_decoupling.tsv", cell), errors)
-        _write_h5(layout.table("timecourses", "error_decoupling_curves.h5", cell), error_curves, {})
         for name, frame in fs_tables.items():
             save_table(layout.table("timecourses", name, cell), frame)
         outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, cells=(cell,))
-        assert {path.parent for path in outputs} == {layout.figures_dir(cell)}
-        expected = {"panel_A2d_pc_error_decoupling"}
-        if cell in C.FAST_SLOW_CELLS:
-            expected.add("panel_A2b_matched_dt_fast_slow")
+        assert {path.parent for path in outputs} <= {layout.figures_dir(cell)}
+        expected = {"panel_A2b_matched_dt_fast_slow"} if cell in C.FAST_SLOW_CELLS else set()
         assert {path.stem for path in outputs} == expected
     assert C.FAST_SLOW_CELLS == (*C.FULL_STATE_SPACE_CELLS, "dss_induced")
     layout.steps_layout("ica_lcmv", base_steps_root=steps_root).pca_replication(
