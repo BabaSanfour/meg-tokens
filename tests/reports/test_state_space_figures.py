@@ -67,7 +67,7 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         ("e_filt_at_commit", "e_logodds_at_commit"),
         ("e_filt_unit_gain", "spd_pooled"),
     )
-    roi_tail = ("balanced_vs_zero", -0.4, 0.0, 0.01, 0.01, 0.8, 0.02, "0.6;0.9", "-0.4;-0.2")
+    roi_tail = ("balanced_vs_zero", -0.4, 0.0, 0.01, 0.01, 0.8, 0.02)
     extra = {
         "evidence_regressors/single_regressor_decile_profiles": (
             "band component regressor mean_regressor_val mean_score",
@@ -96,8 +96,15 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         ),
         "lateralization/planned_roi_summary": (
             "band frame roi_group lock contrast t_start_s t_end_s p_cluster q_fdr "
-            "half_peak_dt_spearman_r half_peak_dt_p subject_dt_s subject_half_peak_s",
+            "half_peak_dt_spearman_r half_peak_dt_p",
             [(*sp, lk, *roi_tail) for sp, lk in r_grid],
+        ),
+        "lateralization/planned_roi_half_peak_subjects": (
+            "band frame roi_group lock subject mean_dt_s half_peak_s",
+            [
+                (*sp, lk, s, d, -0.3)
+                for (sp, lk), (s, d) in product(r_grid, (("H01", 0.6), ("H02", 0.9)))
+            ],
         ),
         "lateralization/frame_choice_clusters": (
             "band lock contrast p_cluster q_fdr pairs mean_diff_db",

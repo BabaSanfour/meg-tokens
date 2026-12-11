@@ -178,12 +178,18 @@ def roi_summary_table(
     lat: Mapping[tuple[str, str, str], np.ndarray],
     times: Mapping[str, np.ndarray],
     rois: Mapping[str, np.ndarray],
-    dt_s: np.ndarray,
+    dt_s: pd.Series,
     seed_seq: np.random.SeedSequence,
     n_jobs: int,
-) -> pd.DataFrame:
-    """Cortical-region lateralization clusters over time, with half-peak latency vs mean DT."""
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Cortical-region lateralization clusters over time, with half-peak latency vs mean DT.
+
+    ``dt_s`` holds each participant's mean decision time, indexed by participant. Returns the
+    cluster table and one row per participant with the half-peak latency and mean decision time.
+    """
     rows: list[dict[str, Any]] = []
+    half_rows: list[pd.DataFrame] = []
+    dt = dt_s.to_numpy(dtype=float)
     for (band, lock, frame), arr in lat.items():
         t = times[lock]
         pre = t <= const.WINDOW_TOL_S
@@ -199,30 +205,29 @@ def roi_summary_table(
                     for v in sign * balanced[:, pre]
                 ]
             )
-            ok = np.isfinite(half) & np.isfinite(dt_s)
-            rho = stats.spearmanr(half[ok], dt_s[ok]) if ok.sum() > 2 else None
-            dt_str = ";".join(f"{x:.6g}" for x in dt_s[ok])
-            hp_str = ";".join(f"{x:.6g}" for x in half[ok])
+            ok = np.isfinite(half) & np.isfinite(dt)
+            rho = stats.spearmanr(half[ok], dt[ok]) if ok.sum() > 2 else None
+            key = {"band": band, "frame": frame, "roi_group": roi, "lock": lock}
+            half_rows.append(
+                pd.DataFrame(
+                    {**key, "subject": dt_s.index[ok], "mean_dt_s": dt[ok], "half_peak_s": half[ok]}
+                )
+            )
             for contrast, data in (
                 ("balanced_vs_zero", balanced),
                 ("fast_minus_slow", curves[:, 0] - curves[:, 1]),
             ):
-                bal = contrast == "balanced_vs_zero"
-                has_rho = rho is not None and bal
+                has_rho = rho is not None and contrast == "balanced_vs_zero"
                 prefix = {
-                    "band": band,
-                    "frame": frame,
-                    "roi_group": roi,
-                    "lock": lock,
+                    **key,
                     "contrast": contrast,
                     "half_peak_dt_spearman_r": rho.statistic if has_rho else np.nan,
                     "half_peak_dt_p": rho.pvalue if has_rho else np.nan,
-                    "subject_dt_s": dt_str if bal else "",
-                    "subject_half_peak_s": hp_str if bal else "",
                 }
                 rows += cluster_rows(data, t, prefix, seed_seq, n_jobs)
     table = pd.DataFrame(rows).rename(columns={"mean_diff": "mean_diff_db"})
-    return cluster_p_adjust(table, ["band", "roi_group", "lock"], ["frame", "contrast"])
+    summary = cluster_p_adjust(table, ["band", "roi_group", "lock"], ["frame", "contrast"])
+    return summary, pd.concat(half_rows, ignore_index=True)
 
 
 def roi_curve_table(

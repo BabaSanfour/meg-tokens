@@ -516,17 +516,15 @@ def _run_cell(
     lat, times = stack("lat"), results[0]["times"]
     seq = np.random.SeedSequence(const.LATERALIZATION_SEED)
     choice_lat = {k: v for k, v in lat.items() if k[2] == "choice"}
-    dt_arr = np.array([r["dt_s"] for r in results])
+    dt_s = pd.Series([r["dt_s"] for r in results], index=subjects)
     emit(
         "lateralization",
         "frame_choice_clusters.tsv",
         lateralization.frame_cluster_table(choice_lat, times, adj_180, stems, seq, workers),
     )
-    emit(
-        "lateralization",
-        "planned_roi_summary.tsv",
-        lateralization.roi_summary_table(lat, times, rois, dt_arr, seq, workers),
-    )
+    roi_summary, half_peak = lateralization.roi_summary_table(lat, times, rois, dt_s, seq, workers)
+    emit("lateralization", "planned_roi_summary.tsv", roi_summary)
+    emit("lateralization", "planned_roi_half_peak_subjects.tsv", half_peak)
     emit(
         "lateralization", "planned_roi_curves.tsv", lateralization.roi_curve_table(lat, times, rois)
     )

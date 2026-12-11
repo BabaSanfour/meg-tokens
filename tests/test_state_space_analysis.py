@@ -234,19 +234,15 @@ def test_evidence_cv_r2_and_lateralization_exact():
     t_r = np.linspace(-0.5, 0.0, 6)
     ramp = (t_r[None, :] >= t_r[1:5, None]).astype(float)
     lat_r = {("beta", "decision", "choice"): np.broadcast_to(ramp[:, None, :, None], (4, 2, 6, 1))}
-    roi_s = lat.roi_summary_table(
-        lat_r,
-        {"decision": t_r},
-        {"M1_S1": np.array([0])},
-        np.arange(4.0),
-        np.random.SeedSequence(0),
-        1,
+    dt_r = pd.Series(np.arange(4.0), index=[f"H0{i}" for i in range(1, 5)])
+    roi_s, half_s = lat.roi_summary_table(
+        lat_r, {"decision": t_r}, {"M1_S1": np.array([0])}, dt_r, np.random.SeedSequence(0), 1
     )
     bal = roi_s.query("contrast == 'balanced_vs_zero'").iloc[0]
     assert bal["half_peak_dt_spearman_r"] == pytest.approx(1.0)
-    assert np.fromstring(bal["subject_half_peak_s"], sep=";") == pytest.approx(t_r[1:5])
-    assert np.fromstring(bal["subject_dt_s"], sep=";") == pytest.approx(np.arange(4.0))
-    assert roi_s.query("contrast == 'fast_minus_slow'").iloc[0]["subject_half_peak_s"] == ""
+    assert half_s["subject"].tolist() == dt_r.index.tolist()
+    assert half_s["half_peak_s"].to_numpy() == pytest.approx(t_r[1:5])
+    assert half_s["mean_dt_s"].to_numpy() == pytest.approx(dt_r.to_numpy())
 
 
 def test_separation_scaling_and_class_paths_3d_exact():

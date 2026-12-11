@@ -81,15 +81,17 @@ CONTRAST_LABELS = {
     ("e_filt", "e_logodds"): "Low-pass filtered evidence − log-odds evidence",
     ("e_filt+u+dv", "e_filt+u"): "Filtered evidence + urgency + decision variable − additive",
 }
+MAIN_WINDOW = "Main ({:g} to {:g} s)".format(*const.EVIDENCE_WINDOW_S).replace("-", "−")
+COMMIT_WINDOW = "Commitment window ({:g} to {:g} s)".format(*const.LEVEL_WINDOW_S).replace("-", "−")
 EVIDENCE_CHECKS = (
     (
-        ("e_filt", "spd", "Main (−0.8 to 0 s)", style.INK),
-        ("e_filt_at_commit", "spd_at_commit", "Commitment window (−0.5 to 0 s)", "#00666e"),
-        ("e_filt_unit_gain", "spd_pooled", "Unit gain, pooled", "#8c5a2b"),
+        ("e_filt", "spd", MAIN_WINDOW, style.INK),
+        ("e_filt_at_commit", "spd_at_commit", COMMIT_WINDOW, style.INK_SECONDARY),
+        ("e_filt_unit_gain", "spd_pooled", "Unit gain, pooled", style.INK_MUTED),
     ),
     (
-        ("e_filt", "e_logodds", "Main (−0.8 to 0 s)", style.INK),
-        ("e_filt_at_commit", "e_logodds_at_commit", "Commitment window (−0.5 to 0 s)", "#00666e"),
+        ("e_filt", "e_logodds", MAIN_WINDOW, style.INK),
+        ("e_filt_at_commit", "e_logodds_at_commit", COMMIT_WINDOW, style.INK_SECONDARY),
     ),
 )
 
@@ -711,6 +713,10 @@ def half_peak_latency_figure(layout: Layout, out: Path):
         lock="decision",
         contrast="balanced_vs_zero",
     ).drop_duplicates(["band", "frame", "roi_group"])
+    subjects = _where(
+        load_table(layout.table("lateralization", "planned_roi_half_peak_subjects.tsv")),
+        lock="decision",
+    )
     if summary.empty:
         return []
     rois, bands = list(const.PLANNED_ROI_STEMS), list(const.BAND_NAMES)
@@ -722,14 +728,13 @@ def half_peak_latency_figure(layout: Layout, out: Path):
             for col_i, band in enumerate(bands):
                 ax = axes[row_i, col_i]
                 ax.axhline(0.0, color=style.INK_MUTED, ls=":", lw=0.6)
+                pts = _where(subjects, band=band, frame=frame, roi_group=roi)
+                ax.scatter(
+                    pts["mean_dt_s"], pts["half_peak_s"], s=8, color=style.INK, alpha=0.7, lw=0
+                )
                 sub = _where(summary, band=band, frame=frame, roi_group=roi)
                 if not sub.empty:
                     r = sub.iloc[0]
-                    dt_s, hp_s = r["subject_dt_s"], r["subject_half_peak_s"]
-                    if pd.notna(dt_s) and pd.notna(hp_s) and str(dt_s) and str(hp_s):
-                        xs = np.fromstring(str(dt_s), sep=";")
-                        ys = np.fromstring(str(hp_s), sep=";")
-                        ax.scatter(xs, ys, s=8, color=style.INK, alpha=0.7, lw=0)
                     rho, pval = float(r["half_peak_dt_spearman_r"]), float(r["half_peak_dt_p"])
                     if np.isfinite(rho) and np.isfinite(pval):
                         txt = f"r = {rho:+.2f}\np = {pval:.2g}"
