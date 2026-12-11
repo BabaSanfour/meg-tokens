@@ -82,8 +82,8 @@ python -m venv .venv
 ./.venv/bin/pip install -e '.[modeling,dev]'
 ```
 
-Python 3.12 is the floor (`coco-pipe` requires >=3.12; `coco-pipe`, pinned at
-`3eb7ee1`, also requires `mne-bids>=0.21`) and 3.13 is what the desktop and
+Python 3.12 is the floor (`coco-pipe` requires >=3.12; `coco-pipe`, pinned in
+`pyproject.toml`, also requires `mne-bids>=0.21`) and 3.13 is what the desktop and
 `fir` run.
 
 **`pyddm` lives in the `modeling` extra.** A bare `pip install -e .` yields an
