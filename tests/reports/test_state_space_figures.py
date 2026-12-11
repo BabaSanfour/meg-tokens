@@ -12,7 +12,7 @@ from meg_tokens.core import constants as C
 from meg_tokens.io import StateSpaceAnalysisLayout, StateSpaceLayout, save_table
 from meg_tokens.workflows.state_space import _write_h5
 from state_space import render_figures
-from tests.test_state_space_analysis import analysis_tables
+from tests.test_state_space_analysis import analysis_tables, regional_tables
 
 
 def test_every_figure_is_drawn(tmp_path: Path) -> None:
@@ -34,6 +34,17 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
     groups["fit_groups"] = np.array(list(C.FIT_GROUP_QUERIES), "S")
     for band in ("beta", C.BAND_NAMES[0]):
         _write_h5(steps.pca_band(band=band), groups, {"band": band})
+    g_t, g_st = np.linspace(-0.5, 0.2, 8), np.linspace(-0.45, 0.15, 7)
+    g_h5 = {
+        "subjects": np.array(["H01", "H02", "H03", "H04"], "S"),
+        "groups": np.array(list(C.FIT_GROUP_QUERIES), "S"),
+        "times": g_t,
+        "speed_times": g_st,
+        "condition_metrics/top4/speed_timecourse_sigma25ms": np.ones((4, 4, g_st.size)),
+        "pair_metrics/top4/fast_vs_slow/cv_separation_sq": np.ones((4, g_t.size)),
+        "pair_metrics/top4/right_vs_left/cv_separation_sq": np.full((4, g_t.size), 0.5),
+    }
+    _write_h5(steps.geometry_band(band="beta"), g_h5, {"band": "beta"})
     save_table(steps.trial_summary(), pd.DataFrame({"subject": ["H01"], "lock": "decision"}))
     trials = steps.trial_table(subject="H01", lock="decision")
     save_table(trials, pd.DataFrame({"motor_baseline_ms": [450.0]}))
@@ -49,7 +60,9 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         summary.to_csv(cell_steps.pca_summary(), sep="\t", index=False)
         for band in C.BAND_NAMES:
             _write_h5(cell_steps.pca_replication(band=band), split_half, {"band": band})
-    for path, val in analysis_tables().items():
+    for path, val in {**analysis_tables(), **regional_tables()}.items():
+        if path.startswith("_"):
+            continue
         if isinstance(val, pd.DataFrame):
             save_table(layout.table(*f"{path}.tsv".split("/")), val)
         else:
@@ -145,7 +158,11 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         "filtered_evidence_vs_success_probability motor_choice_lateralization "
         "motor_beta_commit_vs_dt choice_commit_vs_dt secondary_passers visual_check_sheet "
         "toward_chosen_errors evidence_lag_profiles visual_stimulus_lateralization "
-        "lateralization_half_peak_vs_dt chosen_hand_lateralization_maps commit_power_vs_dt_maps"
+        "lateralization_half_peak_vs_dt chosen_hand_lateralization_maps commit_power_vs_dt_maps "
+        "trajectory_speed trajectory_separation trajectory_turn_times "
+        "tonic_baseline_maps tonic_baseline_summary feedback_components "
+        "feedback_regional_maps feedback_planned_rois prepress_dt_regional "
+        "decisive_token_slow_errors"
     )
     assert {p.stem for p in written if p.suffix == ".pdf"} == set(expected.split())
     assert any(p.name == "visual_check_sheet.tsv" for p in written)

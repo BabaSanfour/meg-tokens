@@ -8,15 +8,19 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
-from scipy import stats
+from scipy import sparse, stats
 
 from meg_tokens.analysis import (
     evidence_regressors as ev,
     lateralization as lat,
+    state_space_regional as reg,
     state_space_stats as ss,
 )
+from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
+from meg_tokens.meg.sentinels import load_sentinel_signals
+from meg_tokens.workflows.state_space import _write_h5
 
 N_SUB, S, CELL, REPLICATED = 8, np.arange(8), "dss_sloreta", {"beta": [1, 2, 3]}
 TIMES = {"enter": np.linspace(-1.0, 0.0, 21), "decision": np.linspace(-0.8, 0.2, 11)}
@@ -280,3 +284,183 @@ def test_settings_and_command_line(tmp_path: Path):
         _ = StateSpaceAnalysisConfig(cfg.state_space, analysis_root=inputs).resolved_analysis_root
     args = build_parser().parse_args(["--config", str(toml), "state-space", "analyze"])
     assert (args.domain, args.state_space_command) == ("state-space", "analyze")
+    s_args = build_parser().parse_args(["--config", str(toml), "state-space", "sentinels"])
+    assert (s_args.domain, s_args.state_space_command) == ("state-space", "sentinels")
+
+
+def regional_tables() -> dict[str, Any]:
+    """Planted geometry, tonic, feedback, pre-press DT, and decisive-token tables."""
+    subs = [f"H{s + 1:02d}" for s in S]
+    motor_ms = {sub: 200.0 + 40.0 * s for s, sub in enumerate(subs)}
+    commit = np.array([-motor_ms[sub] / 1000.0 for sub in subs])
+    t, st = np.linspace(-0.5, 0.2, 8), np.linspace(-0.45, 0.15, 7)
+    turn = np.broadcast_to((commit + 0.10)[:, None], (N_SUB, 4)).copy()
+    turn[0, :] = -0.90
+    sp_tc = np.zeros((N_SUB, 4, st.size))
+    sp_tc[:, :2, 2:5] = 2.0 + 0.05 * S[:, None, None]
+    cm = {"speed_timecourse_sigma25ms": sp_tc}
+    for tag in ("sigma25ms", "sigma10ms", "sigma50ms", "wide"):
+        cm[f"turn_time_hinge_{tag}"], cm[f"turn_r2_hinge_{tag}"] = turn, np.full((N_SUB, 4), 0.9)
+    a_sp = np.zeros((N_SUB, 4))
+    a_sp[:, :2] = 2.0 + 0.05 * S[:, None]
+    for tag in ("sigma25ms", "sigma10ms", "sigma50ms"):
+        for mn in ("mean", "peak", "peak_time", "auc"):
+            cm[f"speed_{mn}_{tag}"] = a_sp
+    pm = {}
+    for pn, _, _ in C.GEOMETRY_PAIR_SPECS:
+        v = 3.0 if pn == "fast_vs_slow" else 1.0
+        pm[pn] = {
+            "cv_separation_sq": np.full((N_SUB, t.size), v) + 0.05 * S[:, None],
+            "centroid_auc": np.full(N_SUB, v) + 0.05 * S,
+            "centroid_peak": np.full(N_SUB, v) + 0.05 * S,
+            "centroid_peak_time": np.zeros(N_SUB),
+            "equal_n_speed_a": np.full((N_SUB, st.size), 2.0),
+            "equal_n_speed_b": np.zeros((N_SUB, st.size)),
+            "cv_speed_sq_a": np.full((N_SUB, st.size), 2.0),
+            "cv_speed_sq_b": np.zeros((N_SUB, st.size)),
+        }
+    g_b = {
+        "subjects": subs,
+        "groups": list(C.FIT_GROUP_QUERIES),
+        "times": t,
+        "speed_times": st,
+        "condition_metrics": {k: cm for k in ("top4", "pc1", "pc2", "pc3")},
+        "pair_metrics": {k: pm for k in ("top4", "pc1", "pc2", "pc3")},
+    }
+    g0 = ss.compute_geometry_stats({"beta": g_b}, REPLICATED, motor_ms, n_permutations=40)
+    out: dict[str, Any] = {f"geometry_stats/{k}": v for k, v in g0.items()}
+    out["_geom_shift"] = ss.compute_geometry_stats(
+        {"beta": g_b}, REPLICATED, motor_ms, shift_s=0.1, n_permutations=20
+    )
+    ent = single_lock(records(), "enter")
+    out["geometry_stats/familywise_separation_auc"] = ss.compute_familywise_separation_auc(
+        ent, ["beta"], REPLICATED, n_permutations=20
+    )
+    srcs, adj = (
+        ["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"],
+        sparse.eye(4, format="csr"),
+    )
+    first = {sub: ("fast" if i < 3 else "slow") for i, sub in enumerate(subs)}
+    rows, sub_a, cond_a, ngo = [], [], [], []
+    for i, sub in enumerate(subs):
+        diff_s = 0.40 + 0.80 * (0.5 if i < 3 else -0.5)
+        for c_i, cond in enumerate(C.TASK_CONDITIONS):
+            for r_i in range(2):
+                val = (diff_s if c_i == 0 else 0.0) + (0.04 if r_i == 0 else -0.04)
+                rows.append(np.full((1, 4), 10.0**val))
+                sub_a.append(sub)
+                cond_a.append(cond)
+                ngo.append(5 if (i == 0 and c_i == 0 and r_i == 1) else 20)
+    rb = {
+        "b_run_linear": np.stack(rows),
+        "subject": np.array(sub_a),
+        "condition": np.array(cond_a),
+        "n_go_trials": np.array(ngo),
+        "bands": np.array(["beta"]),
+        "sources": np.array(srcs),
+    }
+    comp = {"beta": np.array([[0.5, 0.5, 0.5, 0.5]])}
+    t_in = (rb, comp, {"beta": srcs}, {"beta": [1]}, {("beta", 1): -1.0}, first, adj)
+    out.update({f"tonic/{k}": v for k, v in reg.tonic_baseline_tables(*t_in).items()})
+    t_fb, t_dt = np.round(np.linspace(-0.5, 1.5, 21), 4), np.round(np.linspace(-1.0, 0.0, 11), 4)
+    w_cl = (t_fb >= 0.0) & (t_fb <= 1.0)
+    n_rf, n_re = len(reg.rois_360(srcs, frontal_theta=True)), len(reg.rois_360(srcs))
+    b_fb = {
+        "x6_adj": np.full((N_SUB, int(w_cl.sum()), 4), 1.5) + 0.1 * S[:, None, None],
+        "x2_adj": np.full((N_SUB, int(w_cl.sum()), 4), 0.8) + 0.1 * S[:, None, None],
+        "roi_x6_unadj": np.full((N_SUB, t_fb.size, n_rf), 1.5) + 0.1 * S[:, None, None],
+        "roi_x6_adj": np.full((N_SUB, t_fb.size, n_rf), 1.5) + 0.1 * S[:, None, None],
+        "roi_x2_unadj": np.full((N_SUB, t_fb.size, n_rf), 0.8) + 0.1 * S[:, None, None],
+        "roi_x2_adj": np.full((N_SUB, t_fb.size, n_rf), 0.8) + 0.1 * S[:, None, None],
+        "pc_ec": np.stack([np.ones((N_SUB, t_fb.size, 3)), np.zeros((N_SUB, t_fb.size, 3))], 1),
+    }
+    fb_s = {
+        k: np.full((N_SUB, 4), 0.1) + 0.02 * S[:, None] for k in ("error_minus_correct", "beta_spd")
+    }
+    signs = {("beta", c): 1.0 for c in (1, 2, 3)}
+    fb_t = reg.feedback_tables({"beta": b_fb}, fb_s, t_fb, srcs, REPLICATED, signs, adj, "dss")
+    out.update({f"feedback/{k}": v for k, v in fb_t.items()})
+    dt_a = np.full((N_SUB, t_dt.size, 4), 1.2) + 0.1 * S[:, None, None]
+    dt_t = reg.prepress_dt_tables({"beta": dt_a}, t_dt, srcs, adj)
+    out.update({f"prepress_dt/regional_logdt_{k}": v for k, v in dt_t.items()})
+    b_dc = {
+        "adj_3d": np.full((N_SUB, t_dt.size, 4), 2.0) + 0.1 * S[:, None, None],
+        "adj_map": np.full((N_SUB, 4), 2.0) + 0.1 * S[:, None],
+        "roi_curves": {k: np.full((N_SUB, t_dt.size, n_re), 2.0) for k in reg._DEC_KEYS},
+        "roi_scalars": {k: np.full((N_SUB, n_re), 2.0) + 0.1 * S[:, None] for k in reg._DEC_KEYS},
+    }
+    cnt = pd.DataFrame(
+        {"subject": subs, "usable": True, "n_err": 12, "n_cor": 20, "settled_excluded": 2}
+    )
+    dec_t = reg.decisive_token_tables({"beta": b_dc}, cnt, t_dt, srcs, adj)
+    out.update({f"prepress_dt/decisive_token_slow_errors_{k}": v for k, v in dec_t.items()})
+    return out
+
+
+def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
+    tbls = regional_tables()
+    q_vc = "space == 'top4' and window_tag == 'narrow' and sigma_ms == 25.0"
+    vc = tbls["geometry_stats/turn_time_vs_commitment"].query(q_vc).iloc[0]
+    assert vc["frac_boundary"] == pytest.approx(1.0 / N_SUB)
+    q_sc = "space == 'top4' and sigma_ms == 25.0 and scalar_metric == 'auc' and contrast == 'fast_minus_slow'"
+    sc = tbls["geometry_stats/speed_scalars"].query(q_sc).iloc[0]
+    assert sc["mean_diff"] == pytest.approx((2.0 + 0.05 * S).mean(), rel=1e-6)
+    sh = tbls["_geom_shift"]
+    assert set(sh) == {"turn_time_vs_commitment", "turn_time_subjects"}
+    vc_sh = sh["turn_time_vs_commitment"].query(q_vc).iloc[0]
+    assert vc_sh["mean_commit_rel_press_s"] == pytest.approx(vc["mean_commit_rel_press_s"] + 0.1)
+    fw = tbls["geometry_stats/familywise_separation_auc"]
+    assert (
+        set(fw["contrast"]) == {"fast_vs_slow", "right_vs_left"} and (fw["n_replicated"] == 3).all()
+    )
+    r_op = (
+        tbls["tonic/rois"]
+        .query("filter_mode == 'all_runs' and roi_group == 'operculum_control'")
+        .iloc[0]
+    )
+    assert r_op["mean_diff_log10"] == pytest.approx(0.30, abs=1e-9)
+    assert r_op["order_adj_mean"] == pytest.approx(0.40, abs=1e-9)
+    pc = tbls["tonic/pcs"].query("filter_mode == 'all_runs' and component == 1").iloc[0]
+    assert pc["order_adj_mean"] == pytest.approx(-8.0, abs=1e-6)
+    assert set(tbls["tonic/subjects"]["target_type"]) == {"roi", "pc"}
+    assert decisive_token_index([1] * 8 + [2] * 7) == 8
+    srcs = ["L_4_ROI-lh", "L_a24_ROI-lh", "R_4_ROI-rh", "R_a24_ROI-rh"]
+    rois_fb, rois_en = reg.rois_360(srcs, frontal_theta=True), reg.rois_360(srcs)
+    tr = records()[0]["enter_trials"].copy().assign(run=1, nTrialIndex=np.arange(1, 217))
+    tr["spd"] = np.linspace(0.55, 0.95, len(tr))
+    tr["design_time_alignment_valid"], tr["token_log_short"] = True, False
+    tr["token_directions"] = "1,1,1,1,1,1,1,1,2,2,2,2,2,2,2"
+    t_fb, rng = np.round(np.linspace(-0.5, 1.5, 21), 4), np.random.default_rng(7)
+    is_err = (~tr["isCorrect"].astype(bool)).to_numpy(float)
+    veog = (1.0 * is_err + rng.normal(0, 0.3, len(tr)))[:, None] * np.ones((1, t_fb.size))
+    heog, z = rng.normal(0, 0.3, (len(tr), t_fb.size)), np.zeros_like(veog)
+    sents = {"veog": veog, "heog": heog, "rim_65_100": z, "rim_110_140": z}
+    spd = tr["spd"].to_numpy(float)
+    y_fb = 1.5 * is_err + 2.0 * np.abs(veog[:, 0]) + 0.8 * spd * is_err
+    pwr = np.broadcast_to(y_fb[:, None, None], (len(tr), 4, t_fb.size))
+    prep = reg.subject_feedback_prep(tr, t_fb, sents, spd)
+    fb = reg.subject_feedback_band(pwr, prep, rois_fb, (np.eye(4)[:1], np.zeros(4), [0, 1, 2, 3]))
+    assert np.nanmean(fb["x6_adj"]) == pytest.approx(1.5 + 0.8 * spd[is_err == 1].mean(), abs=0.15)
+    assert np.nanmean(fb["x2_adj"]) == pytest.approx(0.8, abs=1e-4)
+    t_en = np.round(np.linspace(-1.0, 1.0, 201), 4)
+    y_dt = 1.2 * np.log(tr["dt_ms"].to_numpy(float) / 1e3) + 0.5 * tr["condition"].eq("Fast")
+    p_en = np.broadcast_to(y_dt.to_numpy()[:, None, None], (len(tr), 4, t_en.size))
+    assert reg.subject_prepress_dt_band(
+        p_en, t_en, tr.query(ss.SLOPE_TRIAL_QUERY)
+    ) == pytest.approx(1.2, abs=1e-4)
+    tt = [[200.0 * k for k in range(1, 16)] for _ in range(len(tr))]
+    sbeh = {
+        1: pd.DataFrame({"nTrialIndex": tr["nTrialIndex"], "tTime": tt, "tEnterTarget": 1200.0})
+    }
+    s_en = {k: np.zeros((len(tr), t_en.size)) for k in C.SENTINEL_NAMES}
+    dprep = reg.subject_decisive_prep(tr, t_en, s_en, sbeh)
+    assert dprep["usable"] and dprep["settled_excluded"] == 0
+    p_d = np.broadcast_to((2.0 * is_err)[:, None, None], (len(tr), 4, t_en.size))
+    db = reg.subject_decisive_band(p_d, t_en, dprep, rois_en)
+    assert np.nanmean(db["adj_map"]) == pytest.approx(2.0, abs=1e-4)
+    s_path, z2 = tmp_path / "sent.h5", np.ones((2, 3))
+    s_d = {"trial_id": np.array(["a", "b"], "S"), **{k: z2 for k in C.SENTINEL_NAMES}}
+    _write_h5(s_path, {"feedback": s_d}, {})
+    assert load_sentinel_signals(s_path, "feedback", ["a", "b"])["veog"].shape == (2, 3)
+    with pytest.raises(ValueError, match="trial_id mismatch"):
+        load_sentinel_signals(s_path, "feedback", ["a", "c"])
