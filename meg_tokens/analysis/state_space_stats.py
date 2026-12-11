@@ -1236,6 +1236,156 @@ def summarize_projected_variance(
     return pd.DataFrame(rows, columns=cols)
 
 
+_PAIRED_STAT_KEYS = (
+    "mean_a",
+    "mean_b",
+    "mean_difference",
+    "ci95_low",
+    "ci95_high",
+    "t",
+    "p",
+    "cohens_dz",
+)
+_ONE_SAMPLE_STAT_KEYS = ("mean", "ci95_low", "ci95_high", "t", "p", "cohens_dz")
+_GEOM_PAIRED_COLUMNS = [
+    "n_subjects",
+    "mean_a",
+    "mean_b",
+    "mean_diff",
+    "ci95_low",
+    "ci95_high",
+    "t",
+    "p",
+    "cohens_dz",
+]
+_TURN_SUBJECT_COLUMNS = [
+    "band",
+    "space",
+    "n_replicated",
+    "window_tag",
+    "sigma_ms",
+    "subject",
+    "turn_time_s",
+    "commit_rel_press_s",
+    "delta_s",
+    "turn_r2",
+    "at_boundary",
+]
+_TURN_VS_COMMIT_COLUMNS = [
+    "band",
+    "space",
+    "n_replicated",
+    "window_tag",
+    "sigma_ms",
+    "n_subjects",
+    "mean_turn_s",
+    "mean_commit_rel_press_s",
+    "mean_delta_s",
+    "ci95_low_s",
+    "ci95_high_s",
+    "t",
+    "p",
+    "cohens_dz",
+    "ols_slope",
+    "slope_ci95_low",
+    "slope_ci95_high",
+    "p_slope_ne0",
+    "t_slope_ne1",
+    "p_slope_ne1",
+    "ols_intercept",
+    "intercept_ci95_low",
+    "intercept_ci95_high",
+    "t_intercept",
+    "p_intercept",
+    "mean_r2",
+    "frac_boundary",
+]
+
+
+def _paired_summary_values(values_a: np.ndarray, values_b: np.ndarray) -> tuple[Any, ...]:
+    """Paired summary tuple matching ``_GEOM_PAIRED_COLUMNS``."""
+    stat = paired_subject_statistics(values_a, values_b)
+    return (int(stat["n_subjects"]), *(float(stat[key]) for key in _PAIRED_STAT_KEYS))
+
+
+def _at_window_boundary(
+    turn_times: np.ndarray, window: tuple[float, float], margin: float
+) -> np.ndarray:
+    """Boolean mask of participants with any hinge turn time sitting on a fit boundary."""
+    lower = window[0] + margin
+    upper = window[1] - margin
+    flat = turn_times.reshape(turn_times.shape[0], -1)
+    tol = const.WINDOW_TOL_S
+    at_low = np.abs(flat - lower) <= tol
+    at_high = np.abs(flat - upper) <= tol
+    return (at_low | at_high).any(axis=1)
+
+
+def _finite_mean(values: np.ndarray) -> float:
+    """Mean of finite entries in ``values``, or NaN if none are finite."""
+    finite = values[np.isfinite(values)]
+    return float(finite.mean()) if finite.size else np.nan
+
+
+def _turn_comparison_row(
+    meta: tuple[Any, ...],
+    window: tuple[float, float],
+    margin: float,
+    arm_a: tuple[np.ndarray, np.ndarray],
+    arm_b: tuple[np.ndarray, np.ndarray],
+) -> tuple[Any, ...]:
+    """Paired turn-time comparison row between two sets of hinge fits."""
+    tau_a, r2_a = arm_a
+    tau_b, r2_b = arm_b
+    turn_a = tau_a.mean(axis=1)
+    turn_b = tau_b.mean(axis=1)
+    ok = np.isfinite(turn_a) & np.isfinite(turn_b)
+    at_edge = _at_window_boundary(tau_a, window, margin) | _at_window_boundary(
+        tau_b, window, margin
+    )
+    mean_r2 = 0.5 * (r2_a.mean(axis=1) + r2_b.mean(axis=1))
+    return (
+        *meta,
+        *_paired_summary_values(turn_a, turn_b),
+        _finite_mean(mean_r2[ok]),
+        _finite_mean(at_edge[ok].astype(float)),
+    )
+
+
+def _ols_turn_vs_commitment(commit: np.ndarray, turn: np.ndarray) -> tuple[float, ...]:
+    """Across-participant OLS of hinge turn time on commitment time, testing slope != 1."""
+    if commit.size < 3 or np.ptp(commit) <= 0.0:
+        return (np.nan,) * 11
+    fit = stats.linregress(commit, turn)
+    dof = int(commit.size) - 2
+    t_crit = float(stats.t.ppf(0.975, dof))
+    slope = float(fit.slope)
+    slope_se = float(fit.stderr)
+    intercept = float(fit.intercept)
+    intercept_se = float(fit.intercept_stderr)
+    t_slope_ne1 = (slope - 1.0) / slope_se if slope_se > 0 else np.nan
+    t_intercept = intercept / intercept_se if intercept_se > 0 else np.nan
+    p_slope_ne1 = (
+        float(2.0 * stats.t.sf(abs(t_slope_ne1), dof)) if np.isfinite(t_slope_ne1) else np.nan
+    )
+    p_intercept = (
+        float(2.0 * stats.t.sf(abs(t_intercept), dof)) if np.isfinite(t_intercept) else np.nan
+    )
+    return (
+        slope,
+        slope - t_crit * slope_se,
+        slope + t_crit * slope_se,
+        float(fit.pvalue),
+        t_slope_ne1,
+        p_slope_ne1,
+        intercept,
+        intercept - t_crit * intercept_se,
+        intercept + t_crit * intercept_se,
+        t_intercept,
+        p_intercept,
+    )
+
+
 def compute_geometry_stats(
     geom: Mapping[str, Mapping[str, Any]],
     replicated: Mapping[str, Sequence[int]],
@@ -1247,186 +1397,276 @@ def compute_geometry_stats(
     n_jobs: int = 1,
 ) -> dict[str, pd.DataFrame]:
     """Group statistics on Step 3 trajectory speed, pairwise separation, and hinge turn times."""
-    seq, g0 = np.random.SeedSequence(seed), next(iter(geom.values()))
-    sigmas = tuple(float(s) for s in g0.get("smooth_sigmas_ms", const.SMOOTH_SIGMAS_MS))
-    s0, s0_tag = sigmas[0], f"sigma{int(round(sigmas[0]))}ms"
-    w_n = tuple(g0.get("turn_window_s", const.TURN_WINDOW_S))
-    w_w = tuple(g0.get("turn_wide_window_s", const.TURN_WIDE_WINDOW_S))
-    margin = float(g0.get("turn_margin_s", const.TURN_MARGIN_S))
-    fits = [(f"sigma{int(round(s))}ms", "narrow", s, w_n) for s in sigmas]
-    fits.append(("wide", "wide", s0, w_w))
-    sp_cl, sp_sc, sep_cl, sep_sc, turn_c, turn_s, turn_t = ([] for _ in range(7))
-    p_ks = ("mean_a", "mean_b", "mean_difference", "ci95_low", "ci95_high", "t", "p", "cohens_dz")
-    st_ks = ("mean", "ci95_low", "ci95_high", "t", "p", "cohens_dz")
-    b_cols = ["band", "space", "n_replicated"]
-    s_cols = (
-        "band space n_replicated window_tag sigma_ms subject "
-        "turn_time_s commit_rel_press_s delta_s turn_r2 at_boundary"
-    ).split()
+    seed_seq = np.random.SeedSequence(seed)
+    first_band = next(iter(geom.values()))
+    sigmas = tuple(float(s) for s in first_band.get("smooth_sigmas_ms", const.SMOOTH_SIGMAS_MS))
+    sigma_main = sigmas[0]
+    sigma_main_tag = f"sigma{int(round(sigma_main))}ms"
+    narrow_window = tuple(first_band.get("turn_window_s", const.TURN_WINDOW_S))
+    wide_window = tuple(first_band.get("turn_wide_window_s", const.TURN_WIDE_WINDOW_S))
+    margin = float(first_band.get("turn_margin_s", const.TURN_MARGIN_S))
 
-    def _pv(a: np.ndarray, b: np.ndarray) -> tuple[Any, ...]:
-        st = paired_subject_statistics(a, b)
-        return (int(st["n_subjects"]), *(float(st[k]) for k in p_ks))
+    fit_specs = [(f"sigma{int(round(s))}ms", "narrow", s, narrow_window) for s in sigmas]
+    fit_specs.append(("wide", "wide", sigma_main, wide_window))
 
-    def _edge(arr: np.ndarray, win: tuple[float, float]) -> np.ndarray:
-        lo, hi, f = win[0] + margin, win[1] - margin, arr.reshape(arr.shape[0], -1)
-        tol = const.WINDOW_TOL_S
-        return ((np.abs(f - lo) <= tol) | (np.abs(f - hi) <= tol)).any(1)
+    speed_clusters: list[dict[str, Any]] = []
+    speed_scalars: list[tuple[Any, ...]] = []
+    separation_clusters: list[dict[str, Any]] = []
+    separation_scalars: list[tuple[Any, ...]] = []
+    turn_vs_commit_rows: list[tuple[Any, ...]] = []
+    turn_subject_frames: list[pd.DataFrame] = []
+    turn_test_rows: list[tuple[Any, ...]] = []
+    base_cols = ["band", "space", "n_replicated"]
 
-    def _mn(arr: np.ndarray) -> float:
-        fin = arr[np.isfinite(arr)]
-        return float(fin.mean()) if fin.size else np.nan
+    for band, band_geom in geom.items():
+        reps = tuple(replicated.get(band, ()))
+        n_rep = len(reps)
+        subjects = list(band_geom["subjects"])
+        cond_metrics_by_space = band_geom["condition_metrics"]
+        commit = -np.array([motor_baseline_ms[sub] for sub in subjects], dtype=float) / 1000.0
 
-    def _tr(meta: tuple, win: tuple[float, float], a: tuple, b: tuple) -> tuple:
-        ta, tb = a[0].mean(1), b[0].mean(1)
-        ok, ed = np.isfinite(ta) & np.isfinite(tb), _edge(a[0], win) | _edge(b[0], win)
-        r2m = 0.5 * (a[1].mean(1) + b[1].mean(1))
-        return (*meta, *_pv(ta, tb), _mn(r2m[ok]), _mn(ed[ok].astype(float)))
+        group_idx = index_by_name(band_geom["groups"])
+        idx_fr = group_idx["fast-right"]
+        idx_fl = group_idx["fast-left"]
+        idx_sr = group_idx["slow-right"]
+        idx_sl = group_idx["slow-left"]
+        fast_cols = [idx_fr, idx_fl]
+        slow_cols = [idx_sr, idx_sl]
+        times = band_geom["times"]
+        speed_times = band_geom["speed_times"]
+        arms = (
+            ("fast_minus_slow", fast_cols, slow_cols),
+            ("right_minus_left", [idx_fr, idx_sr], [idx_fl, idx_sl]),
+        )
+        spaces = [space for space in cond_metrics_by_space if space.startswith("top")]
+        spaces += [f"pc{comp}" for comp in reps if f"pc{comp}" in cond_metrics_by_space]
 
-    def _ols(x: np.ndarray, y: np.ndarray) -> tuple[float, ...]:
-        if x.size < 3 or np.ptp(x) <= 0.0:
-            return (np.nan,) * 11
-        r, df_o = stats.linregress(x, y), int(x.size) - 2
-        tc = float(stats.t.ppf(0.975, df_o))
-        b1, e1, b0, e0 = r.slope, r.stderr, r.intercept, r.intercept_stderr
-        t1 = (b1 - 1.0) / e1 if e1 > 0 else np.nan
-        t0 = b0 / e0 if e0 > 0 else np.nan
-        p1 = float(2 * stats.t.sf(abs(t1), df_o)) if np.isfinite(t1) else np.nan
-        p0 = float(2 * stats.t.sf(abs(t0), df_o)) if np.isfinite(t0) else np.nan
-        s1 = (b1, b1 - tc * e1, b1 + tc * e1, float(r.pvalue), t1, p1)
-        return (*s1, b0, b0 - tc * e0, b0 + tc * e0, t0, p0)
+        for space in spaces:
+            cm = cond_metrics_by_space[space]
+            pm = band_geom["pair_metrics"][space]
+            base = {"band": band, "space": space, "n_replicated": n_rep}
 
-    for band, g in geom.items():
-        reps, subs = tuple(replicated.get(band, ())), list(g["subjects"])
-        nr, cm_g = len(reps), g["condition_metrics"]
-        commit = -np.array([motor_baseline_ms[s] for s in subs], float) / 1000.0
-        idx = index_by_name(g["groups"])
-        fr, fl, sr, sl = (idx[k] for k in ("fast-right", "fast-left", "slow-right", "slow-left"))
-        fa, fb, times, spd_t = [fr, fl], [sr, sl], g["times"], g["speed_times"]
-        arms = (("fast_minus_slow", fa, fb), ("right_minus_left", [fr, sr], [fl, sl]))
-        spaces = [s for s in cm_g if s.startswith("top")]
-        spaces += [f"pc{c}" for c in reps if f"pc{c}" in cm_g]
-        for sp in spaces:
-            cm, pm = cm_g[sp], g["pair_metrics"][sp]
-            base = {"band": band, "space": sp, "n_replicated": nr}
-            for sfx, wtag, sm_ms, win in fits:
-                tau, r2 = cm[f"turn_time_hinge_{sfx}"], cm[f"turn_r2_hinge_{sfx}"]
-                turn, r2m = tau.mean(1), r2.mean(1)
-                ok, ed = np.isfinite(turn) & np.isfinite(commit), _edge(tau, win)
-                st = one_sample_statistics(turn[ok] - commit[ok])
-                head = (band, sp, nr, wtag, sm_ms)
-                st_r = (int(st["n_subjects"]), _mn(turn[ok]), _mn(commit[ok]))
-                ols_r = (*_ols(commit[ok], turn[ok]), _mn(r2m[ok]), _mn(ed[ok].astype(float)))
-                turn_c.append((*head, *st_r, *(st[k] for k in st_ks), *ols_r))
-                sv = (*head, subs, turn, commit, turn - commit, r2m, ed)
-                turn_s.append(pd.DataFrame(dict(zip(s_cols, sv))))
-                pa, pb = (tau[:, fa], r2[:, fa]), (tau[:, fb], r2[:, fb])
-                turn_t.append(_tr((*head, "fast_minus_slow", ""), win, pa, pb))
-            sp0 = cm[f"speed_timecourse_{s0_tag}"]
-            jobs = []
-            for cn, ca, cb in arms:
-                jobs.append(("condition_mean", cn, sp0[:, ca].mean(1) - sp0[:, cb].mean(1)))
-            p_map = (("fast_vs_slow", "fast_minus_slow"), ("right_vs_left", "right_minus_left"))
-            for pn, cn in p_map:
-                for src in ("equal_n_speed", "cv_speed_sq"):
-                    jobs.append((src, cn, pm[pn][f"{src}_a"] - pm[pn][f"{src}_b"]))
-            for src, cn, diff in jobs:
-                pre = {**base, "metric_source": src, "contrast": cn, "sigma_ms": s0}
-                sp_cl += cluster_rows(diff, spd_t, pre, seq, n_jobs, n_permutations=n_permutations)
-            for sm_ms in sigmas:
-                tag = f"sigma{int(round(sm_ms))}ms"
-                for mn in ("mean", "peak", "peak_time", "auc"):
-                    arr = cm[f"speed_{mn}_{tag}"]
-                    for cn, ca, cb in arms:
-                        pv = _pv(arr[:, ca].mean(1), arr[:, cb].mean(1))
-                        sp_sc.append((band, sp, nr, mn, sm_ms, cn, *pv))
-            for pn, _, _ in const.GEOMETRY_PAIR_SPECS:
-                pre = {**base, "pair": pn, "metric": "cv_separation_sq", "tail": 1}
-                sep_cl += cluster_rows(
-                    pm[pn]["cv_separation_sq"],
+            for suffix, window_tag, sigma_ms, window in fit_specs:
+                tau = cm[f"turn_time_hinge_{suffix}"]
+                r2 = cm[f"turn_r2_hinge_{suffix}"]
+                turn = tau.mean(axis=1)
+                mean_r2 = r2.mean(axis=1)
+                ok = np.isfinite(turn) & np.isfinite(commit)
+                at_edge = _at_window_boundary(tau, window, margin)
+                delta_stat = one_sample_statistics(turn[ok] - commit[ok])
+                head = (band, space, n_rep, window_tag, sigma_ms)
+                ols_vals = _ols_turn_vs_commitment(commit[ok], turn[ok])
+                turn_vs_commit_rows.append(
+                    (
+                        *head,
+                        int(delta_stat["n_subjects"]),
+                        _finite_mean(turn[ok]),
+                        _finite_mean(commit[ok]),
+                        *(delta_stat[key] for key in _ONE_SAMPLE_STAT_KEYS),
+                        *ols_vals,
+                        _finite_mean(mean_r2[ok]),
+                        _finite_mean(at_edge[ok].astype(float)),
+                    )
+                )
+                subject_values = (*head, subjects, turn, commit, turn - commit, mean_r2, at_edge)
+                turn_subject_frames.append(
+                    pd.DataFrame(dict(zip(_TURN_SUBJECT_COLUMNS, subject_values, strict=True)))
+                )
+                fast_arm = (tau[:, fast_cols], r2[:, fast_cols])
+                slow_arm = (tau[:, slow_cols], r2[:, slow_cols])
+                turn_test_rows.append(
+                    _turn_comparison_row(
+                        (*head, "fast_minus_slow", ""), window, margin, fast_arm, slow_arm
+                    )
+                )
+
+            speed_main = cm[f"speed_timecourse_{sigma_main_tag}"]
+            speed_jobs: list[tuple[str, str, np.ndarray]] = []
+            for contrast_name, cols_a, cols_b in arms:
+                diff = speed_main[:, cols_a].mean(axis=1) - speed_main[:, cols_b].mean(axis=1)
+                speed_jobs.append(("condition_mean", contrast_name, diff))
+            pair_to_contrast = (
+                ("fast_vs_slow", "fast_minus_slow"),
+                ("right_vs_left", "right_minus_left"),
+            )
+            for pair_name, contrast_name in pair_to_contrast:
+                for metric_source in ("equal_n_speed", "cv_speed_sq"):
+                    diff = pm[pair_name][f"{metric_source}_a"] - pm[pair_name][f"{metric_source}_b"]
+                    speed_jobs.append((metric_source, contrast_name, diff))
+            for metric_source, contrast_name, diff in speed_jobs:
+                prefix = {
+                    **base,
+                    "metric_source": metric_source,
+                    "contrast": contrast_name,
+                    "sigma_ms": sigma_main,
+                }
+                speed_clusters += cluster_rows(
+                    diff, speed_times, prefix, seed_seq, n_jobs, n_permutations=n_permutations
+                )
+
+            for sigma_ms in sigmas:
+                tag = f"sigma{int(round(sigma_ms))}ms"
+                for metric_name in ("mean", "peak", "peak_time", "auc"):
+                    arr = cm[f"speed_{metric_name}_{tag}"]
+                    for contrast_name, cols_a, cols_b in arms:
+                        paired = _paired_summary_values(
+                            arr[:, cols_a].mean(axis=1), arr[:, cols_b].mean(axis=1)
+                        )
+                        speed_scalars.append(
+                            (band, space, n_rep, metric_name, sigma_ms, contrast_name, *paired)
+                        )
+
+            for pair_name, _, _ in const.GEOMETRY_PAIR_SPECS:
+                prefix = {**base, "pair": pair_name, "metric": "cv_separation_sq", "tail": 1}
+                separation_clusters += cluster_rows(
+                    pm[pair_name]["cv_separation_sq"],
                     times,
-                    pre,
-                    seq,
+                    prefix,
+                    seed_seq,
                     n_jobs,
                     tail=1,
                     n_permutations=n_permutations,
                 )
-            for cn, pa, pb in const.GEOMETRY_SEPARATION_CONTRASTS:
-                pma, pmb = pm[pa], pm[pb]
-                cva, cvb = pma["cv_separation_sq"], pmb["cv_separation_sq"]
-                pre = {**base, "pair": cn, "metric": "cv_separation_sq_diff", "tail": 0}
-                sep_cl += cluster_rows(
-                    cva - cvb, times, pre, seq, n_jobs, n_permutations=n_permutations
-                )
-                for k in ("centroid_auc", "centroid_peak", "centroid_peak_time"):
-                    sep_sc.append((band, sp, nr, cn, k, *_pv(pma[k], pmb[k])))
-                ia, ib = np.trapezoid(cva, times, axis=-1), np.trapezoid(cvb, times, axis=-1)
-                sep_sc.append((band, sp, nr, cn, "cv_separation_sq_auc", *_pv(ia, ib)))
 
-    tc_cols = (
-        "band space n_replicated window_tag sigma_ms n_subjects mean_turn_s "
-        "mean_commit_rel_press_s mean_delta_s ci95_low_s ci95_high_s t p cohens_dz "
-        "ols_slope slope_ci95_low slope_ci95_high p_slope_ne0 t_slope_ne1 p_slope_ne1 "
-        "ols_intercept intercept_ci95_low intercept_ci95_high t_intercept p_intercept "
-        "mean_r2 frac_boundary"
-    ).split()
-    tc_df = pd.DataFrame(turn_c, columns=tc_cols)
+            for contrast_name, pair_a, pair_b in const.GEOMETRY_SEPARATION_CONTRASTS:
+                pm_a = pm[pair_a]
+                pm_b = pm[pair_b]
+                cv_a = pm_a["cv_separation_sq"]
+                cv_b = pm_b["cv_separation_sq"]
+                prefix = {
+                    **base,
+                    "pair": contrast_name,
+                    "metric": "cv_separation_sq_diff",
+                    "tail": 0,
+                }
+                separation_clusters += cluster_rows(
+                    cv_a - cv_b, times, prefix, seed_seq, n_jobs, n_permutations=n_permutations
+                )
+                for scalar_key in ("centroid_auc", "centroid_peak", "centroid_peak_time"):
+                    paired = _paired_summary_values(pm_a[scalar_key], pm_b[scalar_key])
+                    separation_scalars.append(
+                        (band, space, n_rep, contrast_name, scalar_key, *paired)
+                    )
+                auc_a = np.trapezoid(cv_a, times, axis=-1)
+                auc_b = np.trapezoid(cv_b, times, axis=-1)
+                paired_auc = _paired_summary_values(auc_a, auc_b)
+                separation_scalars.append(
+                    (band, space, n_rep, contrast_name, "cv_separation_sq_auc", *paired_auc)
+                )
+
+    tc_df = pd.DataFrame(turn_vs_commit_rows, columns=_TURN_VS_COMMIT_COLUMNS)
     tc_df = grouped_p_adjust(tc_df, ["window_tag", "sigma_ms"], q_col="q_fdr")
-    ts_df = pd.concat(turn_s, ignore_index=True)
-    out = {"turn_time_vs_commitment": tc_df, "turn_time_subjects": ts_df}
-    cm_of, cross = {b: g["condition_metrics"] for b, g in geom.items()}, []
-    if all("top4" in cm_of.get(b, {}) for b in ("alpha", "beta")):
-        m_ab = ("alpha_vs_beta", "top4", np.nan, "alpha_top4_minus_beta_top4", "")
-        cross.append((m_ab, cm_of["alpha"]["top4"], cm_of["beta"]["top4"]))
-    prim = naming.query("gate_status == 'primary'") if naming is not None else pd.DataFrame()
-    by_lbl: dict[str, list[tuple[str, int]]] = {"evidence": [], "choice": []}
-    for r in prim.itertuples(index=False):
-        if r.candidate_label in by_lbl and f"pc{int(r.component)}" in cm_of.get(r.band, {}):
-            by_lbl[r.candidate_label].append((str(r.band), int(r.component)))
-    ev, ch = by_lbl["evidence"], by_lbl["choice"]
-    if not (ev and ch):
-        cross.append((("", "", np.nan, "evidence_minus_choice", "gate_unmet"), None, None))
-    for be, ce in ev:
-        for bc, cc in ch:
-            same, bl = (be, ce) == (bc, cc), be if be == bc else f"{be}_vs_{bc}"
-            gs = "same_component_dual_pass" if same else "primary"
-            nr_c = len(replicated.get(be, ())) if be == bc else np.nan
-            ca, cb = (None, None) if same else (cm_of[be][f"pc{ce}"], cm_of[bc][f"pc{cc}"])
-            cross.append(((bl, f"pc{ce}_minus_pc{cc}", nr_c, "evidence_minus_choice", gs), ca, cb))
-    emp = (np.empty((0, 1)), np.empty((0, 1)))
-    for sfx, wtag, sm_ms, win in fits:
-        for (bl, sl_, nr_c, cnt, gs), ca, cb in cross:
-            a = (ca[f"turn_time_hinge_{sfx}"], ca[f"turn_r2_hinge_{sfx}"]) if ca else emp
-            b = (cb[f"turn_time_hinge_{sfx}"], cb[f"turn_r2_hinge_{sfx}"]) if cb else emp
-            turn_t.append(_tr((bl, sl_, nr_c, wtag, sm_ms, cnt, gs), win, a, b))
-    p_cols = "n_subjects mean_a mean_b mean_diff ci95_low ci95_high t p cohens_dz".split()
-    ps_cols = [f"{c}_s" if c.startswith(("mean_", "ci95_")) else c for c in p_cols]
-    tt_cols = [*b_cols, *"window_tag sigma_ms contrast gate_status".split(), *ps_cols]
-    tt_cols += ["mean_r2", "frac_boundary"]
-    tt_df = pd.DataFrame(turn_t, columns=tt_cols)
-    tt_df = grouped_p_adjust(tt_df, ["window_tag", "sigma_ms", "contrast"], q_col="q_fdr")
-    q_ns = "window_tag == 'narrow' and sigma_ms == @s0 and q_fdr < @const.FDR_ALPHA"
-    nsig = set(tt_df.query(q_ns)[["band", "space", "contrast"]].itertuples(index=False, name=None))
-    w_flag = []
-    for r in tt_df.itertuples(index=False):
-        key = (r.band, r.space, r.contrast)
-        w_flag.append(
-            r.window_tag == "wide" and bool(r.q_fdr < const.FDR_ALPHA) and key not in nsig
+    ts_df = pd.concat(turn_subject_frames, ignore_index=True)
+
+    cond_metrics_by_band = {
+        band: band_geom["condition_metrics"] for band, band_geom in geom.items()
+    }
+    cross_pairs: list[
+        tuple[tuple[Any, ...], Mapping[str, Any] | None, Mapping[str, Any] | None]
+    ] = []
+    if all("top4" in cond_metrics_by_band.get(b, {}) for b in ("alpha", "beta")):
+        meta_ab = ("alpha_vs_beta", "top4", np.nan, "alpha_top4_minus_beta_top4", "")
+        cross_pairs.append(
+            (meta_ab, cond_metrics_by_band["alpha"]["top4"], cond_metrics_by_band["beta"]["top4"])
         )
-    tt_df["wide_only_flag"] = w_flag
-    sc_h = [*b_cols, "scalar_metric", "sigma_ms", "contrast"]
-    ss_h = [*b_cols, "comparison", "scalar_metric"]
-    out["turn_time_tests"] = tt_df
-    sp_grp, sep_grp = ["metric_source", "contrast", "sigma_ms"], ["pair", "metric", "tail"]
-    out["speed_clusters"] = cluster_p_adjust(pd.DataFrame(sp_cl), ["band", "space"], sp_grp)
-    out["separation_clusters"] = cluster_p_adjust(pd.DataFrame(sep_cl), ["band", "space"], sep_grp)
-    sp_df, ss_df = (
-        pd.DataFrame(sp_sc, columns=[*sc_h, *p_cols]),
-        pd.DataFrame(sep_sc, columns=[*ss_h, *p_cols]),
+
+    primary = naming.query("gate_status == 'primary'") if naming is not None else pd.DataFrame()
+    by_label: dict[str, list[tuple[str, int]]] = {"evidence": [], "choice": []}
+    for row in primary.itertuples(index=False):
+        label = str(row.candidate_label)
+        comp = int(row.component)
+        if label in by_label and f"pc{comp}" in cond_metrics_by_band.get(row.band, {}):
+            by_label[label].append((str(row.band), comp))
+    evidence_pcs = by_label["evidence"]
+    choice_pcs = by_label["choice"]
+    if not (evidence_pcs and choice_pcs):
+        cross_pairs.append((("", "", np.nan, "evidence_minus_choice", "gate_unmet"), None, None))
+    for band_e, comp_e in evidence_pcs:
+        for band_c, comp_c in choice_pcs:
+            same = (band_e, comp_e) == (band_c, comp_c)
+            band_label = band_e if band_e == band_c else f"{band_e}_vs_{band_c}"
+            gate_status = "same_component_dual_pass" if same else "primary"
+            n_rep_cross = len(replicated.get(band_e, ())) if band_e == band_c else np.nan
+            if same:
+                cm_a, cm_b = None, None
+            else:
+                cm_a = cond_metrics_by_band[band_e][f"pc{comp_e}"]
+                cm_b = cond_metrics_by_band[band_c][f"pc{comp_c}"]
+            meta_ec = (
+                band_label,
+                f"pc{comp_e}_minus_pc{comp_c}",
+                n_rep_cross,
+                "evidence_minus_choice",
+                gate_status,
+            )
+            cross_pairs.append((meta_ec, cm_a, cm_b))
+
+    empty_arm = (np.empty((0, 1)), np.empty((0, 1)))
+    for suffix, window_tag, sigma_ms, window in fit_specs:
+        for (band_lbl, space_lbl, n_rep_c, contrast_name, gate_status), cm_a, cm_b in cross_pairs:
+            arm_a = (
+                (cm_a[f"turn_time_hinge_{suffix}"], cm_a[f"turn_r2_hinge_{suffix}"])
+                if cm_a is not None
+                else empty_arm
+            )
+            arm_b = (
+                (cm_b[f"turn_time_hinge_{suffix}"], cm_b[f"turn_r2_hinge_{suffix}"])
+                if cm_b is not None
+                else empty_arm
+            )
+            meta = (band_lbl, space_lbl, n_rep_c, window_tag, sigma_ms, contrast_name, gate_status)
+            turn_test_rows.append(_turn_comparison_row(meta, window, margin, arm_a, arm_b))
+
+    paired_s_cols = [
+        f"{col}_s" if col.startswith(("mean_", "ci95_")) else col for col in _GEOM_PAIRED_COLUMNS
+    ]
+    tt_cols = [
+        *base_cols,
+        "window_tag",
+        "sigma_ms",
+        "contrast",
+        "gate_status",
+        *paired_s_cols,
+        "mean_r2",
+        "frac_boundary",
+    ]
+    tt_df = pd.DataFrame(turn_test_rows, columns=tt_cols)
+    tt_df = grouped_p_adjust(tt_df, ["window_tag", "sigma_ms", "contrast"], q_col="q_fdr")
+    narrow_sig_query = (
+        "window_tag == 'narrow' and sigma_ms == @sigma_main and q_fdr < @const.FDR_ALPHA"
     )
-    out["speed_scalars"] = grouped_p_adjust(sp_df, sc_h[3:], q_col="q_fdr")
-    out["separation_scalars"] = grouped_p_adjust(ss_df, ss_h[3:], q_col="q_fdr")
-    return out
+    narrow_sig = set(
+        tt_df.query(narrow_sig_query)[["band", "space", "contrast"]].itertuples(
+            index=False, name=None
+        )
+    )
+    wide_only_flags = [
+        row.window_tag == "wide"
+        and bool(row.q_fdr < const.FDR_ALPHA)
+        and (row.band, row.space, row.contrast) not in narrow_sig
+        for row in tt_df.itertuples(index=False)
+    ]
+    tt_df["wide_only_flag"] = wide_only_flags
+
+    speed_scalar_header = [*base_cols, "scalar_metric", "sigma_ms", "contrast"]
+    sep_scalar_header = [*base_cols, "comparison", "scalar_metric"]
+    speed_df = pd.DataFrame(speed_scalars, columns=[*speed_scalar_header, *_GEOM_PAIRED_COLUMNS])
+    sep_df = pd.DataFrame(separation_scalars, columns=[*sep_scalar_header, *_GEOM_PAIRED_COLUMNS])
+    speed_cluster_df = cluster_p_adjust(
+        pd.DataFrame(speed_clusters), ["band", "space"], ["metric_source", "contrast", "sigma_ms"]
+    )
+    sep_cluster_df = cluster_p_adjust(
+        pd.DataFrame(separation_clusters), ["band", "space"], ["pair", "metric", "tail"]
+    )
+    return {
+        "turn_time_vs_commitment": tc_df,
+        "turn_time_subjects": ts_df,
+        "turn_time_tests": tt_df,
+        "speed_clusters": speed_cluster_df,
+        "separation_clusters": sep_cluster_df,
+        "speed_scalars": grouped_p_adjust(speed_df, speed_scalar_header[3:], q_col="q_fdr"),
+        "separation_scalars": grouped_p_adjust(sep_df, sep_scalar_header[3:], q_col="q_fdr"),
+    }
 
 
 def compute_familywise_separation_auc(

@@ -854,26 +854,62 @@ def _run_cell(
             emit("geometry_stats", "familywise_separation_auc.tsv", fw)
     if not shift_s and ss.measure == "db_run":
         with h5py.File(require_file(steps.pca_run_baselines(), purpose="run baselines")) as h:
-            rb = {k: _read_strs(h[k]) if h[k].dtype.kind in ("S", "O", "U") else h[k][:] for k in h}
-        t_in = (rb, bundle["components"], bundle["sources"], replicated, signs, first_condition)
-        for name, df in regional.tonic_baseline_tables(*t_in, adj_360, n_jobs=workers).items():
-            emit("tonic", f"{name}.tsv", df)
-    fb_in = (stack("feedback"), stack("feedback_sentinels"), times["feedback_curve"], sources)
-    fb_st = (replicated, signs, adj_360, ss.stream)
-    for name, df in regional.feedback_tables(
-        *fb_in, *fb_st, n_jobs=workers, shift_s=shift_s
-    ).items():
-        emit("feedback", f"{name}.tsv", df)
-    if not shift_s:
-        dt_in = (stack("prepress_dt"), times["prepress_dt"], sources, adj_360)
-        for k, df in regional.prepress_dt_tables(*dt_in, n_jobs=workers).items():
-            emit("prepress_dt", f"regional_logdt_{k}.tsv", df)
-        cnt = pd.DataFrame(
-            [{"subject": s, **r["decisive_meta"]} for s, r in zip(subjects, results)]
+            run_baselines = {
+                key: _read_strs(h[key]) if h[key].dtype.kind in ("S", "O", "U") else h[key][:]
+                for key in h
+            }
+        tonic_tables = regional.tonic_baseline_tables(
+            run_baselines=run_baselines,
+            components=bundle["components"],
+            sources_by_band=bundle["sources"],
+            replicated=replicated,
+            display_signs=signs,
+            first_condition=first_condition,
+            adj_360=adj_360,
+            n_jobs=workers,
         )
-        dec_in = (stack("decisive"), cnt, times["decisive"], sources, adj_360)
-        for k, df in regional.decisive_token_tables(*dec_in, n_jobs=workers).items():
-            emit("prepress_dt", f"decisive_token_slow_errors_{k}.tsv", df)
+        for name, df in tonic_tables.items():
+            emit("tonic", f"{name}.tsv", df)
+
+    fb_tables = regional.feedback_tables(
+        by_band=stack("feedback"),
+        sentinels=stack("feedback_sentinels"),
+        t_cv=times["feedback_curve"],
+        sources=sources,
+        replicated=replicated,
+        display_signs=signs,
+        adj_360=adj_360,
+        stream=ss.stream,
+        n_jobs=workers,
+        shift_s=shift_s,
+    )
+    for name, df in fb_tables.items():
+        emit("feedback", f"{name}.tsv", df)
+
+    if not shift_s:
+        dt_tables = regional.prepress_dt_tables(
+            by_band=stack("prepress_dt"),
+            times=times["prepress_dt"],
+            sources=sources,
+            adj_360=adj_360,
+            n_jobs=workers,
+        )
+        for key, df in dt_tables.items():
+            emit("prepress_dt", f"regional_logdt_{key}.tsv", df)
+
+        decisive_counts = pd.DataFrame(
+            [{"subject": sub, **res["decisive_meta"]} for sub, res in zip(subjects, results)]
+        )
+        dec_tables = regional.decisive_token_tables(
+            by_band=stack("decisive"),
+            counts=decisive_counts,
+            t_dec=times["decisive"],
+            sources=sources,
+            adj_360=adj_360,
+            n_jobs=workers,
+        )
+        for key, df in dec_tables.items():
+            emit("prepress_dt", f"decisive_token_slow_errors_{key}.tsv", df)
 
     return outputs, {
         "n_replicated": sum(len(v) for v in replicated.values()),
