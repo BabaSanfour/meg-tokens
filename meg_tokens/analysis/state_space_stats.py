@@ -21,7 +21,7 @@ import pandas as pd
 from scipy import stats
 import statsmodels.api as sm
 
-from meg_tokens.analysis.lateralization import cluster_rows
+from meg_tokens.analysis.lateralization import cluster_rows, fit_log_dt_slope
 from meg_tokens.behavior.math.inference import (
     one_sample_statistics,
     paired_subject_statistics,
@@ -956,36 +956,6 @@ def compute_fast_slow_checks(
             for check, n_measured, stat in checks
         )
     return pd.DataFrame(rows)
-
-
-def fit_log_dt_slope(
-    y: np.ndarray, meta: pd.DataFrame, *, include_speed: bool, include_side: bool = False
-) -> float | np.ndarray:
-    """Trial-class-adjusted slope on log decision time, for one or more score columns.
-
-    Trials with a missing value in any column are left out.
-    """
-    keep = np.isfinite(y).reshape(len(y), -1).all(axis=1)
-    y, meta = y[keep], meta.loc[keep]
-    cols = {"log_dt": np.log(meta["dt_ms"].to_numpy(dtype=float) / 1000.0)}
-    if include_speed:
-        cols["is_fast"] = meta["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=float)
-    if include_side:
-        cols["is_left"] = meta["choice_side"].eq(const.SIDE_CODE_BY_LABEL["left"]).to_numpy(float)
-    cls_dummies = pd.get_dummies(
-        pd.Categorical(meta["trial_class_name"], categories=const.TRIAL_CLASSES),
-        drop_first=True,
-        dtype=float,
-    )
-    predictors = np.column_stack([*cols.values(), cls_dummies.to_numpy()])
-    missing = np.full(y.shape[1:], np.nan)
-    if len(y) <= predictors.shape[1] + 2:
-        return missing if missing.ndim else float(missing)
-    design = sm.add_constant(predictors, has_constant="add")
-    if np.linalg.matrix_rank(design) == np.linalg.matrix_rank(np.delete(design, 1, axis=1)):
-        return missing if missing.ndim else float(missing)
-    slope = np.linalg.lstsq(design, y, rcond=None)[0][1]
-    return slope if missing.ndim else float(slope)
 
 
 def compute_commitment_dt_regression(

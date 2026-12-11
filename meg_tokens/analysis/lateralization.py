@@ -17,7 +17,7 @@ from coco_pipe.dim_reduction import (
 )
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import signal, stats
 
 from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
@@ -29,6 +29,7 @@ from meg_tokens.behavior.math.inference import (
 from meg_tokens.behavior.math.probability import TOTAL_TOKENS
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
+from meg_tokens.io import index_by_name
 
 SPATIAL_RENAME = {"n_regions": "n_pairs", "peak_region": "peak_pair", "regions": "pairs"}
 
@@ -415,10 +416,131 @@ def commit_dt_tables(
     return {"rois": rois, "quintiles": pd.DataFrame(quint_rows), "maps": maps_df}
 
 
+def fit_log_dt_slope(
+    y: np.ndarray, meta: pd.DataFrame, *, include_speed: bool, include_side: bool = False
+) -> float | np.ndarray:
+    """Trial-class-adjusted slope on log decision time, for one or more score columns.
+
+    Trials with a missing value in any column are left out.
+    """
+    keep = np.isfinite(y).reshape(len(y), -1).all(axis=1)
+    y, meta = y[keep], meta.loc[keep]
+    cols = {"log_dt": np.log(meta["dt_ms"].to_numpy(dtype=float) / 1000.0)}
+    if include_speed:
+        cols["is_fast"] = meta["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=float)
+    if include_side:
+        cols["is_left"] = meta["choice_side"].eq(const.SIDE_CODE_BY_LABEL["left"]).to_numpy(float)
+    cls_dummies = pd.get_dummies(
+        pd.Categorical(meta["trial_class_name"], categories=const.TRIAL_CLASSES),
+        drop_first=True,
+        dtype=float,
+    )
+    predictors = np.column_stack([*cols.values(), cls_dummies.to_numpy()])
+    missing = np.full(y.shape[1:], np.nan)
+    if len(y) <= predictors.shape[1] + 2:
+        return missing if missing.ndim else float(missing)
+    design = np.column_stack([np.ones(len(predictors)), predictors])
+    if np.linalg.matrix_rank(design) == np.linalg.matrix_rank(np.delete(design, 1, axis=1)):
+        return missing if missing.ndim else float(missing)
+    slope = np.linalg.lstsq(design, y, rcond=None)[0][1]
+    return slope if missing.ndim else float(slope)
+
+
+def subject_commit_dt_effects(
+    power: np.ndarray,
+    level_mask: np.ndarray,
+    meta: pd.DataFrame,
+    motor_rois: Mapping[str, np.ndarray],
+    fifth: pd.Series,
+    dt_s: pd.Series,
+    band: str,
+    lock: str,
+) -> tuple[
+    dict[tuple[str, str, str, str], np.ndarray], dict[tuple[str, str, str, str, str], np.ndarray]
+]:
+    """Compute one participant's log-DT power slopes (360, 180, ROI) and motor-beta fifths."""
+    slopes: dict[tuple[str, str, str, str], np.ndarray] = {}
+    quintiles: dict[tuple[str, str, str, str, str], np.ndarray] = {}
+    values = power[..., level_mask].mean(-1)[meta.index]
+    slopes[band, "region_360", "unflipped", lock] = fit_log_dt_slope(
+        values, meta, include_speed=True, include_side=True
+    )
+    for measure, vals in hemisphere_measures(values, meta["choice_side"].to_numpy()).items():
+        slopes[band, "pair_180", measure, lock] = fit_log_dt_slope(vals, meta, include_speed=True)
+        roi_vals = pd.DataFrame(
+            {name: np.nanmean(vals[:, cols], -1) for name, cols in motor_rois.items()},
+            index=meta.index,
+        )
+        slopes[band, "roi", measure, lock] = fit_log_dt_slope(
+            roi_vals.to_numpy(), meta, include_speed=True
+        )
+        if band != "beta" or measure not in ("contra", "ipsi"):
+            continue
+        bins = (
+            roi_vals.assign(dt=dt_s)
+            .groupby(fifth)
+            .mean()
+            .reindex(range(1, const.QUINTILE_COUNT + 1))
+        )
+        for roi in motor_rois:
+            quintiles[band, roi, measure, lock, "pooled"] = bins[["dt", roi]].to_numpy()
+    return slopes, quintiles
+
+
+def _concat_locks(curves: Sequence[np.ndarray]) -> np.ndarray:
+    return np.concatenate(
+        [c[:, sp] for sp in range(len(const.TASK_CONDITIONS)) for c in curves], axis=1
+    )
+
+
+def alignment_curves(
+    projs: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    lat: Mapping[tuple[str, str, str], np.ndarray],
+    pc_lat: Mapping[tuple[str, str, str], np.ndarray] | None,
+    rois: Mapping[str, np.ndarray],
+    bands: Sequence[str],
+    locks: Sequence[str],
+    *,
+    full: bool,
+) -> tuple[dict[tuple[str, str, str], np.ndarray], dict[tuple[str, str], np.ndarray]]:
+    """Build concatenated multi-lock ROI lateralization and PC curves for alignment tests."""
+    roi_curves = {
+        (frame, band, roi): _concat_locks(
+            [np.nanmean(lat[band, lock, frame][..., rois[roi]], -1) for lock in locks]
+        )
+        for frame, band, roi in const.ALIGNMENT_ROIS
+        if band in bands and (full or frame == "choice")
+    }
+    pc_curves: dict[tuple[str, str], np.ndarray] = {}
+    for band in bands:
+        right_left = []
+        for lock in locks:
+            entry = projs[lock][band]
+            sc, idx = entry["fit_scores"], index_by_name(entry["fit_names"])
+            rl = np.stack(
+                [
+                    sc[:, idx[f"{s}-right"]] - sc[:, idx[f"{s}-left"]]
+                    for s in const.TASK_CONDITION_KEYS
+                ],
+                axis=1,
+            )
+            right_left.append(signal.decimate(rl, const.LATERALIZATION_DECIMATE_FACTOR, axis=2))
+        pc_curves["choice", band] = _concat_locks(right_left)
+    if full and pc_lat is not None:
+        for frame in ("evidence_window", "token_by_token"):
+            for band in bands:
+                pc_curves[frame, band] = _concat_locks(
+                    [pc_lat[band, lock, frame] for lock in locks]
+                )
+    return roi_curves, pc_curves
+
+
 __all__ = [
     "SPATIAL_RENAME",
+    "alignment_curves",
     "cluster_rows",
     "commit_dt_tables",
+    "fit_log_dt_slope",
     "frame_cluster_table",
     "hemisphere_lateralization",
     "hemisphere_measures",
@@ -427,5 +549,6 @@ __all__ = [
     "roi_columns",
     "roi_curve_table",
     "roi_summary_table",
+    "subject_commit_dt_effects",
     "token_sides",
 ]

@@ -181,6 +181,27 @@ def cv_r2_by_speed(
     }
 
 
+def evidence_target_slice(
+    diff: np.ndarray,
+    pc_band: np.ndarray,
+    meta_index: Any,
+    window: np.ndarray,
+    band: str,
+    stems: Sequence[str],
+    rois: Mapping[str, np.ndarray],
+) -> tuple[list[np.ndarray], list[tuple[str, str, Any]]]:
+    """Extract component, 180-pair, and ROI target arrays and labels for one band."""
+    pair = diff[meta_index][:, window]
+    pc_y = pc_band[meta_index][:, window]
+    roi_y = np.stack([np.nanmean(pair[..., cols], -1) for cols in rois.values()], -1)
+    targets: list[tuple[str, str, Any]] = [
+        *((band, "component", k + 1) for k in range(pc_y.shape[-1])),
+        *((band, "pair", name) for name in stems),
+        *((band, "roi", name) for name in rois),
+    ]
+    return [pc_y, pair, roi_y], targets
+
+
 def subject_evidence_fit(
     y: np.ndarray,
     targets: pd.DataFrame,
@@ -469,6 +490,7 @@ __all__ = [
     "cv_r2_by_speed",
     "decile_profile",
     "decile_table",
+    "evidence_target_slice",
     "lagged_samples",
     "regional_cluster_table",
     "single_regressor_table",
