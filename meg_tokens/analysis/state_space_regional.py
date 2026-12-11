@@ -16,17 +16,23 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from meg_tokens.analysis.lateralization import cluster_rows, pc_alignment_table, roi_columns
+from meg_tokens.analysis.lateralization import (
+    cluster_rows,
+    curve_table,
+    one_sample_table,
+    pc_alignment_table,
+    roi_columns,
+)
 from meg_tokens.analysis.state_space_stats import block_order_adjusted_summary, fit_log_dt_slope
 from meg_tokens.analysis.trials import join_stage1_token_times
-from meg_tokens.behavior.math.inference import one_sample_array_statistics, within_participant_ci95
+from meg_tokens.behavior.math.inference import within_participant_ci95
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
 
 _ORDER_SUMMARY_KEYS = ("mean", "ci95_low", "ci95_high", "t", "p")
-_DEC_KEYS = (
+DECISIVE_CONTRAST_KEYS = (
     (False, "error_minus_correct_unadjusted"),
     (False, "error_minus_correct_adjusted"),
     (True, "error_minus_correct_adjusted"),
@@ -124,51 +130,9 @@ def _ols_beta(y: np.ndarray, x: np.ndarray, *, min_grp: int = 0) -> np.ndarray:
     return out[0] if is_2d else out
 
 
-def _one_sample_table(
-    values: np.ndarray,
-    names: Sequence[Any],
-    prefix: dict[str, Any],
-    mean_col: str,
-    name_col: str,
-    *,
-    include_ci: bool = True,
-    apply_fdr: bool = False,
-) -> pd.DataFrame:
-    """Column-wise one-sample t-test table across columns of ``values``."""
-    st = one_sample_array_statistics(values)
-    data: dict[str, Any] = {**prefix, name_col: list(names)}
-    if include_ci:
-        data["n_subjects"] = st["n_subjects"]
-        data[mean_col] = st["mean"]
-        data["ci95_low"] = st["ci95_low"]
-        data["ci95_high"] = st["ci95_high"]
-    else:
-        data[mean_col] = st["mean"]
-    data["t"] = st["t"]
-    data["p"] = st["p"]
-    if include_ci:
-        data["cohens_dz"] = st["cohens_dz"]
-    df = pd.DataFrame(data)
-    if apply_fdr:
-        return grouped_p_adjust(df, (), p_col="p", q_col="q_fdr")
-    return df
-
-
-def _curve_table(
-    values: np.ndarray, times: np.ndarray, prefix: dict[str, Any], mean_col: str
-) -> pd.DataFrame:
-    """Group mean and 95% Student-t CI curve over ``times``."""
-    st = one_sample_array_statistics(values)
-    return pd.DataFrame(
-        {
-            **prefix,
-            "time_s": times,
-            "n_subjects": st["n_subjects"],
-            mean_col: st["mean"],
-            "ci95_low": st["ci95_low"],
-            "ci95_high": st["ci95_high"],
-        }
-    )
+def _eog_rms(traces: Sequence[np.ndarray], win_mask: np.ndarray) -> np.ndarray:
+    """Per-trial RMS across ``win_mask`` for a sequence of EOG sentinel arrays."""
+    return np.column_stack([np.sqrt(_nanmean(trace[:, win_mask] ** 2, axis=1)) for trace in traces])
 
 
 def _spatiotemporal_clusters(
@@ -194,6 +158,72 @@ def _spatiotemporal_clusters(
     return cluster_p_adjust(df, ["band"])
 
 
+def _tonic_subject_diffs(
+    values: np.ndarray, splits: Sequence[tuple[str, np.ndarray, np.ndarray]]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    n_subjects, n_features = len(splits), values.shape[1]
+    diffs = np.full((n_subjects, n_features), np.nan)
+    within_sd = np.full((n_subjects, n_features), np.nan)
+    within_pair = np.full((n_subjects, n_features), np.nan)
+    for idx, (_, fast_idx, slow_idx) in enumerate(splits):
+        fast_vals, slow_vals = values[fast_idx], values[slow_idx]
+        diffs[idx] = fast_vals.mean(axis=0) - slow_vals.mean(axis=0)
+        dof = max(len(fast_idx) - 1, 0) + max(len(slow_idx) - 1, 0)
+        if dof > 0:
+            ss_fast = ((fast_vals - fast_vals.mean(axis=0)) ** 2).sum(axis=0)
+            ss_slow = ((slow_vals - slow_vals.mean(axis=0)) ** 2).sum(axis=0)
+            within_sd[idx] = np.sqrt((ss_fast + ss_slow) / dof)
+        pair_diffs = [
+            np.abs(group_vals[i_run] - group_vals[j_run])
+            for group_vals in (fast_vals, slow_vals)
+            for i_run in range(len(group_vals))
+            for j_run in range(i_run + 1, len(group_vals))
+        ]
+        if pair_diffs:
+            within_pair[idx] = np.mean(pair_diffs, axis=0)
+    return diffs, within_sd, within_pair
+
+
+def _tonic_run_perm_p(
+    values: np.ndarray,
+    splits: Sequence[tuple[str, np.ndarray, np.ndarray]],
+    diffs: np.ndarray,
+    seed_seq: np.random.SeedSequence,
+) -> np.ndarray:
+    n_features = values.shape[1]
+    n_valid = np.isfinite(diffs).sum(axis=0)
+    valid_feat = n_valid >= 2
+    if not valid_feat.any():
+        return np.full(n_features, np.nan)
+    n_perm = const.CLUSTER_N_PERMUTATIONS
+    rng = np.random.default_rng(seed_seq.spawn(1)[0])
+    sum_perm = np.zeros((n_perm, n_features))
+    sum_sq_perm = np.zeros((n_perm, n_features))
+    for idx, (_, fast_idx, slow_idx) in enumerate(splits):
+        weights = np.r_[
+            np.full(len(fast_idx), 1.0 / len(fast_idx)),
+            np.full(len(slow_idx), -1.0 / len(slow_idx)),
+        ]
+        weight_mat = np.broadcast_to(weights, (n_perm, weights.size))
+        run_vals = values[np.r_[fast_idx, slow_idx]]
+        safe_vals = np.where(np.isfinite(diffs[idx])[None, :], run_vals, 0.0)
+        draws = rng.permuted(weight_mat, axis=1) @ safe_vals
+        sum_perm = sum_perm + draws
+        sum_sq_perm = sum_sq_perm + draws * draws
+    n_use = np.where(valid_feat, n_valid, np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean_perm = sum_perm / n_use
+        var_perm = np.maximum((sum_sq_perm - n_use * mean_perm**2) / (n_use - 1.0), 0.0)
+        t_perm = np.where(
+            var_perm > 0,
+            mean_perm / np.sqrt(var_perm / n_use),
+            np.where(mean_perm == 0, 0.0, np.inf),
+        )
+        t_obs = _nanmean(diffs, axis=0) / (np.nanstd(diffs, axis=0, ddof=1) / np.sqrt(n_use))
+    hits = np.sum(np.abs(t_perm) >= np.abs(t_obs), axis=0)
+    return np.where(valid_feat & np.isfinite(t_obs), (1.0 + hits) / (n_perm + 1.0), np.nan)
+
+
 def _evaluate_tonic_target(
     values: np.ndarray,
     splits: Sequence[tuple[str, np.ndarray, np.ndarray]],
@@ -208,64 +238,11 @@ def _evaluate_tonic_target(
     subject_target_type: str | None = None,
 ) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame | None]:
     """Compute participant Fast - Slow run diffs, run-label permutation, and block-order fit."""
-    n_subjects = len(splits)
-    n_features = values.shape[1]
     subjects = [sub for sub, _, _ in splits]
-    diffs = np.full((n_subjects, n_features), np.nan)
-    within_sd = np.full((n_subjects, n_features), np.nan)
-    within_pair = np.full((n_subjects, n_features), np.nan)
-
-    for idx, (_, fast_idx, slow_idx) in enumerate(splits):
-        fast_vals = values[fast_idx]
-        slow_vals = values[slow_idx]
-        diffs[idx] = fast_vals.mean(axis=0) - slow_vals.mean(axis=0)
-        dof = max(len(fast_idx) - 1, 0) + max(len(slow_idx) - 1, 0)
-        if dof > 0:
-            ss_fast = ((fast_vals - fast_vals.mean(axis=0)) ** 2).sum(axis=0)
-            ss_slow = ((slow_vals - slow_vals.mean(axis=0)) ** 2).sum(axis=0)
-            within_sd[idx] = np.sqrt((ss_fast + ss_slow) / dof)
-        pair_diffs = []
-        for group_vals in (fast_vals, slow_vals):
-            for i_run in range(len(group_vals)):
-                for j_run in range(i_run + 1, len(group_vals)):
-                    pair_diffs.append(np.abs(group_vals[i_run] - group_vals[j_run]))
-        if pair_diffs:
-            within_pair[idx] = np.mean(pair_diffs, axis=0)
-
+    diffs, within_sd, within_pair = _tonic_subject_diffs(values, splits)
     excess = np.abs(diffs) - within_pair
-    n_valid = np.isfinite(diffs).sum(axis=0)
-    valid_feat = n_valid >= 2
-    p_perm = np.full(n_features, np.nan)
-    if valid_feat.any():
-        n_perm = const.CLUSTER_N_PERMUTATIONS
-        rng = np.random.default_rng(seed_seq.spawn(1)[0])
-        sum_perm = np.zeros((n_perm, n_features))
-        sum_sq_perm = np.zeros((n_perm, n_features))
-        for idx, (_, fast_idx, slow_idx) in enumerate(splits):
-            weights = np.r_[
-                np.full(len(fast_idx), 1.0 / len(fast_idx)),
-                np.full(len(slow_idx), -1.0 / len(slow_idx)),
-            ]
-            weight_mat = np.broadcast_to(weights, (n_perm, weights.size))
-            run_vals = values[np.r_[fast_idx, slow_idx]]
-            safe_vals = np.where(np.isfinite(diffs[idx])[None, :], run_vals, 0.0)
-            draws = rng.permuted(weight_mat, axis=1) @ safe_vals
-            sum_perm = sum_perm + draws
-            sum_sq_perm = sum_sq_perm + draws * draws
-        n_use = np.where(valid_feat, n_valid, np.nan)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            mean_perm = sum_perm / n_use
-            var_perm = np.maximum((sum_sq_perm - n_use * mean_perm**2) / (n_use - 1.0), 0.0)
-            t_perm = np.where(
-                var_perm > 0,
-                mean_perm / np.sqrt(var_perm / n_use),
-                np.where(mean_perm == 0, 0.0, np.inf),
-            )
-            t_obs = _nanmean(diffs, axis=0) / (np.nanstd(diffs, axis=0, ddof=1) / np.sqrt(n_use))
-        hits = np.sum(np.abs(t_perm) >= np.abs(t_obs), axis=0)
-        p_perm = np.where(valid_feat & np.isfinite(t_obs), (1.0 + hits) / (n_perm + 1.0), np.nan)
-
-    table = _one_sample_table(diffs, targets, prefix, mean_col, target_col).rename(
+    p_perm = _tonic_run_perm_p(values, splits, diffs, seed_seq)
+    table = one_sample_table(diffs, targets, prefix, mean_col, target_col).rename(
         columns={"t": "t_paired", "p": "p_paired"}
     )
     if add_roi_group:
@@ -275,11 +252,12 @@ def _evaluate_tonic_target(
         exceeds_test = stats.ttest_1samp(
             excess, 0.0, axis=0, nan_policy="omit", alternative="greater"
         )
-    order_rows = [
-        block_order_adjusted_summary(diffs[:, col_idx], subjects, first_condition)
-        for col_idx in range(n_features)
-    ]
-    order_df = pd.DataFrame(order_rows)
+    order_df = pd.DataFrame(
+        [
+            block_order_adjusted_summary(diffs[:, col_idx], subjects, first_condition)
+            for col_idx in range(values.shape[1])
+        ]
+    )
     table["p_run_perm"] = p_perm
     table["mean_within_speed_sd"] = _nanmean(within_sd, axis=0)
     table["mean_abs_diff_minus_within_pair"] = _nanmean(excess, axis=0)
@@ -289,6 +267,7 @@ def _evaluate_tonic_target(
 
     subject_df: pd.DataFrame | None = None
     if subject_target_type is not None:
+        n_subjects, n_features = len(splits), values.shape[1]
         first_conds = [first_condition[sub] for sub in subjects]
         subject_df = pd.DataFrame(
             {
@@ -316,6 +295,109 @@ def _adjust_tonic_frames(frames: list[pd.DataFrame], group_cols: list[str]) -> p
     return grouped_p_adjust(df, group_cols, p_col="order_adj_p", q_col="order_adj_q_fdr")
 
 
+def _tonic_mode_splits(
+    subjects_col: np.ndarray, conditions_col: np.ndarray, keep: np.ndarray
+) -> list[tuple[str, np.ndarray, np.ndarray]]:
+    splits: list[tuple[str, np.ndarray, np.ndarray]] = []
+    for sub in dict.fromkeys(subjects_col[keep]):
+        fast_idx = np.flatnonzero(
+            keep & (subjects_col == sub) & (conditions_col == const.FAST_CONDITION)
+        )
+        slow_idx = np.flatnonzero(
+            keep & (subjects_col == sub) & (conditions_col == const.SLOW_CONDITION)
+        )
+        if fast_idx.size and slow_idx.size:
+            splits.append((sub, fast_idx, slow_idx))
+    return splits
+
+
+def _tonic_band_step(
+    y_reg: np.ndarray,
+    splits: Sequence[tuple[str, np.ndarray, np.ndarray]],
+    prefix: dict[str, Any],
+    sources: Sequence[str],
+    rois: Mapping[str, np.ndarray],
+    pc_spec: tuple[list[int], list[int], np.ndarray, np.ndarray] | None,
+    first_condition: Mapping[str, str],
+    adj_360: Any,
+    seed_seq: np.random.SeedSequence,
+    n_jobs: int,
+) -> tuple[
+    list[dict[str, Any]], pd.DataFrame, pd.DataFrame, pd.DataFrame | None, list[pd.DataFrame]
+]:
+    diffs, reg_df, _ = _evaluate_tonic_target(
+        y_reg,
+        splits,
+        sources,
+        prefix,
+        "target",
+        "mean_diff_log10",
+        first_condition,
+        seed_seq,
+        add_roi_group=True,
+    )
+    cl_rows = cluster_rows(
+        diffs,
+        None,
+        {"band": prefix["band"], "filter_mode": prefix["filter_mode"]},
+        seed_seq,
+        n_jobs,
+        adjacency=adj_360,
+        space_labels=sources,
+    )
+    y_roi = np.column_stack([_nanmean(y_reg[:, cols], axis=1) for cols in rois.values()])
+    _, roi_df, roi_sub_df = _evaluate_tonic_target(
+        y_roi,
+        splits,
+        list(rois),
+        prefix,
+        "roi_group",
+        "mean_diff_log10",
+        first_condition,
+        seed_seq,
+        subject_target_type="roi",
+    )
+    sub_frames = [roi_sub_df] if roi_sub_df is not None else []
+    pc_df: pd.DataFrame | None = None
+    if pc_spec is not None:
+        comps, src_idx, weights, signs = pc_spec
+        y_pc = project_basis(10.0 * y_reg[:, src_idx], weights, np.zeros(len(src_idx))) * signs
+        _, pc_df, pc_sub_df = _evaluate_tonic_target(
+            y_pc,
+            splits,
+            comps,
+            prefix,
+            "component",
+            "mean_diff_db",
+            first_condition,
+            seed_seq,
+            subject_target_type="pc",
+        )
+        if pc_sub_df is not None:
+            sub_frames.append(pc_sub_df)
+    return cl_rows, reg_df, roi_df, pc_df, sub_frames
+
+
+def _tonic_pc_specs(
+    bands: Sequence[str],
+    source_pos: Mapping[str, int],
+    components: Mapping[str, np.ndarray],
+    sources_by_band: Mapping[str, Sequence[str]],
+    replicated: Mapping[str, Sequence[int]],
+    display_signs: Mapping[tuple[str, int], float],
+) -> dict[str, tuple[list[int], list[int], np.ndarray, np.ndarray]]:
+    return {
+        band: (
+            list(replicated[band]),
+            [source_pos[str(src)] for src in sources_by_band[band]],
+            np.asarray(components[band], dtype=float)[[c - 1 for c in replicated[band]]],
+            np.array([display_signs.get((band, c), 1.0) for c in replicated[band]]),
+        )
+        for band in bands
+        if replicated.get(band)
+    }
+
+
 def tonic_baseline_tables(
     run_baselines: Mapping[str, Any],
     components: Mapping[str, np.ndarray],
@@ -336,8 +418,10 @@ def tonic_baseline_tables(
     n_go_col = np.asarray(run_baselines["n_go_trials"], dtype=int)
     bands = [str(band) for band in run_baselines["bands"]]
     sources = [str(source) for source in run_baselines["sources"]]
-    source_pos = index_by_name(sources)
     rois = rois_360(sources)
+    pc_specs = _tonic_pc_specs(
+        bands, index_by_name(sources), components, sources_by_band, replicated, display_signs
+    )
     seed_seq = np.random.SeedSequence(seed)
     n_below_min = int((n_go_col < const.RUN_BASELINE_MIN_TRIALS).sum())
 
@@ -346,21 +430,9 @@ def tonic_baseline_tables(
     roi_frames: list[pd.DataFrame] = []
     pc_frames: list[pd.DataFrame] = []
     subject_frames: list[pd.DataFrame] = []
-
-    filter_modes = (("all_runs", 0), ("min_10_go_trials", const.RUN_BASELINE_MIN_TRIALS))
-    for mode, min_go in filter_modes:
+    for mode, min_go in (("all_runs", 0), ("min_10_go_trials", const.RUN_BASELINE_MIN_TRIALS)):
         keep = np.isin(conditions_col, const.TASK_CONDITIONS) & (n_go_col >= min_go)
-        splits: list[tuple[str, np.ndarray, np.ndarray]] = []
-        for sub in dict.fromkeys(subjects_col[keep]):
-            fast_idx = np.flatnonzero(
-                keep & (subjects_col == sub) & (conditions_col == const.FAST_CONDITION)
-            )
-            slow_idx = np.flatnonzero(
-                keep & (subjects_col == sub) & (conditions_col == const.SLOW_CONDITION)
-            )
-            if fast_idx.size and slow_idx.size:
-                splits.append((sub, fast_idx, slow_idx))
-
+        splits = _tonic_mode_splits(subjects_col, conditions_col, keep)
         for band_idx, band in enumerate(bands):
             prefix = {
                 "band": band,
@@ -368,65 +440,24 @@ def tonic_baseline_tables(
                 "n_runs_total": int(keep.sum()),
                 "n_runs_below_10": n_below_min,
             }
-            y_reg = log_b[:, band_idx, :]
-            diffs, reg_df, _ = _evaluate_tonic_target(
-                y_reg,
+            cl_rows, reg_df, roi_df, pc_df, sub_frames = _tonic_band_step(
+                log_b[:, band_idx, :],
                 splits,
-                sources,
                 prefix,
-                "target",
-                "mean_diff_log10",
+                sources,
+                rois,
+                pc_specs.get(band),
                 first_condition,
-                seed_seq,
-                add_roi_group=True,
-            )
-            region_frames.append(reg_df)
-            cluster_rows_all += cluster_rows(
-                diffs,
-                None,
-                {"band": band, "filter_mode": mode},
+                adj_360,
                 seed_seq,
                 n_jobs,
-                adjacency=adj_360,
-                space_labels=sources,
             )
-            y_roi = np.column_stack([_nanmean(y_reg[:, cols], axis=1) for cols in rois.values()])
-            _, roi_df, roi_sub_df = _evaluate_tonic_target(
-                y_roi,
-                splits,
-                list(rois),
-                prefix,
-                "roi_group",
-                "mean_diff_log10",
-                first_condition,
-                seed_seq,
-                subject_target_type="roi",
-            )
+            cluster_rows_all.extend(cl_rows)
+            region_frames.append(reg_df)
             roi_frames.append(roi_df)
-            if roi_sub_df is not None:
-                subject_frames.append(roi_sub_df)
-
-            comps = list(replicated.get(band, ()))
-            if comps:
-                src_idx = [source_pos[str(source)] for source in sources_by_band[band]]
-                signs = np.array([display_signs.get((band, comp), 1.0) for comp in comps])
-                weights = np.asarray(components[band], dtype=float)[[comp - 1 for comp in comps]]
-                y_pc = project_basis(10.0 * y_reg[:, src_idx], weights, np.zeros(len(src_idx)))
-                y_pc = y_pc * signs
-                _, pc_df, pc_sub_df = _evaluate_tonic_target(
-                    y_pc,
-                    splits,
-                    comps,
-                    prefix,
-                    "component",
-                    "mean_diff_db",
-                    first_condition,
-                    seed_seq,
-                    subject_target_type="pc",
-                )
+            if pc_df is not None:
                 pc_frames.append(pc_df)
-                if pc_sub_df is not None:
-                    subject_frames.append(pc_sub_df)
+            subject_frames.extend(sub_frames)
 
     clusters_df = pd.DataFrame(cluster_rows_all).rename(columns={"mean_diff": "mean_diff_log10"})
     if not clusters_df.empty:
@@ -437,15 +468,14 @@ def tonic_baseline_tables(
         "target",
         ["band", "filter_mode"],
     )
-    subjects_df = pd.concat(subject_frames, ignore_index=True) if subject_frames else pd.DataFrame()
-    rois_df = _adjust_tonic_frames(roi_frames, ["band", "filter_mode"])
-    pcs_df = _adjust_tonic_frames(pc_frames, ["filter_mode"])
     return {
         "clusters": clusters_df,
         "regions": regions_df,
-        "rois": rois_df,
-        "pcs": pcs_df,
-        "subjects": subjects_df,
+        "rois": _adjust_tonic_frames(roi_frames, ["band", "filter_mode"]),
+        "pcs": _adjust_tonic_frames(pc_frames, ["filter_mode"]),
+        "subjects": pd.concat(subject_frames, ignore_index=True)
+        if subject_frames
+        else pd.DataFrame(),
     }
 
 
@@ -461,9 +491,8 @@ def subject_feedback_prep(
     w_curve = window_mask(times, const.FEEDBACK_CURVE_WINDOW_S, tol=const.WINDOW_TOL_S)
     w_cluster = window_mask(times, const.FEEDBACK_CLUSTER_WINDOW_S, tol=const.WINDOW_TOL_S)
     w_scalar = window_mask(times, const.FEEDBACK_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
-    eog_cov = np.column_stack(
-        [np.sqrt(_nanmean(sentinels[key][:, w_cluster] ** 2, axis=1)) for key in ("veog", "heog")]
-    )
+    eog_traces = [sentinels["veog"], sentinels["heog"]]
+    eog_cov = _eog_rms(eog_traces, w_cluster)
     cond_ok = trials["condition"].isin(const.TASK_CONDITIONS).to_numpy(dtype=bool)
     eligible = trials.eval(const.ELIGIBLE_QUERY).to_numpy(dtype=bool) & cond_ok
     eligible = eligible & trials["isCorrect"].notna().to_numpy(dtype=bool)
@@ -477,19 +506,14 @@ def subject_feedback_prep(
     is_fast = trials.loc[err_eligible, "condition"].eq(const.FAST_CONDITION).to_numpy(dtype=float)
     x2_base = np.column_stack([spd[err_eligible], log_dt, is_fast])
 
-    eog_scalar = [
-        np.sqrt(_nanmean(sentinels[key][:, w_scalar] ** 2, axis=1)) for key in ("veog", "heog")
-    ]
     rim_scalar = [
         _nanmean(sentinels[key][:, w_scalar], axis=1) for key in ("rim_65_100", "rim_110_140")
     ]
-    y_sentinels = np.column_stack([*eog_scalar, *rim_scalar])
+    y_sentinels = np.column_stack([_eog_rms(eog_traces, w_scalar), *rim_scalar])
     sentinel_betas = {"beta_spd": _ols_beta(y_sentinels[err_eligible], x2_base)}
     if not shift_s:
         sentinel_betas["error_minus_correct"] = _ols_beta(y_sentinels[eligible], x6_base)
 
-    x6_eog = np.column_stack([x6_base, eog_cov[eligible]])
-    x2_eog = np.column_stack([x2_base, eog_cov[err_eligible]])
     return {
         "w_cv": w_curve,
         "t_cv": times[w_curve],
@@ -499,9 +523,9 @@ def subject_feedback_prep(
         "el_err": eligible & is_err,
         "el_cor": eligible & ~is_err,
         "x6_base": x6_base,
-        "x6_eog": x6_eog,
+        "x6_eog": np.column_stack([x6_base, eog_cov[eligible]]),
         "x2_base": x2_base,
-        "x2_eog": x2_eog,
+        "x2_eog": np.column_stack([x2_base, eog_cov[err_eligible]]),
         "sentinels": sentinel_betas,
     }
 
@@ -541,6 +565,135 @@ def subject_feedback_band(
     return out
 
 
+def _feedback_region_roi_tables(
+    by_band: Mapping[str, Mapping[str, np.ndarray]],
+    tests: Sequence[tuple[str, str, str, str]],
+    t_cv: np.ndarray,
+    t_cl: np.ndarray,
+    sc_mask: np.ndarray,
+    sc_cl_mask: np.ndarray,
+    window_label: str,
+    sources: Sequence[str],
+    rois_fb: Sequence[str],
+    adj_360: Any,
+    seed_seq: np.random.SeedSequence,
+    n_jobs: int,
+) -> dict[str, pd.DataFrame]:
+    out: dict[str, pd.DataFrame] = {}
+    map_frames: list[pd.DataFrame] = []
+    roi_frames: list[pd.DataFrame] = []
+    curve_frames: list[pd.DataFrame] = []
+    for test_name, key, cluster_col, table_key in tests:
+        band_arrays = {band: data[f"{key}_adj"] for band, data in by_band.items()}
+        cl_df = _spatiotemporal_clusters(
+            band_arrays,
+            t_cl,
+            {"eog_adjusted": True},
+            cluster_col,
+            sources,
+            adj_360,
+            seed_seq,
+            n_jobs,
+        )
+        out[table_key] = cl_df
+        for band, data in by_band.items():
+            map_prefix = {
+                "band": band,
+                "test_name": test_name,
+                "eog_adjusted": True,
+                "window_s": window_label,
+            }
+            map_df = one_sample_table(
+                _nanmean(data[f"{key}_adj"][:, sc_cl_mask, :], axis=1),
+                sources,
+                map_prefix,
+                "mean_val",
+                "region_name",
+                include_ci=False,
+                apply_fdr=True,
+            )
+            map_frames.append(attach_cluster_p(map_df, cl_df, "region_name", ["band"]))
+            for eog_adjusted, suffix in ((False, "unadj"), (True, "adj")):
+                arr = data[f"roi_{key}_{suffix}"]
+                prefix = {"band": band, "test_name": test_name, "eog_adjusted": eog_adjusted}
+                roi_frames.append(
+                    one_sample_table(
+                        _nanmean(arr[:, sc_mask, :], axis=1),
+                        rois_fb,
+                        {**prefix, "window_s": window_label},
+                        "mean_val",
+                        "roi_group",
+                    )
+                )
+                for roi_idx, roi_name in enumerate(rois_fb):
+                    curve_frames.append(
+                        curve_table(
+                            arr[..., roi_idx], t_cv, {**prefix, "roi_group": roi_name}, "mean_val"
+                        )
+                    )
+    out["regional_feedback_maps"] = pd.concat(map_frames, ignore_index=True)
+    out["planned_roi_feedback_summary"] = grouped_p_adjust(
+        pd.concat(roi_frames, ignore_index=True),
+        ["test_name", "eog_adjusted"],
+        p_col="p",
+        q_col="q_fdr",
+    )
+    out["planned_roi_feedback_curves"] = pd.concat(curve_frames, ignore_index=True)
+    return out
+
+
+def _feedback_pc_tables(
+    by_band: Mapping[str, Mapping[str, np.ndarray]],
+    t_cv: np.ndarray,
+    cl_mask: np.ndarray,
+    t_cl: np.ndarray,
+    replicated: Mapping[str, Sequence[int]],
+    display_signs: Mapping[tuple[str, int], float],
+    seed_seq: np.random.SeedSequence,
+    n_jobs: int,
+) -> dict[str, pd.DataFrame]:
+    pc_cluster_rows: list[dict[str, Any]] = []
+    pc_curve_frames: list[pd.DataFrame] = []
+    pc_diff: dict[tuple[str, str], np.ndarray] = {}
+    for band, comps in replicated.items():
+        ec = by_band[band]["pc_ec"]
+        pc_diff["error_minus_correct", band] = (ec[:, 0] - ec[:, 1])[:, cl_mask, :]
+        for comp in comps:
+            signed_ec = display_signs.get((band, comp), 1.0) * ec[..., comp - 1]
+            diff = signed_ec[:, 0] - signed_ec[:, 1]
+            within_ci = within_participant_ci95(signed_ec)
+            cl_prefix = {"band": band, "component": comp, "contrast": "error_minus_correct"}
+            pc_cluster_rows += cluster_rows(diff[:, cl_mask], t_cl, cl_prefix, seed_seq, n_jobs)
+            nan_ci = np.full(t_cv.size, np.nan)
+            triplets = (
+                ("error", signed_ec[:, 0], within_ci[0]),
+                ("correct", signed_ec[:, 1], within_ci[1]),
+                ("error_minus_correct", diff, nan_ci),
+            )
+            for label, arr, ci_half in triplets:
+                cv_prefix = {"band": band, "component": comp, "condition_label": label}
+                pc_curve_frames.append(
+                    curve_table(arr, t_cv, cv_prefix, "mean_score").assign(within_ci95_half=ci_half)
+                )
+    pc_cl_df = pd.DataFrame(pc_cluster_rows)
+    frontal_theta: dict[tuple[str, str, str], np.ndarray] = {}
+    if "theta" in by_band:
+        frontal_theta["error_minus_correct", "theta", "frontal_theta"] = by_band["theta"][
+            "roi_x6_unadj"
+        ][:, cl_mask, 0]
+    return {
+        "pc_error_vs_correct_clusters": (
+            cluster_p_adjust(pc_cl_df, ["band", "component"]) if not pc_cl_df.empty else pc_cl_df
+        ),
+        "pc_error_vs_correct_curves": (
+            pd.concat(pc_curve_frames, ignore_index=True) if pc_curve_frames else pd.DataFrame()
+        ),
+        "frontal_theta_vs_pc_corr": pc_alignment_table(
+            frontal_theta, pc_diff, replicated, display_signs, lock="feedback"
+        ),
+    }
+
+
 def feedback_tables(
     by_band: Mapping[str, Mapping[str, np.ndarray]],
     sentinels: Mapping[str, np.ndarray],
@@ -563,129 +716,44 @@ def feedback_tables(
     rois_fb = list(rois_360(sources, frontal_theta=True))
     sc_cl_mask = window_mask(t_cl, const.FEEDBACK_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
     window_label = "{:.2f}_{:.2f}s".format(*const.FEEDBACK_SCALAR_WINDOW_S)
-
     tests = [("beta_spd", "x2", "mean_beta_spd", "regional_error_surprise_spd_clusters")]
     if not shift_s:
         tests.insert(
             0, ("error_minus_correct", "x6", "mean_diff_db", "regional_error_vs_correct_clusters")
         )
-
-    out: dict[str, pd.DataFrame] = {}
-    map_frames: list[pd.DataFrame] = []
-    roi_frames: list[pd.DataFrame] = []
-    curve_frames: list[pd.DataFrame] = []
-
-    for test_name, key, cluster_col, table_key in tests:
-        band_arrays = {band: data[f"{key}_adj"] for band, data in by_band.items()}
-        cl_df = _spatiotemporal_clusters(
-            band_arrays,
-            t_cl,
-            {"eog_adjusted": True},
-            cluster_col,
-            sources,
-            adj_360,
-            seed_seq,
-            n_jobs,
-        )
-        out[table_key] = cl_df
-        for band, data in by_band.items():
-            map_prefix = {
-                "band": band,
-                "test_name": test_name,
-                "eog_adjusted": True,
-                "window_s": window_label,
-            }
-            map_df = _one_sample_table(
-                _nanmean(data[f"{key}_adj"][:, sc_cl_mask, :], axis=1),
-                sources,
-                map_prefix,
-                "mean_val",
-                "region_name",
-                include_ci=False,
-                apply_fdr=True,
-            )
-            map_frames.append(attach_cluster_p(map_df, cl_df, "region_name", ["band"]))
-            for eog_adjusted, suffix in ((False, "unadj"), (True, "adj")):
-                arr = data[f"roi_{key}_{suffix}"]
-                prefix = {"band": band, "test_name": test_name, "eog_adjusted": eog_adjusted}
-                roi_prefix = {**prefix, "window_s": window_label}
-                roi_frames.append(
-                    _one_sample_table(
-                        _nanmean(arr[:, sc_mask, :], axis=1),
-                        rois_fb,
-                        roi_prefix,
-                        "mean_val",
-                        "roi_group",
-                    )
-                )
-                for roi_idx, roi_name in enumerate(rois_fb):
-                    curve_frames.append(
-                        _curve_table(
-                            arr[..., roi_idx], t_cv, {**prefix, "roi_group": roi_name}, "mean_val"
-                        )
-                    )
-
-    out["regional_feedback_maps"] = pd.concat(map_frames, ignore_index=True)
-    out["planned_roi_feedback_summary"] = grouped_p_adjust(
-        pd.concat(roi_frames, ignore_index=True),
-        ["test_name", "eog_adjusted"],
-        p_col="p",
-        q_col="q_fdr",
+    out = _feedback_region_roi_tables(
+        by_band,
+        tests,
+        t_cv,
+        t_cl,
+        sc_mask,
+        sc_cl_mask,
+        window_label,
+        sources,
+        rois_fb,
+        adj_360,
+        seed_seq,
+        n_jobs,
     )
-    out["planned_roi_feedback_curves"] = pd.concat(curve_frames, ignore_index=True)
-
-    sentinel_frames: list[pd.DataFrame] = []
-    for test_name, arr in sentinels.items():
-        sent_prefix = {"stream": stream, "window_s": window_label, "test_name": test_name}
-        sentinel_frames.append(
-            _one_sample_table(arr, const.SENTINEL_NAMES, sent_prefix, "mean_val", "sentinel")
+    sentinel_frames = [
+        one_sample_table(
+            arr,
+            const.SENTINEL_NAMES,
+            {"stream": stream, "window_s": window_label, "test_name": test_name},
+            "mean_val",
+            "sentinel",
         )
+        for test_name, arr in sentinels.items()
+    ]
     out["sentinel_feedback_summary"] = grouped_p_adjust(
         pd.concat(sentinel_frames, ignore_index=True), ["test_name"], p_col="p", q_col="q_fdr"
     )
-
     if not shift_s:
-        pc_cluster_rows: list[dict[str, Any]] = []
-        pc_curve_frames: list[pd.DataFrame] = []
-        pc_diff: dict[tuple[str, str], np.ndarray] = {}
-        for band, comps in replicated.items():
-            ec = by_band[band]["pc_ec"]
-            pc_diff["error_minus_correct", band] = (ec[:, 0] - ec[:, 1])[:, cl_mask, :]
-            for comp in comps:
-                signed_ec = display_signs.get((band, comp), 1.0) * ec[..., comp - 1]
-                diff = signed_ec[:, 0] - signed_ec[:, 1]
-                within_ci = within_participant_ci95(signed_ec)
-                cl_prefix = {
-                    "band": band,
-                    "component": comp,
-                    "contrast": "error_minus_correct",
-                }
-                pc_cluster_rows += cluster_rows(diff[:, cl_mask], t_cl, cl_prefix, seed_seq, n_jobs)
-                nan_ci = np.full(t_cv.size, np.nan)
-                triplets = (
-                    ("error", signed_ec[:, 0], within_ci[0]),
-                    ("correct", signed_ec[:, 1], within_ci[1]),
-                    ("error_minus_correct", diff, nan_ci),
-                )
-                for label, arr, ci_half in triplets:
-                    cv_prefix = {"band": band, "component": comp, "condition_label": label}
-                    curve_df = _curve_table(arr, t_cv, cv_prefix, "mean_score")
-                    pc_curve_frames.append(curve_df.assign(within_ci95_half=ci_half))
-
-        pc_cl_df = pd.DataFrame(pc_cluster_rows)
-        out["pc_error_vs_correct_clusters"] = (
-            cluster_p_adjust(pc_cl_df, ["band", "component"]) if not pc_cl_df.empty else pc_cl_df
+        out.update(
+            _feedback_pc_tables(
+                by_band, t_cv, cl_mask, t_cl, replicated, display_signs, seed_seq, n_jobs
+            )
         )
-        out["pc_error_vs_correct_curves"] = (
-            pd.concat(pc_curve_frames, ignore_index=True) if pc_curve_frames else pd.DataFrame()
-        )
-        frontal_theta_curves: dict[tuple[str, str, str], np.ndarray] = {}
-        if "theta" in by_band:
-            frontal_theta_curves["error_minus_correct", "theta", "frontal_theta"] = by_band[
-                "theta"
-            ]["roi_x6_unadj"][:, cl_mask, 0]
-        alignment = pc_alignment_table(frontal_theta_curves, pc_diff, replicated, display_signs)
-        out["frontal_theta_vs_pc_corr"] = alignment.assign(lock="feedback")
     return out
 
 
@@ -723,7 +791,7 @@ def prepress_dt_tables(
     for band, arr in by_band.items():
         scalar = _nanmean(arr[:, w_scalar, :], axis=1)
         reg_prefix = {"band": band, "target_type": "region", "window_s": window_label}
-        reg_df = _one_sample_table(
+        reg_df = one_sample_table(
             scalar,
             sources,
             reg_prefix,
@@ -731,18 +799,17 @@ def prepress_dt_tables(
             "target",
             include_ci=True,
             apply_fdr=True,
-        )
-        reg_df = reg_df.assign(roi_group=roi_groups_by_source)
+        ).assign(roi_group=roi_groups_by_source)
         region_frames.append(attach_cluster_p(reg_df, clusters_df, "target", ["band"]))
 
         roi_scalar = np.column_stack([_nanmean(scalar[:, cols], axis=1) for cols in rois.values()])
         roi_prefix = {"band": band, "target_type": "roi", "window_s": window_label}
         roi_frames.append(
-            _one_sample_table(roi_scalar, list(rois), roi_prefix, "mean_beta_logdt", "target")
+            one_sample_table(roi_scalar, list(rois), roi_prefix, "mean_beta_logdt", "target")
         )
         for roi_name, cols in rois.items():
             curve_frames.append(
-                _curve_table(
+                curve_table(
                     _nanmean(arr[..., cols], axis=-1),
                     times,
                     {"band": band, "roi_group": roi_name},
@@ -753,15 +820,12 @@ def prepress_dt_tables(
     roi_df = grouped_p_adjust(
         pd.concat(roi_frames, ignore_index=True), (), p_col="p", q_col="q_fdr"
     )
-    roi_df = roi_df.assign(
-        roi_group=lambda df: df["target"], cluster_p=np.nan, cluster_q_fdr=np.nan
-    )
+    roi_df = roi_df.assign(roi_group=roi_df["target"], cluster_p=np.nan, cluster_q_fdr=np.nan)
     summary_parts = [roi_df[_PREPRESS_SUMMARY_COLUMNS]]
     summary_parts.extend(frame[_PREPRESS_SUMMARY_COLUMNS] for frame in region_frames)
-    summary_df = pd.concat(summary_parts, ignore_index=True)
     return {
         "clusters": clusters_df,
-        "summary": summary_df,
+        "summary": pd.concat(summary_parts, ignore_index=True),
         "roi_curves": pd.concat(curve_frames, ignore_index=True),
     }
 
@@ -781,23 +845,12 @@ def _retime_to_decisive_token(
     return np.where(mask, sampled, np.nan)
 
 
-def subject_decisive_prep(
-    trials: pd.DataFrame,
-    dec_times: np.ndarray,
-    sentinels: Mapping[str, np.ndarray],
-    behavior_by_run: Mapping[tuple[str, int], pd.DataFrame],
-) -> dict[str, Any]:
-    """Join per-run behaviour ``tTime``/``tEnterTarget`` and build decisive-token designs."""
-    t_start, t_end = const.DECISIVE_TOKEN_WINDOW_S
-    step = float(np.median(np.diff(dec_times)))
-    n_steps = int(round((t_end - t_start) / step))
-    t_dec = np.round(t_start + np.arange(n_steps + 1, dtype=float) * step, 6)
-    w_post = window_mask(t_dec, const.DECISIVE_TOKEN_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
-
+def _decisive_unsettled_trials(
+    trials: pd.DataFrame, behavior_by_run: Mapping[tuple[str, int], pd.DataFrame]
+) -> tuple[np.ndarray, np.ndarray, int]:
     joined = join_stage1_token_times(trials, behavior_by_run)
     token_times_col = joined["tTime"].tolist()
     enter_times_col = joined["tEnterTarget"].to_numpy(dtype=float)
-
     slow_mask = (
         trials.eval(const.ELIGIBLE_QUERY).to_numpy(dtype=bool)
         & trials["condition"].eq(const.SLOW_CONDITION).to_numpy(dtype=bool)
@@ -811,21 +864,34 @@ def subject_decisive_prep(
     deltas: list[float] = []
     settled = 0
     for idx in np.flatnonzero(slow_mask):
-        t_time = token_times_col[idx]
-        t_enter = enter_times_col[idx]
+        t_time, t_enter = token_times_col[idx], enter_times_col[idx]
         if t_time is None or not np.isfinite(t_enter):
             continue
-        row = trials.iloc[idx]
-        k_dec = decisive_token_index(parse_token_directions(str(row["token_directions"])))
+        k_dec = decisive_token_index(
+            parse_token_directions(str(trials.iloc[idx]["token_directions"]))
+        )
         dt_dec = (float(t_time[k_dec - 1]) - t_enter) / 1000.0
         if dt_dec <= 0.0:
             settled += 1
         else:
             rows.append(int(idx))
             deltas.append(dt_dec)
+    return np.asarray(rows, dtype=int), np.asarray(deltas, dtype=float), settled
 
-    rows_arr = np.asarray(rows, dtype=int)
-    deltas_arr = np.asarray(deltas, dtype=float)
+
+def subject_decisive_prep(
+    trials: pd.DataFrame,
+    dec_times: np.ndarray,
+    sentinels: Mapping[str, np.ndarray],
+    behavior_by_run: Mapping[tuple[str, int], pd.DataFrame],
+) -> dict[str, Any]:
+    """Join per-run behaviour ``tTime``/``tEnterTarget`` and build decisive-token designs."""
+    t_start, t_end = const.DECISIVE_TOKEN_WINDOW_S
+    step = float(np.median(np.diff(dec_times)))
+    n_steps = int(round((t_end - t_start) / step))
+    t_dec = np.round(t_start + np.arange(n_steps + 1, dtype=float) * step, 6)
+    w_post = window_mask(t_dec, const.DECISIVE_TOKEN_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
+    rows_arr, deltas_arr, settled = _decisive_unsettled_trials(trials, behavior_by_run)
     base: dict[str, Any] = {
         "t_dec": t_dec,
         "w_post": w_post,
@@ -838,31 +904,26 @@ def subject_decisive_prep(
 
     sub_trials = trials.iloc[rows_arr]
     is_err = (~sub_trials["isCorrect"].astype(bool)).to_numpy(dtype=float)
-    eog_cols = [
-        np.sqrt(
-            _nanmean(
-                _retime_to_decisive_token(sentinels[key][rows_arr], dec_times, deltas_arr, t_dec)[
-                    :, w_post
-                ]
-                ** 2,
-                axis=1,
-            )
-        )
+    retimed_eog = [
+        _retime_to_decisive_token(sentinels[key][rows_arr], dec_times, deltas_arr, t_dec)
         for key in ("veog", "heog")
     ]
-    eog = np.column_stack(eog_cols)
+    eog = _eog_rms(retimed_eog, w_post)
     ok_post = np.isfinite(eog).all(axis=1)
     n_err = int(((is_err == 1) & ok_post).sum())
     n_cor = int(((is_err == 0) & ok_post).sum())
     log_dt = np.log(sub_trials["dt_ms"].to_numpy(dtype=float) / 1000.0)
     x_cov = np.column_stack([is_err, sub_trials["spd"].to_numpy(dtype=float), log_dt])
     designs = dict(
-        zip(_DEC_KEYS, (is_err[:, None], x_cov, np.column_stack([x_cov, eog])), strict=True)
+        zip(
+            DECISIVE_CONTRAST_KEYS,
+            (is_err[:, None], x_cov, np.column_stack([x_cov, eog])),
+            strict=True,
+        )
     )
-    usable = min(n_err, n_cor) >= const.DECISIVE_TOKEN_MIN_TRIALS
     return {
         **base,
-        "usable": usable,
+        "usable": min(n_err, n_cor) >= const.DECISIVE_TOKEN_MIN_TRIALS,
         "n_err": n_err,
         "n_cor": n_cor,
         "designs": designs,
@@ -881,14 +942,15 @@ def subject_decisive_band(
     min_trials = const.DECISIVE_TOKEN_MIN_TRIALS
     if not prep["usable"]:
         roi_curves = {
-            key: np.full((t_dec.size, len(rois)), np.nan, dtype=np.float32) for key in _DEC_KEYS
+            key: np.full((t_dec.size, len(rois)), np.nan, dtype=np.float32)
+            for key in DECISIVE_CONTRAST_KEYS
         }
-        roi_scalars = {key: np.full(len(rois), np.nan, dtype=np.float32) for key in _DEC_KEYS}
-        adj_3d = np.full((t_dec.size, power.shape[1]), np.nan, dtype=np.float32)
-        adj_map = np.full(power.shape[1], np.nan, dtype=np.float32)
+        roi_scalars = {
+            key: np.full(len(rois), np.nan, dtype=np.float32) for key in DECISIVE_CONTRAST_KEYS
+        }
         return {
-            "adj_3d": adj_3d,
-            "adj_map": adj_map,
+            "adj_3d": np.full((t_dec.size, power.shape[1]), np.nan, dtype=np.float32),
+            "adj_map": np.full(power.shape[1], np.nan, dtype=np.float32),
             "roi_curves": roi_curves,
             "roi_scalars": roi_scalars,
         }
@@ -899,21 +961,30 @@ def subject_decisive_band(
     p_post = _nanmean(p_dec[:, w_post, :], axis=1)
     roi_post = _nanmean(roi_dec[:, w_post, :], axis=1)
     x_eog = prep["designs"][True, "error_minus_correct_adjusted"]
-    roi_curves = {
-        key: _ols_beta(roi_dec, design, min_grp=min_trials).astype(np.float32)
-        for key, design in prep["designs"].items()
-    }
-    roi_scalars = {
-        key: _ols_beta(roi_post, design, min_grp=min_trials).astype(np.float32)
-        for key, design in prep["designs"].items()
-    }
-    adj_3d = _ols_beta(p_dec, x_eog, min_grp=min_trials).astype(np.float32)
-    adj_map = _ols_beta(p_post, x_eog, min_grp=min_trials).astype(np.float32)
     return {
-        "adj_3d": adj_3d,
-        "adj_map": adj_map,
-        "roi_curves": roi_curves,
-        "roi_scalars": roi_scalars,
+        "adj_3d": _ols_beta(p_dec, x_eog, min_grp=min_trials).astype(np.float32),
+        "adj_map": _ols_beta(p_post, x_eog, min_grp=min_trials).astype(np.float32),
+        "roi_curves": {
+            key: _ols_beta(roi_dec, design, min_grp=min_trials).astype(np.float32)
+            for key, design in prep["designs"].items()
+        },
+        "roi_scalars": {
+            key: _ols_beta(roi_post, design, min_grp=min_trials).astype(np.float32)
+            for key, design in prep["designs"].items()
+        },
+    }
+
+
+def _decisive_meta_counts(counts: pd.DataFrame) -> dict[str, float]:
+    included = counts.loc[counts["usable"]]
+    count_specs = (
+        ("mean_unsettled_errors", "n_err"),
+        ("mean_unsettled_correct", "n_cor"),
+        ("mean_settled_excluded", "settled_excluded"),
+    )
+    return {
+        out_col: (float(included[in_col].mean()) if len(included) else np.nan)
+        for out_col, in_col in count_specs
     }
 
 
@@ -927,21 +998,11 @@ def decisive_token_tables(
     n_jobs: int = 1,
 ) -> dict[str, pd.DataFrame]:
     """Decisive-token Slow-error 3D clusters, [0, +0.5] s maps and ROIs, and ROI curves."""
-    included = counts.loc[counts["usable"]]
-    count_specs = (
-        ("mean_unsettled_errors", "n_err"),
-        ("mean_unsettled_correct", "n_cor"),
-        ("mean_settled_excluded", "settled_excluded"),
-    )
-    meta_counts = {
-        out_col: (float(included[in_col].mean()) if len(included) else np.nan)
-        for out_col, in_col in count_specs
-    }
+    meta_counts = _decisive_meta_counts(counts)
     adj_prefix = {"eog_adjusted": True, "contrast": "error_minus_correct_adjusted"}
     seed_seq = np.random.SeedSequence(seed)
-    by_band_3d = {band: data["adj_3d"] for band, data in by_band.items()}
     clusters_df = _spatiotemporal_clusters(
-        by_band_3d,
+        {band: data["adj_3d"] for band, data in by_band.items()},
         t_dec,
         {**adj_prefix, **meta_counts},
         "mean_diff_db",
@@ -957,11 +1018,10 @@ def decisive_token_tables(
     curve_frames: list[pd.DataFrame] = []
 
     for band, data in by_band.items():
-        map_prefix = {"band": band, **adj_prefix, "window_s": window_label}
-        map_df = _one_sample_table(
+        map_df = one_sample_table(
             data["adj_map"],
             sources,
-            map_prefix,
+            {"band": band, **adj_prefix, "window_s": window_label},
             "mean_diff_db",
             "region_name",
             include_ci=False,
@@ -970,35 +1030,36 @@ def decisive_token_tables(
         map_frames.append(attach_cluster_p(map_df, clusters_df, "region_name", ["band"]))
         for (eog_adjusted, contrast), scalars in data["roi_scalars"].items():
             prefix = {"band": band, "eog_adjusted": eog_adjusted, "contrast": contrast}
-            roi_prefix = {**prefix, "window_s": window_label, **meta_counts}
             roi_frames.append(
-                _one_sample_table(scalars, rois, roi_prefix, "mean_diff_db", "roi_group")
+                one_sample_table(
+                    scalars,
+                    rois,
+                    {**prefix, "window_s": window_label, **meta_counts},
+                    "mean_diff_db",
+                    "roi_group",
+                )
             )
             for roi_idx, roi_name in enumerate(rois):
                 curve_arr = data["roi_curves"][eog_adjusted, contrast][..., roi_idx]
                 curve_frames.append(
-                    _curve_table(
-                        curve_arr, t_dec, {**prefix, "roi_group": roi_name}, "mean_diff_db"
-                    )
+                    curve_table(curve_arr, t_dec, {**prefix, "roi_group": roi_name}, "mean_diff_db")
                 )
 
-    rois_df = grouped_p_adjust(
-        pd.concat(roi_frames, ignore_index=True),
-        ["eog_adjusted", "contrast"],
-        p_col="p",
-        q_col="q_fdr",
-    )
-    maps_df = pd.concat(map_frames, ignore_index=True)
-    curves_df = pd.concat(curve_frames, ignore_index=True)
     return {
         "clusters": clusters_df,
-        "maps": maps_df,
-        "rois": rois_df,
-        "roi_curves": curves_df,
+        "maps": pd.concat(map_frames, ignore_index=True),
+        "rois": grouped_p_adjust(
+            pd.concat(roi_frames, ignore_index=True),
+            ["eog_adjusted", "contrast"],
+            p_col="p",
+            q_col="q_fdr",
+        ),
+        "roi_curves": pd.concat(curve_frames, ignore_index=True),
     }
 
 
 __all__ = [
+    "DECISIVE_CONTRAST_KEYS",
     "decisive_token_tables",
     "feedback_tables",
     "prepress_dt_tables",

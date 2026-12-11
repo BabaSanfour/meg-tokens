@@ -387,8 +387,12 @@ def regional_tables() -> dict[str, Any]:
     b_dc = {
         "adj_3d": np.full((N_SUB, t_dt.size, 4), 2.0) + 0.1 * S[:, None, None],
         "adj_map": np.full((N_SUB, 4), 2.0) + 0.1 * S[:, None],
-        "roi_curves": {k: np.full((N_SUB, t_dt.size, n_re), 2.0) for k in reg._DEC_KEYS},
-        "roi_scalars": {k: np.full((N_SUB, n_re), 2.0) + 0.1 * S[:, None] for k in reg._DEC_KEYS},
+        "roi_curves": {
+            k: np.full((N_SUB, t_dt.size, n_re), 2.0) for k in reg.DECISIVE_CONTRAST_KEYS
+        },
+        "roi_scalars": {
+            k: np.full((N_SUB, n_re), 2.0) + 0.1 * S[:, None] for k in reg.DECISIVE_CONTRAST_KEYS
+        },
     }
     cnt = pd.DataFrame(
         {"subject": subs, "usable": True, "n_err": 12, "n_cor": 20, "settled_excluded": 2}
