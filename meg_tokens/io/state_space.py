@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens import __version__
-from meg_tokens.behavior.tables import read_behavior_table
+from meg_tokens.behavior.schema import behavior_table_converters, validate_behavior_table
 from meg_tokens.core import constants as const
 from meg_tokens.io.contract import load_table, require_file
 from meg_tokens.io.layout import DerivativeLayout, StateSpaceLayout
@@ -187,12 +187,16 @@ def read_stage1_behavior(
         for cond, run in zip(table["condition"], table["run"], strict=True)
         if str(cond) in conditions and pd.notna(run)
     }
-    return {
-        (cond, run): read_behavior_table(
-            beh_layout.behavior(subject, run=f"{run:02d}", condition=const.CONDITION_KEYS[cond])
+    converters = behavior_table_converters()
+    out: dict[tuple[str, int], pd.DataFrame] = {}
+    for cond, run in sorted(pairs):
+        table = load_table(
+            beh_layout.behavior(subject, run=f"{run:02d}", condition=const.CONDITION_KEYS[cond]),
+            converters=converters,
         )
-        for cond, run in sorted(pairs)
-    }
+        validate_behavior_table(table)
+        out[(cond, run)] = table
+    return out
 
 
 def _read_lock_projection(grp: h5py.Group, fit_names: list[str]) -> dict[str, Any]:
