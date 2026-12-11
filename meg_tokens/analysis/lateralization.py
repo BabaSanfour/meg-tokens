@@ -45,9 +45,11 @@ def cluster_rows(
     prefix: Mapping[str, Any],
     seed_seq: np.random.SeedSequence,
     n_jobs: int,
+    *,
+    tail: int = 0,
     **space: Any,
 ) -> list[dict[str, Any]]:
-    """Two-sided cluster rows over participants with data and the samples all of them have.
+    """Cluster rows over participants with data and the samples all of them have.
 
     ``space`` passes ``adjacency`` and ``space_labels``; rows with member labels get the
     cortical regions they touch (``roi_tags``).
@@ -63,7 +65,7 @@ def cluster_rows(
         times,
         cluster_forming_p=const.CLUSTER_FORMING_ALPHA,
         n_permutations=const.CLUSTER_N_PERMUTATIONS,
-        tail=0,
+        tail=tail,
         random_state=int(seed_seq.spawn(1)[0].generate_state(1)[0]),
         n_jobs=n_jobs,
         **space,
