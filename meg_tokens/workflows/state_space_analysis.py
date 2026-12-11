@@ -1,4 +1,4 @@
-"""Workflow orchestrating state-space statistical analyses (PR-A)."""
+"""Workflow of the state-space statistical analyses A1-A3."""
 
 from __future__ import annotations
 
@@ -303,7 +303,7 @@ def _run_pr_a_cell(
         naming_df = load_table(
             require_file(
                 layout.table("components", "naming_criteria.tsv", cell, shift_s=0.0),
-                purpose=f"{cell} unshifted naming_criteria.tsv; run PR-A with shift_s=0 first",
+                purpose=f"{cell} unshifted naming_criteria.tsv; run stage pr-a at shift_s=0 first",
             )
         )
         naming_df = naming_df.loc[naming_df["band"].isin(bands)].reset_index(drop=True)
@@ -466,7 +466,7 @@ def _run_pr_a_cell(
 def run_pr_a(
     config: StateSpaceAnalysisConfig, *, config_path: str | Path | None = None, n_jobs: int = 1
 ) -> WorkflowResult:
-    """Run PR-A statistical analyses (A1-A3, loading tables, trajectories, commit-DT)."""
+    """Run analyses A1-A3: loading tables, trajectories, commitment level vs decision time."""
     t0, started_utc = time.perf_counter(), datetime.now(timezone.utc).isoformat()
     env_at_start = runtime_provenance(packages=STATE_SPACE_PACKAGES)
     workers = resolve_n_jobs(n_jobs)

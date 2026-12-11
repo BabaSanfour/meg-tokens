@@ -482,12 +482,14 @@ def test_fast_slow_checks_and_per_bin_table_exact() -> None:
     records = _fast_slow_check_records(deltas, err)
     order = {f"H{i + 1:02d}": ("fast" if i % 2 == 0 else "slow") for i in range(6)}
     named, labels = {"beta": [1]}, {("beta", 1): "urgency"}
-    planned = np.array(deltas) + 0.25 - (err - 1.0) / 4.0
+    all_trials = np.array(deltas) + 0.25 - (err - 1.0) / 4.0
     test = ss.compute_shared_quintile_fast_vs_slow("decision", records, named, labels)
-    assert test.set_index("window").loc["pre_500ms", "mean_diff"] == pytest.approx(planned.mean())
+    assert test.set_index("window").loc["pre_500ms", "mean_diff"] == pytest.approx(
+        all_trials.mean()
+    )
     checks = ss.compute_fast_slow_checks("decision", records, named, labels, order)
     chk = checks.query("window == 'pre_500ms'").set_index("check")
-    v_f, v_s = planned[::2], planned[1::2]
+    v_f, v_s = all_trials[::2], all_trials[1::2]
     exp_mean = {
         "correct_trials_only": np.mean(deltas) + 2.0 / 3.0,
         "trial_class_matched": np.mean(deltas) - 2.0 * err / 11.0,
@@ -549,7 +551,7 @@ def test_commitment_dt_quintiles_keep_eligible_decision_trial_bins() -> None:
     )
 
 
-def test_commitment_dt_requires_identified_slope_and_planned_trial_count() -> None:
+def test_commitment_dt_requires_identified_slope_and_minimum_trial_count() -> None:
     meta = pd.DataFrame(
         {
             "dt_ms": np.arange(800, 1500, 100),
@@ -626,10 +628,10 @@ def test_settings_layout_and_cli_analysis_routing(tmp_path: Path) -> None:
     assert not any(hasattr(base, k) for k in keys) and not (keys & set(base.to_dict()))
     cfg, root = StateSpaceAnalysisConfig.from_toml(ana_toml), (tmp_path / "ana").resolve()
     assert cfg.state_space == base and cfg.resolved_analysis_root == root
-    locked = base.bids_root / "derivatives" / "state_space"
-    for output in (locked, locked / "analysis", base.output_root / "analysis"):
+    inputs = base.bids_root / "derivatives" / "state_space"
+    for output in (inputs, inputs / "analysis", base.output_root / "analysis"):
         restricted = StateSpaceAnalysisConfig(base, analysis_root=output)
-        with pytest.raises(ValueError, match="inside the locked state-space inputs"):
+        with pytest.raises(ValueError, match="inside the state-space inputs"):
             _ = restricted.resolved_analysis_root
     assert cfg.cells == ("dss_sloreta", "ica_lcmv") and cfg.shift_s == pytest.approx(0.1)
     cfg_d = cfg.to_dict()

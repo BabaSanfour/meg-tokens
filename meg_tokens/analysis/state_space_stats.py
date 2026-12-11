@@ -647,7 +647,7 @@ def build_naming_criteria(
     urgency_df: pd.DataFrame,
     choice_terms_df: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Assemble naming gate table with urgency gate and provisional choice/evidence."""
+    """Assemble the naming table: the "urgency" test and the "choice" and "evidence" rows."""
     display_signs = compute_display_signs(urgency_df, choice_terms_df)
     urg_set = set(const.URGENCY_GATE_SECTIONS)
     ch_set = set(const.CHOICE_GATE_SECTIONS)
@@ -1103,17 +1103,20 @@ def compute_fast_slow_checks(
 
     One row per check: correct trials only (bins weighted by n_fast * n_slow / (n_fast +
     n_slow)); trial class matched within bins (Fast - Slow within each class, classes combined
-    with that weight, bins averaged with equal weight); the planned value in participants whose
-    first block was Fast, and in those whose first block was Slow (one-sample t-tests); their
-    difference (Welch t-test); and the intercept of an ordinary least-squares regression of the
-    planned value on block order coded +1/2 (Fast first) and -1/2 (Slow first).
+    with that weight, bins averaged with equal weight); the Fast - Slow value in participants
+    whose first block was Fast, and in those whose first block was Slow (one-sample t-tests);
+    their difference (Welch t-test); and the intercept of an ordinary least-squares regression
+    of the Fast - Slow value on block order coded +1/2 (Fast first) and -1/2 (Slow first).
     ``first_condition`` maps each participant to "fast" or "slow". ``n_subjects_excluded``
     counts participants without a value for the check's measure.
     """
     win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
     comp_keys = _comp_keys(named_components)
     values: dict[tuple[str, str, int, str], dict[str, float]] = defaultdict(dict)
-    selections = (("planned", const.ELIGIBLE_QUERY), ("correct_trials_only", const.CORRECT_QUERY))
+    selections = (
+        ("all_trials", const.ELIGIBLE_QUERY),
+        ("correct_trials_only", const.CORRECT_QUERY),
+    )
     n_total = 0
     for rec in subject_records:
         n_total += 1
@@ -1168,9 +1171,9 @@ def compute_fast_slow_checks(
     rows: list[dict[str, Any]] = []
     for band, comp in comp_keys:
         for w_name in win_map:
-            planned = values[("planned", band, comp, w_name)]
-            v = np.array(list(planned.values()), dtype=float)
-            is_ff = np.array([first_condition[sub] == fast_key for sub in planned], dtype=bool)
+            all_trials = values[("all_trials", band, comp, w_name)]
+            v = np.array(list(all_trials.values()), dtype=float)
+            is_ff = np.array([first_condition[sub] == fast_key for sub in all_trials], dtype=bool)
             v_f, v_s = v[is_ff], v[~is_ff]
             welch = dict.fromkeys(stat_keys, np.nan) | {"n_subjects": v.size}
             adjusted = dict(welch)

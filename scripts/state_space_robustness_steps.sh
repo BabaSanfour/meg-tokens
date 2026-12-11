@@ -36,7 +36,7 @@ for path_var in BIDS_ROOT S R; do
     [[ "${!path_var}" == /* ]] || die "${path_var} must be an absolute path, got: ${!path_var}"
 done
 STEP1_MEM="${STEP1_MEM:-16G}"
-# The PR #4 check run peaked at 95.99 GiB in Step 2 (DSS x sLORETA); LCMV and induced need more.
+# Step 2 uses up to 96 GiB on DSS x sLORETA; LCMV and induced use more.
 STEP2_MEM="${STEP2_MEM:-128G}"
 STEP3_MEM="${STEP3_MEM:-64G}"
 EXPECTED_COMMIT="${EXPECTED_COMMIT:?set EXPECTED_COMMIT to the 40-char meg-tokens commit hash}"
@@ -174,7 +174,7 @@ submit_cell dss_induced       dss induced db_run "${S}/trial_tables"
 submit_cell dss_sloreta_log10 dss sloreta log10  "${S}/trial_tables"
 trap - ERR
 if [ "${DRY_RUN}" -eq 1 ]; then
-    echo "DRY_RUN_COMPLETE: 11 jobs planned across 5 robustness cells (0 submitted)."
+    echo "DRY_RUN_COMPLETE: 11 jobs listed across 5 robustness cells (0 submitted)."
     exit 0
 fi
 IFS=,

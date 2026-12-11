@@ -1,4 +1,4 @@
-"""Render the standalone PR-A state-space panels from saved tables only."""
+"""Render the standalone A1-A3 state-space panels from saved tables only."""
 
 from __future__ import annotations
 
@@ -127,7 +127,6 @@ def _component_meta(naming_df: DF, band: str, comp: int) -> dict[str, Any]:
         insula_flag=False,
         visual_check_status="pending",
         visual_check_note="",
-        provisional=False,
     )
     if sub.empty:
         return meta
@@ -147,7 +146,6 @@ def _component_meta(naming_df: DF, band: str, comp: int) -> dict[str, Any]:
         or bool(cav.fillna("").astype(str).str.contains("insula", case=False).any()),
         visual_check_status=vc_st,
         visual_check_note=vc_nt,
-        provisional=bool((sub["gate_status"] == "provisional_pending_a5_a7").any()),
     )
     return meta
 
@@ -169,11 +167,10 @@ def _build_caption(
     extra: str = "",
 ) -> str:
     parts = [lead.strip()] + ([SPEED_DEF] if include_speed_def else [])
-    any_vis = any_ins = any_prov = False
+    any_vis = any_ins = False
     for band, comp in dict.fromkeys(shown):
         m = _component_meta(naming_df, band, comp)
         any_vis, any_ins = any_vis or m["visual_flag"], any_ins or m["insula_flag"]
-        any_prov = any_prov or m["provisional"]
         parts.extend(sentence for _, sentence in m["label_tests"])
         if m["visual_check_status"] == "disagree":
             reason = m["visual_check_note"] or "noted in naming_criteria.tsv"
@@ -181,8 +178,6 @@ def _build_caption(
                 f"Visual inspection disagreed with the naming test for {band} PC{comp} "
                 f"({reason}); the naming test determined the reported label."
             )
-    if any_prov:
-        parts.append('The labels "choice" and "evidence" are not yet assigned.')
     parts.append(SIGN_NOTE)
     for ok, note in ((any_vis, VISUAL_CAVEAT), (any_ins, INSULA_CAVEAT), (bool(extra), extra)):
         if ok:
@@ -917,9 +912,8 @@ def panel_a2h_quintile_timecourses(
             "panel_A2h_quintiles_press",
             (const.WINDOWS["enter"][0], 0.5),
             (-1.0, -0.5, 0.0, 0.5),
-            "time 0 at the button press (aligned on the press; to be replaced by estimated "
-            f"commitment). Clusters were tested up to {const.WINDOWS['enter'][1]:.1f} s after "
-            "the press; the plot ends at 0.5 s",
+            "time 0 at the button press. Clusters were tested up to "
+            f"{const.WINDOWS['enter'][1]:.1f} s after the press; the plot ends at 0.5 s",
         ),
     }[lock]
     fifths = range(1, const.QUINTILE_COUNT + 1)
@@ -1453,7 +1447,7 @@ def render_pr_a_panels(
     """Render standalone panels for the requested analysis cells."""
     layout, base = Layout(analysis_root), const.DEFAULT_STATE_SPACE_CELL
     if layout.output_root.resolve().is_relative_to(Path(steps_root).resolve()):
-        raise ValueError("Panel output root is inside the locked state-space inputs")
+        raise ValueError("Panel output root is inside the state-space inputs")
     pool = (
         tuple(cells)
         if cells is not None
@@ -1505,7 +1499,7 @@ def render_pr_a_panels(
 
 def main(argv: Sequence[str] | None = None) -> int:
     matplotlib.use("Agg")
-    p = argparse.ArgumentParser(description="Render standalone PR-A state-space panels.")
+    p = argparse.ArgumentParser(description="Render standalone A1-A3 state-space panels.")
     p.add_argument("--config", help="State-space TOML configuration file.")
     p.add_argument("--analysis-root", dest="analysis_root")
     p.add_argument("--state-space-root", "--steps-root", dest="steps_root")
