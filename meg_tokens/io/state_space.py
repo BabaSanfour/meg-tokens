@@ -307,6 +307,21 @@ def read_single_trial_scores(
         }
 
 
+def load_subject_lock(
+    steps: StateSpaceLayout,
+    subject: str,
+    lock: str,
+    *,
+    top_k: int | None = None,
+    with_scores: bool = True,
+) -> dict[str, Any]:
+    """Read one participant's Step 1 trial table and optional Step 2 single-trial scores."""
+    out: dict[str, Any] = {"subject": subject, "trials": read_trial_table(steps, subject, lock)}
+    if with_scores:
+        out.update(read_single_trial_scores(steps, subject, lock, top_k=top_k))
+    return out
+
+
 def read_run_baselines(steps: StateSpaceLayout) -> dict[str, Any]:
     """Read Step 2 ``run_baselines.h5`` with string datasets decoded."""
     path = require_file(steps.pca_run_baselines(), purpose="Step 2 run baselines")
@@ -381,6 +396,7 @@ def read_sentinel_signals(
 __all__ = [
     "band_power_path",
     "load_band_container",
+    "load_subject_lock",
     "read_band_power_meta",
     "read_class_paths_3d",
     "read_geometry_band",

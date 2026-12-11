@@ -19,6 +19,7 @@ from .provenance import (
 from .state_space import (
     band_power_path,
     load_band_container,
+    load_subject_lock,
     read_band_power_meta,
     read_class_paths_3d,
     read_geometry_band,
@@ -48,6 +49,7 @@ __all__ = [
     "ensure_dir",
     "index_by_name",
     "load_band_container",
+    "load_subject_lock",
     "load_table",
     "read_band_power_meta",
     "read_class_paths_3d",

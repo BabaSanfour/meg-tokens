@@ -37,6 +37,7 @@ from meg_tokens.io import (
     band_power_path,
     index_by_name,
     load_band_container,
+    load_subject_lock,
     load_table,
     read_band_power_meta,
     read_geometry_band,
@@ -44,7 +45,6 @@ from meg_tokens.io import (
     read_pca_band,
     read_run_baselines,
     read_sentinel_signals,
-    read_single_trial_scores,
     read_ssm_fits,
     read_stage1_behavior,
     read_step2_cell_bundle,
@@ -62,43 +62,24 @@ from meg_tokens.meg.sources import VOLUME_LABELS
 LEVEL_LOCKS = ("decision", "enter")
 
 
-def _iter_single_trial_lock(
-    steps: StateSpaceLayout, subjects: list[str], lock: str, top_k: int
+def _iter_subject_locks(
+    steps: StateSpaceLayout, subjects: list[str], locks: Sequence[str], top_k: int
 ) -> Iterator[dict[str, Any]]:
-    """Yield one subject's trial table and top-K single-trial scores for one lock."""
+    """Yield one subject's trial tables and top-K single-trial scores for ``locks``."""
     for sub in subjects:
-        st = read_single_trial_scores(steps, sub, lock, top_k=top_k)
-        yield {
-            "times": st["times"],
-            "scores": st["scores"],
-            "bands": st["bands"],
-            "subject": sub,
-            "trials": read_trial_table(steps, sub, lock),
-        }
-
-
-def _iter_commitment_dt_subjects(
-    steps: StateSpaceLayout, subjects: list[str], top_k: int
-) -> Iterator[dict[str, Any]]:
-    """Yield one subject's decision, go and enter single-trial scores."""
-    for sub in subjects:
-        dec = read_single_trial_scores(steps, sub, "decision", top_k=top_k)
-        go = read_single_trial_scores(steps, sub, "go", top_k=top_k)
-        ent = read_single_trial_scores(steps, sub, "enter", top_k=top_k)
-        yield {
-            "subject": sub,
-            "bands": dec["bands"],
-            "decision_trials": read_trial_table(steps, sub, "decision"),
-            "go_trials": read_trial_table(steps, sub, "go"),
-            "enter_trials": read_trial_table(steps, sub, "enter"),
-            "decision_times": dec["times"],
-            "decision_scores": dec["scores"],
-            "go_times": go["times"],
-            "go_scores": go["scores"],
-            "go_trial_ids": go["trial_ids"],
-            "enter_times": ent["times"],
-            "enter_scores": ent["scores"],
-        }
+        if len(locks) == 1:
+            yield load_subject_lock(steps, sub, locks[0], top_k=top_k)
+            continue
+        rec: dict[str, Any] = {"subject": sub}
+        for lock in locks:
+            data = load_subject_lock(steps, sub, lock, top_k=top_k)
+            if "bands" not in rec:
+                rec["bands"] = data["bands"]
+            rec[f"{lock}_trials"] = data["trials"]
+            rec[f"{lock}_times"] = data["times"]
+            rec[f"{lock}_scores"] = data["scores"]
+            rec[f"{lock}_trial_ids"] = data["trial_ids"]
+        yield rec
 
 
 def _subject_power(
@@ -122,10 +103,19 @@ def _subject_power(
     meg = DerivativeLayout(config.bids_root, task=config.task)
     beh = DerivativeLayout(config.behavior_root, task=config.task)
     power_locks = tuple(dict.fromkeys((*locks, "feedback"))) if shift_s else tuple(locks)
-    trials = {
-        lock: read_trial_table(steps, subject, lock)
-        for lock in dict.fromkeys((*power_locks, "enter", config.fit_lock))
+    needed_locks = tuple(dict.fromkeys((*power_locks, "enter", config.fit_lock)))
+    score_locks = (
+        {lk for lk in power_locks if lk == "decision" or (not shift_s and lk in LEVEL_LOCKS)}
+        if single_trials
+        else set()
+    )
+    lock_records = {
+        lock: load_subject_lock(
+            steps, subject, lock, top_k=config.top_k, with_scores=lock in score_locks
+        )
+        for lock in needed_locks
     }
+    trials = {lock: rec["trials"] for lock, rec in lock_records.items()}
     press = trials["enter"].set_index("trial_id")["model_time_at_lock_zero_s"]
     motor_ms = float(trials["enter"]["motor_baseline_ms"].dropna().iloc[0])
     refs = {}
@@ -224,7 +214,7 @@ def _subject_power(
             if fit_level:
                 level = window_mask(relative, const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
             if fit_evidence or align_evidence:
-                scores = read_single_trial_scores(steps, subject, lock, top_k=config.top_k)
+                scores = lock_records[lock]
                 pc = decimate(scores["scores"], axis=2)
                 pc_bands = index_by_name(scores["bands"])
             if fit_evidence:
@@ -424,7 +414,7 @@ def _run_cell(
                 }
                 for band, d in projs["enter"].items()
             },
-            _iter_single_trial_lock(steps, subjects, "enter", ss.top_k),
+            _iter_subject_locks(steps, subjects, ("enter",), ss.top_k),
             replicated,
         )
         choice_df = stats.evaluate_choice_gate_terms(projs["enter"], replicated)
@@ -635,7 +625,7 @@ def _run_cell(
     trials = pd.DataFrame()
     if any(urgency_named.values()) or any(choice_named.values()):
         trials = stats.trial_scores(
-            _iter_commitment_dt_subjects(steps, subjects, ss.top_k),
+            _iter_subject_locks(steps, subjects, ("decision", "go", "enter"), ss.top_k),
             urgency_named,
             signs,
             choice_components=choice_named,
@@ -677,7 +667,7 @@ def _run_cell(
         )
         errors, curves = stats.compute_toward_chosen_errors(
             choice_trials,
-            _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
+            _iter_subject_locks(steps, subjects, ("decision",), ss.top_k),
             signs,
             time_shift_s=shift_s,
         )
@@ -727,7 +717,7 @@ def _run_cell(
         for name, df in geom_tables.items():
             emit("geometry_stats", f"{name}.tsv", df)
         if full:
-            ent_it = _iter_single_trial_lock(steps, subjects, "enter", ss.top_k)
+            ent_it = _iter_subject_locks(steps, subjects, ("enter",), ss.top_k)
             fw = stats.compute_familywise_separation_auc(ent_it, bands, replicated, n_jobs=workers)
             emit("geometry_stats", "familywise_separation_auc.tsv", fw)
     if not shift_s and ss.measure == "db_run":
