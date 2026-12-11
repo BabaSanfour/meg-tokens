@@ -720,7 +720,7 @@ over 1 s does.
 **Unmarked artifacts in the kept epochs.** Every kept epoch of the cohort,
 both streams, four locks, analysis window, 270 magnetometers: an epoch counts
 as an outlier when any sensor's log peak-to-peak lies more than 5 robust SDs
-above that sensor's cohort median (rule fixed beforehand). 1.6–2.0% of kept
+above that sensor's cohort median. 1.6–2.0% of kept
 epochs are outliers, and at the median subject none (measured before the
 head-movement regression; the post-regression figures are in the table above).
 
@@ -1028,8 +1028,7 @@ are from the two rounds on the cortex-only operator and were not measured again;
 their resolution and visual comparisons used the measures as the rounds took
 them. The method and λ² rows were measured again across all 508 Fast and Slow
 recordings and streams with a kept epoch, each subject's runs averaged, on an
-earlier set of operators before the `4cbbecd` source rebuild, using an
-inverse-check script no longer in the repository. In that run, the PSF
+earlier set of operators before the `4cbbecd` source rebuild. In that run, the PSF
 and CTF are the magnitude of each estimate's three components to cortical
 sources along their normals through the cleaning map `M`, and the visual measure
 does not separate the minimum-norm methods (10–11% of the strongest sources in
