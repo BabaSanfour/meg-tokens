@@ -776,14 +776,15 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     save_table(layout.table("variance", "projected_variance_by_lock.tsv"), var_df)
     assert layout.table("components", "naming_criteria.tsv").with_suffix(".json").is_file()
     # A2b: Fast - Slow test and per-bin scores of beta PC1 for four participants.
-    _tsv(
+    fs_tables = {}
+    fs_tables["shared_quintile_fast_vs_slow.tsv"] = _tsv(
         "timecourses",
         "shared_quintile_fast_vs_slow.tsv",
         "band component lock window n_subjects mean_diff ci95_low ci95_high t p n_positive "
         "n_subjects_excluded p_holm",
         [("beta", 1, "decision", "pre_500ms", 4, 0.4, 0.1, 0.7, 4.2, 0.0246, 3, 0, 0.0246)],
     )
-    _tsv(
+    fs_tables["shared_quintile_fast_vs_slow_bins.tsv"] = _tsv(
         "timecourses",
         "shared_quintile_fast_vs_slow_bins.tsv",
         "band component lock window subject bin speed mean_score n_trials mean_dt_s",
@@ -857,13 +858,20 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     )
     a2e = (fig_dir / "panel_A2e_commitment_level_vs_dt.caption.txt").read_text(encoding="utf-8")
     assert all(t in a2e for t in ("20 ms", "170 ms", "200 ms", "fixed commitment threshold"))
-    cell = C.GROUP_STATE_SPACE_CELLS[0]
-    save_table(layout.table("components", "naming_criteria.tsv", cell), naming)
-    save_table(layout.table("timecourses", "error_decoupling.tsv", cell), errors)
-    _write_h5(layout.table("timecourses", "error_decoupling_curves.h5", cell), error_curves, {})
-    outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, cells=(cell,))
-    assert {path.parent for path in outputs} == {layout.figures_dir(cell)}
-    assert {path.stem for path in outputs} == {"panel_A2d_pc_error_decoupling"}
+    # Group cells: A2d in both; A2b only in the evoked-removed cell.
+    for cell in C.GROUP_STATE_SPACE_CELLS:
+        save_table(layout.table("components", "naming_criteria.tsv", cell), naming)
+        save_table(layout.table("timecourses", "error_decoupling.tsv", cell), errors)
+        _write_h5(layout.table("timecourses", "error_decoupling_curves.h5", cell), error_curves, {})
+        for name, frame in fs_tables.items():
+            save_table(layout.table("timecourses", name, cell), frame)
+        outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, cells=(cell,))
+        assert {path.parent for path in outputs} == {layout.figures_dir(cell)}
+        expected = {"panel_A2d_pc_error_decoupling"}
+        if cell in C.FAST_SLOW_CELLS:
+            expected.add("panel_A2b_matched_dt_fast_slow")
+        assert {path.stem for path in outputs} == expected
+    assert C.FAST_SLOW_CELLS == (*C.FULL_STATE_SPACE_CELLS, "dss_induced")
     layout.steps_layout("ica_lcmv", base_steps_root=steps_root).pca_replication(
         band="theta"
     ).unlink()

@@ -392,7 +392,7 @@ def _run_pr_a_cell(
         p = layout.table("trajectories", "class12_trajectory_curves.h5", cell, shift_s=shift_s)
         outputs.append(_write_h5(p, traj_ds, traj_attrs))
         emit("trajectories", "class12_landmarks.tsv", landmarks_df)
-    if include_st:
+    if cell in const.FAST_SLOW_CELLS:
         emit(
             "timecourses",
             "shared_quintile_fast_vs_slow.tsv",
@@ -442,6 +442,7 @@ def _run_pr_a_cell(
                     time_shift_s=shift_s,
                 ),
             )
+    if include_st:
         reg_df, q_df = stats.compute_commitment_dt_regression(
             cell,
             _iter_commitment_dt_subjects(steps, subjects, ss.top_k, include_enter=shift_s == 0.0),

@@ -1477,10 +1477,11 @@ def render_pr_a_panels(
                     panel_a3_projected_variance_by_lock(layout, c_nam, c_out, pool),
                 )
             )
+        if cell in const.FAST_SLOW_CELLS:
+            cell_res.append(panel_a2b_matched_dt_fast_slow(layout, c_nam, c_out, cell=cell))
         if cell in const.FULL_STATE_SPACE_CELLS:
             cell_res.extend(
                 (
-                    panel_a2b_matched_dt_fast_slow(layout, c_nam, c_out, cell=cell),
                     panel_a1f_loading_brain_maps(
                         layout,
                         c_nam,
