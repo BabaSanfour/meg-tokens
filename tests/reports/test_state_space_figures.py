@@ -43,6 +43,8 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
     summary = pd.DataFrame(s_rows, columns=cols)
     for cell in C.FULL_STATE_SPACE_CELLS:
         cell_steps = layout.steps_layout(cell, base_steps_root=steps_root)
+        exp = steps_root if cell == "dss_sloreta" else steps_root / "robustness" / cell
+        assert cell_steps.output_root == exp and cell_steps.config_copy() == exp / "config.toml"
         cell_steps.pca_summary().parent.mkdir(parents=True, exist_ok=True)
         summary.to_csv(cell_steps.pca_summary(), sep="\t", index=False)
         for band in C.BAND_NAMES:

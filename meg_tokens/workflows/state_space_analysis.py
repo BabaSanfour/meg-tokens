@@ -412,7 +412,7 @@ def _run_cell(
     ss = config.state_space
     steps = layout.steps_layout(cell, base_steps_root=ss.output_root)
     if cell != const.DEFAULT_STATE_SPACE_CELL:
-        ss = StateSpaceConfig.from_toml(layout.cell_dir(cell) / "steps_config.toml")
+        ss = StateSpaceConfig.from_toml(steps.config_copy())
     shift_s, bands = config.shift_s, list(ss.bands)
     full = cell in const.FULL_STATE_SPACE_CELLS
     locks = (

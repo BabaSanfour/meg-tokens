@@ -597,7 +597,7 @@ class StateSpaceAnalysisLayout:
     def steps_layout(self, cell: str, *, base_steps_root: str | Path) -> StateSpaceLayout:
         if cell == DEFAULT_STATE_SPACE_CELL:
             return StateSpaceLayout(base_steps_root)
-        return StateSpaceLayout(self.cell_dir(cell) / "steps")
+        return StateSpaceLayout(Path(base_steps_root) / "robustness" / cell)
 
     def table(
         self,
