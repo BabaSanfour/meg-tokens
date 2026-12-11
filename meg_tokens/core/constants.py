@@ -279,6 +279,13 @@ URGENCY_GATE_SECTIONS: Final[tuple[str, ...]] = (
     "Anterior Cingulate and Medial Prefrontal Cortex",
 )
 ANTERIOR_INSULA_STEMS: Final[tuple[str, ...]] = ("AVI", "AAIC", "MI")
+CHOICE_GATE_SECTIONS: Final[tuple[str, ...]] = (
+    "Somatosensory and Motor Cortex",
+    "Paracentral Lobular and Mid Cingulate Cortex",
+    "Premotor Cortex",
+    "Superior Parietal Cortex",
+)
+MIN_ERROR_TRIALS_PER_SIDE: Final[int] = 5
 
 # State-space statistical inference, naming gate, and evaluation windows
 CLUSTER_PERMUTATION_SEED: Final[int] = 20261409
@@ -304,6 +311,14 @@ LEVEL_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
 LEVEL_WINDOW: Final[str] = "pre_500ms"
 COMMITMENT_SHIFT_S: Final[float] = 0.1
 COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)
+FIRST_TOKEN_S: Final[float] = 0.214
+TOWARD_CHOSEN_SET_QUERIES: Final[dict[str, str]] = {
+    "evidence_against_choice": "isCorrect == False and token_lead_at_decision_chosen < 0",
+    "correct": "isCorrect == True",
+    "evidence_for_choice": "isCorrect == False and token_lead_at_decision_chosen > 0",
+}
+TOWARD_CHOSEN_MIN_TRIALS: Final[int] = 8
+TOWARD_CHOSEN_CURVE_WINDOW_S: Final[tuple[float, float]] = (-1.5, 0.5)
 SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_post200": (-1.0, 0.2),
     "pre_only": (-1.25, 0.0),
@@ -311,6 +326,7 @@ SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
 
 # Lateralization: planned regions (HCP-MMP1 stems) reported inside the parcel maps.
 LATERALIZATION_SEED: Final[int] = 20261909
+LATERALIZATION_DECIMATE_FACTOR: Final[int] = 6
 # Seed of the slopes of power at commitment on log decision time.
 LATERALIZATION_DT_SEED: Final[int] = 20261959
 PLANNED_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {

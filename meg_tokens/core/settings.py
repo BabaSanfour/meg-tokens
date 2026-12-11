@@ -247,6 +247,11 @@ class StateSpaceAnalysisConfig:
             raise ValueError(f"Analysis output root {root} is inside the state-space inputs")
         return root
 
+    @property
+    def subjects_dir(self) -> Path:
+        """FreeSurfer subjects directory containing fsaverage and the cortical annotation."""
+        return self.state_space.bids_root.parent / "IRM"
+
     def to_dict(self) -> dict[str, Any]:
         """JSON-serializable representation of the resolved statistical analysis config."""
         return {
