@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
-import math
 from pathlib import Path
 import tomllib
 from typing import Any, Mapping, Optional, Tuple
@@ -19,8 +18,6 @@ __all__ = [
 ]
 
 _STATE_SPACE_SECTIONS: Tuple[str, ...] = ("paths", "data", "pca", "geometry")
-_ANALYSIS_SECTIONS: Tuple[str, ...] = (*_STATE_SPACE_SECTIONS, "analysis")
-_ANALYSIS_FIELDS: frozenset[str] = frozenset({"analysis_root", "cells", "shift_s"})
 
 
 def _read_state_space_toml(path: str | Path) -> tuple[dict[str, Any], Path]:
@@ -232,28 +229,13 @@ class StateSpaceAnalysisConfig:
     shift_s: float = 0.0
 
     def __post_init__(self) -> None:
-        if not isinstance(self.state_space, StateSpaceConfig):
-            raise TypeError(
-                f"state_space must be a StateSpaceConfig, got {type(self.state_space).__name__}"
-            )
+        unknown = sorted(set(self.cells) - set(const.STATE_SPACE_CELLS))
+        if unknown:
+            raise ValueError(f"Unknown cells {unknown}; choose from {const.STATE_SPACE_CELLS}")
+        object.__setattr__(self, "cells", tuple(dict.fromkeys(self.cells)))
+        object.__setattr__(self, "shift_s", float(self.shift_s))
         if self.analysis_root is not None:
             object.__setattr__(self, "analysis_root", Path(self.analysis_root).expanduser())
-        if isinstance(self.cells, str):
-            raise ValueError(f"cells must be a sequence of cell names, got {self.cells!r}")
-        cells = tuple(self.cells)
-        if not cells or set(cells) - set(const.STATE_SPACE_CELLS):
-            raise ValueError(
-                f"cells must be a non-empty subset of {const.STATE_SPACE_CELLS}, got {cells}"
-            )
-        if len(set(cells)) != len(cells):
-            raise ValueError(f"cells must not contain duplicates, got {cells}")
-        object.__setattr__(self, "cells", cells)
-        if isinstance(self.shift_s, bool):
-            raise ValueError(f"shift_s must be a finite float, got {self.shift_s!r}")
-        shift = float(self.shift_s)
-        if not math.isfinite(shift):
-            raise ValueError(f"shift_s must be finite, got {self.shift_s!r}")
-        object.__setattr__(self, "shift_s", shift)
 
     @property
     def resolved_analysis_root(self) -> Path:
@@ -278,21 +260,8 @@ class StateSpaceAnalysisConfig:
     def from_toml(cls, path: str | Path) -> "StateSpaceAnalysisConfig":
         """Load a state-space statistical analysis configuration from a TOML file."""
         values, root = _read_state_space_toml(path)
-        unknown_sections = sorted(set(values) - set(_ANALYSIS_SECTIONS))
-        if unknown_sections:
-            raise ValueError(f"Unknown state-space config sections: {unknown_sections}")
-        ss_values = {key: val for key, val in values.items() if key != "analysis"}
-        state_space = StateSpaceConfig(**_parse_state_space_tables(ss_values, root))
-
-        analysis_table = values.get("analysis", {})
-        if not isinstance(analysis_table, Mapping):
-            raise ValueError("[analysis] must be a TOML table")
-        unknown_analysis = sorted(set(analysis_table) - _ANALYSIS_FIELDS)
-        if unknown_analysis:
-            raise ValueError(f"Unknown fields in [analysis]: {unknown_analysis}")
-        analysis_kwargs: dict[str, Any] = dict(analysis_table)
-        if analysis_kwargs.get("analysis_root") is not None:
-            analysis_kwargs["analysis_root"] = _resolve_toml_path(
-                analysis_kwargs["analysis_root"], root
-            )
-        return cls(state_space=state_space, **analysis_kwargs)
+        analysis = dict(values.pop("analysis", {}))
+        if "analysis_root" in analysis:
+            analysis["analysis_root"] = _resolve_toml_path(analysis["analysis_root"], root)
+        state_space = StateSpaceConfig(**_parse_state_space_tables(values, root))
+        return cls(state_space=state_space, **analysis)

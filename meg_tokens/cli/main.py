@@ -74,14 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
         "analyze",
         help="Run state-space statistical analyses on completed Steps 1-3 outputs.",
     )
-    analyze_cmd.add_argument("--state-space-root", dest="state_space_root")
-    analyze_cmd.add_argument("--analysis-root", dest="analysis_root")
-    analyze_cmd.add_argument(
-        "--cell",
-        dest="cells",
-        nargs="+",
-        choices=STATE_SPACE_CELLS,
-    )
+    analyze_cmd.add_argument("--cell", dest="cells", nargs="+", choices=STATE_SPACE_CELLS)
     analyze_cmd.add_argument("--shift-s", dest="shift_s", type=float)
     analyze_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
 
@@ -445,35 +438,12 @@ def _state_space_geometry(config: StateSpaceConfig, args: argparse.Namespace) ->
     return compute_state_space_geometry(config, config_path=args.config, n_jobs=args.n_jobs)
 
 
-def _state_space_analyze(
-    config: StateSpaceAnalysisConfig | None,
-    args: argparse.Namespace,
-) -> object:
+def _state_space_analyze(config: StateSpaceAnalysisConfig, args: argparse.Namespace) -> object:
     from meg_tokens.workflows.state_space_analysis import run_state_space_analysis
 
-    cfg = (
-        config
-        if isinstance(config, StateSpaceAnalysisConfig)
-        else StateSpaceAnalysisConfig.from_toml(args.config)
-    )
-    overrides: dict[str, object] = {}
-    if args.state_space_root is not None:
-        overrides["state_space"] = replace(
-            cfg.state_space,
-            output_root=Path(args.state_space_root).expanduser(),
-        )
-    if args.analysis_root is not None:
-        overrides["analysis_root"] = Path(args.analysis_root).expanduser()
-    if args.cells is not None:
-        overrides["cells"] = tuple(dict.fromkeys(args.cells))
-    if args.shift_s is not None:
-        overrides["shift_s"] = args.shift_s
-    resolved = replace(cfg, **overrides) if overrides else cfg
-    return run_state_space_analysis(
-        resolved,
-        config_path=args.config,
-        n_jobs=args.n_jobs,
-    )
+    overrides = {"cells": args.cells, "shift_s": args.shift_s}
+    config = replace(config, **{k: v for k, v in overrides.items() if v is not None})
+    return run_state_space_analysis(config, config_path=args.config, n_jobs=args.n_jobs)
 
 
 # --- behavior handlers -------------------------------------------------------

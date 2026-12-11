@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -638,6 +637,28 @@ def _matched_bin_lines(ax: Axes, bins_df: DF) -> np.ndarray:
     return stack
 
 
+def _mean_ci_point(ax: Axes, x: float, mean: float, low: float, high: float, p: float) -> None:
+    """Group mean with its 95% CI and the significance marker of ``p`` above it."""
+    ax.errorbar(
+        [x],
+        [mean],
+        yerr=[[mean - low], [high - mean]],
+        color="black",
+        marker="o",
+        ms=3.5,
+        elinewidth=0.9,
+        capsize=0,
+    )
+    ax.annotate(
+        significance_marker(p),
+        (x, high),
+        xytext=(0, 2),
+        textcoords="offset points",
+        ha="center",
+        va="bottom",
+    )
+
+
 def _speed_key() -> list[tuple[dict[str, Any], str]]:
     return [({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS]
 
@@ -691,25 +712,7 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path, *, cell: str) -> lis
             x_jit = np.random.default_rng(0).uniform(-0.25, 0.25, diffs.size)
             ax_b.axhline(0.0, color="#cccccc", lw=0.6)
             ax_b.scatter(x_jit, diffs, s=5, color=GREY, alpha=0.7, lw=0)
-            ci = [[row.mean_diff - row.ci95_low], [row.ci95_high - row.mean_diff]]
-            ax_b.errorbar(
-                [0.62],
-                [row.mean_diff],
-                yerr=ci,
-                color="black",
-                marker="o",
-                ms=3.5,
-                elinewidth=0.9,
-                capsize=0,
-            )
-            ax_b.annotate(
-                significance_marker(row.p_holm),
-                (0.62, row.ci95_high),
-                xytext=(0, 2),
-                textcoords="offset points",
-                ha="center",
-                va="bottom",
-            )
+            _mean_ci_point(ax_b, 0.62, row.mean_diff, row.ci95_low, row.ci95_high, row.p_holm)
             ax_b.set(xlim=(-0.4, 0.9), xticks=[], ylabel="Fast − Slow (a.u.)")
             ax_b.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
             ax_b.spines["bottom"].set_visible(False)
@@ -717,24 +720,13 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path, *, cell: str) -> lis
             ax_d.plot([0.0, 1.0], wide.T, color=GREY, lw=0.4, alpha=0.6, marker="o", ms=2.2, mew=0)
             for x_m, level in zip((-0.3, 1.3), levels):
                 t_row = tests.loc[level]
-                mean = t_row["mean_beta_log_dt"]
-                ax_d.errorbar(
-                    [x_m],
-                    [mean],
-                    yerr=[[mean - t_row["ci95_low"]], [t_row["ci95_high"] - mean]],
-                    color="black",
-                    marker="o",
-                    ms=3.5,
-                    elinewidth=0.9,
-                    capsize=0,
-                )
-                ax_d.annotate(
-                    significance_marker(t_row["p_holm"]),
-                    (x_m, t_row["ci95_high"]),
-                    xytext=(0, 2),
-                    textcoords="offset points",
-                    ha="center",
-                    va="bottom",
+                _mean_ci_point(
+                    ax_d,
+                    x_m,
+                    t_row["mean_beta_log_dt"],
+                    t_row["ci95_low"],
+                    t_row["ci95_high"],
+                    t_row["p_holm"],
                 )
             y_lo, y_hi = ax_d.get_ylim()
             span = y_hi - y_lo
@@ -810,8 +802,6 @@ def urgency_checks_figure(layout: Layout, out_dir: Path, cells: Sequence[str]) -
             pairs = df_c[["band", "component"]].drop_duplicates().itertuples(index=False)
             for b_c, k_c in [(band, comp)] if c == base else pairs:
                 rows_c = _where(df_c, band=b_c, component=k_c).set_index("outcome")
-                if rows_c.empty:
-                    continue
                 tag = f"{style.STATE_SPACE_CELL_LABELS[c]} {style.BAND_SYMBOLS.get(b_c, b_c)}"
                 tag = f"{tag} PC{k_c}" + (f"\ncommitment {sh:g} s later" if sh else "")
                 groups.append((tag, c, sh, rows_c))
@@ -864,8 +854,6 @@ def render_figures(
 ) -> list[Path]:
     """Draw every figure of the requested cells, in reading order; return the files written."""
     layout, base = Layout(analysis_root), const.DEFAULT_STATE_SPACE_CELL
-    if layout.output_root.resolve().is_relative_to(Path(steps_root).resolve()):
-        raise ValueError("Figure output root is inside the state-space inputs")
     pool = (
         tuple(cells)
         if cells is not None
@@ -880,7 +868,7 @@ def render_figures(
     written: list[Path] = []
     for cell in pool:
         naming = load_table(layout.table("components", "naming_criteria.tsv", cell))
-        out = layout.figures_dir(cell)
+        out = layout.cell_dir(cell) / "figures"
         if cell == base:
             written += components_figure(layout, steps_root, naming, out, pool)
         if cell in const.FULL_STATE_SPACE_CELLS:
@@ -901,23 +889,18 @@ def render_figures(
 def main(argv: Sequence[str] | None = None) -> int:
     matplotlib.use("Agg")
     p = argparse.ArgumentParser(description="Draw the state-space figures.")
-    p.add_argument("--config", help="State-space TOML configuration file.")
-    p.add_argument("--analysis-root", dest="analysis_root")
-    p.add_argument("--state-space-root", "--steps-root", dest="steps_root")
-    p.add_argument("--subjects-dir", dest="subjects_dir")
-    p.add_argument("--cells", nargs="+", choices=const.STATE_SPACE_CELLS)
+    p.add_argument("--config", required=True, help="State-space analysis TOML file.")
+    p.add_argument("--cell", dest="cells", nargs="+", choices=const.STATE_SPACE_CELLS)
     args = p.parse_args(argv)
-    a_root, s_root, subj = args.analysis_root, args.steps_root, args.subjects_dir
-    if args.config:
-        cfg = StateSpaceAnalysisConfig.from_toml(args.config)
-        if a_root is not None:
-            cfg = replace(cfg, analysis_root=Path(a_root))
-        a_root = str(cfg.resolved_analysis_root)
-        s_root = s_root or str(cfg.state_space.output_root)
-        subj = subj or str(cfg.state_space.bids_root.parent / "IRM")
-    if not a_root or not s_root:
-        p.error("Provide --config or both --analysis-root and --state-space-root.")
-    for path in render_figures(a_root, s_root, subjects_dir=subj, cells=args.cells):
+    cfg = StateSpaceAnalysisConfig.from_toml(args.config)
+    ss = cfg.state_space
+    written = render_figures(
+        cfg.resolved_analysis_root,
+        ss.output_root,
+        subjects_dir=ss.bids_root.parent / "IRM",
+        cells=args.cells,
+    )
+    for path in written:
         print(path)
     return 0
 

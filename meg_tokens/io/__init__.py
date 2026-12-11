@@ -10,7 +10,7 @@ from .contract import (
     save_table,
     sidecar_path,
 )
-from .layout import DerivativeLayout, StateSpaceAnalysisLayout, StateSpaceLayout, shift_tag
+from .layout import DerivativeLayout, StateSpaceAnalysisLayout, StateSpaceLayout
 from .provenance import (
     STATE_SPACE_PACKAGES,
     runtime_provenance,
@@ -30,7 +30,6 @@ __all__ = [
     "runtime_provenance",
     "save_sidecar",
     "save_table",
-    "shift_tag",
     "sidecar_path",
     "write_step_provenance",
 ]

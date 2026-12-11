@@ -329,19 +329,13 @@ def run_state_space_analysis(
     layout = StateSpaceAnalysisLayout(config.resolved_analysis_root)
     ss = config.state_space
 
-    target_cells = list(config.cells)
-    if config.shift_s != 0.0:
-        target_cells = [c for c in target_cells if c in const.FULL_STATE_SPACE_CELLS]
-        if not target_cells:
-            raise ValueError(
-                f"Non-zero shift_s={config.shift_s} applies only to "
-                f"{const.FULL_STATE_SPACE_CELLS}, got cells={config.cells}"
-            )
+    shifted = config.shift_s != 0.0
+    target_cells = [c for c in config.cells if not shifted or c in const.FULL_STATE_SPACE_CELLS]
 
     default_cell = const.DEFAULT_STATE_SPACE_CELL
     ref_comp: dict[str, np.ndarray] | None = None
     ref_src: dict[str, list[str]] | None = None
-    if any(c != default_cell for c in target_cells) and config.shift_s == 0.0:
+    if any(c != default_cell for c in target_cells) and not shifted:
         ref_steps = StateSpaceLayout(ss.output_root)
         ref_comp, ref_src = {}, {}
         for band in ss.bands:
@@ -353,10 +347,9 @@ def run_state_space_analysis(
                 ref_src[band] = _read_strs(h["sources"])
 
     outputs: list[Path] = [_write_dataset_description(layout.output_root)]
-    health_by_cell: dict[str, dict[str, Any]] = {}
     for cell in target_cells:
         is_ref = cell == default_cell
-        cell_out, health_by_cell[cell] = _run_cell(
+        cell_out, health = _run_cell(
             config,
             layout,
             cell,
@@ -364,26 +357,25 @@ def run_state_space_analysis(
             ref_sources=None if is_ref else ref_src,
             workers=workers,
         )
-        outputs.extend(cell_out)
-
-    outputs.append(
-        write_step_provenance(
-            layout.provenance_layout(target_cells, shift_s=config.shift_s),
-            step="state_space_analysis",
-            config=config,
-            config_path=config_path,
-            elapsed_s=time.perf_counter() - t0,
-            started_utc=started_utc,
-            env_at_start=env_at_start,
-            health={
-                "cells": target_cells,
-                "shift_s": config.shift_s,
-                "n_jobs": workers,
-                "seeds": {"clusters": const.CLUSTER_PERMUTATION_SEED},
-                "by_cell": health_by_cell,
-            },
+        outputs += cell_out
+        outputs.append(
+            write_step_provenance(
+                StateSpaceLayout(layout.cell_dir(cell, shift_s=config.shift_s)),
+                step="state_space_analysis",
+                config=config,
+                config_path=config_path,
+                elapsed_s=time.perf_counter() - t0,
+                started_utc=started_utc,
+                env_at_start=env_at_start,
+                health={
+                    "cell": cell,
+                    "shift_s": config.shift_s,
+                    "n_jobs": workers,
+                    "seeds": {"clusters": const.CLUSTER_PERMUTATION_SEED},
+                    **health,
+                },
+            )
         )
-    )
     return WorkflowResult(
         stage="state_space_analysis", outputs=tuple(outputs), settings=config.to_dict()
     )

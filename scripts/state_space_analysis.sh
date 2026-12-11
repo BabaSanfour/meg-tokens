@@ -1,7 +1,8 @@
 #!/bin/bash
-# Run the state-space tables and figures via sbatch from a clean checkout (never on a login node):
-#   EXPECTED_COMMIT=<meg-sha> COCO_PIPE_EXPECTED_COMMIT=<coco-sha> \
-#     sbatch scripts/state_space_analysis.sh <config.toml> [all|tables|figures] [args...]
+# State-space tables (commitment as estimated, then 0.1 s later) and figures, from the repository
+# checkout the job is submitted from (never on a login node):
+#   sbatch scripts/state_space_analysis.sh <config.toml> [all|figures] [cell ...]
+# Each cell's provenance file records the commit, whether the tree was clean, and the versions.
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=state-space-analysis
 #SBATCH --cpus-per-task=6
@@ -10,91 +11,24 @@
 #SBATCH --output=logs/state-space-analysis-%j.out
 
 set -euo pipefail
-CONFIG="${1:?usage: sbatch scripts/state_space_analysis.sh <config.toml> [all|tables|figures]}"
+CONFIG="${1:?usage: sbatch scripts/state_space_analysis.sh <config.toml> [all|figures] [cell ...]}"
 STAGE="${2:-all}"
-EXTRA=()
-[ "$#" -le 2 ] || EXTRA=("${@:3}")
-VENV="${MEG_TOKENS_VENV:-./.venv}"
-EXPECTED_COMMIT="${EXPECTED_COMMIT:?set EXPECTED_COMMIT to the meg-tokens commit hash}"
-COCO_PIPE_EXPECTED_COMMIT="${COCO_PIPE_EXPECTED_COMMIT:?set COCO_PIPE_EXPECTED_COMMIT hash}"
-if [ ! -x "${VENV}/bin/python" ]; then
-    echo "ERROR: venv python not found or not executable: ${VENV}/bin/python" >&2
-    exit 1
-fi
-if [[ ! "$STAGE" =~ ^(tables|figures|all)$ ]]; then
+CELLS=()
+[ "$#" -le 2 ] || CELLS=(--cell "${@:3}")
+REPO="${SLURM_SUBMIT_DIR:-$PWD}"
+VENV="${MEG_TOKENS_VENV:-${REPO}/.venv}"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+export MPLBACKEND=Agg
+echo "started=$(date -Iseconds) job=${SLURM_JOB_ID:-local} config=${CONFIG} stage=${STAGE}"
+if [ "$STAGE" = "all" ]; then
+    for shift_s in 0 0.1; do
+        "${VENV}/bin/meg-tokens" --config "$CONFIG" state-space analyze \
+            --n-jobs "${SLURM_CPUS_PER_TASK:-1}" --shift-s "$shift_s" ${CELLS[@]+"${CELLS[@]}"}
+    done
+elif [ "$STAGE" != "figures" ]; then
     echo "Unknown stage: $STAGE" >&2
     exit 2
 fi
-PROV_OUT="$("${VENV}/bin/python" -B -P - "$EXPECTED_COMMIT" "$COCO_PIPE_EXPECTED_COMMIT" \
-    "$CONFIG" ${EXTRA[@]+"${EXTRA[@]}"} <<'PY'
-import argparse
-import re
-import sys
-
-from meg_tokens.core import constants as const
-from meg_tokens.core.settings import StateSpaceAnalysisConfig
-from meg_tokens.io.provenance import REPO_ROOT, runtime_provenance
-
-meg = runtime_provenance(packages=("coco-pipe",))
-if meg["git_commit"] != sys.argv[1]:
-    raise SystemExit(f"ERROR: meg-tokens commit ({meg['git_commit']}) != {sys.argv[1]}")
-if meg.get("git_dirty") is not False:
-    raise SystemExit(f"ERROR: expected clean git tree, got git_dirty={meg.get('git_dirty')!r}")
-ver = str(meg["versions"].get("coco-pipe"))
-m = re.search(r"\(git ([0-9a-f]{40})\)", ver)
-if not m or m.group(1) != sys.argv[2]:
-    raise SystemExit(f"ERROR: coco-pipe version mismatch: {ver!r} (expected {sys.argv[2]})")
-cfg = StateSpaceAnalysisConfig.from_toml(sys.argv[3])
-ap = argparse.ArgumentParser(add_help=False)
-ap.add_argument("--cell", nargs="+")
-ap.add_argument("--shift-s", type=float)
-for opt in ("--analysis-root", "--state-space-root"):
-    ap.add_argument(opt)
-ns, _ = ap.parse_known_args(sys.argv[4:])
-shift_s = cfg.shift_s if ns.shift_s is None else ns.shift_s
-cells = list(dict.fromkeys(ns.cell or cfg.cells))
-full_cells = [cell for cell in cells if cell in const.FULL_STATE_SPACE_CELLS]
-rs = int(shift_s == 0.0 and bool(full_cells))
-print(REPO_ROOT, f"commit={meg['git_commit']} coco_pipe={m.group(1)}", sep="\n")
-print(ns.analysis_root or "", ns.state_space_root or "", rs,
-      " ".join(cells if shift_s == 0.0 else full_cells), sep="\n")
-PY
-)"
-{
-    IFS= read -r REPO_ROOT
-    IFS= read -r COMMIT_SUMMARY
-    IFS= read -r ANALYSIS_ROOT
-    IFS= read -r STATE_SPACE_ROOT
-    IFS= read -r RUN_SHIFT
-    read -r -a CELLS
-} <<< "$PROV_OUT"
-export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
-export MPLBACKEND=Agg
-N_JOBS="${SLURM_CPUS_PER_TASK:-1}"
-echo "started=$(date -Iseconds) job=${SLURM_JOB_ID:-local} host=$(hostname)"
-echo "config=${CONFIG} stage=${STAGE} venv=${VENV} n_jobs=${N_JOBS} ${COMMIT_SUMMARY}"
-FIGURE_ARGS=(--config "$CONFIG" --cells "${CELLS[@]}")
-[ -z "$ANALYSIS_ROOT" ] || FIGURE_ARGS+=(--analysis-root "$ANALYSIS_ROOT")
-[ -z "$STATE_SPACE_ROOT" ] || FIGURE_ARGS+=(--state-space-root "$STATE_SPACE_ROOT")
-run_analyze() {
-    echo "=== stage=tables${1:+ $*} started=$(date -Iseconds) ==="
-    /usr/bin/time -v "${VENV}/bin/meg-tokens" --config "$CONFIG" state-space analyze \
-        --n-jobs "$N_JOBS" ${EXTRA[@]+"${EXTRA[@]}"} ${@+"$@"}
-}
-if [ "$STAGE" != "figures" ]; then
-    run_analyze
-    if [ "${SKIP_COMMIT_SHIFT:-0}" != "1" ] && [ "$RUN_SHIFT" = "1" ]; then
-        run_analyze --shift-s 0.1
-    fi
-fi
-if [ "$STAGE" = "figures" ]; then
-    echo "=== stage=figures started=$(date -Iseconds) ==="
-    /usr/bin/time -v "${VENV}/bin/python" \
-        "${REPO_ROOT}/scripts/figures/state_space.py" \
-        --config "$CONFIG" ${EXTRA[@]+"${EXTRA[@]}"}
-elif [ "$STAGE" = "all" ] && [ "${SKIP_FIGURES:-0}" != "1" ]; then
-    echo "=== stage=figures started=$(date -Iseconds) ==="
-    /usr/bin/time -v "${VENV}/bin/python" \
-        "${REPO_ROOT}/scripts/figures/state_space.py" "${FIGURE_ARGS[@]}"
-fi
+"${VENV}/bin/python" "${REPO}/scripts/figures/state_space.py" --config "$CONFIG" \
+    ${CELLS[@]+"${CELLS[@]}"}
 echo "finished=$(date -Iseconds)"
