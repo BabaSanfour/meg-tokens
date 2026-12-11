@@ -35,7 +35,7 @@ dependencies = [
     "nptdms>=1.3.0",
     "scikit-learn>=1.10.dev0",
     "specparam>=2.0.0rc0",
-    "coco-pipe @ git+https://github.com/BabaSanfour/coco-pipe@0f724ca618b63f26b304c9a236ea5ef6982a2e79"
+    "coco-pipe @ git+https://github.com/BabaSanfour/coco-pipe@e97d05b3b2d1debba4b0df62276ee4920b5b7ed6"
 ]
 
 [project.scripts]
