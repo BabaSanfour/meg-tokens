@@ -939,7 +939,12 @@ def compute_fast_slow_checks(
 def fit_log_dt_slope(
     y: np.ndarray, meta: pd.DataFrame, *, include_speed: bool, include_side: bool = False
 ) -> float | np.ndarray:
-    """Trial-class-adjusted slope on log decision time, for one or more score columns."""
+    """Trial-class-adjusted slope on log decision time, for one or more score columns.
+
+    Trials with a missing value in any column are left out.
+    """
+    keep = np.isfinite(y).reshape(len(y), -1).all(axis=1)
+    y, meta = y[keep], meta.loc[keep]
     cols = {"log_dt": np.log(meta["dt_ms"].to_numpy(dtype=float) / 1000.0)}
     if include_speed:
         cols["is_fast"] = meta["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=float)

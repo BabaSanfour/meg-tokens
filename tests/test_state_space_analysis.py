@@ -228,6 +228,9 @@ def test_evidence_cv_r2_and_lateralization_exact():
     y_dt = np.column_stack([meas[k][:, 0] for k in ("contra", "ipsi", "contra_minus_ipsi")])
     got = ss.fit_log_dt_slope(y_dt, tr, include_speed=True, include_side=True)
     assert got == pytest.approx([1.5, 0.5, 1.0], abs=1e-9)
+    y_nan = np.vstack([np.full((1, 3), np.nan), y_dt[1:]])
+    got_nan = ss.fit_log_dt_slope(y_nan, tr, include_speed=True, include_side=True)
+    assert got_nan == pytest.approx([1.5, 0.5, 1.0], abs=1e-9)
     align = tables["lateralization/lateralization_vs_pc_corr"].query("component == 1").iloc[0]
     exp_r = np.tanh(np.arctanh(1.0 / np.sqrt(1.0 + (0.2 + 0.05 * S) ** 2)).mean())
     assert align["mean_r"] == pytest.approx(exp_r, abs=1e-9) and align["q_fdr"] < 0.05
