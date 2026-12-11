@@ -490,6 +490,12 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     assert sc1["e_logodds"][:2] == pytest.approx([0.5, -0.2])
     assert sc1["spd"][:2] == pytest.approx([0.4, -0.3])
     assert all(np.isnan(sc1[k][2]) for k in ("e_filt", "e_logodds", "spd"))
+    assert set(ev.COMMIT_LATENT_KEYS) == set(lat_sh)
+    c_tr_na = c_tr.assign(choice_side=[1.0, 1.0, np.nan], spd=[0.8, 0.3, np.nan])
+    raw0 = ev.commit_scalars(c_tr_na, spatial=False)["spd"]
+    assert raw0[:2] == pytest.approx([0.8, 0.3]) and np.isnan(raw0[2])
+    raw1 = ev.commit_scalars(c_tr_na, latents=lat_sh, shift_s=0.1, spatial=False)["spd"]
+    assert raw1[:2] == pytest.approx([0.9, 0.2]) and np.isnan(raw1[2])
 
     # Tonic run-label permutation with a missing run on a null target: n_subjects drops by 1
     # and p_run_perm stays well above its minimum 1 / (CLUSTER_N_PERMUTATIONS + 1).

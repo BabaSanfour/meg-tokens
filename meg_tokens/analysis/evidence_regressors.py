@@ -35,52 +35,55 @@ def spatial_regressors(
     }
 
 
+_COMMIT_LATENT_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("e_filt", "urgency_filtered_evidence_correct", "urgency_commit_index"),
+    ("e_logodds", "urgency_logodds_filtered_evidence_correct", "urgency_logodds_commit_index"),
+    ("spd", "success_probability_chosen", "urgency_commit_index"),
+)
+COMMIT_LATENT_KEYS: tuple[str, ...] = tuple(
+    dict.fromkeys(key for _, arr_key, idx_key in _COMMIT_LATENT_SPECS for key in (arr_key, idx_key))
+)
+
+
 def commit_scalars(
     trials: pd.DataFrame,
     *,
     latents: Mapping[str, np.ndarray] | None = None,
     shift_s: float = 0.0,
+    spatial: bool = True,
 ) -> dict[str, np.ndarray]:
-    """Values at estimated commitment (or ``shift_s`` later), in the right-minus-left frame.
+    """Values at estimated commitment (or ``shift_s`` later).
 
     At ``shift_s == 0.0``, reads the trial-table columns in ``const.COMMIT_SCALARS``.
     At ``shift_s != 0.0``, samples ``e_filt``, ``e_logodds``, and ``spd`` from ``latents``
     (produced by ``trial_latent_time_courses(..., extra_samples=...)``) at
-    ``commit_index + round(shift_s / SOLVER_STEP_S)``.
+    ``commit_index + round(shift_s / SOLVER_STEP_S)``. When ``spatial=True`` (default),
+    projects values into the right-minus-left frame; when ``spatial=False``, returns raw
+    trial/latent values (so ``spd`` stays in the chosen-target ``[0, 1]`` frame).
     """
+    if shift_s == 0.0:
+        raw = {
+            name: trials[col].to_numpy(dtype=float) for name, col in const.COMMIT_SCALARS.items()
+        }
+    else:
+        if latents is None:
+            raise ValueError("commit_scalars with shift_s != 0 requires `latents`.")
+        extra = round(float(shift_s) / SOLVER_STEP_S)
+        rows = np.arange(len(trials))
+        raw = {}
+        for name, arr_key, idx_key in _COMMIT_LATENT_SPECS:
+            arr = np.asarray(latents[arr_key], dtype=float)
+            base_idx = np.asarray(latents[idx_key], dtype=int)
+            idx = base_idx + extra
+            ok = (base_idx >= 0) & (idx >= 0) & (idx < arr.shape[1])
+            raw[name] = np.where(ok, arr[rows, np.where(ok, idx, 0)], np.nan)
+    if not spatial:
+        return raw
     s_corr = np.where(trials["nCorrectChoice"].to_numpy() == 1, 1.0, -1.0)
     s_ch = np.where(trials["choice_side"].to_numpy() == 1, 1.0, -1.0)
-    if shift_s == 0.0:
-        sign = {"e_filt": s_corr, "e_logodds": s_corr, "spd": s_ch}
-        shift = {"spd": 0.5}
-        return {
-            name: sign[name] * (trials[col].to_numpy(dtype=float) - shift.get(name, 0.0))
-            for name, col in const.COMMIT_SCALARS.items()
-        }
-    if latents is None:
-        raise ValueError("commit_scalars with shift_s != 0 requires `latents`.")
-    extra = round(float(shift_s) / SOLVER_STEP_S)
-    rows = np.arange(len(trials))
-    specs = (
-        ("e_filt", "urgency_filtered_evidence_correct", "urgency_commit_index", s_corr, 0.0),
-        (
-            "e_logodds",
-            "urgency_logodds_filtered_evidence_correct",
-            "urgency_logodds_commit_index",
-            s_corr,
-            0.0,
-        ),
-        ("spd", "success_probability_chosen", "urgency_commit_index", s_ch, 0.5),
-    )
-    out: dict[str, np.ndarray] = {}
-    for name, arr_key, idx_key, sign_arr, offset in specs:
-        arr = np.asarray(latents[arr_key], dtype=float)
-        base_idx = np.asarray(latents[idx_key], dtype=int)
-        idx = base_idx + extra
-        ok = (base_idx >= 0) & (idx >= 0) & (idx < arr.shape[1])
-        vals = np.where(ok, arr[rows, np.where(ok, idx, 0)], np.nan)
-        out[name] = sign_arr * (vals - offset)
-    return out
+    sign = {"e_filt": s_corr, "e_logodds": s_corr, "spd": s_ch}
+    offset = {"spd": 0.5}
+    return {name: sign[name] * (vals - offset.get(name, 0.0)) for name, vals in raw.items()}
 
 
 def lagged_samples(
@@ -428,6 +431,7 @@ def regional_cluster_table(
 
 
 __all__ = [
+    "COMMIT_LATENT_KEYS",
     "collinearity_rows",
     "commit_scalars",
     "comparison_table",

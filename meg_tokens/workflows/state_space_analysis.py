@@ -313,8 +313,9 @@ def _subject_power(
                     lfb = trial_latent_time_courses(
                         tr, ssm_fits, extra_samples=round(shift_s / SOLVER_STEP_S)
                     )
-                s_ch = np.where(tr["choice_side"].to_numpy() == 1, 1.0, -1.0)
-                spd = 0.5 + s_ch * evidence.commit_scalars(tr, latents=lfb, shift_s=shift_s)["spd"]
+                spd = evidence.commit_scalars(tr, latents=lfb, shift_s=shift_s, spatial=False)[
+                    "spd"
+                ]
                 s_fb = load_sentinel_signals(sent_path, "feedback", tr["trial_id"].astype(str))
                 fb_prep = regional.subject_feedback_prep(tr, dec_times, s_fb, spd, shift_s=shift_s)
                 times["feedback_curve"], fb_sent = fb_prep["t_cv"], fb_prep["sentinels"]
@@ -453,10 +454,7 @@ def _subject_power(
         target_table = pd.DataFrame(targets, columns=["band", "target_type", "target"])
         level = window_mask(evidence_times, const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
         dec_latents = (
-            {
-                k: v[decision.index] if v.ndim and v.shape[0] == len(trials["decision"]) else v
-                for k, v in latents.items()
-            }
+            {key: latents[key][decision.index] for key in evidence.COMMIT_LATENT_KEYS}
             if shift_s
             else None
         )
