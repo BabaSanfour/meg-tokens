@@ -15,6 +15,8 @@ from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
 import numpy as np
 
+from meg_tokens.core import constants as const
+
 STREAM_COLORS: Final[Mapping[str, str]] = {
     "dss": "#6250d6",  # violet
     "ica": "#c98500",  # dark yellow
@@ -374,6 +376,32 @@ def format_window_label(
 ) -> str:
     """Format a time-window label using typographic minus signs."""
     return template.format(*window).replace("-", "−")
+
+
+_MAIN, _LEVEL = const.EVIDENCE_MAIN_WINDOW, const.EVIDENCE_LEVEL_WINDOW
+_MAIN_TEXT = format_window_label(const.EVIDENCE_WINDOW_S)
+_LEVEL_TEXT = format_window_label(const.LEVEL_WINDOW_S)
+_COMMIT_TEXT = format_window_label(
+    const.LEVEL_WINDOW_S, template="Commitment window ({:g} to {:g} s)"
+)
+# (model a, model b, averaging window, legend text, colour, marker) per evidence check panel.
+EVIDENCE_CHECK_SPECS: Final = (
+    (
+        ("e_filt", "spd", _MAIN, _MAIN_TEXT, INK, "o"),
+        ("e_filt", "spd", _LEVEL, _LEVEL_TEXT, INK_SECONDARY, "D"),
+        ("e_filt_at_commit", "spd_at_commit", _LEVEL, _COMMIT_TEXT, INK_MUTED, "o"),
+        ("e_filt_unit_gain", "spd_pooled", _MAIN, "Unit gain, pooled", INK_MUTED, "s"),
+    ),
+    (
+        ("e_filt", "e_logodds", _MAIN, _MAIN_TEXT, INK, "o"),
+        ("e_filt", "e_logodds", _LEVEL, _LEVEL_TEXT, INK_SECONDARY, "D"),
+        ("e_filt_at_commit", "e_logodds_at_commit", _LEVEL, _COMMIT_TEXT, INK_MUTED, "o"),
+    ),
+    (
+        ("e_filt+u+dv", "e_filt+u", _MAIN, _MAIN_TEXT, INK, "o"),
+        ("e_filt+u+dv", "e_filt+u", _LEVEL, _LEVEL_TEXT, INK_SECONDARY, "D"),
+    ),
+)
 
 
 PAPER_PANEL_RC: Final[dict[str, object]] = {

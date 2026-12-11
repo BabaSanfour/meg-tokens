@@ -582,12 +582,6 @@ def build_naming_criteria(
     return df.drop(columns=["evr", "rank_t"])
 
 
-_FIT_CONTRAST_GROUPS: tuple[tuple[str, tuple[str, str], tuple[str, str]], ...] = (
-    ("fast_minus_slow", ("fast-right", "fast-left"), ("slow-right", "slow-left")),
-    ("right_minus_left", ("fast-right", "slow-right"), ("fast-left", "slow-left")),
-)
-
-
 def _fit_contrast_arms(names: Sequence[str]) -> dict[str, tuple[list[int], list[int]]]:
     idx = index_by_name(names)
     return {

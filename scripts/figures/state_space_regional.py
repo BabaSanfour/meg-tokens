@@ -19,8 +19,6 @@ from meg_tokens.io import (
 )
 from meg_tokens.reports import state_space as ss_plot, style, surface
 
-MAIN_SIGMA_MS = float(const.SMOOTH_SIGMAS_MS[0])
-
 
 def _band_roi_labels(table: pd.DataFrame) -> list[str]:
     """Band symbol and cortical-region name of each row."""
@@ -70,7 +68,7 @@ def _roi_curves_by_band(
 
 def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Path, Path]:
     """Press-locked top-4 trajectory speed time courses and scalar speed contrasts."""
-    main = {"space": "top4", "sigma_ms": MAIN_SIGMA_MS}
+    main = {"space": "top4", "sigma_ms": const.SMOOTH_SIGMAS_MS[0]}
     clusters = ss_plot.load_rows(layout.table("geometry_stats", "speed_clusters.tsv"), **main)
     all_scalars = ss_plot.load_rows(layout.table("geometry_stats", "speed_scalars.tsv"), **main)
     scalars = ss_plot.filter_rows(all_scalars, scalar_metric="auc")
@@ -85,7 +83,7 @@ def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Pa
         fig = plt.figure(figsize=(7.2, 3.6))
         gs = fig.add_gridspec(2, len(bands), height_ratios=[1.1, 1.0], hspace=0.55, wspace=0.3)
         bars = {key: style.CONTRAST_COLORS[key] for key in ("fast_minus_slow", "right_minus_left")}
-        speed_key = f"speed_timecourse_sigma{round(MAIN_SIGMA_MS)}ms"
+        speed_key = f"speed_timecourse_sigma{round(const.SMOOTH_SIGMAS_MS[0])}ms"
         for col, band in enumerate(bands):
             ax = fig.add_subplot(gs[0, col])
             geometry = read_geometry_band(steps, band)
@@ -232,7 +230,7 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
 
 def trajectory_turn_times_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
     """Hinge turn time against estimated commitment and turn-time contrasts."""
-    main = {"window_tag": "narrow", "sigma_ms": MAIN_SIGMA_MS}
+    main = {"window_tag": "narrow", "sigma_ms": const.SMOOTH_SIGMAS_MS[0]}
     versus = ss_plot.load_rows(
         layout.table("geometry_stats", "turn_time_vs_commitment.tsv"), space="top4", **main
     )
@@ -244,7 +242,7 @@ def trajectory_turn_times_figure(layout: Layout, out: Path) -> tuple[Path, Path]
         layout.table("geometry_stats", "turn_time_vs_commitment.tsv"),
         space="top4",
         window_tag="wide",
-        sigma_ms=MAIN_SIGMA_MS,
+        sigma_ms=const.SMOOTH_SIGMAS_MS[0],
     )
     tests = tests.loc[tests["n_subjects"].gt(0)] if not tests.empty else tests
     bands = [band for band in const.BAND_NAMES if band in set(versus["band"])]

@@ -29,31 +29,6 @@ from meg_tokens.io import (
 )
 from meg_tokens.reports import state_space as ss_plot, style, surface
 
-MAIN, LEVEL = const.EVIDENCE_MAIN_WINDOW, const.EVIDENCE_LEVEL_WINDOW
-MAIN_TEXT = style.format_window_label(const.EVIDENCE_WINDOW_S)
-LEVEL_TEXT = style.format_window_label(const.LEVEL_WINDOW_S)
-COMMIT_TEXT = style.format_window_label(
-    const.LEVEL_WINDOW_S, template="Commitment window ({:g} to {:g} s)"
-)
-# (model a, model b, averaging window, legend text, colour, marker) per check panel.
-EVIDENCE_CHECKS = (
-    (
-        ("e_filt", "spd", MAIN, MAIN_TEXT, style.INK, "o"),
-        ("e_filt", "spd", LEVEL, LEVEL_TEXT, style.INK_SECONDARY, "D"),
-        ("e_filt_at_commit", "spd_at_commit", LEVEL, COMMIT_TEXT, style.INK_MUTED, "o"),
-        ("e_filt_unit_gain", "spd_pooled", MAIN, "Unit gain, pooled", style.INK_MUTED, "s"),
-    ),
-    (
-        ("e_filt", "e_logodds", MAIN, MAIN_TEXT, style.INK, "o"),
-        ("e_filt", "e_logodds", LEVEL, LEVEL_TEXT, style.INK_SECONDARY, "D"),
-        ("e_filt_at_commit", "e_logodds_at_commit", LEVEL, COMMIT_TEXT, style.INK_MUTED, "o"),
-    ),
-    (
-        ("e_filt+u+dv", "e_filt+u", MAIN, MAIN_TEXT, style.INK, "o"),
-        ("e_filt+u+dv", "e_filt+u", LEVEL, LEVEL_TEXT, style.INK_SECONDARY, "D"),
-    ),
-)
-
 
 def _cluster_values(table: pd.DataFrame, value: str) -> pd.Series:
     """Values for member pairs of clusters meeting both significance criteria."""
@@ -234,11 +209,11 @@ def _draw_evidence_checks(
     idx: list[str],
     dr2: str,
 ) -> None:
-    chk_axs = sub.subplots(1, len(EVIDENCE_CHECKS), sharey=True)
+    chk_axs = sub.subplots(1, len(style.EVIDENCE_CHECK_SPECS), sharey=True)
     y_base = np.arange(len(keys), dtype=float)
     splits = [i - 0.5 for i in range(1, len(keys)) if keys[i][0] != keys[i - 1][0]]
     n_tgt = max(len(keys), 1)
-    for ax, specs in zip(chk_axs, EVIDENCE_CHECKS, strict=True):
+    for ax, specs in zip(chk_axs, style.EVIDENCE_CHECK_SPECS, strict=True):
         ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
         for y_sep in splits:
             ax.axhline(y_sep, color=style.INK_MUTED, ls=":", lw=0.5)
@@ -258,7 +233,7 @@ def _draw_evidence_checks(
         ax.tick_params(axis="y", labelleft=ax is chk_axs[0])
     chk_key = [
         Line2D([], [], color=c, marker=mk, ms=3.5, lw=0.9, label=lb)
-        for _, _, _, lb, c, mk in EVIDENCE_CHECKS[0]
+        for _, _, _, lb, c, mk in style.EVIDENCE_CHECK_SPECS[0]
     ]
     sub.legend(handles=chk_key, loc="outside upper center", ncols=len(chk_key))
 
@@ -270,12 +245,12 @@ def evidence_slopes_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> l
         return []
     curves = ss_plot.filter_rows(
         load_table(layout.table("evidence_regressors", "evidence_slope_curves.tsv")),
-        window=MAIN,
+        window=const.EVIDENCE_MAIN_WINDOW,
         scope="all",
     )
     clusters = ss_plot.filter_rows(
         load_table(layout.table("evidence_regressors", "evidence_slope_clusters.tsv")),
-        window=MAIN,
+        window=const.EVIDENCE_MAIN_WINDOW,
         scope="all",
     )
     n_cols = min(len(pairs), 4)
@@ -342,7 +317,7 @@ def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path):
         for sub, (a, b) in zip(subs[:-1], const.EVIDENCE_CONTRASTS, strict=True):
             ax = sub.add_subplot()
             c_df = (
-                ss_plot.filter_rows(comp, model_a=a, model_b=b, window=MAIN)
+                ss_plot.filter_rows(comp, model_a=a, model_b=b, window=const.EVIDENCE_MAIN_WINDOW)
                 .set_index(idx)
                 .reindex(keys)
             )

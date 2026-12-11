@@ -39,12 +39,6 @@ from meg_tokens.io import (
 )
 from meg_tokens.reports import state_space as ss_plot, style, surface
 
-FAST_SLOW_TABLE = "shared_quintile_fast_vs_slow.tsv"
-FAST_SLOW_BINS_TABLE = "shared_quintile_fast_vs_slow_bins.tsv"
-COMMIT_DT_TABLE = "commit_level_vs_dt.tsv"
-COMMIT_DT_SLOPES_TABLE = "commit_level_vs_dt_slopes.tsv"
-RISE_WINDOW = f"{const.LEVEL_WINDOW}_minus_pre_go"
-
 
 def _commit_to_press_s(steps: Steps) -> float:
     """Mean over participants of the motor baseline (estimated commitment to press), in s."""
@@ -571,18 +565,21 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path, *, cell: str) -> lis
     before the press; (d) each participant's slope on log decision time at commitment and at
     the press, their one-sample tests and the paired test.
     """
-    if not (path := layout.table("timecourses", FAST_SLOW_TABLE, cell)).is_file():
+    if not (
+        path := layout.table("timecourses", "shared_quintile_fast_vs_slow.tsv", cell)
+    ).is_file():
         return []
     test = load_table(path)
     bins_df = ss_plot.filter_rows(
-        load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, cell)),
+        load_table(layout.table("timecourses", "shared_quintile_fast_vs_slow_bins.tsv", cell)),
         window=const.LEVEL_WINDOW,
     )
     reg = ss_plot.filter_rows(
-        load_table(layout.table("timecourses", COMMIT_DT_TABLE, cell)), speed_scope="all"
+        load_table(layout.table("timecourses", "commit_level_vs_dt.tsv", cell)), speed_scope="all"
     )
     slopes_df = ss_plot.filter_rows(
-        load_table(layout.table("timecourses", COMMIT_DT_SLOPES_TABLE, cell)), speed_scope="all"
+        load_table(layout.table("timecourses", "commit_level_vs_dt_slopes.tsv", cell)),
+        speed_scope="all",
     )
     written: list[Path] = []
     for row in test.itertuples(index=False):
@@ -645,11 +642,12 @@ def _urgency_check_groups(
 def urgency_checks_figure(layout: Layout, out_dir: Path, cells: Sequence[str]) -> list[Path]:
     """The component named "urgency": rise to estimated commitment, slopes in other analyses."""
     base = const.DEFAULT_STATE_SPACE_CELL
-    if not (path := layout.table("timecourses", COMMIT_DT_TABLE, base)).is_file():
+    if not (path := layout.table("timecourses", "commit_level_vs_dt.tsv", base)).is_file():
         return []
     named = ss_plot.filter_rows(load_table(path), outcome="commit_level", speed_scope="all")
     rise = ss_plot.filter_rows(
-        load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, base)), window=RISE_WINDOW
+        load_table(layout.table("timecourses", "shared_quintile_fast_vs_slow_bins.tsv", base)),
+        window=f"{const.LEVEL_WINDOW}_minus_pre_go",
     )
     sources = [
         (base, 0.0),
@@ -659,7 +657,7 @@ def urgency_checks_figure(layout: Layout, out_dir: Path, cells: Sequence[str]) -
     tables = {
         (c, sh): ss_plot.filter_rows(load_table(path), speed_scope="all")
         for c, sh in sources
-        if (path := layout.table("timecourses", COMMIT_DT_TABLE, c, shift_s=sh)).is_file()
+        if (path := layout.table("timecourses", "commit_level_vs_dt.tsv", c, shift_s=sh)).is_file()
     }
     measures = (
         ("commit_level", style.LOCK_LABELS["decision"], style.INK),

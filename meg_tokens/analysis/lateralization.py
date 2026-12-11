@@ -34,8 +34,6 @@ from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
 from meg_tokens.meg.band_power import decimate_complete
 
-SPATIAL_RENAME = {"n_regions": "n_pairs", "peak_region": "peak_pair", "regions": "pairs"}
-
 
 def roi_columns(
     stems: Sequence[str], groups: Mapping[str, Sequence[str]] = const.PLANNED_ROI_STEMS
@@ -198,7 +196,8 @@ def frame_cluster_table(
             rows += cluster_rows(
                 data, times[lock], prefix, seed_seq, n_jobs, adjacency=adj_180, space_labels=stems
             )
-    table = pd.DataFrame(rows).rename(columns={**SPATIAL_RENAME, "mean_diff": "mean_diff_db"})
+    pair_names = {"n_regions": "n_pairs", "peak_region": "peak_pair", "regions": "pairs"}
+    table = pd.DataFrame(rows).rename(columns={**pair_names, "mean_diff": "mean_diff_db"})
     return cluster_p_adjust(table, ["band"], ["lock", "frame", "contrast"])
 
 
@@ -578,7 +577,6 @@ def alignment_curves(
 
 
 __all__ = [
-    "SPATIAL_RENAME",
     "alignment_curves",
     "cluster_rows",
     "commit_dt_tables",
