@@ -1003,14 +1003,18 @@ def _fast_slow_bins(
 
 def _bin_differences(
     vals: np.ndarray, ok: np.ndarray, bins: np.ndarray, n_found: int, is_fast: np.ndarray
-) -> list[tuple[float, int, int]]:
-    """Fast mean minus Slow mean of ``vals`` in each bin holding both, with the two counts."""
-    out = []
+) -> dict[int, tuple[float, float]]:
+    """Per bin holding both speeds: Fast mean minus Slow mean of ``vals`` and its weight.
+
+    The weight is n_fast * n_slow / (n_fast + n_slow), counting trials where ``ok``.
+    """
+    out = {}
     for b_id in range(n_found):
         f_m = (bins == b_id) & ok & is_fast
         s_m = (bins == b_id) & ok & ~is_fast
         if f_m.any() and s_m.any():
-            out.append((float(vals[f_m].mean() - vals[s_m].mean()), int(f_m.sum()), int(s_m.sum())))
+            n_f, n_s = int(f_m.sum()), int(s_m.sum())
+            out[b_id] = (float(vals[f_m].mean() - vals[s_m].mean()), n_f * n_s / (n_f + n_s))
     return out
 
 
@@ -1084,7 +1088,8 @@ def compute_shared_quintile_fast_vs_slow(
                 bin_diffs = _bin_differences(vals, ok, bins, n_found, is_fast)
                 bin_counts[(band, comp, w_name)].append(len(bin_diffs))
                 if len(bin_diffs) == n_bins:
-                    accum[(band, comp, w_name)].append(float(np.mean([d for d, *_ in bin_diffs])))
+                    diffs = [d for d, _ in bin_diffs.values()]
+                    accum[(band, comp, w_name)].append(float(np.mean(diffs)))
     rows = [
         _row(band, comp, w_name, accum[(band, comp, w_name)])
         for band, comp in comp_keys
@@ -1093,6 +1098,126 @@ def compute_shared_quintile_fast_vs_slow(
     df = pd.DataFrame(rows, columns=columns)
     df["p_holm"] = df.groupby("window")["p"].transform(_holm)
     return df
+
+
+def compute_fast_slow_checks(
+    lock: str,
+    subject_records: Iterable[Mapping[str, Any]],
+    named_components: Mapping[str, Sequence[int]],
+    assigned_labels: Mapping[tuple[str, int], str],
+    first_condition: Mapping[str, str],
+    *,
+    windows_s: Mapping[str, tuple[float, float]] | None = None,
+    display_signs: Mapping[tuple[str, int], float] | None = None,
+    time_shift_s: float = 0.0,
+    n_bins: int = const.QUINTILE_COUNT,
+) -> pd.DataFrame:
+    """Checks of the matched-decision-time Fast minus Slow on the components named "urgency".
+
+    One row per check: correct trials only (bins weighted by n_fast * n_slow / (n_fast +
+    n_slow)); trial class matched within bins (Fast - Slow within each class, classes combined
+    with that weight, bins averaged with equal weight); the planned value in participants whose
+    first block was Fast, and in those whose first block was Slow (one-sample t-tests); their
+    difference (Welch t-test); and the intercept of an ordinary least-squares regression of the
+    planned value on block order coded +1/2 (Fast first) and -1/2 (Slow first).
+    ``first_condition`` maps each participant to "fast" or "slow". ``n_subjects_excluded``
+    counts participants without a value for the check's measure.
+    """
+    win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
+    comp_keys = _comp_keys(named_components)
+    values: dict[tuple[str, str, int, str], dict[str, float]] = defaultdict(dict)
+    selections = (("planned", const.ELIGIBLE_QUERY), ("correct_trials_only", const.CORRECT_QUERY))
+    n_total = 0
+    for rec in subject_records:
+        n_total += 1
+        times = np.asarray(rec["times"], dtype=float) - float(time_shift_s)
+        scores = np.asarray(rec["scores"], dtype=float)
+        band_pos = index_by_name(rec["bands"])
+        for selection, query in selections:
+            binned = _fast_slow_bins(rec["trials"], query, n_bins)
+            if binned is None:
+                continue
+            ov, bins, n_found = binned
+            ov_pos = ov.index.to_numpy(dtype=int)
+            is_fast = ov["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=bool)
+            classes = ov["trial_class_name"].astype(str).to_numpy()
+            for w_name, win in win_map.items():
+                w_mask = window_mask(times, win, tol=const.WINDOW_TOL_S)
+                if not w_mask.any():
+                    continue
+                for band, comp in comp_keys:
+                    if band not in band_pos:
+                        continue
+                    c_win = scores[band_pos[band]][ov_pos][:, w_mask, comp - 1]
+                    ok = np.all(np.isfinite(c_win), axis=1)
+                    vals = _sign(display_signs, band, comp) * c_win.mean(axis=1)
+                    by_bin = _bin_differences(vals, ok, bins, n_found, is_fast)
+                    if len(by_bin) < n_bins:
+                        continue
+                    diffs, weights = np.array(list(by_bin.values())).T
+                    key = (band, comp, w_name)
+                    if selection == "correct_trials_only":
+                        values[(selection, *key)][rec["subject"]] = float(
+                            np.average(diffs, weights=weights)
+                        )
+                        continue
+                    values[(selection, *key)][rec["subject"]] = float(np.mean(diffs))
+                    per_class = [
+                        _bin_differences(vals, ok & (classes == c), bins, n_found, is_fast)
+                        for c in np.unique(classes)
+                    ]
+                    matched = []
+                    for b_id in range(n_found):
+                        dw = np.array([pc[b_id] for pc in per_class if b_id in pc]).reshape(-1, 2)
+                        if dw.size:
+                            matched.append(np.average(dw[:, 0], weights=dw[:, 1]))
+                    if len(matched) == n_bins:
+                        values[("trial_class_matched", *key)][rec["subject"]] = float(
+                            np.mean(matched)
+                        )
+
+    stat_keys = ("mean", "ci95_low", "ci95_high", "t", "p")
+    fast_key = const.CONDITION_KEYS[const.FAST_CONDITION]
+    rows: list[dict[str, Any]] = []
+    for band, comp in comp_keys:
+        for w_name in win_map:
+            planned = values[("planned", band, comp, w_name)]
+            v = np.array(list(planned.values()), dtype=float)
+            is_ff = np.array([first_condition[sub] == fast_key for sub in planned], dtype=bool)
+            v_f, v_s = v[is_ff], v[~is_ff]
+            welch = dict.fromkeys(stat_keys, np.nan) | {"n_subjects": v.size}
+            adjusted = dict(welch)
+            if min(v_f.size, v_s.size) >= 2:
+                res = stats.ttest_ind(v_f, v_s, equal_var=False)
+                ci = res.confidence_interval(0.95)
+                welch.update(mean=v_f.mean() - v_s.mean(), ci95_low=ci.low, ci95_high=ci.high)
+                welch.update(t=res.statistic, p=res.pvalue)
+                fit = sm.OLS(v, sm.add_constant(np.where(is_ff, 0.5, -0.5))).fit()
+                lo, hi = fit.conf_int(0.05)[0]
+                adjusted.update(mean=fit.params[0], ci95_low=lo, ci95_high=hi)
+                adjusted.update(t=fit.tvalues[0], p=fit.pvalues[0])
+            correct = list(values[("correct_trials_only", band, comp, w_name)].values())
+            matched = list(values[("trial_class_matched", band, comp, w_name)].values())
+            checks = (
+                ("correct_trials_only", len(correct), one_sample_statistics(correct)),
+                ("trial_class_matched", len(matched), one_sample_statistics(matched)),
+                ("fast_block_first", v.size, one_sample_statistics(v_f)),
+                ("slow_block_first", v.size, one_sample_statistics(v_s)),
+                ("fast_first_minus_slow_first", v.size, welch),
+                ("adjusted_for_block_order", v.size, adjusted),
+            )
+            rows.extend(
+                {
+                    **_comp_prefix(band, comp, assigned_labels, lock, window=w_name),
+                    "check": check,
+                    "n_subjects": int(stat["n_subjects"]),
+                    "n_subjects_excluded": n_total - n_measured,
+                    "mean_diff": float(stat["mean"]),
+                    **{k: float(stat.get(k, np.nan)) for k in stat_keys[1:]},
+                }
+                for check, n_measured, stat in checks
+            )
+    return pd.DataFrame(rows)
 
 
 def compute_error_decoupling(
@@ -1707,6 +1832,7 @@ __all__ = [
     "compute_commitment_dt_regression",
     "compute_display_signs",
     "compute_error_decoupling",
+    "compute_fast_slow_checks",
     "compute_lock_scalar_windows",
     "compute_lock_timecourse_clusters",
     "compute_quintile_slopes",

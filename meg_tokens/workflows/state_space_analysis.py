@@ -19,6 +19,7 @@ from meg_tokens.analysis import state_space_stats as stats
 from meg_tokens.core import StateSpaceAnalysisConfig, WorkflowResult, constants as const
 from meg_tokens.io import (
     STATE_SPACE_PACKAGES,
+    DerivativeLayout,
     StateSpaceAnalysisLayout,
     StateSpaceLayout,
     load_table,
@@ -419,6 +420,28 @@ def _run_pr_a_cell(
                 for lk in dec_enter
             ],
         )
+        if any(urgency_named.values()):
+            order_path = DerivativeLayout(ss.behavior_root, task=ss.task).behavior_analysis(
+                "conditionorder"
+            )
+            order_df = load_table(require_file(order_path, purpose="behaviour block order"))
+            first_condition = dict(zip(order_df["subject"], order_df["first_condition"]))
+            emit(
+                "timecourses",
+                "shared_quintile_fast_vs_slow_checks.tsv",
+                [
+                    stats.compute_fast_slow_checks(
+                        lk,
+                        _iter_single_trial_lock(steps, subjects, lk, ss.top_k),
+                        urgency_named,
+                        labels,
+                        first_condition,
+                        display_signs=signs,
+                        time_shift_s=shift_s if lk == "decision" else 0.0,
+                    )
+                    for lk in dec_enter
+                ],
+            )
         reg_df, q_df = stats.compute_commitment_dt_regression(
             cell,
             _iter_commitment_dt_subjects(steps, subjects, ss.top_k, include_enter=shift_s == 0.0),
