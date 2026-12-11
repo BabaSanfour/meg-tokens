@@ -21,8 +21,9 @@ import pandas as pd
 from scipy import stats
 import statsmodels.api as sm
 
-from meg_tokens.analysis.lateralization import cluster_rows, finite_mean, fit_log_dt_slope
+from meg_tokens.analysis.lateralization import cluster_rows, fit_log_dt_slope
 from meg_tokens.behavior.math.inference import (
+    finite_mean,
     one_sample_statistics,
     paired_subject_statistics,
     subject_summary_row,

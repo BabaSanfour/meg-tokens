@@ -18,11 +18,16 @@ from meg_tokens.analysis import (
     trials as tr_mod,
 )
 from meg_tokens.behavior.features import design_spd_at_decision
-from meg_tokens.behavior.math.inference import one_sample_array_statistics, one_sample_statistics
+from meg_tokens.behavior.math.inference import (
+    finite_mean,
+    one_sample_array_statistics,
+    one_sample_statistics,
+)
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
 from meg_tokens.io import read_sentinel_signals, write_h5
+from meg_tokens.meg.band_power import decimate_complete
 
 N_SUB, S, CELL, REPLICATED = 8, np.arange(8), "dss_sloreta", {"beta": [1, 2, 3]}
 TIMES = {"enter": np.linspace(-1.0, 0.0, 21), "decision": np.linspace(-0.8, 0.2, 11)}
@@ -302,10 +307,10 @@ def test_evidence_cv_r2_and_lateralization_exact():
     t_hi = np.arange(60, dtype=float)
     raw_dec = np.stack([np.sin(0.1 * t_hi), np.cos(0.1 * t_hi)], axis=0)[:, None, :]
     raw_dec[1, 0, 50] = np.nan
-    dec_out, dropped = lat.decimate_complete(raw_dec, factor=6)
+    dec_out, dropped = decimate_complete(raw_dec, factor=6)
     assert dropped.tolist() == [False, True]
     assert np.isfinite(dec_out[0]).all() and np.isnan(dec_out[1]).all()
-    assert dec_out[0] == pytest.approx(lat.decimate_complete(raw_dec[:1], factor=6)[0][0])
+    assert dec_out[0] == pytest.approx(decimate_complete(raw_dec[:1], factor=6)[0][0])
 
 
 def test_separation_scaling_and_class_paths_3d_exact():
@@ -655,7 +660,7 @@ def test_tonic_missing_run_and_one_sample_array_exact():
 
 def test_finite_mean_fold_groups_evidence_slopes_and_pre_movement_choice():
     arr = np.array([[1.0, np.nan], [3.0, np.nan]], dtype=float)
-    got = lat.finite_mean(arr, axis=0)
+    got = finite_mean(arr, axis=0)
     assert got[0] == pytest.approx(2.0) and np.isnan(got[1])
 
     rng = np.random.default_rng(7)

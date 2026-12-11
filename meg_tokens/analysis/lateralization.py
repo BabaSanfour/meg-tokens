@@ -17,10 +17,11 @@ from coco_pipe.dim_reduction import (
 )
 import numpy as np
 import pandas as pd
-from scipy import signal, stats
+from scipy import stats
 
 from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
+    finite_mean,
     one_sample_array_statistics,
     one_sample_statistics,
     subject_summary_row,
@@ -30,116 +31,9 @@ from meg_tokens.behavior.math.probability import TOTAL_TOKENS
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
+from meg_tokens.meg.band_power import decimate_complete
 
 SPATIAL_RENAME = {"n_regions": "n_pairs", "peak_region": "peak_pair", "regions": "pairs"}
-
-
-def finite_mean(values: np.ndarray, axis: int = 0) -> np.ndarray:
-    """Mean along ``axis`` over finite entries, returning ``NaN`` on empty slices without warning."""
-    arr = np.asarray(values, dtype=float)
-    count = np.isfinite(arr).sum(axis=axis)
-    return np.nansum(arr, axis=axis) / np.where(count > 0, count, np.nan)
-
-
-def decimate_complete(
-    data: np.ndarray,
-    factor: int = const.LATERALIZATION_DECIMATE_FACTOR,
-    *,
-    axis: int = -1,
-    item_axes: tuple[int, ...] = (0,),
-) -> tuple[np.ndarray, np.ndarray]:
-    """Downsample along ``axis`` after dropping items with any missing sample.
-
-    Items indexed by ``item_axes`` that contain any non-finite value are dropped before
-    ``scipy.signal.decimate`` (whose zero-phase recursive filter would otherwise spread one
-    gap across the whole epoch) and returned as ``NaN``. Returns ``(decimated, dropped_mask)``.
-    """
-    arr = np.asarray(data, dtype=float)
-    norm_axis = axis % arr.ndim
-    norm_items = tuple(ax % arr.ndim for ax in item_axes)
-    check_axes = tuple(ax for ax in range(arr.ndim) if ax not in norm_items)
-    complete = np.isfinite(arr).all(axis=check_axes)
-    out_shape = list(arr.shape)
-    out_shape[norm_axis] = (arr.shape[norm_axis] + factor - 1) // factor
-    if complete.all():
-        return signal.decimate(arr, factor, axis=norm_axis, zero_phase=True), ~complete
-    out = np.full(out_shape, np.nan, dtype=float)
-    if not complete.any():
-        return out, ~complete
-    other_axes = [ax for ax in range(arr.ndim) if ax not in norm_items]
-    perm = [*norm_items, *other_axes]
-    trans = np.transpose(arr, perm)
-    item_shape = trans.shape[: len(norm_items)]
-    flat = trans.reshape(-1, *trans.shape[len(norm_items) :])
-    valid_idx = np.flatnonzero(complete.ravel())
-    dec_valid = signal.decimate(
-        flat[valid_idx], factor, axis=1 + other_axes.index(norm_axis), zero_phase=True
-    )
-    flat_out = np.full((flat.shape[0], *dec_valid.shape[1:]), np.nan, dtype=float)
-    flat_out[valid_idx] = dec_valid
-    out = np.transpose(flat_out.reshape(*item_shape, *dec_valid.shape[1:]), np.argsort(perm))
-    return out, ~complete
-
-
-def _solve_ols_slope(
-    design: np.ndarray,
-    predictors: np.ndarray,
-    mask: np.ndarray,
-    target: np.ndarray,
-    *,
-    min_grp: int = 0,
-) -> np.ndarray:
-    """Return the first predictor's OLS slope on ``target`` for rows in ``mask``."""
-    n_obs = int(mask.sum())
-    design_sub = design[mask]
-    if min_grp:
-        n_zero = int((predictors[mask, 0] == 0).sum())
-        n_one = int((predictors[mask, 0] == 1).sum())
-        if min(n_zero, n_one) < min_grp:
-            return np.full(target.shape[1:], np.nan)
-    if n_obs <= design_sub.shape[1] + 1:
-        return np.full(target.shape[1:], np.nan)
-    rank_full = np.linalg.matrix_rank(design_sub)
-    rank_reduced = np.linalg.matrix_rank(np.delete(design_sub, 1, axis=1))
-    if rank_full == rank_reduced:
-        return np.full(target.shape[1:], np.nan)
-    flat_target = target.reshape(n_obs, -1)
-    coef = np.linalg.lstsq(design_sub, flat_target, rcond=None)[0][1]
-    return coef.reshape(target.shape[1:])
-
-
-def ols_beta(y: np.ndarray, x: np.ndarray, *, min_grp: int = 0) -> np.ndarray:
-    """Fit OLS with intercept on ``y`` (2D or 3D) and return the first predictor's slope.
-
-    ``x`` may be ``(n,)`` or ``(n, p)`` (shared across time) or ``(n, T, p)`` (per sample).
-    """
-    is_2d = y.ndim == 2
-    y3 = y[:, None, :] if is_2d else y
-    ones = np.ones(len(y3))
-    if x.ndim == 3:
-        rows = []
-        for t_idx in range(y3.shape[1]):
-            pred_t = x[:, t_idx, :]
-            design_t = np.column_stack([ones, pred_t])
-            mask = np.isfinite(pred_t).all(axis=1) & np.isfinite(y3[:, t_idx]).all(axis=1)
-            rows.append(_solve_ols_slope(design_t, pred_t, mask, y3[mask, t_idx], min_grp=min_grp))
-        out = np.stack(rows)
-        return out[0] if is_2d else out
-    predictors = x[:, None] if x.ndim == 1 else x
-    x_ok = np.isfinite(predictors).all(axis=1)
-    design = np.column_stack([ones, predictors])
-    all_finite = x_ok & np.isfinite(y3).all(axis=(1, 2))
-    if all_finite.sum() == x_ok.sum():
-        out = _solve_ols_slope(design, predictors, all_finite, y3[all_finite], min_grp=min_grp)
-    else:
-        rows = []
-        for t_idx in range(y3.shape[1]):
-            mask = x_ok & np.isfinite(y3[:, t_idx]).all(axis=1)
-            rows.append(
-                _solve_ols_slope(design, predictors, mask, y3[mask, t_idx], min_grp=min_grp)
-            )
-        out = np.stack(rows)
-    return out[0] if is_2d else out
 
 
 def roi_columns(stems: Sequence[str]) -> dict[str, np.ndarray]:
@@ -703,13 +597,10 @@ __all__ = [
     "cluster_rows",
     "commit_dt_tables",
     "curve_table",
-    "decimate_complete",
-    "finite_mean",
     "fit_log_dt_slope",
     "frame_cluster_table",
     "hemisphere_lateralization",
     "hemisphere_measures",
-    "ols_beta",
     "one_sample_table",
     "pair_difference",
     "pc_alignment_table",

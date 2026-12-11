@@ -19,16 +19,14 @@ from scipy import stats
 from meg_tokens.analysis.lateralization import (
     cluster_rows,
     curve_table,
-    finite_mean,
     fit_log_dt_slope,
-    ols_beta,
     one_sample_table,
     pc_alignment_table,
     roi_columns,
 )
 from meg_tokens.analysis.state_space_stats import block_order_adjusted_summary
 from meg_tokens.analysis.trials import join_stage1_token_times
-from meg_tokens.behavior.math.inference import within_participant_ci95
+from meg_tokens.behavior.math.inference import finite_mean, ols_beta, within_participant_ci95
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const

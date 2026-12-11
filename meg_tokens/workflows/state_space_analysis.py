@@ -56,6 +56,7 @@ from meg_tokens.io import (
     write_h5,
     write_step_provenance,
 )
+from meg_tokens.meg.band_power import decimate_complete
 from meg_tokens.meg.sources import VOLUME_LABELS
 
 LEVEL_LOCKS = ("decision", "enter")
@@ -346,7 +347,7 @@ def _subject_band_power(
     dc, _ = load_band_container(
         power_ds, band_idx, cortex, lk["tr"], measure=ctx.config.measure, baseline_ref=ref
     )
-    power_dec, dropped = lateralization.decimate_complete(dc.data.to_numpy())
+    power_dec, dropped = decimate_complete(dc.data.to_numpy())
     power = power_dec.astype(np.float32)
     del dc, power_dec
     score_dropped = (
@@ -424,7 +425,7 @@ def _subject_lock_power(
         lk["pc"] = lk["pc_dropped"] = lk["pc_bands"] = lk["window"] = None
         if lk["fit_evidence"] or lk["align_evidence"]:
             scores = inputs.lock_records[lock]
-            lk["pc"], lk["pc_dropped"] = lateralization.decimate_complete(
+            lk["pc"], lk["pc_dropped"] = decimate_complete(
                 scores["scores"], axis=2, item_axes=(0, 1)
             )
             lk["pc_bands"] = index_by_name(scores["bands"])

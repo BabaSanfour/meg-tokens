@@ -15,16 +15,15 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from meg_tokens.analysis.lateralization import (
-    SPATIAL_RENAME,
-    cluster_rows,
-    curve_table,
-    finite_mean,
-    ols_beta,
-)
+from meg_tokens.analysis.lateralization import SPATIAL_RENAME, cluster_rows, curve_table
 from meg_tokens.analysis.trials import spd_at_shift
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
-from meg_tokens.behavior.math.inference import one_sample_statistics, subject_summary_row
+from meg_tokens.behavior.math.inference import (
+    finite_mean,
+    ols_beta,
+    one_sample_statistics,
+    subject_summary_row,
+)
 from meg_tokens.core import constants as const
 
 
