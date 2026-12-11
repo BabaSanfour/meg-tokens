@@ -1680,9 +1680,9 @@ def compute_familywise_separation_auc(
 ) -> pd.DataFrame:
     """Familywise permutation test of single-trial separation AUC across bands and contrasts.
 
-    Fast vs Slow shuffles whole run labels within each participant (``strata=subject``,
-    ``blocks=run``); Right vs Left shuffles trial labels within each participant and run
-    (``strata=subject|run``, ``blocks=None``).
+    Fast vs Slow shuffles whole recorded runs (``condition-run``) within each participant
+    (``strata=subject``, ``blocks=condition-run``); Right vs Left shuffles trial labels within
+    each participant and recorded run (``strata=subject|condition-run``, ``blocks=None``).
     """
     chunks: list[np.ndarray] = []
     subs: list[np.ndarray] = []
@@ -1703,7 +1703,10 @@ def compute_familywise_separation_auc(
         keep = (lbl != "") & np.isfinite(sel).all(axis=(0, 2, 3))
         chunks.append(sel[:, keep])
         subs.append(np.full(int(keep.sum()), str(rec["subject"]), dtype=object))
-        runs.append(tr["run"].astype(str).to_numpy(dtype=object)[keep])
+        cond_run = (tr["condition"].astype(str) + "-" + tr["run"].astype(str)).to_numpy(
+            dtype=object
+        )
+        runs.append(cond_run[keep])
         conds.append(lbl[keep])
     all_x = np.concatenate(chunks, axis=1)
     sub_a = np.concatenate(subs)

@@ -51,8 +51,7 @@ def records(rl_shift: float = 0.0) -> list[dict]:
         ignore_index=True,
     ).assign(primary_analysis_eligible=True, motor_baseline_ms=200.0)
     tr["trial_id"] = tr.index.astype(str)
-    dt_half = (tr["dt_ms"] >= 900.0).astype(int)
-    tr["run"] = np.where(tr["condition"].eq(C.FAST_CONDITION), 1 + dt_half, 3 + dt_half)
+    tr["run"] = 1 + (tr["dt_ms"] >= 900.0).astype(int)
     side = np.where(tr["choice_side"].eq(1), 0.5, -0.5)
     em = tr["trial_class_name"].map({"easy": 1.0, "ambiguous": 0.0, "misleading": -1.0}).to_numpy()
     fast, log_dt = tr["condition"].eq("Fast").to_numpy(float), np.log(tr["dt_ms"].to_numpy() / 1e3)
