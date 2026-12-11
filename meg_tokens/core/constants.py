@@ -390,9 +390,11 @@ GEOMETRY_SEPARATION_CONTRASTS: Final[tuple[tuple[str, str, str], ...]] = (
     ("fast_vs_slow_minus_right_vs_left", "fast_vs_slow", "right_vs_left"),
 )
 GEOMETRY_STATS_SEED: Final[int] = 20261609
+FAMILYWISE_AUC_SEED: Final[int] = 20261659
 TONIC_SEED: Final[int] = 20261809
 FEEDBACK_SEED: Final[int] = 20262009
 PREPRESS_DT_SEED: Final[int] = 20262059
+DECISIVE_TOKEN_SEED: Final[int] = 20262069
 OPERCULUM_CONTROL_STEMS: Final[tuple[str, ...]] = ("FOP4", "FOP5")
 FRONTAL_THETA_ROI_STEMS: Final[tuple[str, ...]] = (
     *PLANNED_ROI_STEMS["pre_SMA"],

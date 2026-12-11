@@ -47,6 +47,7 @@ def cluster_rows(
     n_jobs: int,
     *,
     tail: int = 0,
+    n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
     **space: Any,
 ) -> list[dict[str, Any]]:
     """Cluster rows over participants with data and the samples all of them have.
@@ -64,7 +65,7 @@ def cluster_rows(
         data,
         times,
         cluster_forming_p=const.CLUSTER_FORMING_ALPHA,
-        n_permutations=const.CLUSTER_N_PERMUTATIONS,
+        n_permutations=n_permutations,
         tail=tail,
         random_state=int(seed_seq.spawn(1)[0].generate_state(1)[0]),
         n_jobs=n_jobs,

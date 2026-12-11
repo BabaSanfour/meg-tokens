@@ -307,16 +307,14 @@ def _subject_power(
             )
             times[lock] = relative[keep]
             if lock == "feedback":
+                lfb = None
                 if shift_s:
-                    ssm_fits, extra = read_ssm_fits(beh, subject), round(shift_s / SOLVER_STEP_S)
-                    lfb = trial_latent_time_courses(tr, ssm_fits, extra_samples=max(0, extra))
-                    ci = lfb[f"{const.URGENCY_MODEL}_commit_index"] + extra
-                    sp_a = lfb["success_probability_chosen"]
-                    ok_c = (ci >= 0) & (ci < sp_a.shape[1])
-                    idx_c = np.clip(ci, 0, sp_a.shape[1] - 1)
-                    spd = np.where(ok_c, sp_a[np.arange(len(tr)), idx_c], np.nan)
-                else:
-                    spd = tr["spd"].to_numpy(dtype=float)
+                    ssm_fits = read_ssm_fits(beh, subject)
+                    lfb = trial_latent_time_courses(
+                        tr, ssm_fits, extra_samples=round(shift_s / SOLVER_STEP_S)
+                    )
+                s_ch = np.where(tr["choice_side"].to_numpy() == 1, 1.0, -1.0)
+                spd = 0.5 + s_ch * evidence.commit_scalars(tr, latents=lfb, shift_s=shift_s)["spd"]
                 s_fb = load_sentinel_signals(sent_path, "feedback", tr["trial_id"].astype(str))
                 fb_prep = regional.subject_feedback_prep(tr, dec_times, s_fb, spd, shift_s=shift_s)
                 times["feedback_curve"], fb_sent = fb_prep["t_cv"], fb_prep["sentinels"]
@@ -454,13 +452,21 @@ def _subject_power(
         y = np.concatenate(evidence_scores, axis=-1).astype(float)
         target_table = pd.DataFrame(targets, columns=["band", "target_type", "target"])
         level = window_mask(evidence_times, const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
+        dec_latents = (
+            {
+                k: v[decision.index] if v.ndim and v.shape[0] == len(trials["decision"]) else v
+                for k, v in latents.items()
+            }
+            if shift_s
+            else None
+        )
         fit = evidence.subject_evidence_fit(
             y,
             target_table,
             regressors,
             decision.reset_index(drop=True),
             level,
-            evidence.commit_scalars(decision),
+            evidence.commit_scalars(decision, latents=dec_latents, shift_s=shift_s),
             drift,
             const.EVIDENCE_SEED,
         )
@@ -834,15 +840,18 @@ def _run_cell(
     for name in ("maps", "rois", "quintiles"):
         emit("lateralization", f"commit_power_vs_dt_{name}.tsv", power_tables[name])
 
-    motor_ms = {s: r["motor_baseline_ms"] for s, r in zip(subjects, results)}
-    geom = _load_geometry_bundle(steps, bands)
-    g_kw = {"naming": naming_df, "shift_s": shift_s, "n_jobs": workers}
-    for name, df in stats.compute_geometry_stats(geom, replicated, motor_ms, **g_kw).items():
-        emit("geometry_stats", f"{name}.tsv", df)
-    if full and not shift_s:
-        ent_it = _iter_single_trial_lock(steps, subjects, "enter", ss.top_k)
-        fw = stats.compute_familywise_separation_auc(ent_it, bands, replicated, n_jobs=workers)
-        emit("geometry_stats", "familywise_separation_auc.tsv", fw)
+    if not shift_s:
+        motor_ms = {s: r["motor_baseline_ms"] for s, r in zip(subjects, results)}
+        geom = _load_geometry_bundle(steps, bands)
+        geom_tables = stats.compute_geometry_stats(
+            geom, replicated, motor_ms, naming=naming_df, n_jobs=workers
+        )
+        for name, df in geom_tables.items():
+            emit("geometry_stats", f"{name}.tsv", df)
+        if full:
+            ent_it = _iter_single_trial_lock(steps, subjects, "enter", ss.top_k)
+            fw = stats.compute_familywise_separation_auc(ent_it, bands, replicated, n_jobs=workers)
+            emit("geometry_stats", "familywise_separation_auc.tsv", fw)
     if not shift_s and ss.measure == "db_run":
         with h5py.File(require_file(steps.pca_run_baselines(), purpose="run baselines")) as h:
             rb = {k: _read_strs(h[k]) if h[k].dtype.kind in ("S", "O", "U") else h[k][:] for k in h}
@@ -934,9 +943,11 @@ def run_state_space_analysis(
                         "lateralization": const.LATERALIZATION_SEED,
                         "lateralization_dt": const.LATERALIZATION_DT_SEED,
                         "geometry_stats": const.GEOMETRY_STATS_SEED,
+                        "familywise_auc": const.FAMILYWISE_AUC_SEED,
                         "tonic": const.TONIC_SEED,
                         "feedback": const.FEEDBACK_SEED,
                         "prepress_dt": const.PREPRESS_DT_SEED,
+                        "decisive_token": const.DECISIVE_TOKEN_SEED,
                     },
                     **health,
                 },

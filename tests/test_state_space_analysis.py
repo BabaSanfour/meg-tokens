@@ -51,6 +51,8 @@ def records(rl_shift: float = 0.0) -> list[dict]:
         ignore_index=True,
     ).assign(primary_analysis_eligible=True, motor_baseline_ms=200.0)
     tr["trial_id"] = tr.index.astype(str)
+    dt_half = (tr["dt_ms"] >= 900.0).astype(int)
+    tr["run"] = np.where(tr["condition"].eq(C.FAST_CONDITION), 1 + dt_half, 3 + dt_half)
     side = np.where(tr["choice_side"].eq(1), 0.5, -0.5)
     em = tr["trial_class_name"].map({"easy": 1.0, "ambiguous": 0.0, "misleading": -1.0}).to_numpy()
     fast, log_dt = tr["condition"].eq("Fast").to_numpy(float), np.log(tr["dt_ms"].to_numpy() / 1e3)
@@ -329,9 +331,6 @@ def regional_tables() -> dict[str, Any]:
     }
     g0 = ss.compute_geometry_stats({"beta": g_b}, REPLICATED, motor_ms, n_permutations=40)
     out: dict[str, Any] = {f"geometry_stats/{k}": v for k, v in g0.items()}
-    out["_geom_shift"] = ss.compute_geometry_stats(
-        {"beta": g_b}, REPLICATED, motor_ms, shift_s=0.1, n_permutations=20
-    )
     ent = single_lock(records(), "enter")
     out["geometry_stats/familywise_separation_auc"] = ss.compute_familywise_separation_auc(
         ent, ["beta"], REPLICATED, n_permutations=20
@@ -405,10 +404,6 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     q_sc = "space == 'top4' and sigma_ms == 25.0 and scalar_metric == 'auc' and contrast == 'fast_minus_slow'"
     sc = tbls["geometry_stats/speed_scalars"].query(q_sc).iloc[0]
     assert sc["mean_diff"] == pytest.approx((2.0 + 0.05 * S).mean(), rel=1e-6)
-    sh = tbls["_geom_shift"]
-    assert set(sh) == {"turn_time_vs_commitment", "turn_time_subjects"}
-    vc_sh = sh["turn_time_vs_commitment"].query(q_vc).iloc[0]
-    assert vc_sh["mean_commit_rel_press_s"] == pytest.approx(vc["mean_commit_rel_press_s"] + 0.1)
     fw = tbls["geometry_stats/familywise_separation_auc"]
     assert (
         set(fw["contrast"]) == {"fast_vs_slow", "right_vs_left"} and (fw["n_replicated"] == 3).all()
@@ -464,3 +459,35 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     assert load_sentinel_signals(s_path, "feedback", ["a", "b"])["veog"].shape == (2, 3)
     with pytest.raises(ValueError, match="trial_id mismatch"):
         load_sentinel_signals(s_path, "feedback", ["a", "c"])
+
+    # Unified commit_scalars at shift 0 (trial table) and shift +0.1 s (latents).
+    c_tr = pd.DataFrame(
+        {
+            "nCorrectChoice": [1, 2, 1],
+            "choice_side": [1, 1, 2],
+            "urgency_filtered_evidence_at_decision": [0.4, 0.6, 0.2],
+            "urgency_logodds_filtered_evidence_at_decision": [0.3, 0.5, 0.1],
+            "spd": [0.8, 0.3, 0.6],
+        }
+    )
+    sc0 = ev.commit_scalars(c_tr)
+    assert sc0["e_filt"] == pytest.approx([0.4, -0.6, 0.2])
+    assert sc0["e_logodds"] == pytest.approx([0.3, -0.5, 0.1])
+    assert sc0["spd"] == pytest.approx([0.3, -0.2, -0.1])
+    e_arr = np.zeros((3, 20), dtype=float)
+    l_arr = np.zeros((3, 20), dtype=float)
+    p_arr = np.full((3, 20), 0.5, dtype=float)
+    e_arr[0, 12], l_arr[0, 13], p_arr[0, 12] = 0.7, 0.5, 0.9
+    e_arr[1, 15], l_arr[1, 16], p_arr[1, 15] = 0.4, 0.2, 0.2
+    lat_sh = {
+        "urgency_filtered_evidence_correct": e_arr,
+        "urgency_logodds_filtered_evidence_correct": l_arr,
+        "success_probability_chosen": p_arr,
+        "urgency_commit_index": np.array([2, 5, -1]),
+        "urgency_logodds_commit_index": np.array([3, 6, -1]),
+    }
+    sc1 = ev.commit_scalars(c_tr, latents=lat_sh, shift_s=0.1)
+    assert sc1["e_filt"][:2] == pytest.approx([0.7, -0.4])
+    assert sc1["e_logodds"][:2] == pytest.approx([0.5, -0.2])
+    assert sc1["spd"][:2] == pytest.approx([0.4, -0.3])
+    assert all(np.isnan(sc1[k][2]) for k in ("e_filt", "e_logodds", "spd"))

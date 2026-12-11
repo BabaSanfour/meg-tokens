@@ -176,7 +176,7 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
 
 def trajectory_turn_times_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
     """Hinge turn time against estimated commitment and turn-time contrasts."""
-    flt = {"space": "top4", "window_tag": "narrow", "sigma_ms": 25.0, "shift_s": 0.0}
+    flt = {"space": "top4", "window_tag": "narrow", "sigma_ms": 25.0}
     vc = _tbl(layout, "geometry_stats", "turn_time_vs_commitment.tsv", **flt)
     sub_df = _tbl(layout, "geometry_stats", "turn_time_subjects.tsv", **flt)
     tt = _tbl(layout, "geometry_stats", "turn_time_tests.tsv", window_tag="narrow", sigma_ms=25.0)

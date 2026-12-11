@@ -13,7 +13,7 @@ from scipy import stats
 from meg_tokens.analysis.lateralization import cluster_rows, pc_alignment_table, roi_columns
 from meg_tokens.analysis.state_space_stats import block_order_adjusted_summary, fit_log_dt_slope
 from meg_tokens.behavior.math.inference import within_participant_ci95
-from meg_tokens.behavior.math.probability import TOTAL_TOKENS, decisive_token_index
+from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
@@ -173,7 +173,7 @@ def tonic_baseline_tables(
                 mp, vp = s1 / n_s, np.maximum((s2 - n_s * (s1 / n_s) ** 2) / (n_s - 1), 0.0)
                 tp = np.where(vp > 0, mp / np.sqrt(vp / n_s), np.where(mp == 0, 0.0, np.inf))
                 to = _nm(diffs, 0) / (np.nanstd(diffs, 0, ddof=1) / np.sqrt(n_s))
-            hits = np.sum(np.abs(tp) >= np.abs(to) - 1e-12, axis=0)
+            hits = np.sum(np.abs(tp) >= np.abs(to), axis=0)
             p_perm = np.where(np.isfinite(to), (1.0 + hits) / (n_p + 1.0), np.nan)
         df = _stats_df(diffs, targets, pfx, mcol, tcol).rename(
             columns={"t": "t_paired", "p": "p_paired"}
@@ -405,11 +405,7 @@ def subject_prepress_dt_band(power: Arr, times: Arr, meta: DF) -> Arr:
     """One participant and band's pre-press [-1, 0] s log(dt) slope across 360 regions."""
     w = window_mask(times, const.PREPRESS_DT_WINDOW_S, tol=_TOL)
     y = np.swapaxes(power[meta.index][:, :, w], 1, 2)
-    ok = np.isfinite(y).all(axis=(1, 2))
-    m_ok = meta.iloc[np.flatnonzero(ok)]
-    slope = fit_log_dt_slope(
-        y[ok].reshape(int(ok.sum()), -1), m_ok, include_speed=True, include_side=True
-    )
+    slope = fit_log_dt_slope(y.reshape(len(meta), -1), meta, include_speed=True, include_side=True)
     return np.asarray(slope, dtype=np.float32).reshape(y.shape[1:])
 
 
@@ -483,7 +479,7 @@ def subject_decisive_prep(
     for i in np.flatnonzero(slow):
         row = trials.iloc[i]
         key = (int(row["run"]), int(row["nTrialIndex"]))
-        if key not in lookup or len(lookup[key][0]) != TOTAL_TOKENS:
+        if key not in lookup:
             continue
         t_time, t_enter = lookup[key]
         k_dec = decisive_token_index(parse_token_directions(str(row["token_directions"])))
@@ -551,7 +547,7 @@ def decisive_token_tables(
     t_dec: Arr,
     sources: Sequence[str],
     adj_360: Any,
-    seed: int = const.PREPRESS_DT_SEED + 1,
+    seed: int = const.DECISIVE_TOKEN_SEED,
     n_jobs: int = 1,
 ) -> dict[str, DF]:
     """Decisive-token Slow-error 3D clusters, [0, +0.5] s maps and ROIs, and ROI curves."""

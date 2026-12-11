@@ -21,6 +21,7 @@ import pandas as pd
 from scipy import stats
 import statsmodels.api as sm
 
+from meg_tokens.analysis.lateralization import cluster_rows
 from meg_tokens.behavior.math.inference import (
     one_sample_statistics,
     paired_subject_statistics,
@@ -1241,7 +1242,6 @@ def compute_geometry_stats(
     motor_baseline_ms: Mapping[str, float],
     *,
     naming: pd.DataFrame | None = None,
-    shift_s: float = 0.0,
     seed: int = const.GEOMETRY_STATS_SEED,
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
     n_jobs: int = 1,
@@ -1252,7 +1252,7 @@ def compute_geometry_stats(
     s0, s0_tag = sigmas[0], f"sigma{int(round(sigmas[0]))}ms"
     w_n = tuple(g0.get("turn_window_s", const.TURN_WINDOW_S))
     w_w = tuple(g0.get("turn_wide_window_s", const.TURN_WIDE_WINDOW_S))
-    margin, shift = float(g0.get("turn_margin_s", const.TURN_MARGIN_S)), float(shift_s)
+    margin = float(g0.get("turn_margin_s", const.TURN_MARGIN_S))
     fits = [(f"sigma{int(round(s))}ms", "narrow", s, w_n) for s in sigmas]
     fits.append(("wide", "wide", s0, w_w))
     sp_cl, sp_sc, sep_cl, sep_sc, turn_c, turn_s, turn_t = ([] for _ in range(7))
@@ -1260,7 +1260,7 @@ def compute_geometry_stats(
     st_ks = ("mean", "ci95_low", "ci95_high", "t", "p", "cohens_dz")
     b_cols = ["band", "space", "n_replicated"]
     s_cols = (
-        "band space n_replicated window_tag sigma_ms shift_s subject "
+        "band space n_replicated window_tag sigma_ms subject "
         "turn_time_s commit_rel_press_s delta_s turn_r2 at_boundary"
     ).split()
 
@@ -1277,14 +1277,6 @@ def compute_geometry_stats(
         fin = arr[np.isfinite(arr)]
         return float(fin.mean()) if fin.size else np.nan
 
-    def _cl(data: np.ndarray, t_arr: np.ndarray, pre: dict[str, Any], tail: int = 0) -> list[dict]:
-        rs = int(seq.spawn(1)[0].generate_state(1)[0])
-        kw = {"cluster_forming_p": const.CLUSTER_FORMING_ALPHA, "n_permutations": n_permutations}
-        df = permutation_cluster_1samp_table(
-            data, t_arr, tail=tail, random_state=rs, n_jobs=n_jobs, **kw
-        )
-        return [{**pre, **r} for r in df.to_dict("records")]
-
     def _tr(meta: tuple, win: tuple[float, float], a: tuple, b: tuple) -> tuple:
         ta, tb = a[0].mean(1), b[0].mean(1)
         ok, ed = np.isfinite(ta) & np.isfinite(tb), _edge(a[0], win) | _edge(b[0], win)
@@ -1297,16 +1289,17 @@ def compute_geometry_stats(
         r, df_o = stats.linregress(x, y), int(x.size) - 2
         tc = float(stats.t.ppf(0.975, df_o))
         b1, e1, b0, e0 = r.slope, r.stderr, r.intercept, r.intercept_stderr
-        t1 = (b1 - 1.0) / e1 if e1 > 0 else (0.0 if abs(b1 - 1.0) <= 1e-12 else np.inf)
-        t0 = b0 / e0 if e0 > 0 else (0.0 if abs(b0) <= 1e-12 else np.inf)
-        p1, p0 = float(2 * stats.t.sf(abs(t1), df_o)), float(2 * stats.t.sf(abs(t0), df_o))
+        t1 = (b1 - 1.0) / e1 if e1 > 0 else np.nan
+        t0 = b0 / e0 if e0 > 0 else np.nan
+        p1 = float(2 * stats.t.sf(abs(t1), df_o)) if np.isfinite(t1) else np.nan
+        p0 = float(2 * stats.t.sf(abs(t0), df_o)) if np.isfinite(t0) else np.nan
         s1 = (b1, b1 - tc * e1, b1 + tc * e1, float(r.pvalue), t1, p1)
         return (*s1, b0, b0 - tc * e0, b0 + tc * e0, t0, p0)
 
     for band, g in geom.items():
         reps, subs = tuple(replicated.get(band, ())), list(g["subjects"])
         nr, cm_g = len(reps), g["condition_metrics"]
-        commit = -np.array([motor_baseline_ms[s] for s in subs], float) / 1000.0 + shift
+        commit = -np.array([motor_baseline_ms[s] for s in subs], float) / 1000.0
         idx = index_by_name(g["groups"])
         fr, fl, sr, sl = (idx[k] for k in ("fast-right", "fast-left", "slow-right", "slow-left"))
         fa, fb, times, spd_t = [fr, fl], [sr, sl], g["times"], g["speed_times"]
@@ -1321,17 +1314,14 @@ def compute_geometry_stats(
                 turn, r2m = tau.mean(1), r2.mean(1)
                 ok, ed = np.isfinite(turn) & np.isfinite(commit), _edge(tau, win)
                 st = one_sample_statistics(turn[ok] - commit[ok])
-                head = (band, sp, nr, wtag, sm_ms, shift)
+                head = (band, sp, nr, wtag, sm_ms)
                 st_r = (int(st["n_subjects"]), _mn(turn[ok]), _mn(commit[ok]))
                 ols_r = (*_ols(commit[ok], turn[ok]), _mn(r2m[ok]), _mn(ed[ok].astype(float)))
                 turn_c.append((*head, *st_r, *(st[k] for k in st_ks), *ols_r))
                 sv = (*head, subs, turn, commit, turn - commit, r2m, ed)
                 turn_s.append(pd.DataFrame(dict(zip(s_cols, sv))))
-                if not shift:
-                    pa, pb = (tau[:, fa], r2[:, fa]), (tau[:, fb], r2[:, fb])
-                    turn_t.append(_tr((*head[:-1], "fast_minus_slow", ""), win, pa, pb))
-            if shift:
-                continue
+                pa, pb = (tau[:, fa], r2[:, fa]), (tau[:, fb], r2[:, fb])
+                turn_t.append(_tr((*head, "fast_minus_slow", ""), win, pa, pb))
             sp0 = cm[f"speed_timecourse_{s0_tag}"]
             jobs = []
             for cn, ca, cb in arms:
@@ -1342,7 +1332,7 @@ def compute_geometry_stats(
                     jobs.append((src, cn, pm[pn][f"{src}_a"] - pm[pn][f"{src}_b"]))
             for src, cn, diff in jobs:
                 pre = {**base, "metric_source": src, "contrast": cn, "sigma_ms": s0}
-                sp_cl += _cl(diff, spd_t, pre)
+                sp_cl += cluster_rows(diff, spd_t, pre, seq, n_jobs, n_permutations=n_permutations)
             for sm_ms in sigmas:
                 tag = f"sigma{int(round(sm_ms))}ms"
                 for mn in ("mean", "peak", "peak_time", "auc"):
@@ -1352,19 +1342,29 @@ def compute_geometry_stats(
                         sp_sc.append((band, sp, nr, mn, sm_ms, cn, *pv))
             for pn, _, _ in const.GEOMETRY_PAIR_SPECS:
                 pre = {**base, "pair": pn, "metric": "cv_separation_sq", "tail": 1}
-                sep_cl += _cl(pm[pn]["cv_separation_sq"], times, pre, tail=1)
+                sep_cl += cluster_rows(
+                    pm[pn]["cv_separation_sq"],
+                    times,
+                    pre,
+                    seq,
+                    n_jobs,
+                    tail=1,
+                    n_permutations=n_permutations,
+                )
             for cn, pa, pb in const.GEOMETRY_SEPARATION_CONTRASTS:
                 pma, pmb = pm[pa], pm[pb]
                 cva, cvb = pma["cv_separation_sq"], pmb["cv_separation_sq"]
                 pre = {**base, "pair": cn, "metric": "cv_separation_sq_diff", "tail": 0}
-                sep_cl += _cl(cva - cvb, times, pre)
+                sep_cl += cluster_rows(
+                    cva - cvb, times, pre, seq, n_jobs, n_permutations=n_permutations
+                )
                 for k in ("centroid_auc", "centroid_peak", "centroid_peak_time"):
                     sep_sc.append((band, sp, nr, cn, k, *_pv(pma[k], pmb[k])))
                 ia, ib = np.trapezoid(cva, times, axis=-1), np.trapezoid(cvb, times, axis=-1)
                 sep_sc.append((band, sp, nr, cn, "cv_separation_sq_auc", *_pv(ia, ib)))
 
     tc_cols = (
-        "band space n_replicated window_tag sigma_ms shift_s n_subjects mean_turn_s "
+        "band space n_replicated window_tag sigma_ms n_subjects mean_turn_s "
         "mean_commit_rel_press_s mean_delta_s ci95_low_s ci95_high_s t p cohens_dz "
         "ols_slope slope_ci95_low slope_ci95_high p_slope_ne0 t_slope_ne1 p_slope_ne1 "
         "ols_intercept intercept_ci95_low intercept_ci95_high t_intercept p_intercept "
@@ -1374,8 +1374,6 @@ def compute_geometry_stats(
     tc_df = grouped_p_adjust(tc_df, ["window_tag", "sigma_ms"], q_col="q_fdr")
     ts_df = pd.concat(turn_s, ignore_index=True)
     out = {"turn_time_vs_commitment": tc_df, "turn_time_subjects": ts_df}
-    if shift:
-        return out
     cm_of, cross = {b: g["condition_metrics"] for b, g in geom.items()}, []
     if all("top4" in cm_of.get(b, {}) for b in ("alpha", "beta")):
         m_ab = ("alpha_vs_beta", "top4", np.nan, "alpha_top4_minus_beta_top4", "")
@@ -1436,34 +1434,66 @@ def compute_familywise_separation_auc(
     bands: Sequence[str],
     replicated: Mapping[str, Sequence[int]],
     *,
-    seed: int = const.GEOMETRY_STATS_SEED,
+    seed: int = const.FAMILYWISE_AUC_SEED,
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
     n_jobs: int = 1,
 ) -> pd.DataFrame:
-    """Familywise permutation test of single-trial separation AUC across bands and contrasts."""
-    chunks, subs, conds, t_use = [], [], [], np.array([], float)
+    """Familywise permutation test of single-trial separation AUC across bands and contrasts.
+
+    Fast vs Slow shuffles whole run labels within each participant (``strata=subject``,
+    ``blocks=run``); Right vs Left shuffles trial labels within each participant and run
+    (``strata=subject|run``, ``blocks=None``).
+    """
+    chunks: list[np.ndarray] = []
+    subs: list[np.ndarray] = []
+    runs: list[np.ndarray] = []
+    conds: list[np.ndarray] = []
+    t_use = np.array([], dtype=float)
     for rec in enter_records:
-        tr, t = rec["trials"].reset_index(drop=True), np.asarray(rec["times"], float)
+        tr = rec["trials"].reset_index(drop=True)
+        t = np.asarray(rec["times"], dtype=float)
         lbl = np.full(len(tr), "", dtype=object)
         for g_name, q in const.FIT_GROUP_QUERIES.items():
             lbl[tr.query(q).index.to_numpy()] = g_name
         t_m = window_mask(t, const.FIT_WINDOW_S, tol=const.WINDOW_TOL_S)
-        t_use, bpos, sc = t[t_m], index_by_name(rec["bands"]), np.asarray(rec["scores"])
+        t_use = t[t_m]
+        bpos = index_by_name(rec["bands"])
+        sc = np.asarray(rec["scores"])
         sel = np.stack([sc[bpos[b]][:, t_m, : const.TOP_K_COMPONENTS] for b in bands])
         keep = (lbl != "") & np.isfinite(sel).all(axis=(0, 2, 3))
         chunks.append(sel[:, keep])
         subs.append(np.full(int(keep.sum()), str(rec["subject"]), dtype=object))
+        runs.append(tr["run"].astype(str).to_numpy(dtype=object)[keep])
         conds.append(lbl[keep])
     all_x = np.concatenate(chunks, axis=1)
-    sub_a, cond_a = np.concatenate(subs), np.concatenate(conds)
+    sub_a = np.concatenate(subs)
+    run_a = np.concatenate(runs)
+    cond_a = np.concatenate(conds)
     results = {b: TrajectoryResult(all_x[i], t_use, sub_a, cond_a) for i, b in enumerate(bands)}
     specs = [s for s in const.GEOMETRY_PAIR_SPECS if s[0] in ("fast_vs_slow", "right_vs_left")]
-    st_rows = [[f"{s}|{c.split('-')[k]}" for s, c in zip(sub_a, cond_a)] for k in (1, 0)]
+    sub_run = np.array([f"{s}|{r}" for s, r in zip(sub_a, run_a, strict=True)], dtype=object)
+    strata_rows: list[np.ndarray] = []
+    blocks_rows: list[np.ndarray | None] = []
+    for name, _, _ in specs:
+        if name == "fast_vs_slow":
+            strata_rows.append(sub_a)
+            blocks_rows.append(run_a)
+        elif name == "right_vs_left":
+            strata_rows.append(sub_run)
+            blocks_rows.append(None)
+        else:
+            raise ValueError(f"Unsupported familywise contrast: {name!r}")
     pairs = [(list(a), list(b)) for _, a, b in specs]
     rng = np.random.default_rng(seed)
-    kw = {"n_perm": n_permutations, "rng": rng, "per_subject": True, "n_jobs": n_jobs}
     tbl, _, _ = permutation_familywise_separation_auc(
-        results, pairs, np.array(st_rows, object), **kw
+        results,
+        pairs,
+        np.array(strata_rows, dtype=object),
+        n_perm=n_permutations,
+        rng=rng,
+        per_subject=True,
+        n_jobs=n_jobs,
+        blocks=blocks_rows,
     )
     c_map = {f"{'+'.join(a)}_vs_{'+'.join(b)}": n for n, a, b in specs}
     tbl = tbl.rename(columns={"key": "band"})
