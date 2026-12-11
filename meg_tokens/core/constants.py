@@ -271,12 +271,6 @@ GLASSER_VISUAL_SECTIONS: Final[tuple[str, ...]] = (
     "Ventral Stream Visual Cortex",
     "MT+ Complex and Neighboring Visual Areas",
 )
-GLASSER_PREFRONTAL_SECTIONS: Final[tuple[str, ...]] = (
-    "Anterior Cingulate and Medial Prefrontal Cortex",
-    "Orbital and Polar Frontal Cortex",
-    "Inferior Frontal Cortex",
-    "DorsoLateral Prefrontal Cortex",
-)
 URGENCY_GATE_SECTIONS: Final[tuple[str, ...]] = (
     "Somatosensory and Motor Cortex",
     "Paracentral Lobular and Mid Cingulate Cortex",
@@ -294,11 +288,10 @@ ANTERIOR_INSULA_STEMS: Final[tuple[str, ...]] = ("AVI", "AAIC", "MI")
 
 # State-space statistical inference, naming gate, and evaluation windows
 STATE_SPACE_STATS_SEED_BASE: Final[int] = 20261209
-STATS_SEED_OFFSETS: Final[dict[str, int]] = {"A1": 100, "A2": 200}
+STATS_SEED_OFFSETS: Final[dict[str, int]] = {"A2": 200}
 CLUSTER_N_PERMUTATIONS: Final[int] = 10_000
 CLUSTER_FORMING_ALPHA: Final[float] = 0.05
 FDR_ALPHA: Final[float] = 0.05
-BOOTSTRAP_N_RESAMPLES: Final[int] = 10_000
 
 COMPONENT_CANDIDATE_LABELS: Final[tuple[str, ...]] = ("urgency", "choice", "evidence")
 ASSIGNING_TESTS: Final[dict[str, str]] = {
@@ -310,7 +303,6 @@ TOP_ANAT_SECTIONS_K: Final[int] = 3
 TOP_PARCEL_FRACTIONS: Final[tuple[float, ...]] = (0.03, 0.05, 0.10)
 
 URGENCY_SLOPE_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.0)
-URGENCY_SLOPE_MIN_SAMPLES: Final[int] = 301
 # "Same rise": decision-time-matched Right - Left and Easy - Misleading slope differences on
 # correct trials; passes if the largest absolute end of the 90% interval is below half the rise.
 URGENCY_MATCH_SEED: Final[int] = 20261210
@@ -321,19 +313,12 @@ URGENCY_SAME_RISE_MAX_RATIO: Final[float] = 0.5
 CHOICE_GATE_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
 MIN_ERROR_TRIALS_PER_SIDE: Final[int] = 5
 
-SIX_CONDITIONS: Final[tuple[str, ...]] = tuple(
-    f"{trial_class}-{side}" for trial_class in TRIAL_CLASSES for side in SIDE_LABELS
-)
-
 A2_SCALAR_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_500ms": CHOICE_GATE_WINDOW_S,
-    "post_130ms": (0.0, 0.13),
 }
-COMMITMENT_WINDOW_S: Final[tuple[float, float]] = (-0.2, 0.0)
 COMMITMENT_SHIFT_S: Final[float] = 0.1
 COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)
 SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_post200": (-1.0, 0.2),
     "pre_only": (-1.25, 0.0),
 }
-TRAJECTORY_DECIMATE_FACTOR: Final[int] = 6

@@ -90,7 +90,7 @@ def _split_view(
 def _load_step2_cell_bundle(
     steps: StateSpaceLayout, bands: list[str], locks: list[str]
 ) -> dict[str, Any]:
-    """Load Step 2 PCA bases, replication arrays, and lock projections for one cell."""
+    """Load Step 2 PCA bases and lock projections for one cell."""
     summary_df = load_table(require_file(steps.pca_summary(), purpose="Step 2 pca/summary.tsv"))
     summary_df = summary_df.loc[summary_df["band"].isin(bands)].reset_index(drop=True)
     projections: dict[str, dict[str, dict[str, Any]]] = {}
@@ -99,7 +99,6 @@ def _load_step2_cell_bundle(
         "components": {},
         "sources": {},
         "subjects": [],
-        "replication": {},
         "projections": projections,
         "variance": {},
     }
@@ -138,13 +137,6 @@ def _load_step2_cell_bundle(
                 "fit_evr": h["explained_variance_ratio"][:],
                 "replicated_mask": band_sum["named"].to_numpy(dtype=bool),
                 "projected_variance_ratio": pvr_by_lock,
-            }
-        rep_path = require_file(
-            steps.pca_replication(band=band), purpose=f"Step 2 {band} replication.h5"
-        )
-        with h5py.File(rep_path, "r") as h:
-            bundle["replication"][band] = {
-                "split_half_abs_cosines": h["split_half/abs_cosines"][:],
             }
     return bundle
 
@@ -226,7 +218,6 @@ def _run_pr_a_cell(
         raise ValueError(f"config subjects {list(ss.subjects)} differ from Step 2 {subjects}")
     outputs: list[Path] = []
     unavailable_cluster_tests: dict[str, int] = {}
-    dec_enter = ["decision"] if shift_s != 0.0 else ["decision", "enter"]
 
     def emit(subdir: str, name: str, df: pd.DataFrame | list[pd.DataFrame]) -> None:
         if isinstance(df, list) and not df:
@@ -242,10 +233,8 @@ def _run_pr_a_cell(
             bundle["summary"],
             bundle["components"],
             bundle["sources"],
-            bundle["replication"],
             reference_components_by_band=ref_components,
             reference_sources_by_band=ref_sources,
-            seed=_seed("A1"),
         )
         nm = rep_df.loc[rep_df["named"]]
         replicated = {b: nm.loc[nm["band"] == b, "component"].astype(int).tolist() for b in bands}
@@ -304,7 +293,6 @@ def _run_pr_a_cell(
         for b in bands
     }
 
-    scalar_frames: list[pd.DataFrame] = []
     for lock_pos, lock in ((i, lk) for i, lk in enumerate(locks) if lk in projs):
         lk_shift = shift_s if lock == "decision" else 0.0
         eval_wins = const.SCORE_EVAL_WINDOWS_S if (lock == "enter" and shift_s == 0.0) else None
@@ -323,27 +311,18 @@ def _run_pr_a_cell(
                 n_jobs=workers,
             ),
         )
-        sc_df = stats.compute_lock_scalar_windows(
-            lock, projs[lock], replicated, labels, display_signs=signs, time_shift_s=lk_shift
-        )
-        if not sc_df.empty:
-            scalar_frames.append(sc_df)
-    emit("timecourses", "lock_scalar_windows.tsv", scalar_frames)
     if cell in const.FAST_SLOW_CELLS:
         emit(
             "timecourses",
             "shared_quintile_fast_vs_slow.tsv",
-            [
-                stats.compute_shared_quintile_fast_vs_slow(
-                    lk,
-                    _iter_single_trial_lock(steps, subjects, lk, ss.top_k),
-                    urgency_named,
-                    labels,
-                    display_signs=signs,
-                    time_shift_s=shift_s if lk == "decision" else 0.0,
-                )
-                for lk in dec_enter
-            ],
+            stats.compute_shared_quintile_fast_vs_slow(
+                "decision",
+                _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
+                urgency_named,
+                labels,
+                display_signs=signs,
+                time_shift_s=shift_s,
+            ),
         )
         reg_df, slopes_df, level_bins_df = stats.compute_commitment_dt_regression(
             cell,
@@ -352,7 +331,6 @@ def _run_pr_a_cell(
             labels,
             display_signs=signs,
             time_shift_s=shift_s,
-            seed=seed_a2 + 75,
         )
         emit("timecourses", "commit_level_vs_dt.tsv", reg_df)
         emit("timecourses", "commit_level_vs_dt_slopes.tsv", slopes_df)
@@ -365,18 +343,15 @@ def _run_pr_a_cell(
             emit(
                 "timecourses",
                 "shared_quintile_fast_vs_slow_checks.tsv",
-                [
-                    stats.compute_fast_slow_checks(
-                        lk,
-                        _iter_single_trial_lock(steps, subjects, lk, ss.top_k),
-                        urgency_named,
-                        labels,
-                        first_condition,
-                        display_signs=signs,
-                        time_shift_s=shift_s if lk == "decision" else 0.0,
-                    )
-                    for lk in dec_enter
-                ],
+                stats.compute_fast_slow_checks(
+                    "decision",
+                    _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
+                    urgency_named,
+                    labels,
+                    first_condition,
+                    display_signs=signs,
+                    time_shift_s=shift_s,
+                ),
             )
             emit(
                 "timecourses",
@@ -463,7 +438,7 @@ def run_pr_a(
                 "cells": target_cells,
                 "shift_s": config.shift_s,
                 "n_jobs": workers,
-                "seeds": {"a1": _seed("A1"), "a2": _seed("A2")},
+                "seeds": {"a2": _seed("A2")},
                 "by_cell": health_by_cell,
             },
         )

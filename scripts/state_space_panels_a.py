@@ -21,6 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from meg_tokens.behavior.math.inference import within_participant_ci95
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as const
 from meg_tokens.io import (
     StateSpaceAnalysisLayout as Layout,
@@ -39,7 +40,6 @@ from behavior_figure1 import (
     paper_style,
     significance_marker,
 )
-from behavior_figures import within_subject_error
 
 DF = pd.DataFrame
 Pair = tuple[str, int]
@@ -234,7 +234,7 @@ def _condition_curves(
     Each curve is a (participants × time) array with its line keywords (color, ls, label).
     """
     stack = np.stack([vals for vals, _ in curves], axis=1)
-    half = np.array([within_subject_error(stack[:, :, t]) for t in range(stack.shape[2])]).T
+    half = within_participant_ci95(stack)
     with np.errstate(all="ignore"):
         means = np.nanmean(stack, axis=0)
     for mean, hw, (_, kw) in zip(means, half, curves, strict=True):
@@ -753,7 +753,7 @@ def _matched_bin_lines(ax: Axes, bins_df: DF) -> np.ndarray:
     scores = bins_df.pivot(index="subject", columns=["speed", "bin"], values="mean_score")
     scores = scores.dropna()
     stack = np.stack([scores[sp].to_numpy() for sp in const.TASK_CONDITIONS], axis=1)
-    half = within_subject_error(stack.reshape(len(scores), -1)).reshape(stack.shape[1:])
+    half = within_participant_ci95(stack.reshape(len(scores), -1)).reshape(stack.shape[1:])
     in_stack = bins_df["subject"].isin(scores.index)
     bin_dt = bins_df.loc[in_stack].groupby("bin")["mean_dt_s"].mean().to_numpy()
     for sp_i, (speed, offset) in enumerate(zip(const.TASK_CONDITIONS, (-0.012, 0.012))):
@@ -916,7 +916,7 @@ def panel_a2b_matched_dt_fast_slow(
                 letter(ax, name)
             legend_row(fig, [("Speed", _speed_key())], y=0.04, x=0.065)
             harmonize_text(fig)
-        n_fs, n_out = int(row.n_subjects), int(row.n_subjects_excluded)
+        n_fs, n_out, n_bins = int(row.n_subjects), int(row.n_subjects_excluded), stack.shape[2]
         fs_txt = _test_text(row._asdict(), "mean_diff")
         commit_txt, press_txt, diff_txt = (
             _test_text(tests.loc[out], "mean_beta_log_dt")
@@ -937,13 +937,15 @@ def panel_a2b_matched_dt_fast_slow(
             f"({1000 * press_s:.0f} ms on average across participants), so a window placed a "
             "fixed time before the press samples a steeper part of the rise on short decisions. "
             "Bins: within each participant, trials whose decision time (go cue to estimated "
-            "commitment) lies in the range shared by Fast and Slow blocks are split into five "
-            "equal-count bins. (a) Mean score over the 0.5 s before estimated commitment in Fast "
+            "commitment) lies in the range shared by Fast and Slow blocks are split into "
+            f"{n_bins} equal-count bins. (a) Mean score over the 0.5 s before estimated "
+            "commitment in Fast "
             "(red) and Slow (purple) blocks, per bin, at the bin's mean decision time (Fast and "
             "Slow points offset by 12 ms). Error bars: within-participant 95% confidence "
-            "intervals (Cousineau–Morey) across the ten bin × block means; they show the spread "
-            "of the means and are not a test per bin. (b) Each participant's Fast − Slow score "
-            "averaged over the five bins (grey, random horizontal spread) and the mean across "
+            f"intervals (Cousineau–Morey) across the {2 * n_bins} bin × block means; they show "
+            "the spread of the means and are not a test per bin. (b) Each participant's Fast − "
+            f"Slow score averaged over the {n_bins} bins (grey, random horizontal spread) and "
+            "the mean across "
             "participants with its Student-t 95% confidence interval (black): "
             f"{fs_txt}; {int(row.n_positive)} of {n_fs} have "
             f"Fast > Slow.{left_out} (c) As (a), over the 0.5 s before the press, with bins "
@@ -1096,32 +1098,36 @@ def panel_a2e_commitment_checks(
     for row in named.itertuples(index=False):
         band, comp = str(row.band), int(row.component)
         sym = style.BAND_SYMBOLS.get(band, band)
-        groups: list[tuple[str, DF]] = []
+        # Rows drawn: this component in the base tables, every named component of other cells.
+        groups: list[tuple[str, str, float, DF]] = []
         for (c, sh), df_c in tables.items():
             pairs = df_c[["band", "component"]].drop_duplicates().itertuples(index=False)
             for b_c, k_c in [(band, comp)] if c == base else pairs:
                 rows_c = _where(df_c, band=b_c, component=k_c).set_index("outcome")
+                if rows_c.empty:
+                    continue
                 tag = f"{style.STATE_SPACE_CELL_LABELS[c]} {style.BAND_SYMBOLS.get(b_c, b_c)}"
-                tag = f"{tag} PC{k_c}" + ("\ncommitment 0.1 s later" if sh else "")
-                groups.append((tag, rows_c))
-        drawn = [key for key, df_c in tables.items() if key[0] != base and not df_c.empty]
+                tag = f"{tag} PC{k_c}" + (f"\ncommitment {sh:g} s later" if sh else "")
+                groups.append((tag, c, sh, rows_c))
         rows_txt = "Rows: this analysis"
-        if (base, const.COMMITMENT_SHIFT_S) in tables:
+        if any(c == base and sh for _, c, sh, _ in groups):
             rows_txt += (
-                "; the same with estimated commitment placed 0.1 s later (the commitment window "
-                "ends 0.1 s closer to the press; the press window is unchanged)"
+                f"; the same with estimated commitment placed {const.COMMITMENT_SHIFT_S:g} s later "
+                f"(the commitment window ends {const.COMMITMENT_SHIFT_S:g} s closer to the press; "
+                "the press window is unchanged)"
             )
-        if drawn:
-            names = ", ".join(style.STATE_SPACE_CELL_LABELS[c] for c, _ in drawn)
+        others = list(dict.fromkeys(c for _, c, _, _ in groups if c != base))
+        if others:
+            names = ", ".join(style.STATE_SPACE_CELL_LABELS[c] for c in others)
             rows_txt += f'; and the components named "urgency" in {names}'
         with paper_style():
             fig = plt.figure(figsize=(NATURE_WIDTH_IN, 70 / 25.4))
             ax_a = fig.add_axes((0.07, 0.25, 0.30, 0.68))
             ax_b = fig.add_axes((0.66, 0.25, 0.32, 0.68))
-            _matched_bin_lines(ax_a, _where(rise, band=band, component=comp))
+            n_bins = _matched_bin_lines(ax_a, _where(rise, band=band, component=comp)).shape[2]
             ax_a.set(ylabel=f"Rise in {sym} PC{comp} score (a.u.)")
             ax_b.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.6)
-            for g_i, (_, rows_c) in enumerate(groups):
+            for g_i, (*_, rows_c) in enumerate(groups):
                 for m_i, (out_name, _, face) in enumerate(measures):
                     y_m, r_m = g_i + 0.22 * (m_i - 1), rows_c.loc[out_name]
                     ax_b.plot([r_m["ci95_low"], r_m["ci95_high"]], [y_m, y_m], color=style.INK)
@@ -1136,7 +1142,7 @@ def panel_a2e_commitment_checks(
                     )
             ax_b.set(
                 yticks=np.arange(len(groups)),
-                yticklabels=[tag for tag, _ in groups],
+                yticklabels=[tag for tag, *_ in groups],
                 ylim=(len(groups) - 0.5, -0.5),
                 xlabel="Slope on log decision time (a.u.)",
             )
@@ -1155,9 +1161,10 @@ def panel_a2e_commitment_checks(
             "from 0.5 to 0.2 s before the go cue, in Fast (red) and Slow (purple) blocks, per "
             "bin, at the bin's mean decision time (Fast and Slow points offset by 12 ms). Bins: "
             "within each participant, trials whose decision time (go cue to estimated "
-            "commitment) lies in the range shared by Fast and Slow blocks are split into five "
+            f"commitment) lies in the range shared by Fast and Slow blocks are split into {n_bins} "
             "equal-count bins. Error bars: within-participant 95% confidence intervals "
-            "(Cousineau–Morey) across the ten bin × block means; they are not a test per bin. "
+            f"(Cousineau–Morey) across the {2 * n_bins} bin × block means; they are not a test "
+            "per bin. "
             "(b) Mean across participants of each participant's slope of the single-trial score "
             "on the logarithm of decision time (s), with block and trial class as covariates, "
             "over the 0.5 s before estimated commitment (black), over the 0.5 s before the "

@@ -151,12 +151,6 @@ def panel_label(
 
 
 SPEED_COLORS: Final[Mapping[str, str]] = {"Fast": "#e34948", "Slow": "#4a3aa7"}
-CLASS_COLORS: Final[Mapping[str, str]] = {
-    "easy": "#1baf7a",
-    "ambiguous": "#2a78d6",
-    "misleading": "#eb6834",
-}
-OUTCOME_COLORS: Final[Mapping[str, str]] = {"correct": "#3a9a3a", "error": "#c62828"}
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "theta": "θ",

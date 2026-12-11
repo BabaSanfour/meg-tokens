@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import sys
 
 import numpy as np
@@ -281,39 +282,41 @@ def test_glasser_22_sections_cover_all_180_stems_uniquely() -> None:
         len(x)
         for x in (
             C.GLASSER_VISUAL_SECTIONS,
-            C.GLASSER_PREFRONTAL_SECTIONS,
             C.URGENCY_GATE_SECTIONS,
             C.CHOICE_GATE_SECTIONS,
         )
-    ] == [5, 4, 5, 4]
+    ] == [5, 5, 4]
 
 
 def test_inference_and_io_shared_helpers() -> None:
     assert index_by_name(["theta", "alpha", "beta"]) == {"theta": 0, "alpha": 1, "beta": 2}
-    x = np.array([0.0, 1.0, 2.0, 3.0])
-    y = np.array([[1.0, 3.0, 5.0, 7.0], [4.0, 3.0, np.nan, 1.0], [1.0, np.nan, np.nan, 2.0]])
-    sl = inf.ols_slopes(x, y, min_n=3)
-    assert sl[:2] == pytest.approx([2.0, -1.0], abs=1e-12) and np.isnan(sl[2])
-    mat = np.array([[0.0, 1.0, 2.0], [10.0, 11.0, 12.0], [22.0, 21.0, 20.0], [32.0, 31.0, 30.0]])
-    assert inf.morey_within_sem(mat) == pytest.approx([np.sqrt(0.5), 0.0, np.sqrt(0.5)], abs=1e-12)
-    diffs, w_p = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), inf.wilcoxon_signed_rank_p
-    assert w_p(diffs) == pytest.approx(2.0 / 64.0, abs=1e-12)
-    assert np.isnan(w_p([0.0, 0.0])) and np.isnan(w_p([1.0]))
-    rng0, rng1 = np.random.default_rng(0), np.random.default_rng(0)
-    ci = stats.bootstrap((diffs,), np.mean, method="BCa", n_resamples=200, rng=rng0)
-    lo, hi = inf.bca_confidence_interval(diffs, statistic=np.mean, rng=rng1, n_resamples=200)
-    assert (lo, hi) == pytest.approx((ci.confidence_interval.low, ci.confidence_interval.high))
-    ci_c = inf.bca_confidence_interval([2.0, 2.0, 2.0], statistic=np.mean, rng=rng1, n_resamples=50)
-    assert lo < 3.5 < hi and ci_c == (2.0, 2.0)
-    assert np.all(np.isnan(inf.bca_confidence_interval([2.0], statistic=np.mean, rng=rng1)))
-    a, b = 2.0 * diffs + 1.0, diffs + 1.0
-    row = inf.subject_summary_row(
-        a, b, sem_key="sem", include_wilcoxon=True, include_n_positive=True
-    )
-    exp = (3.5, np.sqrt(3.5 / 6.0), np.sqrt(21.0), np.sqrt(3.5), 2.0 / 64.0)
-    keys = ("mean_diff", "sem", "t", "cohens_dz", "p_wilcoxon")
+    # Paired differences 1..6: mean 3.5, sample SD sqrt(3.5), standard error sqrt(3.5 / 6).
+    diffs = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    row = inf.subject_summary_row(2.0 * diffs + 1.0, diffs + 1.0, include_n_positive=True)
+    half = float(stats.t.ppf(0.975, 5)) * np.sqrt(3.5 / 6.0)
+    exp = (3.5, 3.5 - half, 3.5 + half, np.sqrt(21.0))
+    keys = ("mean_diff", "ci95_low", "ci95_high", "t")
     assert row["n_subjects"] == 6 and row["n_positive"] == 6
     assert tuple(row[k] for k in keys) == pytest.approx(exp, abs=1e-12)
+    assert set(row) == {"n_subjects", *keys, "p", "q_fdr", "n_positive"}
+
+
+def test_urgency_rise_slope_needs_every_sample() -> None:
+    """A class time course with one missing sample (as [4, 3, NaN, 1]) gives no slope."""
+    dat = _make_urgency_class12()
+    scores = np.array(dat["scores"], dtype=float)
+    scores[0, 0, 2, 0] = np.nan
+    table = ss.evaluate_urgency_gate(
+        "dss_sloreta",
+        {"beta": {**dat, "scores": scores}},
+        _same_rise_records([0.0] * 4, [0.0] * 4),
+        {"beta": [1]},
+    )
+    rise = table.query("test_type == 'class_rise'").set_index("contrast_or_class")
+    first = C.TWELVE_CONDITIONS[0]
+    assert rise.loc[first, "n_subjects"] == 15
+    assert (rise.drop(index=first)["n_subjects"] == 16).all()
+    assert not [c for c in table if c.startswith("sem") or c in ("p_wilcoxon", "cohens_dz")]
 
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])
@@ -322,7 +325,7 @@ def test_urgency_rise_passes_both_signs_and_rejects_flip(sign: float) -> None:
 
     def _run(**kw) -> pd.DataFrame:
         dat = {"beta": _make_urgency_class12(sign=sign, **kw)}
-        return ss.evaluate_urgency_gate("dss_sloreta", dat, records, {"beta": [1]}, min_samples=11)
+        return ss.evaluate_urgency_gate("dss_sloreta", dat, records, {"beta": [1]})
 
     urg, key = _run(), "contrast_or_class"
     by_c = urg.set_index(key)
@@ -343,7 +346,7 @@ def test_urgency_same_rise_limit_relative_to_rise(
     em = em_shift + np.linspace(-0.3, 0.2, 8)
     records = _same_rise_records(list(rl), list(em), sparse=0)
     table = ss.evaluate_urgency_gate(
-        "dss_sloreta", {"beta": _make_urgency_class12()}, records, {"beta": [1]}, min_samples=11
+        "dss_sloreta", {"beta": _make_urgency_class12()}, records, {"beta": [1]}
     )
     same = table.query("test_type == 'same_rise'").set_index("contrast_or_class")
     for label, vals, n_out, ok in (
@@ -413,13 +416,11 @@ def test_replication_matches_from_main_against_full_cell_basis() -> None:
         [("beta", i, 0.2, 4, 1.0, 1.0, True) for i in range(1, 5)],
         columns=cols.split(),
     )
-    cosine = np.ones((3, 4))
     table = ss.summarize_replication(
         "ica_sloreta",
         summary,
         {"beta": cell},
         {"beta": sources},
-        {"beta": {"split_half_abs_cosines": cosine}},
         reference_components_by_band={"beta": main},
         reference_sources_by_band={"beta": sources},
     )
@@ -494,7 +495,7 @@ def test_fast_slow_gatekeeping_on_named_components_with_holm() -> None:
 
     schema = (
         "band component assigned_label lock window n_subjects mean_diff ci95_low ci95_high t p "
-        "cohens_dz n_positive mean_n_common_bins n_subjects_excluded p_holm"
+        "n_positive mean_n_common_bins n_subjects_excluded p_holm"
     ).split()
     none = _run({"beta": []})
     assert none.empty and list(none.columns) == schema
@@ -552,7 +553,7 @@ def test_fast_slow_checks_and_per_bin_table_exact() -> None:
     assert chk.loc["adjusted_for_block_order", "t"] == pytest.approx(adj_t, abs=1e-9)
     bins = ss.compute_fast_slow_bins("decision", records, named, labels)
     first = bins.query("window == 'pre_500ms' and subject == 'H01'").set_index(["bin", "speed"])
-    assert len(bins) == 6 * 2 * C.QUINTILE_COUNT * 2
+    assert len(bins) == 6 * 2 * C.QUINTILE_COUNT
     assert tuple(first.loc[(1, "Fast"), ["mean_score", "n_trials", "mean_dt_s"]]) == pytest.approx(
         (deltas[0] + 0.25, 4, 0.66)
     )
@@ -564,7 +565,7 @@ def test_fast_slow_checks_and_per_bin_table_exact() -> None:
 def test_commitment_and_rise_slopes_decouple_speed_offset() -> None:
     args = ("dss_sloreta", _commit_records(n_sub=8), {"beta": [1, 2]}, {("beta", 1): "urgency"})
     col = "mean_beta_log_dt"
-    reg_df, _, _ = ss.compute_commitment_dt_regression(*args, n_resamples=200)
+    reg_df, _, _ = ss.compute_commitment_dt_regression(*args)
     sub = reg_df.loc[reg_df["speed_scope"] == "all"].set_index(["component", "outcome"])
     keys = [(1, "commit_level"), (1, "pretoken_to_commit_rise"), (2, "commit_level")]
     assert [float(sub.loc[k, col]) for k in keys] == pytest.approx([3.0, 2.0, 0.0], abs=1e-10)
@@ -572,7 +573,7 @@ def test_commitment_and_rise_slopes_decouple_speed_offset() -> None:
     assert sub.loc[(1, "press_level"), "window_s"] == "-0.50_0.00s"
     # Commitment 0.1 s later: the window covers -0.4 to 0.1 s, where the last sample adds
     # 3 log(dt); the press window is unchanged.
-    reg_s, _, _ = ss.compute_commitment_dt_regression(*args, time_shift_s=0.1, n_resamples=200)
+    reg_s, _, _ = ss.compute_commitment_dt_regression(*args, time_shift_s=0.1)
     sh = reg_s.loc[reg_s["speed_scope"] == "all"].set_index(["component", "outcome"])
     assert sh.loc[(1, "commit_level"), "window_s"] == "-0.40_0.10s"
     assert sh.loc[(1, "press_level"), "window_s"] == "-0.50_0.00s"
@@ -596,9 +597,7 @@ def test_commitment_rise_drops_trials_ineligible_on_the_go_lock() -> None:
     go = records[0]["go_trials"].copy()
     go.loc[go["trial_id"].eq(first_fast), "primary_analysis_eligible"] = False
     records[0]["go_trials"] = go
-    _, slopes, _ = ss.compute_commitment_dt_regression(
-        "dss_sloreta", records, {"beta": [1]}, {}, n_resamples=200
-    )
+    _, slopes, _ = ss.compute_commitment_dt_regression("dss_sloreta", records, {"beta": [1]}, {})
     n_trials = slopes.query("speed_scope == 'all'").set_index("outcome")["n_trials"]
     assert n_trials.to_dict() == {
         "commit_level": 30,
@@ -618,14 +617,16 @@ def test_commitment_dt_regression_named_components_only_with_holm_exact() -> Non
     )
     assert reg0.empty and slopes0.empty and rise0.empty
     reg1, slopes1, _ = ss.compute_commitment_dt_regression(
-        "dss_sloreta", _varied_commit_records(), {"beta": [1]}, labels, n_resamples=200
+        "dss_sloreta", _varied_commit_records(), {"beta": [1]}, labels
     )
     reg2, slopes2, _ = ss.compute_commitment_dt_regression(
-        "dss_sloreta", _varied_commit_records(), {"beta": [1, 2]}, labels, n_resamples=200
+        "dss_sloreta", _varied_commit_records(), {"beta": [1, 2]}, labels
     )
     assert list(reg0.columns) == list(reg1.columns) == list(reg2.columns)
     assert list(slopes0.columns) == list(slopes1.columns)
-    assert "q_fdr" not in reg1 and not reg1.columns.str.contains("sem").any()
+    assert "q_fdr" not in reg1
+    no_column = ("bca_low", "bca_high", "p_wilcoxon", "cohens_dz", "n_positive")
+    assert not reg1.columns.str.contains("sem").any() and not set(no_column) & set(reg1)
     s = np.arange(6)
     expected = {1: 3.0 + 0.1 * s**2, 2: 0.5 + 0.2 * s}
     commit = slopes2.query("outcome == 'commit_level' and speed_scope == 'all'")
@@ -654,9 +655,7 @@ def test_commitment_dt_regression_named_components_only_with_holm_exact() -> Non
 def test_commitment_rise_by_matched_bins_exact() -> None:
     labels = {("beta", 1): "urgency"}
     records = _rise_records()
-    _, _, bins = ss.compute_commitment_dt_regression(
-        "dss_sloreta", records, {"beta": [1]}, labels, n_resamples=200
-    )
+    _, _, bins = ss.compute_commitment_dt_regression("dss_sloreta", records, {"beta": [1]}, labels)
     pairs = set(zip(bins["lock"], bins["window"]))
     assert pairs == {("decision", "pre_500ms_minus_pre_go"), ("enter", "pre_500ms")}
     rise = bins.query("window == 'pre_500ms_minus_pre_go'")
@@ -701,7 +700,7 @@ def test_press_bins_follow_the_commitment_bins_by_trial_exact() -> None:
         rec["enter_scores"] = np.broadcast_to(press[None, :, None, None], (1, 40, 3, 1)).copy()
     labels = {("beta", 1): "urgency"}
     _, slopes, bins = ss.compute_commitment_dt_regression(
-        "dss_sloreta", records, {"beta": [1]}, labels, n_resamples=200
+        "dss_sloreta", records, {"beta": [1]}, labels
     )
     press = bins.query("lock == 'enter'").set_index(["subject", "bin", "speed"])
     cols = ["mean_score", "n_trials", "mean_dt_s"]
@@ -733,7 +732,7 @@ def test_commitment_dt_requires_identified_slope_and_minimum_trial_count() -> No
     assert np.isnan(ss._fit_log_dt_slope(y, collinear, include_speed=True))
 
 
-def test_a3_projected_variance_fit_window_and_commitment_exact() -> None:
+def test_projected_variance_at_commitment_exact() -> None:
     evr = np.array([0.4, 0.2, 0.1, 0.05, 0.02])
     pvr = {lk: r * evr for lk, r in dict(go=0.5, decision=0.8, enter=1.0, feedback=0.2).items()}
     dat = dict(
@@ -742,13 +741,11 @@ def test_a3_projected_variance_fit_window_and_commitment_exact() -> None:
         projected_variance_ratio=pvr,
     )
     df = ss.summarize_projected_variance({"dss_sloreta": {"beta": dat}}, top_k=4)
-    assert df.columns.tolist() == (
-        "cell band lock n_components ga_pvr ga_fit_evr ratio_to_fit".split()
-    )
-    assert df["lock"].tolist() == ["enter_fit", "decision"]
-    assert df["n_components"].tolist() == [2, 2]
+    assert df.columns.tolist() == "cell band n_components ga_pvr ga_fit_evr ratio_to_fit".split()
+    # Replicated PC1-PC2: fit 0.4 + 0.2 = 0.6; at commitment 0.8 × 0.6 = 0.48.
+    assert df["n_components"].tolist() == [2]
     got = df[["ga_pvr", "ga_fit_evr", "ratio_to_fit"]].to_numpy()
-    assert got == pytest.approx(np.array([[0.6, 0.6, 1.0], [0.48, 0.6, 0.8]]), abs=1e-12)
+    assert got == pytest.approx(np.array([[0.48, 0.6, 0.8]]), abs=1e-12)
 
 
 def test_settings_layout_and_cli_analysis_routing(tmp_path: Path) -> None:
@@ -891,9 +888,9 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     naming.loc[naming["component"] == 1, "visual_check_status"] = "disagree"
     naming.loc[naming["component"] == 1, "visual_check_note"] = "slow drift"
     reg_args = ("dss_sloreta", _varied_commit_records(4), {"beta": [1]}, {("beta", 1): "urgency"})
-    reg_df, slopes_df, _ = ss.compute_commitment_dt_regression(*reg_args, n_resamples=200)
+    reg_df, slopes_df, _ = ss.compute_commitment_dt_regression(*reg_args)
     reg_shift, _, _ = ss.compute_commitment_dt_regression(
-        *reg_args, time_shift_s=C.COMMITMENT_SHIFT_S, n_resamples=200
+        *reg_args, time_shift_s=C.COMMITMENT_SHIFT_S
     )
     save_table(layout.table("components", "anatomical_loadings.tsv"), anat_df)
     save_table(layout.table("components", "parcel_loadings.tsv"), parcel_df)
@@ -966,6 +963,7 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         assert C.ASSIGNING_TESTS["urgency"] not in cap and "fixed before" not in cap
         assert "pre-registered" not in cap and "PR-B" not in cap
         assert "oriented" not in cap.lower() and "fixed-threshold" not in cap
+        assert not re.search(r"\bSEM\b", cap) and "standard error" not in cap.lower()
         sign_text = urgency_sign if stem.startswith(("panel_A2b", "panel_A2e")) else "rise test"
         assert sign_text in cap
     a2b = (fig_dir / "panel_A2b_matched_dt_fast_slow.caption.txt").read_text(encoding="utf-8")
@@ -977,7 +975,8 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
             "p = 0.025, n = 4 participants; 3 of 4 have Fast > Slow",
             "not a test per bin",
             "the 0.5 s before estimated commitment and the 0.5 s before the button press",
-            "split into five equal-count bins",
+            "split into 5 equal-count bins",
+            "across the 10 bin × block means",
             "with block and trial class as covariates",
             "(450 ms on average across participants), so a window placed a fixed time before "
             "the press samples a steeper part of the rise on short decisions",
@@ -1012,6 +1011,20 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         expected = {"panel_A2b_matched_dt_fast_slow"} if cell in C.FAST_SLOW_CELLS else set()
         assert {path.stem for path in outputs} == expected
     assert C.FAST_SLOW_CELLS == (*C.FULL_STATE_SPACE_CELLS, "dss_induced")
+    # A2e with another cell's component named "urgency" (its tables were written above), and a
+    # table of the 0.1 s later commitment that holds no row of the drawn component: the other
+    # cell is drawn and named, the shifted table adds no row and no clause.
+    save_table(
+        layout.table(
+            "timecourses", "commit_level_vs_dt.tsv", "dss_sloreta", shift_s=C.COMMITMENT_SHIFT_S
+        ),
+        reg_shift.assign(component=2),
+    )
+    panels_a.panel_a2e_commitment_checks(layout, naming, fig_dir, ("dss_sloreta", "dss_induced"))
+    a2e = (fig_dir / "panel_A2e_commitment_checks.caption.txt").read_text(encoding="utf-8")
+    other = style.STATE_SPACE_CELL_LABELS["dss_induced"]
+    assert f'; and the components named "urgency" in {other}. Dashed line' in a2e
+    assert "0.1 s later" not in a2e
     layout.steps_layout("ica_lcmv", base_steps_root=steps_root).pca_replication(
         band="theta"
     ).unlink()
