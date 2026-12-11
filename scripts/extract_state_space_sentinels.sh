@@ -7,10 +7,9 @@
 # afterwards from a login node inside tmux using:
 #   scripts/archive_state_space_sentinels.sh
 #
-# Usage (CONFIG must be a StateSpaceConfig TOML without [analysis], e.g.
-# config/state_space.toml.template or /scratch/hamza97/state-space-run/state_space_sentinels.toml,
-# whose [paths].output_root resolves to /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space):
-#   EXPECTED_COMMIT=<meg-sha> CONFIG=/scratch/hamza97/state-space-run/state_space_sentinels.toml \
+# Usage (CONFIG must be a StateSpaceConfig TOML without [analysis] whose
+# [paths].output_root resolves to /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space):
+#   EXPECTED_COMMIT=<meg-sha> CONFIG=config/state_space.toml.template \
 #     sbatch scripts/extract_state_space_sentinels.sh
 
 #SBATCH --account=rrg-kjerbi_cpu
