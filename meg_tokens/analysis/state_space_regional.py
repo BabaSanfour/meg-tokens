@@ -260,35 +260,37 @@ def _evaluate_tonic_target(
             within_pair[idx] = np.mean(pair_diffs, axis=0)
 
     excess = np.abs(diffs) - within_pair
+    n_valid = np.isfinite(diffs).sum(axis=0)
+    valid_feat = n_valid >= 2
     p_perm = np.full(n_features, np.nan)
-    if n_subjects >= 2:
+    if valid_feat.any():
         n_perm = const.CLUSTER_N_PERMUTATIONS
         rng = np.random.default_rng(seed_seq.spawn(1)[0])
         sum_perm = np.zeros((n_perm, n_features))
         sum_sq_perm = np.zeros((n_perm, n_features))
-        for _, fast_idx, slow_idx in splits:
+        for idx, (_, fast_idx, slow_idx) in enumerate(splits):
             weights = np.r_[
                 np.full(len(fast_idx), 1.0 / len(fast_idx)),
                 np.full(len(slow_idx), -1.0 / len(slow_idx)),
             ]
             weight_mat = np.broadcast_to(weights, (n_perm, weights.size))
             run_vals = values[np.r_[fast_idx, slow_idx]]
-            draws = rng.permuted(weight_mat, axis=1) @ run_vals
+            safe_vals = np.where(np.isfinite(diffs[idx])[None, :], run_vals, 0.0)
+            draws = rng.permuted(weight_mat, axis=1) @ safe_vals
             sum_perm = sum_perm + draws
             sum_sq_perm = sum_sq_perm + draws * draws
+        n_use = np.where(valid_feat, n_valid, np.nan)
         with np.errstate(divide="ignore", invalid="ignore"):
-            mean_perm = sum_perm / n_subjects
-            var_perm = np.maximum((sum_sq_perm - n_subjects * mean_perm**2) / (n_subjects - 1), 0.0)
+            mean_perm = sum_perm / n_use
+            var_perm = np.maximum((sum_sq_perm - n_use * mean_perm**2) / (n_use - 1.0), 0.0)
             t_perm = np.where(
                 var_perm > 0,
-                mean_perm / np.sqrt(var_perm / n_subjects),
+                mean_perm / np.sqrt(var_perm / n_use),
                 np.where(mean_perm == 0, 0.0, np.inf),
             )
-            t_obs = _nanmean(diffs, axis=0) / (
-                np.nanstd(diffs, axis=0, ddof=1) / np.sqrt(n_subjects)
-            )
+            t_obs = _nanmean(diffs, axis=0) / (np.nanstd(diffs, axis=0, ddof=1) / np.sqrt(n_use))
         hits = np.sum(np.abs(t_perm) >= np.abs(t_obs), axis=0)
-        p_perm = np.where(np.isfinite(t_obs), (1.0 + hits) / (n_perm + 1.0), np.nan)
+        p_perm = np.where(valid_feat & np.isfinite(t_obs), (1.0 + hits) / (n_perm + 1.0), np.nan)
 
     table = _one_sample_table(diffs, targets, prefix, mean_col, target_col).rename(
         columns={"t": "t_paired", "p": "p_paired"}
@@ -814,7 +816,9 @@ def subject_decisive_prep(
 ) -> dict[str, Any]:
     """Join per-run slow behaviour ``tTime``/``tEnterTarget`` and build decisive-token designs."""
     t_start, t_end = const.DECISIVE_TOKEN_WINDOW_S
-    t_dec = np.round(np.arange(t_start, t_end + 1e-9, 0.01), 6)
+    step = float(np.median(np.diff(dec_times)))
+    n_steps = int(round((t_end - t_start) / step))
+    t_dec = np.round(t_start + np.arange(n_steps + 1, dtype=float) * step, 6)
     w_post = window_mask(t_dec, const.DECISIVE_TOKEN_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
 
     lookup: dict[tuple[int, int], tuple[Any, float]] = {}

@@ -490,3 +490,44 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     assert sc1["e_logodds"][:2] == pytest.approx([0.5, -0.2])
     assert sc1["spd"][:2] == pytest.approx([0.4, -0.3])
     assert all(np.isnan(sc1[k][2]) for k in ("e_filt", "e_logodds", "spd"))
+
+    # Tonic run-label permutation with a missing run on a null target: n_subjects drops by 1
+    # and p_run_perm stays well above its minimum 1 / (CLUSTER_N_PERMUTATIONS + 1).
+    t_subs = [f"H{s + 1:02d}" for s in S]
+    t_srcs = ["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"]
+    t_first = {sub: ("fast" if i < 4 else "slow") for i, sub in enumerate(t_subs)}
+    t_rows, t_sub_a, t_cond_a, t_ngo = [], [], [], []
+    for i, sub in enumerate(t_subs):
+        sign_i = 0.10 * (1.0 if i % 2 == 0 else -1.0)
+        for cond in C.TASK_CONDITIONS:
+            for r_i in range(2):
+                null_v = (sign_i if cond == C.FAST_CONDITION else 0.0) + (
+                    0.04 if r_i == 0 else -0.04
+                )
+                row_vals = np.array([null_v, 0.0, 0.0, 0.0], dtype=float)
+                if i == 0 and cond == C.FAST_CONDITION and r_i == 0:
+                    row_vals[0] = np.nan
+                t_rows.append(np.power(10.0, row_vals)[None, :])
+                t_sub_a.append(sub)
+                t_cond_a.append(cond)
+                t_ngo.append(20)
+    rb_nan = {
+        "b_run_linear": np.stack(t_rows),
+        "subject": np.array(t_sub_a),
+        "condition": np.array(t_cond_a),
+        "n_go_trials": np.array(t_ngo),
+        "bands": np.array(["beta"]),
+        "sources": np.array(t_srcs),
+    }
+    nan_tbl = reg.tonic_baseline_tables(
+        run_baselines=rb_nan,
+        components={"beta": np.array([[0.5, 0.5, 0.5, 0.5]])},
+        sources_by_band={"beta": t_srcs},
+        replicated={"beta": []},
+        display_signs={},
+        first_condition=t_first,
+        adj_360=sparse.eye(4, format="csr"),
+    )["regions"]
+    null_row = nan_tbl.query("filter_mode == 'all_runs' and target == 'L_4_ROI-lh'").iloc[0]
+    assert int(null_row["n_subjects"]) == N_SUB - 1
+    assert float(null_row["p_run_perm"]) > 0.1
