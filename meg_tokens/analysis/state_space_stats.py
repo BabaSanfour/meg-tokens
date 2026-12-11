@@ -426,7 +426,8 @@ def evaluate_choice_pre_movement_terms(
     for lock, lock_projs, win_s in specs:
         frame = _choice_terms_for_window(lock_projs, replicated, win_s)
         frame.insert(2, "lock", lock)
-        frame.insert(3, "window_s", f"{win_s[0]:+.2f},{win_s[1]:+.2f}")
+        frame.insert(3, "window_start_s", win_s[0])
+        frame.insert(4, "window_end_s", win_s[1])
         frames.append(frame)
     combined = pd.concat(frames, ignore_index=True)
     main_flags = main_choice[["band", "component", "choice_rl_pass", "choice_err_ch_pass"]].rename(
@@ -440,7 +441,8 @@ def evaluate_choice_pre_movement_terms(
         "band",
         "component",
         "lock",
-        "window_s",
+        "window_start_s",
+        "window_end_s",
         "main_choice_rl_pass",
         "main_choice_err_ch_pass",
     ]
@@ -1061,7 +1063,6 @@ def _commit_dt_prefix(
     comp: int,
     out_name: str,
     outcome_meta: Mapping[str, tuple[str, float]],
-    win_str: Mapping[float, str],
 ) -> dict[str, Any]:
     lock, w_shift = outcome_meta[out_name]
     return {
@@ -1070,7 +1071,8 @@ def _commit_dt_prefix(
         "component": comp,
         "outcome": out_name,
         "lock": lock,
-        "window_s": win_str[w_shift],
+        "window_start_s": const.LEVEL_WINDOW_S[0] + w_shift,
+        "window_end_s": const.LEVEL_WINDOW_S[1] + w_shift,
         "shift_s": w_shift,
     }
 
@@ -1081,7 +1083,6 @@ def _commit_dt_subject_slopes(
     levels: Sequence[str],
     scopes: Sequence[str],
     outcome_meta: Mapping[str, tuple[str, float]],
-    win_str: Mapping[float, str],
 ) -> pd.DataFrame:
     slope_rows: list[dict[str, Any]] = []
     for (band, comp, subject), sub in trials.groupby(["band", "component", "subject"], sort=False):
@@ -1094,7 +1095,7 @@ def _commit_dt_subject_slopes(
                 if np.isfinite(slope):
                     slope_rows.append(
                         {
-                            **_commit_dt_prefix(cell, band, comp, out_name, outcome_meta, win_str),
+                            **_commit_dt_prefix(cell, band, comp, out_name, outcome_meta),
                             "speed_scope": scope,
                             "subject": subject,
                             "beta_log_dt": slope,
@@ -1111,7 +1112,6 @@ def _commit_dt_group_rows(
     levels: Sequence[str],
     scopes: Sequence[str],
     outcome_meta: Mapping[str, tuple[str, float]],
-    win_str: Mapping[float, str],
 ) -> list[dict[str, Any]]:
     n_total = trials["subject"].nunique()
     reg_rows: list[dict[str, Any]] = []
@@ -1136,7 +1136,7 @@ def _commit_dt_group_rows(
                 )
                 reg_rows.append(
                     {
-                        **_commit_dt_prefix(cell, band, comp, out_name, outcome_meta, win_str),
+                        **_commit_dt_prefix(cell, band, comp, out_name, outcome_meta),
                         "speed_scope": scope,
                         **summary,
                     }
@@ -1151,9 +1151,7 @@ def _commit_dt_group_rows(
             )
             reg_rows.append(
                 {
-                    **_commit_dt_prefix(
-                        cell, band, comp, "commit_minus_press", outcome_meta, win_str
-                    ),
+                    **_commit_dt_prefix(cell, band, comp, "commit_minus_press", outcome_meta),
                     "speed_scope": scope,
                     **summary,
                 }
@@ -1176,8 +1174,6 @@ def compute_commitment_dt_regression(
     press level). Returns the group table and each participant's slopes.
     """
     shift = float(time_shift_s)
-    win = const.LEVEL_WINDOW_S
-    win_str = {sh: f"{win[0] + sh:.2f}_{win[1] + sh:.2f}s" for sh in (shift, 0.0)}
     outcome_meta = {
         "commit_level": ("decision", shift),
         "pretoken_to_commit_rise": ("decision", shift),
@@ -1195,8 +1191,8 @@ def compute_commitment_dt_regression(
         pretoken_to_commit_rise=level - trials["pre_go"],
         press_level=press,
     )
-    slopes = _commit_dt_subject_slopes(cell, trials, levels, scopes, outcome_meta, win_str)
-    reg_rows = _commit_dt_group_rows(cell, trials, slopes, levels, scopes, outcome_meta, win_str)
+    slopes = _commit_dt_subject_slopes(cell, trials, levels, scopes, outcome_meta)
+    reg_rows = _commit_dt_group_rows(cell, trials, slopes, levels, scopes, outcome_meta)
     reg = grouped_p_adjust(
         pd.DataFrame(reg_rows), ["outcome", "speed_scope"], method="holm", q_col="p_holm"
     )

@@ -616,7 +616,8 @@ def test_evidence_slopes_and_pre_movement_choice_exact():
         {"beta": projs["enter"]}, {"beta": projs["decision"]}, REPLICATED, main_ch
     )
     assert set(pre_ch["lock"]) == {"enter", "decision"}
-    assert set(pre_ch["window_s"]) == {"-0.50,-0.15", "-0.50,+0.00"}
+    windows = set(zip(pre_ch["window_start_s"], pre_ch["window_end_s"], strict=True))
+    assert windows == {(-0.5, -0.15), (-0.5, 0.0)}
     pc1 = pre_ch.query("component == 1")
     assert pc1["main_choice_rl_pass"].all() and pc1["choice_rl_pass"].all()
     assert pc1["main_choice_err_ch_pass"].all() and pc1["choice_err_ch_pass"].all()
