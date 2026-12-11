@@ -278,12 +278,6 @@ URGENCY_GATE_SECTIONS: Final[tuple[str, ...]] = (
     "Insular and Frontal Opercular Cortex",
     "Anterior Cingulate and Medial Prefrontal Cortex",
 )
-CHOICE_GATE_SECTIONS: Final[tuple[str, ...]] = (
-    "Somatosensory and Motor Cortex",
-    "Paracentral Lobular and Mid Cingulate Cortex",
-    "Premotor Cortex",
-    "Superior Parietal Cortex",
-)
 ANTERIOR_INSULA_STEMS: Final[tuple[str, ...]] = ("AVI", "AAIC", "MI")
 
 # State-space statistical inference, naming gate, and evaluation windows
@@ -292,14 +286,10 @@ CLUSTER_N_PERMUTATIONS: Final[int] = 10_000
 CLUSTER_FORMING_ALPHA: Final[float] = 0.05
 FDR_ALPHA: Final[float] = 0.05
 
-COMPONENT_CANDIDATE_LABELS: Final[tuple[str, ...]] = ("urgency", "choice", "evidence")
-ASSIGNING_TESTS: Final[dict[str, str]] = {
-    "urgency": "class12_rise_and_dt_matched_same_rise",
-    "choice": "prepress_rl_and_error_side_and_motor_beta_lateralization",
-    "evidence": "single_regressor_cv_r2",
-}
 TOP_ANAT_SECTIONS_K: Final[int] = 3
-TOP_PARCEL_FRACTIONS: Final[tuple[float, ...]] = (0.03, 0.05, 0.10)
+# Fractions of the largest parcel weights searched for anterior insula and visual parcels.
+INSULA_TOP_FRACTION: Final[float] = 0.05
+VISUAL_TOP_FRACTION: Final[float] = 0.10
 
 URGENCY_SLOPE_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.0)
 # "Same rise": decision-time-matched Right - Left and Easy - Misleading slope differences on
@@ -309,12 +299,9 @@ URGENCY_MATCH_DRAWS: Final[int] = 100
 URGENCY_MATCH_MIN_TRIALS: Final[int] = 10
 URGENCY_SAME_RISE_COVERAGE: Final[float] = 0.90
 URGENCY_SAME_RISE_MAX_RATIO: Final[float] = 0.5
-CHOICE_GATE_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
-MIN_ERROR_TRIALS_PER_SIDE: Final[int] = 5
-
-SCALAR_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
-    "pre_500ms": CHOICE_GATE_WINDOW_S,
-}
+# Window of the level before estimated commitment and before the press, and its table label.
+LEVEL_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
+LEVEL_WINDOW: Final[str] = "pre_500ms"
 COMMITMENT_SHIFT_S: Final[float] = 0.1
 COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)
 SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {

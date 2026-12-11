@@ -16,7 +16,6 @@ from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
 N_SUB, S, CELL, NAMED = 8, np.arange(8), "dss_sloreta", {"beta": [1]}
 TIMES = {"enter": np.linspace(-1, 0, 21), "decision": np.linspace(-0.5, 0, 6)}
 TIMES["go"] = np.linspace(-0.5, -0.2, 4)
-LABELS = {("beta", 1): "urgency"}
 LOADINGS = {"beta": np.array([[0.9, 0.4, 0, 0], [0, 0, 0.9, 0.4]])}
 SOURCES = {"beta": ["L_4_ROI-lh", "R_4_ROI-rh", "L_V1_ROI-lh", "R_V1_ROI-rh"]}
 
@@ -56,7 +55,7 @@ def single_lock(recs: list[dict], lock: str) -> list[dict]:
 def analysis_tables(rl_shift: float = 0.0) -> dict[str, pd.DataFrame]:
     """The tables the analysis writes for PC1 and PC2 (PC1 tested as "urgency"), by path."""
     recs, tr = records(rl_shift), records()[0]["enter_trials"]
-    enter, dec = (single_lock(recs, lock) for lock in ("enter", "decision"))
+    enter = single_lock(recs, "enter")
     key = tr.condition.map(C.CONDITION_KEYS) + "-" + tr.trial_class_name + "-"
     key = (key + tr.choice_side.map(C.SIDE_NAMES)).to_numpy()
     c12 = np.stack([[r["scores"][0][key == c].mean(0) for c in C.TWELVE_CONDITIONS] for r in enter])
@@ -66,25 +65,22 @@ def analysis_tables(rl_shift: float = 0.0) -> dict[str, pd.DataFrame]:
     cols = "band component evr named matched_idx matched_abs_cos rank_shift".split()
     rep = pd.DataFrame([("beta", c, 0.3 / c, True, c, 1.0, 0) for c in (1, 2)], columns=cols)
     anat, parcel = ss.compute_anatomical_loadings(CELL, LOADINGS, SOURCES, {"beta": [1, 2]})
-    naming = ss.build_naming_criteria(CELL, rep, anat, urg, pd.DataFrame())
-    fs = ss.compute_shared_quintile_fast_vs_slow("decision", dec, NAMED, LABELS)
-    reg, slopes, bins = ss.compute_commitment_dt_regression(CELL, recs, NAMED, LABELS)
-    bins = pd.concat([ss.compute_fast_slow_bins("decision", dec, NAMED, LABELS), bins])
+    naming = ss.build_naming_criteria(CELL, rep, anat, parcel, urg)
+    trials = ss.trial_scores(recs, NAMED, dict.fromkeys([("beta", 1), ("beta", 2)], 1.0))
+    reg, slopes = ss.compute_commitment_dt_regression(CELL, trials)
     # Fast and Slow condition means differ by 3 +/- 0.3 from 0 to 0.2 s only.
     t, fit = np.arange(-3, 5) / 10.0, np.zeros((12, 4, 8, 1))
     fit[:, :2, (t >= 0.0) & (t <= 0.2), 0] = 3.0 + np.linspace(-0.3, 0.3, 12)[:, None, None]
     proj = {"beta": {"times": t, "fit_scores": fit, "fit_names": list(C.FIT_GROUP_QUERIES)}}
-    clusters = ss.compute_lock_timecourse_clusters(
-        "decision", proj, NAMED, LABELS, n_permutations=200
-    )
+    clusters = ss.compute_lock_timecourse_clusters("decision", proj, NAMED, n_permutations=200)
     return {
         "components/replication_summary": rep,
         "components/anatomical_loadings": anat,
         "components/parcel_loadings": parcel,
         "components/urgency_gate_slopes": urg,
         "components/naming_criteria": naming,
-        "timecourses/shared_quintile_fast_vs_slow": fs,
-        "timecourses/shared_quintile_fast_vs_slow_bins": bins,
+        "timecourses/shared_quintile_fast_vs_slow": ss.compute_shared_quintile_fast_vs_slow(trials),
+        "timecourses/shared_quintile_fast_vs_slow_bins": ss.compute_fast_slow_bins(trials),
         "timecourses/commit_level_vs_dt": reg,
         "timecourses/commit_level_vs_dt_slopes": slopes,
         **{f"timecourses/lock-{lk}_clusters": clusters for lk in ("decision", *C.QUINTILE_LOCKS)},

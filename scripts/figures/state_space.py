@@ -54,7 +54,7 @@ FAST_SLOW_TABLE = "shared_quintile_fast_vs_slow.tsv"
 FAST_SLOW_BINS_TABLE = "shared_quintile_fast_vs_slow_bins.tsv"
 COMMIT_DT_TABLE = "commit_level_vs_dt.tsv"
 COMMIT_DT_SLOPES_TABLE = "commit_level_vs_dt_slopes.tsv"
-RISE_WINDOW = "pre_500ms_minus_pre_go"
+RISE_WINDOW = f"{const.LEVEL_WINDOW}_minus_pre_go"
 SLOPE_LABEL = "Slope on log\ndecision time (a.u.)"
 # First token, about 214 ms after the go cue (docs/behavior.md).
 FIRST_TOKEN_S = 0.214
@@ -451,8 +451,9 @@ def loading_maps_figure(
                 )
             for r_i, (band, comp) in enumerate(chunk):
                 sub_df = _where(parcel_df, band=band, component=comp)
+                sign = _component(naming_df, band, comp)[1]
                 w_map = dict(
-                    zip(sub_df["source"].astype(str), sub_df["oriented_weight"], strict=False)
+                    zip(sub_df["source"].astype(str), sign * sub_df["weight"], strict=False)
                 )
                 vals = np.array([float(w_map.get(s, np.nan)) for s in sources], dtype=float)
                 surface.render_loading_views(axes[r_i], surfaces, vals, top_fraction=0.10)
@@ -650,15 +651,12 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path, *, cell: str) -> lis
     before the press; (d) each participant's slope on log decision time at commitment and at
     the press, their one-sample tests and the paired test.
     """
-    test = _where(
-        load_table(layout.table("timecourses", FAST_SLOW_TABLE, cell)),
-        lock="decision",
-        window="pre_500ms",
-    )
-    if test.empty:
+    if not (path := layout.table("timecourses", FAST_SLOW_TABLE, cell)).is_file():
         return []
+    test = load_table(path)
     bins_df = _where(
-        load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, cell)), window="pre_500ms"
+        load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, cell)),
+        window=const.LEVEL_WINDOW,
     )
     reg = _where(load_table(layout.table("timecourses", COMMIT_DT_TABLE, cell)), speed_scope="all")
     slopes_df = _where(
@@ -781,13 +779,9 @@ def urgency_checks_figure(layout: Layout, out_dir: Path, cells: Sequence[str]) -
     components named "urgency", for the tables present.
     """
     base = const.DEFAULT_STATE_SPACE_CELL
-    named = _where(
-        load_table(layout.table("timecourses", COMMIT_DT_TABLE, base)),
-        outcome="commit_level",
-        speed_scope="all",
-    )
-    if named.empty:
+    if not (path := layout.table("timecourses", COMMIT_DT_TABLE, base)).is_file():
         return []
+    named = _where(load_table(path), outcome="commit_level", speed_scope="all")
     rise = _where(
         load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, base)), window=RISE_WINDOW
     )

@@ -64,25 +64,6 @@ def _read_st_h5(
     return out
 
 
-def _split_view(
-    proj_lock: Mapping[str, Mapping[str, Any]],
-    bands: list[str],
-    prefix: str,
-    *,
-    extra: tuple[str, ...] = ("counts",),
-) -> dict[str, dict[str, Any]]:
-    """Build ``{band: {times, scores, names, *extra}}`` for one projection split."""
-    return {
-        b: {
-            "times": d["times"],
-            "scores": d[f"{prefix}_scores"],
-            "names": d[f"{prefix}_names"],
-            **{k: d[f"{prefix}_{k}"] for k in extra},
-        }
-        for b, d in ((band, proj_lock[band]) for band in bands)
-    }
-
-
 def _load_step2_cell_bundle(
     steps: StateSpaceLayout, bands: list[str], locks: list[str]
 ) -> dict[str, Any]:
@@ -116,12 +97,9 @@ def _load_step2_cell_bundle(
                 entry: dict[str, Any] = {
                     "times": grp["times"][:],
                     "fit_scores": grp["fit_scores"][:],
-                    "fit_counts": grp["fit_counts"][:],
                     "fit_names": fit_names,
                 }
-                splits = ("class12", "err_ch")
-                if lock in const.QUINTILE_LOCKS:
-                    splits += ("quintile",)
+                splits = ("class12", "quintile") if lock in const.QUINTILE_LOCKS else ("class12",)
                 for pfx in splits:
                     entry[f"{pfx}_scores"] = grp[f"{pfx}_scores"][:]
                     entry[f"{pfx}_counts"] = grp[f"{pfx}_counts"][:]
@@ -234,21 +212,24 @@ def _run_cell(
         )
         nm = rep_df.loc[rep_df["named"]]
         replicated = {b: nm.loc[nm["band"] == b, "component"].astype(int).tolist() for b in bands}
-        ep = projs["enter"]
         urg_df = stats.evaluate_urgency_gate(
             cell,
-            _split_view(ep, bands, "class12"),
+            {
+                band: {
+                    "times": d["times"],
+                    "scores": d["class12_scores"],
+                    "names": d["class12_names"],
+                    "counts": d["class12_counts"],
+                }
+                for band, d in projs["enter"].items()
+            },
             _iter_single_trial_lock(steps, subjects, "enter", ss.top_k),
             replicated,
         )
-        choice_df = stats.evaluate_choice_gate_terms(
-            _split_view(ep, bands, "fit", extra=()), _split_view(ep, bands, "err_ch"), replicated
-        )
-        signs = stats.compute_display_signs(urg_df, choice_df)
         anat_df, parcel_df = stats.compute_anatomical_loadings(
-            cell, bundle["components"], bundle["sources"], replicated, display_signs=signs
+            cell, bundle["components"], bundle["sources"], replicated
         )
-        naming_df = stats.build_naming_criteria(cell, rep_df, anat_df, urg_df, choice_df)
+        naming_df = stats.build_naming_criteria(cell, rep_df, anat_df, parcel_df, urg_df)
         for fname, frame in (
             ("replication_summary.tsv", rep_df),
             ("anatomical_loadings.tsv", anat_df),
@@ -270,20 +251,14 @@ def _run_cell(
             )
         )
         naming_df = naming_df.loc[naming_df["band"].isin(bands)].reset_index(drop=True)
-        rr = naming_df.loc[naming_df["replicated"].fillna(False).astype(bool)]
-        replicated = {
-            b: sorted(map(int, rr.loc[rr["band"] == b, "component"].unique())) for b in bands
-        }
-        signs = {
-            (str(r.band), int(r.component)): float(r.display_sign)
-            for r in naming_df.drop_duplicates(["band", "component"]).itertuples(index=False)
-        }
+        rr = naming_df.loc[naming_df["replicated"].astype(bool)]
+        replicated = {b: sorted(map(int, rr.loc[rr["band"] == b, "component"])) for b in bands}
 
-    labels: dict[tuple[str, int], str] = {}
-    for row in naming_df.loc[naming_df["gate_status"] == "primary"].itertuples(index=False):
-        k, lbl = (str(row.band), int(row.component)), str(row.assigned_quoted_label)
-        labels[k] = f"{labels[k]}+{lbl}" if k in labels else lbl
-    is_urg = (naming_df["candidate_label"] == "urgency") & (naming_df["gate_status"] == "primary")
+    signs = {
+        (str(r.band), int(r.component)): float(r.display_sign)
+        for r in naming_df.itertuples(index=False)
+    }
+    is_urg = naming_df["gate_status"] == "primary"
     urgency_named = {
         b: naming_df.loc[is_urg & (naming_df["band"] == b), "component"].astype(int).tolist()
         for b in bands
@@ -299,7 +274,6 @@ def _run_cell(
                 lock,
                 projs[lock],
                 replicated,
-                labels,
                 display_signs=signs,
                 time_shift_s=lk_shift,
                 eval_windows_s=eval_wins,
@@ -307,63 +281,35 @@ def _run_cell(
                 n_jobs=workers,
             ),
         )
-    if cell in const.FAST_SLOW_CELLS:
-        emit(
-            "timecourses",
-            "shared_quintile_fast_vs_slow.tsv",
-            stats.compute_shared_quintile_fast_vs_slow(
-                "decision",
-                _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
-                urgency_named,
-                labels,
-                display_signs=signs,
-                time_shift_s=shift_s,
-            ),
-        )
-        reg_df, slopes_df, level_bins_df = stats.compute_commitment_dt_regression(
-            cell,
+    if cell in const.FAST_SLOW_CELLS and any(urgency_named.values()):
+        trials = stats.trial_scores(
             _iter_commitment_dt_subjects(steps, subjects, ss.top_k),
             urgency_named,
-            labels,
-            display_signs=signs,
+            signs,
             time_shift_s=shift_s,
         )
-        emit("timecourses", "commit_level_vs_dt.tsv", reg_df)
-        emit("timecourses", "commit_level_vs_dt_slopes.tsv", slopes_df)
-        if any(urgency_named.values()):
-            order_path = DerivativeLayout(ss.behavior_root, task=ss.task).behavior_analysis(
-                "conditionorder"
-            )
-            order_df = load_table(require_file(order_path, purpose="behaviour block order"))
-            first_condition = dict(zip(order_df["subject"], order_df["first_condition"]))
-            emit(
-                "timecourses",
+        order_path = DerivativeLayout(ss.behavior_root, task=ss.task).behavior_analysis(
+            "conditionorder"
+        )
+        order_df = load_table(require_file(order_path, purpose="behaviour block order"))
+        first_condition = dict(zip(order_df["subject"], order_df["first_condition"]))
+        reg_df, slopes_df = stats.compute_commitment_dt_regression(
+            cell, trials, time_shift_s=shift_s
+        )
+        for name, frame in (
+            (
+                "shared_quintile_fast_vs_slow.tsv",
+                stats.compute_shared_quintile_fast_vs_slow(trials),
+            ),
+            (
                 "shared_quintile_fast_vs_slow_checks.tsv",
-                stats.compute_fast_slow_checks(
-                    "decision",
-                    _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
-                    urgency_named,
-                    labels,
-                    first_condition,
-                    display_signs=signs,
-                    time_shift_s=shift_s,
-                ),
-            )
-            emit(
-                "timecourses",
-                "shared_quintile_fast_vs_slow_bins.tsv",
-                [
-                    stats.compute_fast_slow_bins(
-                        "decision",
-                        _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
-                        urgency_named,
-                        labels,
-                        display_signs=signs,
-                        time_shift_s=shift_s,
-                    ),
-                    level_bins_df,
-                ],
-            )
+                stats.compute_fast_slow_checks(trials, first_condition),
+            ),
+            ("shared_quintile_fast_vs_slow_bins.tsv", stats.compute_fast_slow_bins(trials)),
+            ("commit_level_vs_dt.tsv", reg_df),
+            ("commit_level_vs_dt_slopes.tsv", slopes_df),
+        ):
+            emit("timecourses", name, frame)
 
     return outputs, {
         "n_replicated": sum(len(v) for v in replicated.values()),
