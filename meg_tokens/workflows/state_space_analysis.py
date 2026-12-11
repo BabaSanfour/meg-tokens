@@ -703,6 +703,78 @@ def _cell_lateralization(
     return alignment
 
 
+def _emit_evidence_tables(
+    ctx: _CellContext,
+    gates: dict[str, Any],
+    spatial: _SpatialSetup,
+    results: list[dict[str, Any]],
+    emitter: _TableEmitter,
+) -> pd.DataFrame:
+    """Emit evidence OLS slope and CV R2 tables; return the slope cluster table."""
+    times = results[0]["times"]
+    targets = results[0]["targets"]
+    level = window_mask(times["evidence"], const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
+    slope_clusters, slope_curves = evidence.evidence_slope_tables(
+        [r["fit"]["slopes"] for r in results],
+        targets,
+        times["evidence"],
+        level,
+        gates["replicated"],
+        gates["signs"],
+        ctx.cell,
+        seed=const.EVIDENCE_SLOPE_SEED,
+        n_jobs=ctx.workers,
+    )
+    emitter.emit("evidence_regressors", "evidence_slope_clusters.tsv", slope_clusters)
+    emitter.emit("evidence_regressors", "evidence_slope_curves.tsv", slope_curves)
+    r2 = pd.concat([r["fit"]["r2"] for r in results], ignore_index=True)
+    emitter.emit(
+        "evidence_regressors",
+        "single_regressor_cv_r2.tsv",
+        evidence.single_regressor_table(r2, ctx.cell, gates["replicated"]),
+    )
+    emitter.emit(
+        "evidence_regressors",
+        "single_regressor_decile_profiles.tsv",
+        evidence.decile_table([r["fit"]["deciles"] for r in results], targets),
+    )
+    emitter.emit(
+        "evidence_regressors",
+        "cv_r2_comparison.tsv",
+        evidence.comparison_table(r2, gates["replicated"]),
+    )
+    emitter.emit(
+        "evidence_regressors",
+        "regional_180pair_clusters.tsv",
+        evidence.regional_cluster_table(
+            [r["fit"]["delta"] for r in results],
+            targets,
+            times["evidence"],
+            spatial.adj_180,
+            spatial.stems,
+            const.EVIDENCE_SEED,
+            ctx.workers,
+        ),
+    )
+    emitter.emit(
+        "evidence_regressors",
+        "collinearity_vif.tsv",
+        evidence.vif_table([row for r in results for row in r["fit"]["vif"]]),
+    )
+    fg_df = pd.DataFrame([row for r in results for row in r["fit"]["fold_groups"]])
+    emitter.emit("evidence_regressors", "fold_group_sizes.tsv", fg_df)
+    if not fg_df.empty:
+        emitter.fold_group_summary = {
+            str(speed): {
+                "min_stratum_n": int(grp["min_stratum_n"].min()),
+                "n_subjects_lt_outer": int(grp["n_strata_lt_outer"].gt(0).sum()),
+                "n_subjects_lt_inner": int(grp["n_strata_lt_inner"].gt(0).sum()),
+            }
+            for speed, grp in fg_df.groupby("speed", sort=True)
+        }
+    return slope_clusters
+
+
 def _cell_evidence_and_naming(
     ctx: _CellContext,
     gates: dict[str, Any],
@@ -712,53 +784,9 @@ def _cell_evidence_and_naming(
     emitter: _TableEmitter,
 ) -> pd.DataFrame:
     """Emit evidence-regressor tables and build/emit naming_criteria.tsv."""
-    evidence_cv = None
-    if ctx.full:
-        times = results[0]["times"]
-        targets = results[0]["targets"]
-        r2 = pd.concat([r["fit"]["r2"] for r in results], ignore_index=True)
-        evidence_cv = evidence.single_regressor_table(r2, ctx.cell, gates["replicated"])
-        emitter.emit("evidence_regressors", "single_regressor_cv_r2.tsv", evidence_cv)
-        emitter.emit(
-            "evidence_regressors",
-            "single_regressor_decile_profiles.tsv",
-            evidence.decile_table([r["fit"]["deciles"] for r in results], targets),
-        )
-        emitter.emit(
-            "evidence_regressors",
-            "cv_r2_comparison.tsv",
-            evidence.comparison_table(r2, gates["replicated"]),
-        )
-        emitter.emit(
-            "evidence_regressors",
-            "regional_180pair_clusters.tsv",
-            evidence.regional_cluster_table(
-                [r["fit"]["delta"] for r in results],
-                targets,
-                times["evidence"],
-                spatial.adj_180,
-                spatial.stems,
-                const.EVIDENCE_SEED,
-                ctx.workers,
-            ),
-        )
-        emitter.emit(
-            "evidence_regressors",
-            "collinearity_vif.tsv",
-            evidence.vif_table([row for r in results for row in r["fit"]["vif"]]),
-        )
-        fg_df = pd.DataFrame([row for r in results for row in r["fit"]["fold_groups"]])
-        emitter.emit("evidence_regressors", "fold_group_sizes.tsv", fg_df)
-        if not fg_df.empty:
-            emitter.fold_group_summary = {
-                str(speed): {
-                    "min_stratum_n": int(grp["min_stratum_n"].min()),
-                    "n_subjects_lt_outer": int(grp["n_strata_lt_outer"].gt(0).sum()),
-                    "n_subjects_lt_inner": int(grp["n_strata_lt_inner"].gt(0).sum()),
-                }
-                for speed, grp in fg_df.groupby("speed", sort=True)
-            }
-
+    evidence_slopes = (
+        _emit_evidence_tables(ctx, gates, spatial, results, emitter) if ctx.full else None
+    )
     if ctx.shift_s:
         return gates["naming_df"]
     frame, band, roi = const.ALIGNMENT_ROIS[0]
@@ -777,7 +805,7 @@ def _cell_evidence_and_naming(
         gates["urg_df"],
         gates["choice_df"],
         gate,
-        evidence_cv,
+        evidence_slopes,
         gates["signs"],
         reference_naming=reference_naming,
     )
@@ -1151,6 +1179,7 @@ def run_state_space_analysis(
                     "seeds": {
                         "clusters": const.CLUSTER_PERMUTATION_SEED,
                         "evidence": const.EVIDENCE_SEED,
+                        "evidence_slopes": const.EVIDENCE_SLOPE_SEED,
                         "lateralization": const.LATERALIZATION_SEED,
                         "lateralization_dt": const.LATERALIZATION_DT_SEED,
                         "geometry_stats": const.GEOMETRY_STATS_SEED,

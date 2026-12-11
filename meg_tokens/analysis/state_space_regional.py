@@ -21,6 +21,7 @@ from meg_tokens.analysis.lateralization import (
     curve_table,
     finite_mean,
     fit_log_dt_slope,
+    ols_beta,
     one_sample_table,
     pc_alignment_table,
     roi_columns,
@@ -75,54 +76,6 @@ def rois_360(sources: Sequence[str], *, frontal_theta: bool = False) -> dict[str
         return regions
     frontal = np.flatnonzero(np.isin(stems, const.FRONTAL_THETA_ROI_STEMS))
     return {"frontal_theta": frontal, **regions}
-
-
-def _solve_ols_slope(
-    design: np.ndarray,
-    predictors: np.ndarray,
-    mask: np.ndarray,
-    target: np.ndarray,
-    *,
-    min_grp: int = 0,
-) -> np.ndarray:
-    """Return the first predictor's OLS slope on ``target`` for rows in ``mask``."""
-    n_obs = int(mask.sum())
-    design_sub = design[mask]
-    if min_grp:
-        n_zero = int((predictors[mask, 0] == 0).sum())
-        n_one = int((predictors[mask, 0] == 1).sum())
-        if min(n_zero, n_one) < min_grp:
-            return np.full(target.shape[1:], np.nan)
-    if n_obs <= design_sub.shape[1] + 1:
-        return np.full(target.shape[1:], np.nan)
-    rank_full = np.linalg.matrix_rank(design_sub)
-    rank_reduced = np.linalg.matrix_rank(np.delete(design_sub, 1, axis=1))
-    if rank_full == rank_reduced:
-        return np.full(target.shape[1:], np.nan)
-    flat_target = target.reshape(n_obs, -1)
-    coef = np.linalg.lstsq(design_sub, flat_target, rcond=None)[0][1]
-    return coef.reshape(target.shape[1:])
-
-
-def _ols_beta(y: np.ndarray, x: np.ndarray, *, min_grp: int = 0) -> np.ndarray:
-    """Fit OLS with intercept on ``y`` (2D or 3D) and return the first predictor's slope."""
-    is_2d = y.ndim == 2
-    predictors = x[:, None] if x.ndim == 1 else x
-    y3 = y[:, None, :] if is_2d else y
-    x_ok = np.isfinite(predictors).all(axis=1)
-    design = np.column_stack([np.ones(len(predictors)), predictors])
-    all_finite = x_ok & np.isfinite(y3).all(axis=(1, 2))
-    if all_finite.sum() == x_ok.sum():
-        out = _solve_ols_slope(design, predictors, all_finite, y3[all_finite], min_grp=min_grp)
-    else:
-        rows = []
-        for t_idx in range(y3.shape[1]):
-            mask = x_ok & np.isfinite(y3[:, t_idx]).all(axis=1)
-            rows.append(
-                _solve_ols_slope(design, predictors, mask, y3[mask, t_idx], min_grp=min_grp)
-            )
-        out = np.stack(rows)
-    return out[0] if is_2d else out
 
 
 def _eog_rms(traces: Sequence[np.ndarray], win_mask: np.ndarray) -> np.ndarray:
@@ -509,9 +462,9 @@ def subject_feedback_prep(
         finite_mean(sentinels[key][:, w_scalar], axis=1) for key in ("rim_65_100", "rim_110_140")
     ]
     y_sentinels = np.column_stack([_eog_rms(eog_traces, w_scalar), *rim_scalar])
-    sentinel_betas = {"beta_spd": _ols_beta(y_sentinels[err_eligible], x2_base)}
+    sentinel_betas = {"beta_spd": ols_beta(y_sentinels[err_eligible], x2_base)}
     if not shift_s:
-        sentinel_betas["error_minus_correct"] = _ols_beta(y_sentinels[eligible], x6_base)
+        sentinel_betas["error_minus_correct"] = ols_beta(y_sentinels[eligible], x6_base)
 
     return {
         "w_cv": w_curve,
@@ -545,14 +498,14 @@ def subject_feedback_band(
     roi_curve = np.stack([p_curve[:, cols].mean(axis=1) for cols in rois_fb.values()], axis=-1)
 
     out: dict[str, np.ndarray] = {
-        "x2_adj": _ols_beta(p_cluster[err_eligible], prep["x2_eog"]).astype(np.float32),
-        "roi_x2_unadj": _ols_beta(roi_curve[err_eligible], prep["x2_base"]).astype(np.float32),
-        "roi_x2_adj": _ols_beta(roi_curve[err_eligible], prep["x2_eog"]).astype(np.float32),
+        "x2_adj": ols_beta(p_cluster[err_eligible], prep["x2_eog"]).astype(np.float32),
+        "roi_x2_unadj": ols_beta(roi_curve[err_eligible], prep["x2_base"]).astype(np.float32),
+        "roi_x2_adj": ols_beta(roi_curve[err_eligible], prep["x2_eog"]).astype(np.float32),
     }
     if not prep["shift_s"]:
-        out["x6_adj"] = _ols_beta(p_cluster[eligible], prep["x6_eog"]).astype(np.float32)
-        out["roi_x6_unadj"] = _ols_beta(roi_curve[eligible], prep["x6_base"]).astype(np.float32)
-        out["roi_x6_adj"] = _ols_beta(roi_curve[eligible], prep["x6_eog"]).astype(np.float32)
+        out["x6_adj"] = ols_beta(p_cluster[eligible], prep["x6_eog"]).astype(np.float32)
+        out["roi_x6_unadj"] = ols_beta(roi_curve[eligible], prep["x6_base"]).astype(np.float32)
+        out["roi_x6_adj"] = ols_beta(roi_curve[eligible], prep["x6_eog"]).astype(np.float32)
         if basis is not None:
             components, mean_vec, src_idx = basis
             empty = np.full((t_curve.size, len(src_idx)), np.nan)
@@ -961,14 +914,14 @@ def subject_decisive_band(
     roi_post = finite_mean(roi_dec[:, w_post, :], axis=1)
     x_eog = prep["designs"][True, "error_minus_correct_adjusted"]
     return {
-        "adj_3d": _ols_beta(p_dec, x_eog, min_grp=min_trials).astype(np.float32),
-        "adj_map": _ols_beta(p_post, x_eog, min_grp=min_trials).astype(np.float32),
+        "adj_3d": ols_beta(p_dec, x_eog, min_grp=min_trials).astype(np.float32),
+        "adj_map": ols_beta(p_post, x_eog, min_grp=min_trials).astype(np.float32),
         "roi_curves": {
-            key: _ols_beta(roi_dec, design, min_grp=min_trials).astype(np.float32)
+            key: ols_beta(roi_dec, design, min_grp=min_trials).astype(np.float32)
             for key, design in prep["designs"].items()
         },
         "roi_scalars": {
-            key: _ols_beta(roi_post, design, min_grp=min_trials).astype(np.float32)
+            key: ols_beta(roi_post, design, min_grp=min_trials).astype(np.float32)
             for key, design in prep["designs"].items()
         },
     }

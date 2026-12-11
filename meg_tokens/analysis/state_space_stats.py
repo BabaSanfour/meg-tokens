@@ -450,7 +450,7 @@ def _component_gate_flags(
             f"evidence_{r}_pass": ev_p["regressor"].eq(f"{r}_spatial").any()
             for r in const.EVIDENCE_GATE_MODELS
         }
-        ranks["evidence"] = ev_p["t"].max()
+        ranks["evidence"] = ev_p["peak_t"].max()
     return flags, ranks, vis_f, ins_f
 
 
@@ -482,10 +482,8 @@ def build_naming_criteria(
         choice = choice_df.set_index(["band", "component"])
         aligned = alignment.set_index(["pc_band", "component"])["q_fdr"].lt(const.FDR_ALPHA)
         if evidence is not None:
-            main = evidence["window"].eq(const.EVIDENCE_MAIN_WINDOW)
-            fitted = evidence.loc[main & evidence["lag_mode"].eq("nested")].set_index(
-                ["band", "component"]
-            )
+            main = evidence["window"].eq(const.EVIDENCE_MAIN_WINDOW) & evidence["scope"].eq("all")
+            fitted = evidence.loc[main].set_index(["band", "component"])
         else:
             ref = reference_naming.query(
                 "candidate_label == 'evidence' and gate_status == 'primary'"

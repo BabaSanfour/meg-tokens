@@ -352,9 +352,11 @@ ALIGNMENT_ROIS: Final[tuple[tuple[str, str, str], ...]] = (
     ("token_by_token", "alpha", "visual"),
 )
 
-# "Evidence" naming test: cross-validated fit of single-trial scores by evidence-signal
-# regressors over a window before estimated commitment, at model-to-MEG lags.
+# "Evidence" naming test (per-sample OLS slopes over time) and held-out R2 signal comparison
+# over windows before estimated commitment.
 EVIDENCE_SEED: Final[int] = 20261709
+EVIDENCE_SLOPE_SEED: Final[int] = 20261759
+EVIDENCE_SLOPE_SCOPES: Final[tuple[str, ...]] = ("all", "chosen_right", "chosen_left")
 EVIDENCE_WINDOW_S: Final[tuple[float, float]] = (-0.8, 0.0)
 # Table labels of the windows the evidence-signal R2 is averaged over: the planned one and 0.5 s.
 EVIDENCE_MAIN_WINDOW: Final[str] = "{:+.1f},{:+.1f}".format(*EVIDENCE_WINDOW_S)

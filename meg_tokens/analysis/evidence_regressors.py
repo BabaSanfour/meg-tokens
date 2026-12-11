@@ -15,7 +15,13 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from meg_tokens.analysis.lateralization import SPATIAL_RENAME, cluster_rows, finite_mean
+from meg_tokens.analysis.lateralization import (
+    SPATIAL_RENAME,
+    cluster_rows,
+    curve_table,
+    finite_mean,
+    ols_beta,
+)
 from meg_tokens.analysis.trials import spd_at_shift
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
 from meg_tokens.behavior.math.inference import one_sample_statistics, subject_summary_row
@@ -131,6 +137,60 @@ def decile_profile(reg: np.ndarray, y: np.ndarray) -> np.ndarray:
     dec = pd.qcut(pd.Series(vals).rank(method="first"), const.DECILE_COUNT, labels=False)
     frame = pd.DataFrame(np.column_stack([vals, ys])).groupby(dec.to_numpy()).mean()
     return frame.to_numpy()
+
+
+def _deciles_by_side(
+    regs: Mapping[str, np.ndarray], y_pcs: np.ndarray, trials: pd.DataFrame
+) -> dict[tuple[str, str], np.ndarray]:
+    """Lag-0 decile curves of component scores within each chosen side."""
+    side_codes = trials["choice_side"].to_numpy()
+    masks = {"right": side_codes == 1, "left": side_codes == 2}
+    return {
+        (reg, side): decile_profile(regs[reg][0][mask], y_pcs[mask])
+        for reg in const.EVIDENCE_GATE_MODELS
+        for side, mask in masks.items()
+    }
+
+
+def subject_evidence_slopes(
+    y_pcs: np.ndarray,
+    pc_bands: np.ndarray,
+    regs_lag0: Mapping[str, np.ndarray],
+    trials: pd.DataFrame,
+) -> dict[tuple[str, str], np.ndarray]:
+    """Per-sample OLS evidence slopes on component scores, choice-adjusted and within side.
+
+    Fits ``score ~ 1 + signal + chosen_side + speed`` across all trials (``scope="all"``) and
+    ``score ~ 1 + signal + speed`` within each chosen side (``chosen_right``, ``chosen_left``),
+    per band so a dropped trial in one band does not drop trials from another band.
+    """
+    n_trials, n_times, n_pcs = y_pcs.shape
+    side_codes = trials["choice_side"].to_numpy()
+    chosen = trials["choice_side"].map({1: 1.0, 2: 0.0}).to_numpy(dtype=float)
+    speed = (
+        trials["condition"]
+        .map({const.FAST_CONDITION: 1.0, const.SLOW_CONDITION: 0.0})
+        .to_numpy(dtype=float)
+    )
+    chosen_t = np.broadcast_to(chosen[:, None], (n_trials, n_times))
+    speed_t = np.broadcast_to(speed[:, None], (n_trials, n_times))
+    scope_specs: tuple[tuple[str, np.ndarray, tuple[np.ndarray, ...]], ...] = (
+        ("all", np.arange(n_trials), (chosen_t, speed_t)),
+        ("chosen_right", np.flatnonzero(side_codes == 1), (speed_t,)),
+        ("chosen_left", np.flatnonzero(side_codes == 2), (speed_t,)),
+    )
+    band_cols = [np.flatnonzero(pc_bands == b) for b in dict.fromkeys(pc_bands)]
+    out: dict[tuple[str, str], np.ndarray] = {}
+    for scope, rows, covs in scope_specs:
+        for reg in const.EVIDENCE_GATE_MODELS:
+            slopes = np.full((n_times, n_pcs), np.nan)
+            if rows.size:
+                design = np.stack([regs_lag0[reg][rows], *(c[rows] for c in covs)], axis=-1)
+                y_sub = y_pcs[rows]
+                for cols in band_cols:
+                    slopes[:, cols] = ols_beta(y_sub[:, :, cols], design)
+            out[(scope, reg)] = slopes
+    return out
 
 
 def _strata_labels(trials: pd.DataFrame, *, pooled: bool = False) -> np.ndarray:
@@ -316,19 +376,24 @@ def subject_evidence_fit(
         else {},
         "vif": collinearity_rows(joint, trials, const.EVIDENCE_LAGS_MS),
         "fold_groups": fold_group_sizes(trials),
-        "deciles": {r: decile_profile(regs[r][0], y[..., pcs]) for r in const.EVIDENCE_GATE_MODELS},
+        "slopes": subject_evidence_slopes(
+            y[..., pcs],
+            pc_targets["band"].to_numpy(),
+            {r: regs[r][0] for r in const.EVIDENCE_GATE_MODELS},
+            trials,
+        ),
+        "deciles": _deciles_by_side(regs, y[..., pcs], trials),
     }
 
 
 def single_regressor_table(
     r2: pd.DataFrame, cell: str, replicated: Mapping[str, Sequence[int]]
 ) -> pd.DataFrame:
-    """ "Evidence" naming-test rows: one-sided CV R2 > 0 for ``spd`` alone and ``e_filt`` alone.
+    """Supplemental one-sided CV R2 > 0 summary for ``spd`` alone and ``e_filt`` alone.
 
     ``r2`` holds every participant's ``subject_evidence_fit`` rows. BH runs over replicated
     components x 2 regressors, nested rows of each window as one family and each fixed lag as its
-    own. A row passes when the mean is positive and both the t and the Wilcoxon q are below
-    ``FDR_ALPHA``.
+    own.
     """
     pcs = r2.loc[r2["target_type"].eq("component") & r2["model"].isin(const.EVIDENCE_GATE_MODELS)]
     keep = [int(t) in replicated.get(b, ()) for b, t in zip(pcs["band"], pcs["target"])]
@@ -451,34 +516,136 @@ def comparison_table(r2: pd.DataFrame, replicated: Mapping[str, Sequence[int]]) 
     return out.drop(columns="family")
 
 
+_SLOPE_CLUSTER_COLUMNS: tuple[str, ...] = (
+    "cell",
+    "band",
+    "component",
+    "lock",
+    "window",
+    "scope",
+    "regressor",
+    "cluster_idx",
+    "t_start_s",
+    "t_end_s",
+    "duration_s",
+    "n_samples",
+    "cluster_stat",
+    "peak_t",
+    "mean_slope",
+    "p_cluster",
+    "n_subjects",
+    "q_fdr",
+    "passed",
+)
+_SLOPE_CURVE_COLUMNS: tuple[str, ...] = (
+    "cell",
+    "band",
+    "component",
+    "lock",
+    "window",
+    "scope",
+    "regressor",
+    "time_s",
+    "n_subjects",
+    "mean_slope",
+    "ci95_low",
+    "ci95_high",
+)
+
+
+def evidence_slope_tables(
+    subject_slopes: Sequence[Mapping[tuple[str, str], np.ndarray]],
+    targets: pd.DataFrame,
+    times: np.ndarray,
+    level: np.ndarray,
+    replicated: Mapping[str, Sequence[int]],
+    display_signs: Mapping[tuple[str, int], float],
+    cell: str,
+    *,
+    seed: int = const.EVIDENCE_SLOPE_SEED,
+    n_jobs: int = 1,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """One-sided sign-flip cluster test and mean/95% CI curves for OLS evidence slopes.
+
+    Slopes are oriented by ``display_signs`` before testing ``slope > 0`` (``tail=1``).
+    BH adjustment runs across replicated components x the two evidence signals within each
+    ``(window, scope)`` family.
+    """
+    pcs = targets.loc[targets["target_type"].eq("component")].reset_index(drop=True)
+    col_by_key = {(str(r.band), int(r.target)): idx for idx, r in enumerate(pcs.itertuples())}
+    seed_seq = np.random.SeedSequence(seed)
+    windows = ((const.EVIDENCE_MAIN_WINDOW, slice(None)), (const.EVIDENCE_LEVEL_WINDOW, level))
+    cl_rows: list[dict[str, Any]] = []
+    curve_frames: list[pd.DataFrame] = []
+    for window_name, t_sel in windows:
+        times_w = times[t_sel]
+        for scope in const.EVIDENCE_SLOPE_SCOPES:
+            for band, comps in replicated.items():
+                for comp in comps:
+                    col = col_by_key[(band, int(comp))]
+                    sign = float(display_signs.get((band, int(comp)), 1.0))
+                    for reg in const.EVIDENCE_GATE_MODELS:
+                        arr = sign * np.stack([s[(scope, reg)][t_sel, col] for s in subject_slopes])
+                        prefix = {
+                            "cell": cell,
+                            "band": band,
+                            "component": int(comp),
+                            "lock": "decision",
+                            "window": window_name,
+                            "scope": scope,
+                            "regressor": f"{reg}_spatial",
+                        }
+                        cl_rows += cluster_rows(arr, times_w, prefix, seed_seq, n_jobs, tail=1)
+                        curve_frames.append(curve_table(arr, times_w, prefix, "mean_slope"))
+    if cl_rows:
+        clusters = pd.DataFrame(cl_rows).rename(columns={"mean_diff": "mean_slope"})
+        clusters = cluster_p_adjust(
+            clusters, ["band", "component", "regressor"], ["window", "scope"]
+        )
+        clusters["passed"] = clusters["p_cluster"].lt(const.FDR_ALPHA) & clusters["q_fdr"].lt(
+            const.FDR_ALPHA
+        )
+    else:
+        clusters = pd.DataFrame(columns=list(_SLOPE_CLUSTER_COLUMNS))
+    curves = (
+        pd.concat(curve_frames, ignore_index=True)
+        if curve_frames
+        else pd.DataFrame(columns=list(_SLOPE_CURVE_COLUMNS))
+    )
+    return clusters, curves
+
+
 def decile_table(
-    subject_deciles: Sequence[Mapping[str, np.ndarray]], targets: pd.DataFrame
+    subject_deciles: Sequence[Mapping[tuple[str, str], np.ndarray]], targets: pd.DataFrame
 ) -> pd.DataFrame:
-    """Group decile curves of each component against ``spd`` and ``e_filt`` (lag 0)."""
+    """Group decile curves of each component against ``spd`` and ``e_filt`` within chosen side."""
     pcs = targets.loc[targets["target_type"].eq("component")].reset_index(drop=True)
     rows = []
     for reg in const.EVIDENCE_GATE_MODELS:
-        arr = np.stack([d[reg] for d in subject_deciles])
-        for j, tgt in pcs.iterrows():
-            for dec in range(const.DECILE_COUNT):
-                st = one_sample_statistics(arr[:, dec, 1 + j])
-                rows.append(
-                    {
-                        "band": tgt["band"],
-                        "component": int(tgt["target"]),
-                        "regressor": f"{reg}_spatial",
-                        "decile_idx": dec + 1,
-                        "mean_regressor_val": float(finite_mean(arr[:, dec, 0])),
-                        "mean_score": st["mean"],
-                        "ci95_low": st["ci95_low"],
-                        "ci95_high": st["ci95_high"],
-                        "n_subjects": st["n_subjects"],
-                    }
-                )
+        for side in const.SIDE_LABELS:
+            arr = np.stack([d[(reg, side)] for d in subject_deciles])
+            for j, tgt in pcs.iterrows():
+                for dec in range(const.DECILE_COUNT):
+                    st = one_sample_statistics(arr[:, dec, 1 + j])
+                    rows.append(
+                        {
+                            "band": tgt["band"],
+                            "component": int(tgt["target"]),
+                            "regressor": f"{reg}_spatial",
+                            "choice_side": side,
+                            "decile_idx": dec + 1,
+                            "mean_regressor_val": float(finite_mean(arr[:, dec, 0])),
+                            "mean_score": st["mean"],
+                            "ci95_low": st["ci95_low"],
+                            "ci95_high": st["ci95_high"],
+                            "n_subjects": st["n_subjects"],
+                        }
+                    )
     columns = [
         "band",
         "component",
         "regressor",
+        "choice_side",
         "decile_idx",
         "mean_regressor_val",
         "mean_score",
@@ -532,6 +699,7 @@ __all__ = [
     "cv_r2_by_speed",
     "decile_profile",
     "decile_table",
+    "evidence_slope_tables",
     "evidence_target_slice",
     "fold_group_sizes",
     "lagged_samples",
@@ -539,5 +707,6 @@ __all__ = [
     "single_regressor_table",
     "spatial_regressors",
     "subject_evidence_fit",
+    "subject_evidence_slopes",
     "vif_table",
 ]

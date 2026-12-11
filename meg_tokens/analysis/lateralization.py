@@ -81,6 +81,67 @@ def decimate_complete(
     return out, ~complete
 
 
+def _solve_ols_slope(
+    design: np.ndarray,
+    predictors: np.ndarray,
+    mask: np.ndarray,
+    target: np.ndarray,
+    *,
+    min_grp: int = 0,
+) -> np.ndarray:
+    """Return the first predictor's OLS slope on ``target`` for rows in ``mask``."""
+    n_obs = int(mask.sum())
+    design_sub = design[mask]
+    if min_grp:
+        n_zero = int((predictors[mask, 0] == 0).sum())
+        n_one = int((predictors[mask, 0] == 1).sum())
+        if min(n_zero, n_one) < min_grp:
+            return np.full(target.shape[1:], np.nan)
+    if n_obs <= design_sub.shape[1] + 1:
+        return np.full(target.shape[1:], np.nan)
+    rank_full = np.linalg.matrix_rank(design_sub)
+    rank_reduced = np.linalg.matrix_rank(np.delete(design_sub, 1, axis=1))
+    if rank_full == rank_reduced:
+        return np.full(target.shape[1:], np.nan)
+    flat_target = target.reshape(n_obs, -1)
+    coef = np.linalg.lstsq(design_sub, flat_target, rcond=None)[0][1]
+    return coef.reshape(target.shape[1:])
+
+
+def ols_beta(y: np.ndarray, x: np.ndarray, *, min_grp: int = 0) -> np.ndarray:
+    """Fit OLS with intercept on ``y`` (2D or 3D) and return the first predictor's slope.
+
+    ``x`` may be ``(n,)`` or ``(n, p)`` (shared across time) or ``(n, T, p)`` (per sample).
+    """
+    is_2d = y.ndim == 2
+    y3 = y[:, None, :] if is_2d else y
+    ones = np.ones(len(y3))
+    if x.ndim == 3:
+        rows = []
+        for t_idx in range(y3.shape[1]):
+            pred_t = x[:, t_idx, :]
+            design_t = np.column_stack([ones, pred_t])
+            mask = np.isfinite(pred_t).all(axis=1) & np.isfinite(y3[:, t_idx]).all(axis=1)
+            rows.append(_solve_ols_slope(design_t, pred_t, mask, y3[mask, t_idx], min_grp=min_grp))
+        out = np.stack(rows)
+        return out[0] if is_2d else out
+    predictors = x[:, None] if x.ndim == 1 else x
+    x_ok = np.isfinite(predictors).all(axis=1)
+    design = np.column_stack([ones, predictors])
+    all_finite = x_ok & np.isfinite(y3).all(axis=(1, 2))
+    if all_finite.sum() == x_ok.sum():
+        out = _solve_ols_slope(design, predictors, all_finite, y3[all_finite], min_grp=min_grp)
+    else:
+        rows = []
+        for t_idx in range(y3.shape[1]):
+            mask = x_ok & np.isfinite(y3[:, t_idx]).all(axis=1)
+            rows.append(
+                _solve_ols_slope(design, predictors, mask, y3[mask, t_idx], min_grp=min_grp)
+            )
+        out = np.stack(rows)
+    return out[0] if is_2d else out
+
+
 def roi_columns(stems: Sequence[str]) -> dict[str, np.ndarray]:
     """Pair positions of every cortical region."""
     return {
@@ -648,6 +709,7 @@ __all__ = [
     "frame_cluster_table",
     "hemisphere_lateralization",
     "hemisphere_measures",
+    "ols_beta",
     "one_sample_table",
     "pair_difference",
     "pc_alignment_table",
