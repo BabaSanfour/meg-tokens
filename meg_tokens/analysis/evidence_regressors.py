@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from meg_tokens.analysis.lateralization import SPATIAL_RENAME, cluster_rows
+from meg_tokens.analysis.lateralization import SPATIAL_RENAME, cluster_rows, finite_mean
 from meg_tokens.analysis.trials import spd_at_shift
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
 from meg_tokens.behavior.math.inference import one_sample_statistics, subject_summary_row
@@ -174,8 +174,9 @@ def cv_r2_by_speed(
             )
             out[name]["nested"].append(np.where(valid[:, None], fit["nested"], np.nan))
             out[name]["fixed"].append(np.where(valid[None, :, None], fit["fixed"], np.nan))
+    # At long lags, both speeds can have fewer than EVIDENCE_MIN_TRIALS usable trials at early samples.
     return {
-        name: {k: np.nanmean(np.stack(v), axis=0) for k, v in d.items()}
+        name: {k: finite_mean(np.stack(v), axis=0) for k, v in d.items()}
         for name, d in out.items()
         if d["nested"]
     }
@@ -193,7 +194,8 @@ def evidence_target_slice(
     """Extract component, 180-pair, and ROI target arrays and labels for one band."""
     pair = diff[meta_index][:, window]
     pc_y = pc_band[meta_index][:, window]
-    roi_y = np.stack([np.nanmean(pair[..., cols], -1) for cols in rois.values()], -1)
+    # All pairs are missing together on dropped trials, so plain mean avoids empty-slice warnings.
+    roi_y = np.stack([pair[..., cols].mean(axis=-1) for cols in rois.values()], -1)
     targets: list[tuple[str, str, Any]] = [
         *((band, "component", k + 1) for k in range(pc_y.shape[-1])),
         *((band, "pair", name) for name in stems),
@@ -240,29 +242,26 @@ def subject_evidence_fit(
     pc_targets = targets.loc[pcs]
     frames = []
     windows = {const.EVIDENCE_MAIN_WINDOW: slice(None), const.EVIDENCE_LEVEL_WINDOW: level}
-    with np.errstate(invalid="ignore"):
-        for name, fit in {**r2, **r2_pooled}.items():
-            for label, sel in windows.items():
-                r2_w = np.nanmean(fit["nested"][sel], 0)
-                frames.append(targets.assign(model=name, window=label, lag_ms=np.nan, r2=r2_w))
-            if name in const.EVIDENCE_GATE_MODELS and name in r2:
-                for lg, lag in enumerate(const.EVIDENCE_LAGS_MS):
-                    vals = np.nanmean(fit["fixed"][lg][:, pcs], 0)
-                    frames.append(
-                        pc_targets.assign(
-                            model=name,
-                            window=const.EVIDENCE_MAIN_WINDOW,
-                            lag_ms=float(lag),
-                            r2=vals,
-                        )
+    for name, fit in {**r2, **r2_pooled}.items():
+        for label, sel in windows.items():
+            r2_w = finite_mean(fit["nested"][sel], axis=0)
+            frames.append(targets.assign(model=name, window=label, lag_ms=np.nan, r2=r2_w))
+        if name in const.EVIDENCE_GATE_MODELS and name in r2:
+            for lg, lag in enumerate(const.EVIDENCE_LAGS_MS):
+                vals = finite_mean(fit["fixed"][lg][:, pcs], axis=0)
+                frames.append(
+                    pc_targets.assign(
+                        model=name,
+                        window=const.EVIDENCE_MAIN_WINDOW,
+                        lag_ms=float(lag),
+                        r2=vals,
                     )
-        for name, fit in r2_commit.items():
-            r2_c = np.nanmean(fit["nested"], 0)
-            frames.append(
-                targets.assign(
-                    model=name, window=const.EVIDENCE_LEVEL_WINDOW, lag_ms=np.nan, r2=r2_c
                 )
-            )
+    for name, fit in r2_commit.items():
+        r2_c = finite_mean(fit["nested"], axis=0)
+        frames.append(
+            targets.assign(model=name, window=const.EVIDENCE_LEVEL_WINDOW, lag_ms=np.nan, r2=r2_c)
+        )
     pairs = targets["target_type"].eq("pair").to_numpy()
     joint = np.stack([regs["e_filt"], regs["spd"]], axis=3)
     return {
@@ -399,8 +398,8 @@ def comparison_table(r2: pd.DataFrame, replicated: Mapping[str, Sequence[int]]) 
                         "window": window,
                         "model_a": a,
                         "model_b": b,
-                        "mean_r2_a": float(np.nanmean(grp[a])),
-                        "mean_r2_b": float(np.nanmean(grp[b])),
+                        "mean_r2_a": float(finite_mean(grp[a].to_numpy())),
+                        "mean_r2_b": float(finite_mean(grp[b].to_numpy())),
                         "family": f"{kind}:{window}:{'' if ttype == 'component' else target}",
                         **row,
                     }
@@ -426,7 +425,7 @@ def decile_table(
                         "component": int(tgt["target"]),
                         "regressor": f"{reg}_spatial",
                         "decile_idx": dec + 1,
-                        "mean_regressor_val": float(np.nanmean(arr[:, dec, 0])),
+                        "mean_regressor_val": float(finite_mean(arr[:, dec, 0])),
                         "mean_score": st["mean"],
                         "ci95_low": st["ci95_low"],
                         "ci95_high": st["ci95_high"],

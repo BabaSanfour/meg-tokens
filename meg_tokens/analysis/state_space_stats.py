@@ -21,7 +21,7 @@ import pandas as pd
 from scipy import stats
 import statsmodels.api as sm
 
-from meg_tokens.analysis.lateralization import cluster_rows, fit_log_dt_slope
+from meg_tokens.analysis.lateralization import cluster_rows, finite_mean, fit_log_dt_slope
 from meg_tokens.behavior.math.inference import (
     one_sample_statistics,
     paired_subject_statistics,
@@ -187,8 +187,7 @@ def _matched_group_slopes(
             pos_a = np.concatenate([rng.choice(x, k, replace=False) for x, _, k in pairs])
             pos_b = np.concatenate([rng.choice(y, k, replace=False) for _, y, k in pairs])
             for pos, draws in ((pos_a, draws_a), (pos_b, draws_b)):
-                with np.errstate(invalid="ignore"):
-                    mean_traj = np.nanmean(traj[pos], axis=0)
+                mean_traj = finite_mean(traj[pos], axis=0)
                 complete = np.isfinite(mean_traj).all(axis=0)
                 slopes = np.polyfit(t_win, np.where(complete, mean_traj, 0.0), 1)[0]
                 draws.append(np.where(complete, slopes, np.nan))
@@ -1247,7 +1246,7 @@ def build_class_paths_3d(
     for t in trials:
         m = t.query(const.ELIGIBLE_QUERY).groupby(keys)[["dt_ms", "motor_baseline_ms"]].mean()
         dur.append(m.reindex(order).to_numpy().reshape(shape).mean(0))
-    dt, press = np.nanmean(np.stack(dur), 0).T / 1000
+    dt, press = finite_mean(np.stack(dur), 0).T / 1000
     first = const.FIRST_TOKEN_S - dt
     start, stop = np.nanmin(first), np.nanmax(press)
     data, rows = {}, []

@@ -128,6 +128,7 @@ class _TableEmitter:
     shift_s: float
     outputs: list[Path] = field(default_factory=list)
     unavailable_cluster_tests: dict[str, int] = field(default_factory=dict)
+    empty_roi_curve_rows: dict[str, int] = field(default_factory=dict)
 
     def emit(self, subdir: str, name: str, df: pd.DataFrame | list[pd.DataFrame]) -> None:
         if isinstance(df, list) and not df:
@@ -674,11 +675,13 @@ def _cell_lateralization(
     )
     emitter.emit("lateralization", "planned_roi_summary.tsv", roi_summary)
     emitter.emit("lateralization", "planned_roi_half_peak_subjects.tsv", half_peak)
-    emitter.emit(
-        "lateralization",
-        "planned_roi_curves.tsv",
-        lateralization.roi_curve_table(lat, times, spatial.rois),
-    )
+    curves = lateralization.roi_curve_table(lat, times, spatial.rois)
+    emitter.emit("lateralization", "planned_roi_curves.tsv", curves)
+    empty_curves = curves.loc[curves["n_subjects"].eq(0)]
+    emitter.empty_roi_curve_rows = {
+        f"{lock}:{frame}": int(n)
+        for (lock, frame), n in empty_curves.groupby(["lock", "frame"]).size().items()
+    }
     if ctx.shift_s:
         return pd.DataFrame()
     pc_lat = _stack_results(results, "pc_lat") if ctx.full else None
@@ -1074,6 +1077,7 @@ def _run_cell(
         "n_replicated": sum(len(v) for v in gates["replicated"].values()),
         "n_primary_by_label": primary["candidate_label"].value_counts().to_dict(),
         "decimate_dropped_trials": dropped_summary,
+        "token_frame_empty_curve_rows": emitter.empty_roi_curve_rows,
         "untestable_cluster_tests": emitter.unavailable_cluster_tests,
         "n_outputs": len(emitter.outputs),
     }

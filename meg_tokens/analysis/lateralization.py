@@ -34,6 +34,13 @@ from meg_tokens.io import index_by_name
 SPATIAL_RENAME = {"n_regions": "n_pairs", "peak_region": "peak_pair", "regions": "pairs"}
 
 
+def finite_mean(values: np.ndarray, axis: int = 0) -> np.ndarray:
+    """Mean along ``axis`` over finite entries, returning ``NaN`` on empty slices without warning."""
+    arr = np.asarray(values, dtype=float)
+    count = np.isfinite(arr).sum(axis=axis)
+    return np.nansum(arr, axis=axis) / np.where(count > 0, count, np.nan)
+
+
 def decimate_complete(
     data: np.ndarray,
     factor: int = const.LATERALIZATION_DECIMATE_FACTOR,
@@ -240,9 +247,14 @@ def roi_summary_table(
         t = times[lock]
         pre = t <= const.WINDOW_TOL_S
         for roi, cols in rois.items():
-            curves = np.nanmean(arr[..., cols], axis=-1)
+            # All regions are missing together whenever a token-side frame has no trial.
+            curves = arr[..., cols].mean(axis=-1)
             balanced = 0.5 * (curves[:, 0] + curves[:, 1])
-            sign = np.sign(np.nansum(np.nanmean(balanced, axis=0)[t <= 0])) or 1.0
+            # Token-side frames have no data before the first token or after the press;
+            # average only over pre-lock samples where at least one participant has data.
+            has_data = np.isfinite(balanced).any(axis=0) & (t <= 0)
+            pre_mean = finite_mean(balanced[:, has_data], axis=0) if has_data.any() else np.empty(0)
+            sign = np.sign(np.nansum(pre_mean)) or 1.0
             half = np.array(
                 [
                     float(t[pre][np.argmax(v >= 0.5 * np.nanmax(v))])
@@ -331,7 +343,8 @@ def roi_curve_table(
     for (band, lock, frame), arr in lat.items():
         t = times[lock]
         for roi, cols in rois.items():
-            roi_c = np.nanmean(arr[..., cols], axis=-1)
+            # All regions are missing together whenever a token-side frame has no trial.
+            roi_c = arr[..., cols].mean(axis=-1)
             prefix = {"band": band, "frame": frame, "roi_group": roi, "lock": lock}
             frames.append(curve_table(0.5 * (roi_c[:, 0] + roi_c[:, 1]), t, prefix, "mean_diff_db"))
     return pd.concat(frames, ignore_index=True)
@@ -433,7 +446,7 @@ def _commit_dt_quintiles(
                     "speed": speed,
                     "quintile": q + 1,
                     "n_subjects": st["n_subjects"],
-                    "mean_dt_s": float(np.nanmean(arr[:, q, 0])),
+                    "mean_dt_s": float(finite_mean(arr[:, q, 0])),
                     "mean_value": st["mean"],
                     "ci95_low": st["ci95_low"],
                     "ci95_high": st["ci95_high"],
@@ -556,7 +569,7 @@ def subject_commit_dt_effects(
     for measure, vals in hemisphere_measures(values, meta["choice_side"].to_numpy()).items():
         slopes[band, "pair_180", measure, lock] = fit_log_dt_slope(vals, meta, include_speed=True)
         roi_vals = pd.DataFrame(
-            {name: np.nanmean(vals[:, cols], -1) for name, cols in motor_rois.items()},
+            {name: vals[:, cols].mean(axis=-1) for name, cols in motor_rois.items()},
             index=meta.index,
         )
         slopes[band, "roi", measure, lock] = fit_log_dt_slope(
@@ -594,7 +607,7 @@ def alignment_curves(
     """Build concatenated multi-lock ROI lateralization and PC curves for alignment tests."""
     roi_curves = {
         (frame, band, roi): _concat_locks(
-            [np.nanmean(lat[band, lock, frame][..., rois[roi]], -1) for lock in locks]
+            [lat[band, lock, frame][..., rois[roi]].mean(axis=-1) for lock in locks]
         )
         for frame, band, roi in const.ALIGNMENT_ROIS
         if band in bands and (full or frame == "choice")
@@ -630,6 +643,7 @@ __all__ = [
     "commit_dt_tables",
     "curve_table",
     "decimate_complete",
+    "finite_mean",
     "fit_log_dt_slope",
     "frame_cluster_table",
     "hemisphere_lateralization",

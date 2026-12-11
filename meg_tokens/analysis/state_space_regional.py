@@ -19,6 +19,7 @@ from scipy import stats
 from meg_tokens.analysis.lateralization import (
     cluster_rows,
     curve_table,
+    finite_mean,
     fit_log_dt_slope,
     one_sample_table,
     pc_alignment_table,
@@ -76,13 +77,6 @@ def rois_360(sources: Sequence[str], *, frontal_theta: bool = False) -> dict[str
     return {"frontal_theta": frontal, **regions}
 
 
-def _nanmean(values: np.ndarray, axis: int) -> np.ndarray:
-    """NaN-safe mean that returns NaN instead of warning on all-NaN slices."""
-    count = np.isfinite(values).sum(axis=axis)
-    denom = np.where(count > 0, count, np.nan)
-    return np.nansum(values, axis=axis) / denom
-
-
 def _solve_ols_slope(
     design: np.ndarray,
     predictors: np.ndarray,
@@ -133,7 +127,9 @@ def _ols_beta(y: np.ndarray, x: np.ndarray, *, min_grp: int = 0) -> np.ndarray:
 
 def _eog_rms(traces: Sequence[np.ndarray], win_mask: np.ndarray) -> np.ndarray:
     """Per-trial RMS across ``win_mask`` for a sequence of EOG sentinel arrays."""
-    return np.column_stack([np.sqrt(_nanmean(trace[:, win_mask] ** 2, axis=1)) for trace in traces])
+    return np.column_stack(
+        [np.sqrt(finite_mean(trace[:, win_mask] ** 2, axis=1)) for trace in traces]
+    )
 
 
 def _spatiotemporal_clusters(
@@ -220,7 +216,9 @@ def _tonic_run_perm_p(
             mean_perm / np.sqrt(var_perm / n_use),
             np.where(mean_perm == 0, 0.0, np.inf),
         )
-        t_obs = _nanmean(diffs, axis=0) / (np.nanstd(diffs, axis=0, ddof=1) / np.sqrt(n_use))
+        sd_obs = np.full(n_features, np.nan)
+        sd_obs[valid_feat] = np.nanstd(diffs[:, valid_feat], axis=0, ddof=1)
+        t_obs = finite_mean(diffs, axis=0) / (sd_obs / np.sqrt(n_use))
     hits = np.sum(np.abs(t_perm) >= np.abs(t_obs), axis=0)
     return np.where(valid_feat & np.isfinite(t_obs), (1.0 + hits) / (n_perm + 1.0), np.nan)
 
@@ -260,8 +258,8 @@ def _evaluate_tonic_target(
         ]
     )
     table["p_run_perm"] = p_perm
-    table["mean_within_speed_sd"] = _nanmean(within_sd, axis=0)
-    table["mean_abs_diff_minus_within_pair"] = _nanmean(excess, axis=0)
+    table["mean_within_speed_sd"] = finite_mean(within_sd, axis=0)
+    table["mean_abs_diff_minus_within_pair"] = finite_mean(excess, axis=0)
     table["p_exceeds_within"] = np.asarray(exceeds_test.pvalue, dtype=float)
     for key in _ORDER_SUMMARY_KEYS:
         table[f"order_adj_{key}"] = order_df[key].to_numpy(dtype=float)
@@ -346,7 +344,7 @@ def _tonic_band_step(
         adjacency=adj_360,
         space_labels=sources,
     )
-    y_roi = np.column_stack([_nanmean(y_reg[:, cols], axis=1) for cols in rois.values()])
+    y_roi = np.column_stack([y_reg[:, cols].mean(axis=1) for cols in rois.values()])
     _, roi_df, roi_sub_df = _evaluate_tonic_target(
         y_roi,
         splits,
@@ -508,7 +506,7 @@ def subject_feedback_prep(
     x2_base = np.column_stack([spd[err_eligible], log_dt, is_fast])
 
     rim_scalar = [
-        _nanmean(sentinels[key][:, w_scalar], axis=1) for key in ("rim_65_100", "rim_110_140")
+        finite_mean(sentinels[key][:, w_scalar], axis=1) for key in ("rim_65_100", "rim_110_140")
     ]
     y_sentinels = np.column_stack([_eog_rms(eog_traces, w_scalar), *rim_scalar])
     sentinel_betas = {"beta_spd": _ols_beta(y_sentinels[err_eligible], x2_base)}
@@ -544,7 +542,7 @@ def subject_feedback_band(
     err_eligible = prep["err_el"]
     w_cluster = window_mask(t_curve, const.FEEDBACK_CLUSTER_WINDOW_S, tol=const.WINDOW_TOL_S)
     p_cluster = np.swapaxes(p_curve[:, :, w_cluster], 1, 2)
-    roi_curve = np.stack([_nanmean(p_curve[:, cols], axis=1) for cols in rois_fb.values()], axis=-1)
+    roi_curve = np.stack([p_curve[:, cols].mean(axis=1) for cols in rois_fb.values()], axis=-1)
 
     out: dict[str, np.ndarray] = {
         "x2_adj": _ols_beta(p_cluster[err_eligible], prep["x2_eog"]).astype(np.float32),
@@ -559,7 +557,7 @@ def subject_feedback_band(
             components, mean_vec, src_idx = basis
             empty = np.full((t_curve.size, len(src_idx)), np.nan)
             means = [
-                _nanmean(p_curve[mask], axis=0).T[:, src_idx] if mask.any() else empty
+                finite_mean(p_curve[mask], axis=0).T[:, src_idx] if mask.any() else empty
                 for mask in (prep["el_err"], prep["el_cor"])
             ]
             out["pc_ec"] = project_basis(np.stack(means), components, mean_vec).astype(np.float32)
@@ -605,7 +603,7 @@ def _feedback_region_roi_tables(
                 "window_s": window_label,
             }
             map_df = one_sample_table(
-                _nanmean(data[f"{key}_adj"][:, sc_cl_mask, :], axis=1),
+                finite_mean(data[f"{key}_adj"][:, sc_cl_mask, :], axis=1),
                 sources,
                 map_prefix,
                 "mean_val",
@@ -619,7 +617,7 @@ def _feedback_region_roi_tables(
                 prefix = {"band": band, "test_name": test_name, "eog_adjusted": eog_adjusted}
                 roi_frames.append(
                     one_sample_table(
-                        _nanmean(arr[:, sc_mask, :], axis=1),
+                        finite_mean(arr[:, sc_mask, :], axis=1),
                         rois_fb,
                         {**prefix, "window_s": window_label},
                         "mean_val",
@@ -790,7 +788,7 @@ def prepress_dt_tables(
     roi_frames: list[pd.DataFrame] = []
     curve_frames: list[pd.DataFrame] = []
     for band, arr in by_band.items():
-        scalar = _nanmean(arr[:, w_scalar, :], axis=1)
+        scalar = finite_mean(arr[:, w_scalar, :], axis=1)
         reg_prefix = {"band": band, "target_type": "region", "window_s": window_label}
         reg_df = one_sample_table(
             scalar,
@@ -803,7 +801,7 @@ def prepress_dt_tables(
         ).assign(roi_group=roi_groups_by_source)
         region_frames.append(attach_cluster_p(reg_df, clusters_df, "target", ["band"]))
 
-        roi_scalar = np.column_stack([_nanmean(scalar[:, cols], axis=1) for cols in rois.values()])
+        roi_scalar = np.column_stack([scalar[:, cols].mean(axis=1) for cols in rois.values()])
         roi_prefix = {"band": band, "target_type": "roi", "window_s": window_label}
         roi_frames.append(
             one_sample_table(roi_scalar, list(rois), roi_prefix, "mean_beta_logdt", "target")
@@ -811,7 +809,7 @@ def prepress_dt_tables(
         for roi_name, cols in rois.items():
             curve_frames.append(
                 curve_table(
-                    _nanmean(arr[..., cols], axis=-1),
+                    arr[..., cols].mean(axis=-1),
                     times,
                     {"band": band, "roi_group": roi_name},
                     "mean_beta_logdt",
@@ -958,9 +956,9 @@ def subject_decisive_band(
 
     p_enter = np.swapaxes(power[prep["rows"]], 1, 2)
     p_dec = _retime_to_decisive_token(p_enter, dec_times, prep["delta_t"], t_dec)
-    roi_dec = np.stack([_nanmean(p_dec[..., cols], axis=-1) for cols in rois.values()], axis=-1)
-    p_post = _nanmean(p_dec[:, w_post, :], axis=1)
-    roi_post = _nanmean(roi_dec[:, w_post, :], axis=1)
+    roi_dec = np.stack([p_dec[..., cols].mean(axis=-1) for cols in rois.values()], axis=-1)
+    p_post = finite_mean(p_dec[:, w_post, :], axis=1)
+    roi_post = finite_mean(roi_dec[:, w_post, :], axis=1)
     x_eog = prep["designs"][True, "error_minus_correct_adjusted"]
     return {
         "adj_3d": _ols_beta(p_dec, x_eog, min_grp=min_trials).astype(np.float32),
