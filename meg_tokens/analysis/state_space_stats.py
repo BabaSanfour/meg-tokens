@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from coco_pipe.dim_reduction import (
+    apply_pca_score_baseline,
     grouped_bh_fdr,
     match_components,
     permutation_cluster_1samp_table,
@@ -15,6 +16,7 @@ from coco_pipe.dim_reduction import (
 import numpy as np
 import pandas as pd
 from scipy import stats
+from scipy.ndimage import uniform_filter1d
 import statsmodels.api as sm
 from statsmodels.stats.multitest import multipletests
 
@@ -146,6 +148,16 @@ def cluster_unit_fdr(
     components = components.groupby(keys, as_index=False)["p_component"].min()
     adjusted = grouped_bh_fdr(components, family, p_col="p_component", alpha=const.FDR_ALPHA)
     return table.merge(adjusted[[*keys, "q_fdr"]], on=keys, validate="many_to_one")
+
+
+def significant_clusters(clusters_df: pd.DataFrame) -> pd.DataFrame:
+    """Cluster rows with cluster p and Benjamini-Hochberg q below ``FDR_ALPHA``."""
+    return clusters_df.loc[
+        np.isfinite(clusters_df["q_fdr"])
+        & (clusters_df["q_fdr"] < const.FDR_ALPHA)
+        & (clusters_df["p_cluster"] < const.FDR_ALPHA)
+        & np.isfinite(clusters_df["t_start_s"])
+    ]
 
 
 def summarize_replication(
@@ -1764,7 +1776,118 @@ def summarize_projected_variance(
     return pd.DataFrame(rows, columns=cols)
 
 
+def _cluster_time_s(sig: pd.DataFrame, start: float, stop: float) -> float:
+    """Length of the union of the cluster intervals of ``sig`` inside ``[start, stop]``."""
+    lo = sig["t_start_s"].clip(start, stop).to_numpy(dtype=float)
+    hi = sig["t_end_s"].clip(start, stop).to_numpy(dtype=float)
+    total, reach = 0.0, start
+    for a, b in sorted(zip(lo, hi)):
+        total += max(0.0, b - max(a, reach))
+        reach = max(reach, b)
+    return total
+
+
+def build_class_paths_3d(
+    cell: str,
+    decision_class12_by_band: Mapping[str, Mapping[str, Any]],
+    trials: Sequence[pd.DataFrame],
+    naming_df: pd.DataFrame,
+    clusters_df: pd.DataFrame,
+) -> tuple[dict[str, dict[str, np.ndarray]], pd.DataFrame]:
+    """Six class paths in the "urgency" x "choice" x third-component space, commitment lock.
+
+    Classes are trial class x chosen side (``SIX_CONDITIONS``). Per participant, a class value is
+    the mean of its Fast-block and Slow-block class means (both needed); paths, decision times
+    and press times are the means of these values across participants. Scores take the
+    component's ``display_sign``. The "choice" coordinate is centred, per trial class and time,
+    on the mean of the right-choice and left-choice paths; all three coordinates are smoothed with
+    a moving average of ``TRAJECTORY_SMOOTH_S``. Each path is cut from its first token, at
+    -(mean decision time - ``FIRST_TOKEN_S``), to its press, at the mean motor baseline, and
+    shifted so that its first sample is the origin; samples outside are NaN.
+
+    A band is drawn when one component is named "urgency", another "choice", and a third
+    replicated component exists. The third axis is the remaining replicated component with the
+    longest union of significant A2a clusters (``A2A_CLUSTER_CONTRASTS``) between the earliest
+    first token and the latest press; ties go to the lower component number.
+    """
+    cols = (
+        "cell band urgency_component choice_component third_component third_cluster_time_s "
+        "window_start_s window_end_s"
+    ).split()
+    classes = list(const.SIX_CONDITIONS)
+    per_sub = np.full((len(trials), len(const.TASK_CONDITION_KEYS), len(classes), 2), np.nan)
+    for s_i, tr in enumerate(trials):
+        for k_i, speed in enumerate(const.TASK_CONDITION_KEYS):
+            for c_i, c6 in enumerate(classes):
+                sel = tr.query(const.TWELVE_CONDITION_QUERIES[f"{speed}-{c6}"])
+                if not sel.empty:
+                    vals = sel[["dt_ms", "motor_baseline_ms"]].mean().to_numpy(dtype=float)
+                    per_sub[s_i, k_i, c_i] = vals / 1000.0
+    dt_s, press_s = np.nanmean(per_sub.mean(axis=1), axis=0).T
+    first_s = -(dt_s - const.FIRST_TOKEN_S)
+    start, stop = float(np.nanmin(first_s)), float(np.nanmax(press_s))
+
+    signs, reps = _naming_maps(naming_df)
+    primary = naming_df.loc[naming_df["gate_status"].eq("primary")]
+    sig = significant_clusters(clusters_df)
+    sig = sig.loc[sig["contrast"].isin(const.A2A_CLUSTER_CONTRASTS)]
+    datasets: dict[str, dict[str, np.ndarray]] = {}
+    rows: list[dict[str, Any]] = []
+    for band, dat in decision_class12_by_band.items():
+        named = primary.loc[primary["band"].eq(band)]
+        role = dict(zip(named["candidate_label"], named["component"].astype(int)))
+        urg, cho = role.get("urgency"), role.get("choice")
+        rest = sorted(
+            c for (b, c), rep in reps.items() if b == band and rep and c not in (urg, cho)
+        )
+        if urg is None or cho is None or urg == cho or not rest:
+            continue
+        sig_b = sig.loc[sig["band"].eq(band)]
+        c_time = {
+            c: _cluster_time_s(sig_b.loc[sig_b["component"].eq(c)], start, stop) for c in rest
+        }
+        third = max(rest, key=lambda c: c_time[c])
+        comps = [urg, cho, third]
+
+        times = np.asarray(dat["times"], dtype=float)
+        idx = index_by_name(dat["names"])
+        sc = np.asarray(dat["scores"], dtype=float)[..., [c - 1 for c in comps]]
+        cnt = np.asarray(dat["counts"], dtype=int)
+        sign = np.array([_sign(signs, band, c) for c in comps])
+        pooled, n_subjects = [], []
+        for c6 in classes:
+            f_i, w_i = idx[f"fast-{c6}"], idx[f"slow-{c6}"]
+            both = (cnt[:, f_i] >= 1) & (cnt[:, w_i] >= 1)
+            pooled.append(0.5 * (sc[both, f_i] + sc[both, w_i]).mean(axis=0))
+            n_subjects.append(int(both.sum()))
+        # (trial class, chosen side, time, axis): centre "choice" on the mean of the two sides.
+        paths = (sign * np.stack(pooled)).reshape(len(const.TRIAL_CLASSES), 2, times.size, 3)
+        paths[..., 1] -= paths[..., 1].mean(axis=1, keepdims=True)
+        paths = paths.reshape(len(classes), times.size, 3)
+        n_smooth = int(round(const.TRAJECTORY_SMOOTH_S / float(np.median(np.diff(times)))))
+        paths = uniform_filter1d(paths, n_smooth, axis=1, mode="nearest")
+        cut = np.full(paths.shape, np.nan)
+        for c_i in range(len(classes)):
+            j0 = int(np.argmin(np.abs(times - first_s[c_i])))
+            j1 = int(np.argmin(np.abs(times - press_s[c_i]))) + 1
+            seg = pd.DataFrame(paths[c_i, j0:j1].T)
+            cut[c_i, j0:j1] = apply_pca_score_baseline(times[j0:j1], seg, n_points=1).to_numpy().T
+        datasets[band] = {
+            "times": times,
+            "class_names": np.array(classes, dtype="S"),
+            "components": np.array(comps, dtype=int),
+            "n_subjects": np.array(n_subjects, dtype=int),
+            "t_first_token_s": first_s,
+            "t_press_s": press_s,
+            "paths": cut,
+        }
+        row = (cell, band, urg, cho, third, c_time[third], start, stop)
+        rows.append(dict(zip(cols, row, strict=True)))
+    return datasets, pd.DataFrame(rows, columns=cols)
+
+
 __all__ = [
+    "build_class_paths_3d",
     "build_naming_criteria",
     "compute_anatomical_loadings",
     "compute_commitment_dt_regression",

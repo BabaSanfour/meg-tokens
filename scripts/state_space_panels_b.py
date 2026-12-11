@@ -1,4 +1,4 @@
-"""Render the standalone PR-B state-space panels (main cell) from saved tables only."""
+"""Render the standalone PR-B state-space panels from saved tables only."""
 
 from __future__ import annotations
 
@@ -8,9 +8,11 @@ from pathlib import Path
 
 import h5py
 import matplotlib
+from matplotlib.colors import to_rgb
 from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import blended_transform_factory
 import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d.art3d import Line3DCollection
 import numpy as np
 import pandas as pd
 from behavior_figure1 import (
@@ -720,6 +722,145 @@ def panel_a2i_toward_chosen_errors(
     return written
 
 
+# Camera of the 3D class paths: "urgency" runs left to right and "choice" upwards, so their
+# plane faces the reader; the third component points into the page at a slight angle.
+TRAJ_VIEW = {"elev": 12.0, "azim": -72.0}
+# Dash and gap length of left-choice paths, in seconds of path time.
+LEFT_DASH_S = 0.04
+TRAJ_SIGN_NOTE = (
+    "Principal component sign is arbitrary; each score is multiplied by −1 where needed so that "
+    'the component named "urgency" rises before the press and, for the other components, a '
+    "qualifying Right − Left difference is positive or else the mean slope before the press is "
+    "nonnegative."
+)
+
+
+def panel_a2g_trajectories_3d(
+    layout: Layout, naming_df: DF, out_dir: Path, *, cell: str
+) -> list[Path]:
+    """Panel A2g: six class paths in the "urgency" x "choice" x third-component space.
+
+    One 3D plot per band of ``class_paths_3d_axes.tsv``; none when the table has no row.
+    Plot axes: x "urgency", vertical "choice", depth the third component.
+    """
+    table = load_table(layout.table("trajectories", "class_paths_3d_axes.tsv", cell))
+    written: list[Path] = []
+    path = layout.table("trajectories", "class_paths_3d.h5", cell)
+    with h5py.File(path, "r") as handle:
+        for row in table.itertuples(index=False):
+            band, sym = str(row.band), style.BAND_SYMBOLS.get(str(row.band), str(row.band))
+            grp = handle[band]
+            times = grp["times"][:]
+            paths = grp["paths"][:][..., [0, 2, 1]]
+            names = [n.decode() for n in grp["class_names"][:]]
+            n_sub = grp["n_subjects"][:]
+            j_commit = int(np.argmin(np.abs(times)))
+            with paper_style():
+                fig = plt.figure(figsize=(120 / 25.4, 105 / 25.4))
+                ax = fig.add_axes((0.02, 0.13, 0.94, 0.85), projection="3d", computed_zorder=False)
+                for name, xyz in zip(names, paths, strict=True):
+                    cls, side = name.split("-")
+                    rgb = to_rgb(style.CLASS_COLORS[cls])
+                    fin = np.isfinite(xyz[:, 0])
+                    pts, t_pts = xyz[fin], times[fin]
+                    seg = np.stack([pts[:-1], pts[1:]], axis=1)
+                    fade = np.linspace(0.25, 1.0, len(seg)) ** 1.2
+                    keep = np.ones(len(seg), dtype=bool)
+                    if side == "left":
+                        keep = ((t_pts[:-1] - t_pts[0]) // LEFT_DASH_S) % 2 == 0
+                    colors = [(*rgb, a) for a in fade[keep]]
+                    ax.add_collection3d(Line3DCollection(seg[keep], colors=colors, linewidths=1.0))
+                    marks = [(pts[-1], "D", 12)]
+                    if fin[j_commit]:
+                        marks.append((xyz[j_commit], "o", 14))
+                    for point, marker, size in marks:
+                        ax.scatter(
+                            *point[:, None],
+                            marker=marker,
+                            s=size,
+                            color=rgb,
+                            edgecolors="white",
+                            linewidths=0.4,
+                            depthshade=False,
+                            zorder=5,
+                        )
+                ax.scatter([0], [0], [0], marker="s", s=14, color=style.INK, depthshade=False)
+                drawn = np.vstack([paths.reshape(-1, 3), np.zeros((1, 3))])
+                lo, hi = np.nanmin(drawn, axis=0), np.nanmax(drawn, axis=0)
+                pad = 0.03 * (hi - lo)
+                ax.set(xlim=(lo[0] - pad[0], hi[0] + pad[0]), ylim=(lo[1] - pad[1], hi[1] + pad[1]))
+                ax.set_zlim(lo[2] - pad[2], hi[2] + pad[2])
+                ax.set_xlabel(f"{sym} PC{row.urgency_component} · “urgency”")
+                ax.set_ylabel(f"{sym} PC{row.third_component}")
+                ax.set_zlabel(f"{sym} PC{row.choice_component} · “choice”")
+                for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+                    axis.set_pane_color((1.0, 1.0, 1.0, 0.0))
+                    axis.set_major_locator(MaxNLocator(nbins=3))
+                ax.grid(False)
+                ax.view_init(**TRAJ_VIEW)
+                class_key = [
+                    ({"color": style.CLASS_COLORS[c], "lw": 1.2}, c.capitalize())
+                    for c in const.TRIAL_CLASSES
+                ]
+                side_key = [
+                    ({"color": style.INK, "lw": 1.0, "ls": style.SIDE_LINESTYLES[sd]}, sd.title())
+                    for sd in const.SIDE_LABELS
+                ]
+                marker_key = [
+                    ({"color": style.INK, "lw": 0, "marker": m, "ms": 3.5}, label)
+                    for m, label in (
+                        ("s", "First token (origin)"),
+                        ("o", "Estimated commitment"),
+                        ("D", "Press"),
+                    )
+                ]
+                legend_row(fig, [("Trial class", class_key), ("Chosen side", side_key)], y=0.07)
+                legend_row(fig, [("Markers", marker_key)], y=0.03)
+                harmonize_text(fig)
+            n_lo, n_hi = int(n_sub.min()), int(n_sub.max())
+            n_text = f"{n_lo}" if n_lo == n_hi else f"{n_lo} to {n_hi}"
+            press_ms = 1000.0 * float(np.nanmean(grp["t_press_s"][:]))
+            u, c, z = row.urgency_component, row.choice_component, row.third_component
+            lead = (
+                f'{sym} PC{u} "urgency", {sym} PC{c} "choice" and {sym} PC{z} '
+                f"({style.STATE_SPACE_CELL_LABELS[cell]}); time zero is estimated commitment "
+                "(button press minus the participant's simple reaction time). Each path is one "
+                "trial class and chosen side: for each participant, the mean of the Fast-block and "
+                "Slow-block class means (Fast and Slow pooled), then the mean across participants "
+                f"({n_text} participants per path). A path starts at its class's first token, "
+                f"which appears {1000 * const.FIRST_TOKEN_S:.0f} ms after the go cue; its time "
+                "before estimated commitment is the class's mean decision time (go cue to "
+                f"estimated commitment) minus {1000 * const.FIRST_TOKEN_S:.0f} ms. A path ends at "
+                f"the press ({press_ms:.0f} ms after estimated commitment on average). "
+                "Each path is shifted so that its first sample is the origin (black square); "
+                "circles mark estimated commitment and diamonds the press. Before the shift, the "
+                '"choice" coordinate is centred, at each time and for each trial class, on the '
+                "mean of the right-choice and left-choice paths. All three coordinates are "
+                f"smoothed with a {const.TRAJECTORY_SMOOTH_S:.1f} s moving average. Third axis: "
+                "of the band's other replicated components, the one with the longest time inside "
+                "the significant Right − Left or Fast − Slow clusters drawn in A2a between the "
+                f"earliest first token and the latest press ({row.window_start_s:+.2f} to "
+                f"{row.window_end_s:+.2f} s; ties go to the lower component number): {sym} PC{z}, "
+                f"{1000 * row.third_cluster_time_s:.0f} ms. Colour: trial class; solid lines: "
+                "right choices; dashed lines: left choices; each path fades from pale at the first "
+                "token to solid at the press. The paths are descriptive; no statistical test is "
+                "made on them."
+            )
+            stem = "panel_A2g_trajectories_3d" + (f"_{band}" if len(table) > 1 else "")
+            written.extend(
+                finish_panel(
+                    fig,
+                    out_dir,
+                    stem,
+                    lead,
+                    naming_df,
+                    [(band, int(u)), (band, int(c)), (band, int(z))],
+                    sign_note=TRAJ_SIGN_NOTE,
+                )
+            )
+    return written
+
+
 def render_pr_b_panels(
     analysis_root: str | Path,
     steps_root: str | Path,
@@ -727,7 +868,10 @@ def render_pr_b_panels(
     subjects_dir: str | Path | None = None,
     surfaces: surface.CorticalSurfaces | None = None,
 ) -> list[Path]:
-    """Re-render the PR-A panels with the final names, then the PR-B panels (main cell)."""
+    """Re-render the PR-A panels with the final names, then the PR-B panels.
+
+    Main cell only, except A2g, which is also drawn for each other full cell.
+    """
     layout = Layout(analysis_root)
     cell = const.DEFAULT_STATE_SPACE_CELL
     written = render_pr_a_panels(
@@ -749,6 +893,18 @@ def render_pr_b_panels(
         panel_a1e_visual_check_sheet(layout, steps, naming, out, surfaces),
         panel_a2c_separation_vs_level(layout, steps, naming, out),
         panel_a2i_toward_chosen_errors(layout, naming, out, commit_to_press_s(steps)),
+        panel_a2g_trajectories_3d(layout, naming, out, cell=cell),
+        *(
+            panel_a2g_trajectories_3d(
+                layout,
+                load_table(layout.table("components", "naming_criteria.tsv", other)),
+                layout.figures_dir(other),
+                cell=other,
+            )
+            for other in const.FULL_STATE_SPACE_CELLS
+            if other != cell
+            and layout.table("trajectories", "class_paths_3d_axes.tsv", other).is_file()
+        ),
         panel_a5a_efilt_vs_spd(layout, naming, out, surfaces, sources),
         panel_a5b_lag_profiles_and_vif(layout, naming, out),
         panel_a7a_motor_choice(layout, naming, out),

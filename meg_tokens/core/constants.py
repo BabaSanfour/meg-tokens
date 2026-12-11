@@ -357,6 +357,11 @@ SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_only": (-1.25, 0.0),
 }
 TRAJECTORY_DECIMATE_FACTOR: Final[int] = 6
+# First token onset after the go cue, in s (docs/behavior.md).
+FIRST_TOKEN_S: Final[float] = 0.214
+# Class paths in 3D: moving-average span (s); A2a cluster contrasts that rank the third axis.
+TRAJECTORY_SMOOTH_S: Final[float] = 0.2
+A2A_CLUSTER_CONTRASTS: Final[tuple[str, ...]] = ("fast_minus_slow", "right_minus_left")
 
 # Planned literature regions (DM_REGIONS_LITERATURE_2026-12-07.md), reported inside regional maps
 PLANNED_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {

@@ -21,6 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from meg_tokens.analysis.state_space_stats import significant_clusters
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as const
 from meg_tokens.io import (
     StateSpaceAnalysisLayout as Layout,
@@ -105,8 +106,6 @@ COMMIT_DT_TABLE = "commit_level_vs_dt.tsv"
 COMMIT_DT_SLOPES_TABLE = "commit_level_vs_dt_slopes.tsv"
 RISE_WINDOW = "pre_500ms_minus_pre_go"
 SLOPE_LABEL = "Slope on log\ndecision time (a.u.)"
-# First token, about 214 ms after the go cue (docs/behavior.md).
-FIRST_TOKEN_S = 0.214
 
 
 def where_rows(df: DF, **eq: Any) -> DF:
@@ -257,12 +256,7 @@ def _condition_curves(
 def draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> None:
     if clusters_df.empty:
         return
-    sig = clusters_df.loc[
-        np.isfinite(clusters_df["q_fdr"])
-        & (clusters_df["q_fdr"] < const.FDR_ALPHA)
-        & (clusters_df["p_cluster"] < const.FDR_ALPHA)
-        & np.isfinite(clusters_df["t_start_s"])
-    ]
+    sig = significant_clusters(clusters_df)
     if sig.empty:
         return
     ymin, ymax = ax.get_ylim()
@@ -726,7 +720,7 @@ def panel_a2a_named_timecourses(
 ) -> PanelOut:
     """Panel A2a: commitment-locked condition time courses with cluster bars."""
     clusters = load_table(layout.table("timecourses", "lock-decision_clusters.tsv"))
-    bar_colors = {"fast_minus_slow": style.INK_MUTED, "right_minus_left": style.INK}
+    bar_colors = dict(zip(const.A2A_CLUSTER_CONTRASTS, (style.INK_MUTED, style.INK)))
     conditions = [
         (key, const.CONDITION_BY_KEY[key], side)
         for key in const.TASK_CONDITION_KEYS
@@ -1042,7 +1036,7 @@ def panel_a2h_quintile_timecourses(
             const.WINDOWS["go"],
             (-0.5, 0.0, 0.5, 1.0),
             "time 0 at the go cue (thin vertical line: first token, "
-            f"{1000 * FIRST_TOKEN_S:.0f} ms after the go cue)",
+            f"{1000 * const.FIRST_TOKEN_S:.0f} ms after the go cue)",
         ),
         "enter": (
             "panel_A2h_quintiles_press",
@@ -1075,7 +1069,7 @@ def panel_a2h_quintile_timecourses(
             pooled = 0.5 * (sc[:, q_idx[f"fast-q{k}"], keep] + sc[:, q_idx[f"slow-q{k}"], keep])
             ax.plot(times[keep], np.nanmean(pooled, axis=0), color=color)
         if lock == "go":
-            ax.axvline(FIRST_TOKEN_S, color=style.INK_MUTED, lw=0.5)
+            ax.axvline(const.FIRST_TOKEN_S, color=style.INK_MUTED, lw=0.5)
         draw_cluster_bars(ax, where_rows(clusters, band=band, component=comp), bar_colors)
         ax.set_xlim(window)
 

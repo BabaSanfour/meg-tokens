@@ -364,3 +364,145 @@ def test_toward_chosen_errors_choice_and_evidence_components_exact() -> None:
     none, none_curves = ss.compute_toward_chosen_errors(records, {"beta": []}, labels)
     assert none.empty and list(none.columns) == PR_B_TABLES["toward_chosen_errors.tsv"]
     assert none_curves == {}
+
+
+def _class_path_inputs(n_comp: int = 3) -> tuple[dict[str, object], list[pd.DataFrame]]:
+    """Four participants, 12 classes on a 0.01 s grid; press 0.2 s after estimated commitment.
+
+    Class decision times average 814, 1114 and 1314 ms (easy, ambiguous, misleading), so the first
+    tokens lie at -0.6, -0.9 and -1.1 s. PC1 is 1 x (p + 1) x t in Fast and 3 x (p + 1) x t in Slow;
+    PC2 is (class index + 1) x t; PC3 is -3 t on right choices and +t on left choices. Participant
+    4 has no Slow easy-left trials.
+    """
+    times = np.round(np.arange(-200, 101) * 0.01, 10)
+    scores = np.zeros((4, 12, times.size, n_comp))
+    counts = np.full((4, 12), 5)
+    dt_by_class = {"easy": 814.0, "ambiguous": 1114.0, "misleading": 1314.0}
+    cols = "primary_analysis_eligible condition trial_class_name choice_side dt_ms"
+    rows: list[list[tuple[object, ...]]] = [
+        [(False, "Fast", "easy", 1, 9000.0, 200.0)] for _ in range(4)
+    ]
+    for i, name in enumerate(C.TWELVE_CONDITIONS):
+        speed, cls, side = name.split("-")
+        c6 = C.SIX_CONDITIONS.index(f"{cls}-{side}")
+        cell_dt = dt_by_class[cls] + (-100.0 if speed == "fast" else 100.0)
+        for p in range(4):
+            if (p, name) == (3, "slow-easy-left"):
+                counts[p, i], scores[p, i] = 0, np.nan
+                continue
+            scores[p, i, :, 0] = (1.0 if speed == "fast" else 3.0) * (p + 1) * times
+            scores[p, i, :, 1] = (c6 + 1) * times
+            scores[p, i, :, 2] = (-3.0 if side == "right" else 1.0) * times
+            rows[p].extend(
+                (True, C.CONDITION_BY_KEY[speed], cls, C.SIDE_CODE_BY_LABEL[side], dt, 200.0)
+                for dt in (cell_dt - 50.0, cell_dt + 50.0)
+            )
+    view = {"times": times, "scores": scores, "names": list(C.TWELVE_CONDITIONS), "counts": counts}
+    return view, [pd.DataFrame(r, columns=[*cols.split(), "motor_baseline_ms"]) for r in rows]
+
+
+def _path_naming(rows: list[tuple[str, int, bool, str, str, float]]) -> pd.DataFrame:
+    cols = "band component replicated candidate_label gate_status display_sign"
+    return pd.DataFrame(rows, columns=cols.split())
+
+
+def _path_clusters(rows: list[tuple[object, ...]]) -> pd.DataFrame:
+    cols = "band component contrast t_start_s t_end_s p_cluster q_fdr"
+    return pd.DataFrame(rows, columns=cols.split())
+
+
+def test_class_paths_3d_pooling_origin_and_first_tokens_exact() -> None:
+    view, trials = _class_path_inputs()
+    naming = _path_naming(
+        [
+            ("beta", 1, True, "urgency", "primary", 1.0),
+            ("beta", 2, True, "evidence", "gate_unmet", 1.0),
+            ("beta", 3, True, "choice", "primary", -1.0),
+        ]
+    )
+    clusters = _path_clusters(
+        [
+            ("beta", 2, "right_minus_left", -0.5, -0.3, 0.01, 0.02),
+            ("beta", 2, "fast_minus_slow", -0.4, -0.2, 0.01, 0.02),
+            ("beta", 2, "right_minus_left", 0.1, 0.6, 0.01, 0.02),
+            ("beta", 2, "right_minus_left", -0.9, -0.7, 0.01, 0.2),
+            ("beta", 2, "easy_minus_misleading", -1.0, -0.8, 0.001, 0.001),
+            ("beta", 2, "fast_minus_slow", np.nan, np.nan, np.nan, 1.0),
+        ]
+    )
+    ds, axes = ss.build_class_paths_3d("dss_sloreta", {"beta": view}, trials, naming, clusters)
+    assert list(axes.columns) == PR_B_TABLES["class_paths_3d_axes.tsv"]
+    assert set(ds["beta"]) == set(PR_B_TABLES["class_paths_3d.h5"])
+    # Union of the significant Right - Left and Fast - Slow clusters inside [-1.1, 0.2] s:
+    # [-0.5, -0.2] and [0.1, 0.2].
+    row = axes.iloc[0]
+    assert row[["band", "urgency_component", "choice_component", "third_component"]].tolist() == [
+        "beta",
+        1,
+        3,
+        2,
+    ]
+    got = row[["third_cluster_time_s", "window_start_s", "window_end_s"]].to_numpy(dtype=float)
+    assert got == pytest.approx([0.4, -1.1, 0.2], abs=1e-9)
+    b = ds["beta"]
+    assert b["components"].tolist() == [1, 3, 2]
+    assert b["n_subjects"].tolist() == [4, 3, 4, 4, 4, 4]
+    first = [-0.6, -0.6, -0.9, -0.9, -1.1, -1.1]
+    assert b["t_first_token_s"] == pytest.approx(first, abs=1e-9)
+    assert b["t_press_s"] == pytest.approx([0.2] * 6, abs=1e-9)
+    # Slopes after pooling: PC1 the mean over participants of 2 (p + 1) (5; 4 without
+    # participant 4); PC3 signed and centred on the mean of the two sides: 2 and -2; PC2 class + 1.
+    slopes = np.array(
+        [[5.0, 4.0, 5.0, 5.0, 5.0, 5.0], [2.0, -2.0] * 3, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]]
+    ).T
+    times = view["times"]
+    for c_i, t0 in enumerate(first):
+        on = (times > t0 - 1e-9) & (times < 0.2 + 1e-9)
+        path = b["paths"][c_i]
+        assert np.isfinite(path[:, 0]).tolist() == on.tolist()
+        assert path[on][0].tolist() == [0.0, 0.0, 0.0]
+        want = (times[on] - times[on][0])[:, None] * slopes[c_i]
+        np.testing.assert_allclose(path[on], want, atol=1e-9)
+
+
+def test_class_paths_3d_third_axis_rule_ties_and_named_bands_exact() -> None:
+    view, trials = _class_path_inputs(n_comp=6)
+    beta = [
+        ("beta", 1, True, "urgency", "primary", 1.0),
+        ("beta", 2, True, "choice", "primary", 1.0),
+        *(("beta", c, True, "urgency", "gate_unmet", 1.0) for c in (3, 4, 5)),
+        ("beta", 6, False, "urgency", "gate_unmet", 1.0),
+    ]
+    others = [
+        ("alpha", 1, True, "urgency", "primary", 1.0),
+        ("alpha", 2, True, "choice", "gate_unmet", 1.0),
+        ("alpha", 3, True, "urgency", "gate_unmet", 1.0),
+        ("theta", 1, True, "urgency", "primary", 1.0),
+        ("theta", 1, True, "choice", "primary", 1.0),
+        ("theta", 2, True, "urgency", "gate_unmet", 1.0),
+    ]
+    clusters = _path_clusters(
+        [
+            ("beta", 1, "right_minus_left", -1.0, 0.0, 0.001, 0.001),
+            ("beta", 3, "right_minus_left", -0.5, -0.3, 0.01, 0.02),
+            ("beta", 4, "fast_minus_slow", -0.6, -0.3, 0.01, 0.02),
+            ("beta", 5, "right_minus_left", -0.3, 0.0, 0.01, 0.02),
+            ("beta", 6, "right_minus_left", -1.0, 0.0, 0.001, 0.001),
+        ]
+    )
+    bands = {b: view for b in ("beta", "alpha", "theta")}
+    ds, axes = ss.build_class_paths_3d(
+        "dss_sloreta", bands, trials, _path_naming(beta + others), clusters
+    )
+    # PC4 and PC5 tie at 0.3 s; the lower number wins. Alpha has no "choice"; in theta
+    # "urgency" and "choice" are the same component.
+    assert list(ds) == ["beta"] and axes["band"].tolist() == ["beta"]
+    assert axes[["third_component", "third_cluster_time_s"]].iloc[0].tolist() == pytest.approx(
+        [4, 0.3], abs=1e-9
+    )
+    no_choice = [r if r[3] != "choice" else (*r[:4], "gate_unmet", 1.0) for r in beta]
+    ds0, axes0 = ss.build_class_paths_3d(
+        "dss_sloreta", {"beta": view}, trials, _path_naming(no_choice), clusters
+    )
+    assert ds0 == {} and axes0.empty
+    assert list(axes0.columns) == PR_B_TABLES["class_paths_3d_axes.tsv"]

@@ -592,6 +592,11 @@ PR_B_TABLES: dict[str, list[str]] = {
         "k_cells_named_pair.tsv": _K_CELLS,
         "toward_chosen_errors.tsv": "band component assigned_label lock window set_or_contrast "
         "n_subjects n_subjects_excluded mean ci95_low ci95_high t p p_holm median_dt_s",
+        "class_paths_3d_axes.tsv": "cell band urgency_component choice_component third_component "
+        "third_cluster_time_s window_start_s window_end_s",
+        # Datasets in each <band> group of the class paths file.
+        "class_paths_3d.h5": "times class_names components n_subjects t_first_token_s t_press_s "
+        "paths",
         # Datasets in each <band>/pc<k> group of the curves file.
         "toward_chosen_error_curves.h5": "times subjects "
         + " ".join(
@@ -1098,6 +1103,25 @@ def _run_pr_b_cell(
             "timecourses", "toward_chosen_error_curves.h5", cell, shift_s=shift
         )
         outputs.append(_write_h5(curves_path, toward_curves, {"cell": cell, "time_shift_s": shift}))
+    if full and shift == 0.0:
+        clusters = load_table(
+            require_file(
+                layout.table("timecourses", "lock-decision_clusters.tsv", cell),
+                purpose=f"{cell} lock-decision_clusters.tsv (A2a)",
+            )
+        )
+        trials = [
+            load_table(
+                require_file(steps.trial_table(subject=s, lock="decision"), purpose="trial table")
+            )
+            for s in subjects
+        ]
+        paths, axes_df = stats.build_class_paths_3d(
+            cell, _split_view(projs["decision"], bands, "class12"), trials, naming, clusters
+        )
+        emit("trajectories", "class_paths_3d_axes.tsv", axes_df)
+        paths_file = layout.table("trajectories", "class_paths_3d.h5", cell)
+        outputs.append(_write_h5(paths_file, paths, {"cell": cell}))
     for name, frame in a5_tables.items():
         emit("evidence_regressors", name, frame)
     for name, frame in lat_tables.items():
