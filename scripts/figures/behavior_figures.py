@@ -10,7 +10,7 @@
 
 Usage::
 
-    python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>
+    python scripts/figures/behavior_figures.py <data_root> <predictive_dir> <out_dir>
 
 ``data_root`` holds ``derivatives/sub-group/beh`` (the group derivatives).
 """
@@ -606,7 +606,7 @@ def residual_panels(ax_correct, ax_error, tables: BehaviorTableSet) -> None:
 
 
 def predictive_profile_panel(ax, profile: pd.DataFrame, scale: str, ylabel: str) -> None:
-    """Observed and model-predicted evidence at commitment over decision time (A1)."""
+    """Observed and model-predicted evidence at commitment over decision time."""
     observed = profile.loc[(profile["source"] == "observed") & (profile["scale"] == scale)]
     n_subjects = observed["subject"].nunique()
     counts = observed.groupby("time_bin_center_s")["subject"].nunique()
@@ -730,7 +730,7 @@ def predictive_kernel_panel(ax, kernel: pd.DataFrame) -> None:
 
 
 def kernel_difference_with_models(ax, tables: BehaviorTableSet, kernel: pd.DataFrame) -> None:
-    """Fast - Slow kernel weight per jump with Bonferroni markers and model predictions (A1)."""
+    """Fast - Slow kernel weight per jump with Bonferroni markers and model predictions."""
     stats = tables.analysis("reversecorrelationstats")
     rows = stats.loc[
         (stats["metric"] == "logistic_weight") & (stats["condition"] == "fast_vs_slow")

@@ -1,4 +1,4 @@
-"""Statistical analyses A1 and A2, commitment-DT regressions, loading and variance tables."""
+"""State-space statistics: component naming, time-course tests, decision-time slopes, loadings."""
 
 from __future__ import annotations
 
@@ -680,27 +680,21 @@ def build_naming_criteria(
                 g_pass: Any = False
                 g_status = "not_replicated"
                 g_rank_t = np.nan
-                caveat_note = ""
+            elif is_urg:
+                anat_pass = bool(urg_qual)
+                g_pass = bool(anat_pass and urg_rise is True and urg_same is True)
+                g_status = "gate_unmet"
+                g_rank_t = urg_rank_t
+            elif is_ch:
+                anat_pass = any(s in ch_set for s in top3_list)
+                g_pass = pd.NA
+                g_status = "provisional"
+                g_rank_t = ch_rank_t
             else:
-                caveats = ["visual_event_caveat"] if (vis_flag or band == "alpha") else []
-                if ins_flag or (is_urg and urg_qual == ["Insular and Frontal Opercular Cortex"]):
-                    caveats.append("insula_hauk2011_3cm_operculum_caveat")
-                caveat_note = "; ".join(caveats)
-                if is_urg:
-                    anat_pass = bool(urg_qual)
-                    g_pass = bool(anat_pass and urg_rise is True and urg_same is True)
-                    g_status = "gate_unmet"
-                    g_rank_t = urg_rank_t
-                elif is_ch:
-                    anat_pass = any(s in ch_set for s in top3_list)
-                    g_pass = pd.NA
-                    g_status = "provisional_pending_a5_a7"
-                    g_rank_t = ch_rank_t
-                else:
-                    anat_pass = pd.NA
-                    g_pass = pd.NA
-                    g_status = "provisional_pending_a5_a7"
-                    g_rank_t = np.nan
+                anat_pass = pd.NA
+                g_pass = pd.NA
+                g_status = "provisional"
+                g_rank_t = np.nan
             rows.append(
                 {
                     "cell": cell,
@@ -719,7 +713,7 @@ def build_naming_criteria(
                     "urgency_same_pass": urg_same if (replicated and is_urg) else pd.NA,
                     "choice_rl_pass": ch_rl_pass if (replicated and is_ch) else pd.NA,
                     "choice_err_ch_pass": ch_ec_pass if (replicated and is_ch) else pd.NA,
-                    "choice_a7_pass": pd.NA,
+                    "choice_lateralization_pass": pd.NA,
                     "evidence_spd_pass": pd.NA,
                     "evidence_efilt_pass": pd.NA,
                     "gate_pass": g_pass,
@@ -728,9 +722,6 @@ def build_naming_criteria(
                     "gate_status": g_status,
                     "assigned_quoted_label": "",
                     "assigning_test": "",
-                    "visual_check_status": "pending",
-                    "visual_check_note": "",
-                    "caveat_note": caveat_note,
                     "display_sign": sign,
                 }
             )
@@ -774,7 +765,7 @@ def compute_lock_timecourse_clusters(
     display_signs: Mapping[tuple[str, int], float] | None = None,
     time_shift_s: float = 0.0,
     eval_windows_s: Mapping[str, tuple[float, float]] | None = None,
-    seed: int = const.STATE_SPACE_STATS_SEED_BASE + const.STATS_SEED_OFFSETS["A2"],
+    seed: int = const.CLUSTER_PERMUTATION_SEED,
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
     n_jobs: int = 1,
 ) -> pd.DataFrame:
@@ -904,7 +895,7 @@ def compute_shared_quintile_fast_vs_slow(
     Participants without both speeds in every bin are left out. Two-sided one-sample t-test;
     ``p_holm`` is Holm-adjusted across the named components within each window.
     """
-    win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
+    win_map = const.SCALAR_WINDOWS_S if windows_s is None else windows_s
     accum: dict[tuple[str, int, str], list[float]] = defaultdict(list)
     bin_counts: dict[tuple[str, int, str], list[int]] = defaultdict(list)
     n_total = 0
@@ -974,7 +965,7 @@ def compute_fast_slow_bins(
     The bins come from the trials of ``lock``. Each row also holds the trial count and the
     bin's mean decision time over both speeds (s).
     """
-    win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
+    win_map = const.SCALAR_WINDOWS_S if windows_s is None else windows_s
     comp_keys = _comp_keys(named_components)
     rows: list[dict[str, Any]] = []
     for rec in subject_records:
@@ -1059,7 +1050,7 @@ def compute_fast_slow_checks(
     ``first_condition`` maps each participant to "fast" or "slow". ``n_subjects_excluded``
     counts participants without a value for the check's measure.
     """
-    win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
+    win_map = const.SCALAR_WINDOWS_S if windows_s is None else windows_s
     comp_keys = _comp_keys(named_components)
     values: dict[tuple[str, str, int, str], dict[str, float]] = defaultdict(dict)
     selections = (
@@ -1207,7 +1198,7 @@ def compute_commitment_dt_regression(
     """
     shift = float(time_shift_s)
     w_name = "pre_500ms"
-    win = const.A2_SCALAR_WINDOWS_S[w_name]
+    win = const.SCALAR_WINDOWS_S[w_name]
     scopes = ("all", const.FAST_CONDITION, const.SLOW_CONDITION)
     levels = ("commit_level", "pretoken_to_commit_rise", "press_level")
     win_str = {sh: f"{win[0] + sh:.2f}_{win[1] + sh:.2f}s" for sh in (shift, 0.0)}
@@ -1295,7 +1286,7 @@ def compute_commitment_dt_regression(
         dec_tr = rec["decision_trials"].reset_index(drop=True)
         ent_tr = rec["enter_trials"].reset_index(drop=True)
         go_ids = pd.Index(rec["go_trial_ids"])
-        go_tr = rec["go_trials"].set_index("trial_id", verify_integrity=True).loc[go_ids]
+        go_tr = rec["go_trials"].set_index("trial_id").loc[go_ids]
         go_pos = go_ids.get_indexer(dec_tr["trial_id"])
         has_go = go_pos >= 0
         ent_pos = pd.Index(ent_tr["trial_id"]).get_indexer(dec_tr["trial_id"])

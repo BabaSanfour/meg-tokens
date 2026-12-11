@@ -195,10 +195,9 @@ def save_panel(
     out_dir: str | Path,
     stem: str,
     *,
-    caption: str | None = None,
     close: bool = True,
 ) -> tuple[Path, Path]:
-    """Save a standalone panel as vector PDF (400 DPI) and PNG (220 DPI) plus caption."""
+    """Save a standalone figure as vector PDF (400 DPI) and PNG (220 DPI)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     pdf_path = out / f"{stem}.pdf"
@@ -206,8 +205,6 @@ def save_panel(
     with apply_paper_panel_style():
         fig.savefig(pdf_path, dpi=SAVEFIG_DPI)
         fig.savefig(png_path, dpi=PNG_DPI)
-    if caption is not None:
-        (out / f"{stem}.caption.txt").write_text(caption.rstrip() + "\n", encoding="utf-8")
     if close:
         plt.close(fig)
     return pdf_path, png_path

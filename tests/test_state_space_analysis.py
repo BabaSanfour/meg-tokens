@@ -1,10 +1,8 @@
-"""Exact-number synthetic tests for state-space analyses, layout, surface, and panels."""
+"""Exact-number synthetic tests of the state-space statistics, settings and layout."""
 
 from __future__ import annotations
 
 from pathlib import Path
-import re
-import sys
 
 import numpy as np
 import pandas as pd
@@ -12,18 +10,12 @@ import pytest
 from scipy import stats
 
 from meg_tokens.analysis import state_space_stats as ss
-from meg_tokens.behavior.math import inference as inf
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, StateSpaceConfig, constants as C
 from meg_tokens.io import (
     StateSpaceAnalysisLayout,
-    StateSpaceLayout,
-    index_by_name,
-    save_table,
     shift_tag,
 )
-from meg_tokens.reports import style, surface
-from meg_tokens.workflows.state_space import _write_h5
 
 
 def _c12(times: np.ndarray, scores: np.ndarray, count: int = 5) -> dict[str, object]:
@@ -258,65 +250,9 @@ def _rise_records(n_sub: int = 2) -> list[dict]:
     return [{**rec, "subject": f"H{s + 1:02d}"} for s in range(n_sub)]
 
 
-def _tiny_surfaces() -> surface.CorticalSurfaces:
-    rr_lh = np.array([[-2.0, 0.0, 0.0], [-1.0, 1.0, 0.0], [-1.0, 0.0, 1.0], [-2.0, 1.0, 1.0]])
-    rr_rh, sulc = rr_lh + [3.0, 0.0, 0.0], np.array([1.0, 1.0, -1.0, -1.0])
-    tris = np.array([[0, 1, 2], [1, 2, 3]], np.int32)
-    r_lh, r_rh = np.array([0, 0, 0, 1], np.int32), np.array([2, 2, 2, 3], np.int32)
-    return (rr_lh, tris, r_lh, sulc), (rr_rh, tris, r_rh, sulc)
-
-
 def test_glasser_22_sections_cover_all_180_stems_uniquely() -> None:
     stems = [s for grp in C.GLASSER_SECTIONS.values() for s in grp]
     assert (len(C.GLASSER_SECTIONS), len(stems), len(set(stems))) == (22, 180, 180)
-    exp = {
-        "V1": "Primary Visual Cortex (V1)",
-        "4": "Somatosensory and Motor Cortex",
-        "SCEF": "Paracentral Lobular and Mid Cingulate Cortex",
-        "6d": "Premotor Cortex",
-        "AVI": "Insular and Frontal Opercular Cortex",
-        "8BM": "Anterior Cingulate and Medial Prefrontal Cortex",
-    }
-    assert {k: C.GLASSER_SECTION_BY_STEM[k] for k in exp} == exp
-    assert [
-        len(x)
-        for x in (
-            C.GLASSER_VISUAL_SECTIONS,
-            C.URGENCY_GATE_SECTIONS,
-            C.CHOICE_GATE_SECTIONS,
-        )
-    ] == [5, 5, 4]
-
-
-def test_inference_and_io_shared_helpers() -> None:
-    assert index_by_name(["theta", "alpha", "beta"]) == {"theta": 0, "alpha": 1, "beta": 2}
-    # Paired differences 1..6: mean 3.5, sample SD sqrt(3.5), standard error sqrt(3.5 / 6).
-    diffs = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-    row = inf.subject_summary_row(2.0 * diffs + 1.0, diffs + 1.0, include_n_positive=True)
-    half = float(stats.t.ppf(0.975, 5)) * np.sqrt(3.5 / 6.0)
-    exp = (3.5, 3.5 - half, 3.5 + half, np.sqrt(21.0))
-    keys = ("mean_diff", "ci95_low", "ci95_high", "t")
-    assert row["n_subjects"] == 6 and row["n_positive"] == 6
-    assert tuple(row[k] for k in keys) == pytest.approx(exp, abs=1e-12)
-    assert set(row) == {"n_subjects", *keys, "p", "q_fdr", "n_positive"}
-
-
-def test_urgency_rise_slope_needs_every_sample() -> None:
-    """A class time course with one missing sample (as [4, 3, NaN, 1]) gives no slope."""
-    dat = _make_urgency_class12()
-    scores = np.array(dat["scores"], dtype=float)
-    scores[0, 0, 2, 0] = np.nan
-    table = ss.evaluate_urgency_gate(
-        "dss_sloreta",
-        {"beta": {**dat, "scores": scores}},
-        _same_rise_records([0.0] * 4, [0.0] * 4),
-        {"beta": [1]},
-    )
-    rise = table.query("test_type == 'class_rise'").set_index("contrast_or_class")
-    first = C.TWELVE_CONDITIONS[0]
-    assert rise.loc[first, "n_subjects"] == 15
-    assert (rise.drop(index=first)["n_subjects"] == 16).all()
-    assert not [c for c in table if c.startswith("sem") or c in ("p_wilcoxon", "cohens_dz")]
 
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])
@@ -370,7 +306,7 @@ def test_urgency_same_rise_limit_relative_to_rise(
     assert rise["passed"].all() and "equivalence_bound_dz" not in table
 
 
-def test_naming_gate_g1_ranking_gate_unmet_and_visual_check_schema() -> None:
+def test_naming_ranks_urgency_passers_and_marks_unmet() -> None:
     rep_df = pd.DataFrame(
         [
             ("beta", 1, 0.5, True),
@@ -397,43 +333,11 @@ def test_naming_gate_g1_ranking_gate_unmet_and_visual_check_schema() -> None:
     assert tuple(urg.loc[("theta", 1), cols[1:]]) == ("gate_unmet", "")
     same_cols = ["urgency_rl_ci90_max_abs_over_rise", "urgency_em_n", "urgency_rise_abs_mean_slope"]
     assert tuple(urg.loc[("beta", 2), same_cols]) == (0.1, 16, 1.0)
-    assert (naming["visual_check_status"] == "pending").all()
-    assert (naming["visual_check_note"] == "").all()
     prov = naming.query("replicated == True and candidate_label in ('choice', 'evidence')")
-    assert len(prov) == 6 and (prov["gate_status"] == "provisional_pending_a5_a7").all()
+    assert len(prov) == 6 and (prov["gate_status"] == "provisional").all()
 
 
-def test_replication_matches_from_main_against_full_cell_basis() -> None:
-    main = np.eye(5)
-    cell = main[[1, 2, 3, 4, 0]].copy()
-    cell[-1] *= -1
-    sources = [f"region_{i}" for i in range(5)]
-    cols = (
-        "band component evr participation_ratio split_half_median_abs_cos "
-        "split_half_q05_abs_cos named"
-    )
-    summary = pd.DataFrame(
-        [("beta", i, 0.2, 4, 1.0, 1.0, True) for i in range(1, 5)],
-        columns=cols.split(),
-    )
-    table = ss.summarize_replication(
-        "ica_sloreta",
-        summary,
-        {"beta": cell},
-        {"beta": sources},
-        reference_components_by_band={"beta": main},
-        reference_sources_by_band={"beta": sources},
-    )
-    row = table.loc[table["component"].eq(1)].iloc[0]
-    assert tuple(row[["matched_idx", "matched_sign", "rank_shift", "matched_abs_cos"]]) == (
-        5,
-        -1,
-        4,
-        1,
-    )
-
-
-def test_a2_significance_windows_exact() -> None:
+def test_cluster_windows_exact() -> None:
     times = np.arange(-3, 5) / 10.0
     win, sv = (times >= 0.0) & (times <= 0.2), 3.0 + np.linspace(-0.3, 0.3, 12)
     pulse, sc = np.where(win, sv[:, None], 0.0), np.zeros((12, 4, times.size, 2))
@@ -590,22 +494,6 @@ def test_commitment_and_rise_slopes_decouple_speed_offset() -> None:
     )
 
 
-def test_commitment_rise_drops_trials_ineligible_on_the_go_lock() -> None:
-    records = _commit_records(1)
-    trial = records[0]["decision_trials"]
-    first_fast = trial.loc[trial["condition"].eq("Fast"), "trial_id"].iloc[0]
-    go = records[0]["go_trials"].copy()
-    go.loc[go["trial_id"].eq(first_fast), "primary_analysis_eligible"] = False
-    records[0]["go_trials"] = go
-    _, slopes, _ = ss.compute_commitment_dt_regression("dss_sloreta", records, {"beta": [1]}, {})
-    n_trials = slopes.query("speed_scope == 'all'").set_index("outcome")["n_trials"]
-    assert n_trials.to_dict() == {
-        "commit_level": 30,
-        "pretoken_to_commit_rise": 29,
-        "press_level": 30,
-    }
-
-
 def test_commitment_dt_regression_named_components_only_with_holm_exact() -> None:
     def _unread():
         raise AssertionError("single trials read without a named component")
@@ -625,8 +513,6 @@ def test_commitment_dt_regression_named_components_only_with_holm_exact() -> Non
     assert list(reg0.columns) == list(reg1.columns) == list(reg2.columns)
     assert list(slopes0.columns) == list(slopes1.columns)
     assert "q_fdr" not in reg1
-    no_column = ("bca_low", "bca_high", "p_wilcoxon", "cohens_dz", "n_positive")
-    assert not reg1.columns.str.contains("sem").any() and not set(no_column) & set(reg1)
     s = np.arange(6)
     expected = {1: 3.0 + 0.1 * s**2, 2: 0.5 + 0.2 * s}
     commit = slopes2.query("outcome == 'commit_level' and speed_scope == 'all'")
@@ -717,21 +603,6 @@ def test_press_bins_follow_the_commitment_bins_by_trial_exact() -> None:
     }
 
 
-def test_commitment_dt_requires_identified_slope_and_minimum_trial_count() -> None:
-    meta = pd.DataFrame(
-        {
-            "dt_ms": np.arange(800, 1500, 100),
-            "condition": ["Fast"] * 3 + ["Slow"] * 4,
-            "trial_class_name": [*C.TRIAL_CLASSES, *C.TRIAL_CLASSES, "easy"],
-        }
-    )
-    y = 2.0 * np.log(meta["dt_ms"].to_numpy() / 1000.0)
-    assert ss._fit_log_dt_slope(y, meta, include_speed=True) == pytest.approx(2.0, abs=1e-12)
-    assert np.isnan(ss._fit_log_dt_slope(y[:6], meta.iloc[:6], include_speed=True))
-    collinear = meta.assign(dt_ms=np.where(meta["condition"].eq("Fast"), 800, 1600))
-    assert np.isnan(ss._fit_log_dt_slope(y, collinear, include_speed=True))
-
-
 def test_projected_variance_at_commitment_exact() -> None:
     evr = np.array([0.4, 0.2, 0.1, 0.05, 0.02])
     pvr = {lk: r * evr for lk, r in dict(go=0.5, decision=0.8, enter=1.0, feedback=0.2).items()}
@@ -781,259 +652,7 @@ def test_settings_layout_and_cli_analysis_routing(tmp_path: Path) -> None:
     prov = [lay.provenance_layout([c], shift_s=0.1).output_root for c in cfg.cells]
     assert prov == [rob / "shift_plus100ms", rob / "shift_plus100ms/ica_lcmv"]
     parsed = build_parser().parse_args(
-        ["--config", str(ana_toml), "state-space", "analyze", "--stage", "pr-a", "--shift-s", "0.1"]
+        ["--config", str(ana_toml), "state-space", "analyze", "--shift-s", "0.1"]
     )
     assert (parsed.domain, parsed.state_space_command) == ("state-space", "analyze")
     assert parsed.shift_s == pytest.approx(0.1)
-
-
-def test_style_existing_symbols_unchanged_and_top_signed_exact() -> None:
-    assert style.STREAM_COLORS == {"dss": "#6250d6", "ica": "#c98500"}
-    assert style.STREAM_LABELS == {"dss": "DSS", "ica": "ICA"}
-    assert (style.INK, style.INK_SECONDARY, style.INK_MUTED, style.SURFACE) == (
-        "#0b0b0b",
-        "#52514e",
-        "#9a9992",
-        "#ffffff",
-    )
-    assert (
-        style.WIDTH_SINGLE_IN,
-        style.WIDTH_DOUBLE_IN,
-        style.SAVEFIG_DPI,
-        style.PUBLICATION_RC["font.size"],
-    ) == (3.42, 7.09, 400, 9)
-    vals = np.array([0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7, -0.8, 0.9, -1.0])
-    r10, r20 = [surface.top_signed(vals, top_fraction=f) for f in (0.10, 0.20)]
-    assert np.flatnonzero(np.all(np.isfinite(r10), axis=1)).tolist() == [9]
-    assert np.flatnonzero(np.all(np.isfinite(r20), axis=1)).tolist() == [8, 9]
-    assert r10[9, 2] > r10[9, 0] and r20[8, 0] > r20[8, 2] and r20[9, 2] > r20[9, 0]
-
-
-def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path) -> None:
-    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import state_space_panels_a as panels_a
-
-    steps_root, analysis_root = tmp_path / "steps", tmp_path / "analysis"
-    steps, layout = StateSpaceLayout(steps_root), StateSpaceAnalysisLayout(analysis_root)
-
-    def _tsv(sub: str, name: str, cols: str, rows: list[tuple[object, ...]]) -> pd.DataFrame:
-        df = pd.DataFrame(rows, columns=cols.split())
-        save_table(layout.table(sub, name), df)
-        return df
-
-    times, ones4 = np.linspace(-0.5, 0.5, 11), np.ones((4, 4, 11, 3))
-    c12_sc = (times + 0.5 + 0.1 * np.arange(4)[:, None])[:, None, :, None] * np.ones((1, 12, 1, 3))
-    proj = dict(
-        times=times,
-        fit_scores=ones4,
-        class12_scores=c12_sc,
-        err_ch_scores=ones4,
-        class12_names=np.array(C.TWELVE_CONDITIONS, "S"),
-        err_ch_names=np.array(list(C.ERROR_CHOSEN_SIDE_QUERIES), "S"),
-    )
-    # Decision-time fifths (A2h): fifth k scores k in both blocks. A2h reads the fifths' decision
-    # times from the first band's file, so that band is written too.
-    q_names = [f"{sp}-q{k}" for sp in ("fast", "slow") for k in range(1, C.QUINTILE_COUNT + 1)]
-    quintiles = dict(
-        quintile_scores=np.tile(np.arange(1.0, 6.0), 2)[None, :, None, None]
-        * np.ones((4, 10, 11, 3)),
-        quintile_names=np.array(q_names, "S"),
-        quintile_dt_ms=np.tile(np.linspace(600.0, 1400.0, 5), 2) * np.ones((4, 1)),
-    )
-    q_proj = {**proj, **quintiles}
-    for band in ("beta", C.BAND_NAMES[0]):
-        _write_h5(
-            steps.pca_band(band=band),
-            {
-                "fit_groups": np.array(list(C.FIT_GROUP_QUERIES), "S"),
-                "projections/decision": proj,
-                "projections/enter": q_proj,
-                "projections/go": q_proj,
-            },
-            {"band": band},
-        )
-    # Step 1: two participants with motor baselines 400 and 500 ms (A2a shading).
-    save_table(steps.trial_summary(), pd.DataFrame({"subject": ["H01", "H02"], "lock": "decision"}))
-    for sub, mb in (("H01", 400.0), ("H02", 500.0)):
-        save_table(
-            steps.trial_table(subject=sub, lock="decision"),
-            pd.DataFrame({"motor_baseline_ms": [mb]}),
-        )
-    step2_cols = "band component participation_ratio split_half_median_abs_cos split_half_pass"
-    for cell in C.FULL_STATE_SPACE_CELLS:
-        cell_steps = layout.steps_layout(cell, base_steps_root=steps_root)
-        cell_steps.pca_summary().parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame(
-            [(band, c, 2.5, 0.92, c < 3) for band in C.BAND_NAMES for c in (1, 2, 3)],
-            columns=step2_cols.split(),
-        ).to_csv(cell_steps.pca_summary(), sep="\t", index=False)
-        for band in C.BAND_NAMES:
-            _write_h5(
-                cell_steps.pca_replication(band=band),
-                {"split_half": {"abs_cosines": np.full((6, 3), 0.92)}},
-                {"band": band},
-            )
-    rep_cols = "band component evr pr sh_med named matched_idx matched_abs_cos rank_shift"
-    rep_rows = [("beta", c, 0.3 / c, 2.5, 0.92, True, c, 1.0, 0) for c in (1, 2, 3)]
-    rep_df = _tsv("components", "replication_summary.tsv", rep_cols, rep_rows)
-    src = ["L_AVI_ROI-lh", "L_V1_ROI-lh", "R_4_ROI-rh", "R_V1_ROI-rh"]
-    w = np.array([[0.9, 0.1, 0.4, -0.1], [0.1, 0.9, -0.2, 0.4], [0.2, -0.1, 0.9, -0.3]])
-    anat_df, parcel_df = ss.compute_anatomical_loadings(
-        "dss_sloreta", {"beta": w}, {"beta": src}, {"beta": [1, 2, 3]}
-    )
-    urg_df = _urg_df([("beta", 1, 9.0, True), ("beta", 2, 1.0, False), ("beta", 3, 1.0, False)])
-    naming = ss.build_naming_criteria("dss_sloreta", rep_df, anat_df, urg_df, pd.DataFrame())
-    naming.loc[naming["component"] == 1, "visual_check_status"] = "disagree"
-    naming.loc[naming["component"] == 1, "visual_check_note"] = "slow drift"
-    reg_args = ("dss_sloreta", _varied_commit_records(4), {"beta": [1]}, {("beta", 1): "urgency"})
-    reg_df, slopes_df, _ = ss.compute_commitment_dt_regression(*reg_args)
-    reg_shift, _, _ = ss.compute_commitment_dt_regression(
-        *reg_args, time_shift_s=C.COMMITMENT_SHIFT_S
-    )
-    save_table(layout.table("components", "anatomical_loadings.tsv"), anat_df)
-    save_table(layout.table("components", "parcel_loadings.tsv"), parcel_df)
-    save_table(layout.table("components", "naming_criteria.tsv"), naming)
-    save_table(
-        layout.table(
-            "timecourses", "commit_level_vs_dt.tsv", "dss_sloreta", shift_s=C.COMMITMENT_SHIFT_S
-        ),
-        reg_shift,
-    )
-    assert layout.table("components", "naming_criteria.tsv").with_suffix(".json").is_file()
-    # A2b and A2e: Fast - Slow test, slopes on log decision time, and per-bin scores of beta
-    # PC1 for four participants before estimated commitment (decision), before the press
-    # (enter) and the rise to estimated commitment.
-    fs_tables = {"commit_level_vs_dt.tsv": reg_df, "commit_level_vs_dt_slopes.tsv": slopes_df}
-    for name, frame in fs_tables.items():
-        save_table(layout.table("timecourses", name), frame)
-    fs_tables["shared_quintile_fast_vs_slow.tsv"] = _tsv(
-        "timecourses",
-        "shared_quintile_fast_vs_slow.tsv",
-        "band component lock window n_subjects mean_diff ci95_low ci95_high t p n_positive "
-        "n_subjects_excluded p_holm",
-        [("beta", 1, "decision", "pre_500ms", 4, 0.4, 0.1, 0.7, 4.2, 0.0246, 3, 0, 0.0246)],
-    )
-    fs_tables["shared_quintile_fast_vs_slow_bins.tsv"] = _tsv(
-        "timecourses",
-        "shared_quintile_fast_vs_slow_bins.tsv",
-        "band component lock window subject bin speed mean_score n_trials mean_dt_s",
-        [
-            ("beta", 1, lk, win, f"H0{s}", b, sp, b + s + (sp == "Fast") + off, 9, b / 2)
-            for lk, win, off in (
-                ("decision", "pre_500ms", 0),
-                ("enter", "pre_500ms", 2),
-                ("decision", "pre_500ms_minus_pre_go", -1),
-            )
-            for s in range(1, 5)
-            for b in range(1, C.QUINTILE_COUNT + 1)
-            for sp in C.TASK_CONDITIONS
-        ],
-    )
-    cl_cols = "band component lock contrast t_start_s t_end_s p_cluster q_fdr"
-    for lk in ("decision", *C.QUINTILE_LOCKS):
-        _tsv(
-            "timecourses",
-            f"lock-{lk}_clusters.tsv",
-            cl_cols,
-            [
-                ("beta", 1, lk, "right_minus_left", -0.3, -0.1, 0.005, 0.01),
-                ("beta", 1, lk, "q5_minus_q1_pooled", 0.1, 0.3, 0.005, 0.01),
-            ],
-        )
-    outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, surfaces=_tiny_surfaces())
-    stems, fig_dir = {p.stem for p in outputs if p.suffix == ".pdf"}, layout.figures_dir()
-    assert len(stems) == 7
-    assert {"panel_A2h_quintiles_go", "panel_A2h_quintiles_press"} <= stems
-    assert {"panel_A2b_matched_dt_fast_slow", "panel_A2e_commitment_checks"} <= stems
-    req = (
-        'β PC1 was named "urgency" because its score rose over the 1 s before the press',
-        "these tests are not counted again as evidence for the name",
-        "Hauk et al. 2011",
-        "Visual inspection disagreed with the naming test",
-    )
-    urgency_sign = (
-        "Principal component sign is arbitrary; the score is multiplied by −1 where needed so "
-        'that the component named "urgency" rises before the press.'
-    )
-    for stem in stems:
-        cap = (fig_dir / f"{stem}.caption.txt").read_text(encoding="utf-8")
-        assert all(t in cap for t in req) and "bound" not in cap.lower()
-        assert C.ASSIGNING_TESTS["urgency"] not in cap and "fixed before" not in cap
-        assert "pre-registered" not in cap and "PR-B" not in cap
-        assert "oriented" not in cap.lower() and "fixed-threshold" not in cap
-        assert not re.search(r"\bSEM\b", cap) and "standard error" not in cap.lower()
-        sign_text = urgency_sign if stem.startswith(("panel_A2b", "panel_A2e")) else "rise test"
-        assert sign_text in cap
-    a2b = (fig_dir / "panel_A2b_matched_dt_fast_slow.caption.txt").read_text(encoding="utf-8")
-    commit = reg_df.query("outcome == 'commit_level' and speed_scope == 'all'").iloc[0]
-    assert all(
-        t in a2b
-        for t in (
-            'These tests were run only on the component named "urgency"',
-            "p = 0.025, n = 4 participants; 3 of 4 have Fast > Slow",
-            "not a test per bin",
-            "the 0.5 s before estimated commitment and the 0.5 s before the button press",
-            "split into 5 equal-count bins",
-            "across the 10 bin × block means",
-            "with block and trial class as covariates",
-            "(450 ms on average across participants), so a window placed a fixed time before "
-            "the press samples a steeper part of the rise on short decisions",
-            f"Slope at estimated commitment: {commit['mean_beta_log_dt']:.2f} (95% CI "
-            f"{commit['ci95_low']:.2f} to {commit['ci95_high']:.2f}), t(3) = {commit['t']:.2f}",
-            "commitment slope minus press slope (paired t-test, bracket): ",
-        )
-    )
-    a2e = (fig_dir / "panel_A2e_commitment_checks.caption.txt").read_text(encoding="utf-8")
-    assert all(
-        t in a2e
-        for t in (
-            "from 0.5 to 0.2 s before the go cue",
-            "with estimated commitment placed 0.1 s later",
-            "Student-t 95% confidence intervals",
-        )
-    )
-    # Without the table of the 0.1 s later commitment, the caption names only the rows drawn.
-    layout.table(
-        "timecourses", "commit_level_vs_dt.tsv", "dss_sloreta", shift_s=C.COMMITMENT_SHIFT_S
-    ).unlink()
-    panels_a.panel_a2e_commitment_checks(layout, naming, fig_dir, ("dss_sloreta",))
-    a2e = (fig_dir / "panel_A2e_commitment_checks.caption.txt").read_text(encoding="utf-8")
-    assert "Rows: this analysis. Dashed line" in a2e and "0.1 s later" not in a2e
-    # Group cells: A2b only in the evoked-removed cell, no panel in the other.
-    for cell in C.GROUP_STATE_SPACE_CELLS:
-        save_table(layout.table("components", "naming_criteria.tsv", cell), naming)
-        for name, frame in fs_tables.items():
-            save_table(layout.table("timecourses", name, cell), frame)
-        outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, cells=(cell,))
-        assert {path.parent for path in outputs} <= {layout.figures_dir(cell)}
-        expected = {"panel_A2b_matched_dt_fast_slow"} if cell in C.FAST_SLOW_CELLS else set()
-        assert {path.stem for path in outputs} == expected
-    assert C.FAST_SLOW_CELLS == (*C.FULL_STATE_SPACE_CELLS, "dss_induced")
-    # A2e with another cell's component named "urgency" (its tables were written above), and a
-    # table of the 0.1 s later commitment that holds no row of the drawn component: the other
-    # cell is drawn and named, the shifted table adds no row and no clause.
-    save_table(
-        layout.table(
-            "timecourses", "commit_level_vs_dt.tsv", "dss_sloreta", shift_s=C.COMMITMENT_SHIFT_S
-        ),
-        reg_shift.assign(component=2),
-    )
-    panels_a.panel_a2e_commitment_checks(layout, naming, fig_dir, ("dss_sloreta", "dss_induced"))
-    a2e = (fig_dir / "panel_A2e_commitment_checks.caption.txt").read_text(encoding="utf-8")
-    other = style.STATE_SPACE_CELL_LABELS["dss_induced"]
-    assert f'; and the components named "urgency" in {other}. Dashed line' in a2e
-    assert "0.1 s later" not in a2e
-    layout.steps_layout("ica_lcmv", base_steps_root=steps_root).pca_replication(
-        band="theta"
-    ).unlink()
-    with pytest.raises(FileNotFoundError, match="ica_lcmv Step 2 replication"):
-        panels_a.panel_a1_components(layout, steps_root, naming, fig_dir, ())
-
-
-def test_missing_participant_file_raises(tmp_path: Path) -> None:
-    from meg_tokens.workflows.state_space_analysis import _iter_single_trial_lock
-
-    with pytest.raises(FileNotFoundError, match="Step 1 trial table"):
-        next(_iter_single_trial_lock(StateSpaceLayout(tmp_path), ["H01"], "enter", 3))

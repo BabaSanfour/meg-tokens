@@ -28,7 +28,6 @@ from meg_tokens.core.constants import (
     BEHAVIOR_ANALYSIS_CONDITIONS,
     DEFAULT_APERIODIC_MODE,
     DEFAULT_FIT_LOCK,
-    STATE_SPACE_ANALYSIS_STAGES,
     STATE_SPACE_CELLS,
 )
 
@@ -74,11 +73,6 @@ def build_parser() -> argparse.ArgumentParser:
     analyze_cmd = state_space_commands.add_parser(
         "analyze",
         help="Run state-space statistical analyses on completed Steps 1-3 outputs.",
-    )
-    analyze_cmd.add_argument(
-        "--stage",
-        choices=STATE_SPACE_ANALYSIS_STAGES,
-        default=STATE_SPACE_ANALYSIS_STAGES[0],
     )
     analyze_cmd.add_argument("--state-space-root", dest="state_space_root")
     analyze_cmd.add_argument("--analysis-root", dest="analysis_root")
@@ -477,7 +471,6 @@ def _state_space_analyze(
     resolved = replace(cfg, **overrides) if overrides else cfg
     return run_state_space_analysis(
         resolved,
-        stage=args.stage,
         config_path=args.config,
         n_jobs=args.n_jobs,
     )

@@ -1,7 +1,7 @@
 #!/bin/bash
-# Run state-space analyses and panels via sbatch from a clean checkout (never on a login node):
+# Run the state-space tables and figures via sbatch from a clean checkout (never on a login node):
 #   EXPECTED_COMMIT=<meg-sha> COCO_PIPE_EXPECTED_COMMIT=<coco-sha> \
-#     sbatch scripts/state_space_analysis.sh <config.toml> [all|pr-a|panels-a] [args...]
+#     sbatch scripts/state_space_analysis.sh <config.toml> [all|tables|figures] [args...]
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=state-space-analysis
 #SBATCH --cpus-per-task=6
@@ -10,7 +10,7 @@
 #SBATCH --output=logs/state-space-analysis-%j.out
 
 set -euo pipefail
-CONFIG="${1:?usage: sbatch scripts/state_space_analysis.sh <config.toml> [all|pr-a|panels-a]}"
+CONFIG="${1:?usage: sbatch scripts/state_space_analysis.sh <config.toml> [all|tables|figures]}"
 STAGE="${2:-all}"
 EXTRA=()
 [ "$#" -le 2 ] || EXTRA=("${@:3}")
@@ -21,7 +21,7 @@ if [ ! -x "${VENV}/bin/python" ]; then
     echo "ERROR: venv python not found or not executable: ${VENV}/bin/python" >&2
     exit 1
 fi
-if [[ ! "$STAGE" =~ ^(pr-a|panels-a|all)$ ]]; then
+if [[ ! "$STAGE" =~ ^(tables|figures|all)$ ]]; then
     echo "Unknown stage: $STAGE" >&2
     exit 2
 fi
@@ -73,28 +73,28 @@ export MPLBACKEND=Agg
 N_JOBS="${SLURM_CPUS_PER_TASK:-1}"
 echo "started=$(date -Iseconds) job=${SLURM_JOB_ID:-local} host=$(hostname)"
 echo "config=${CONFIG} stage=${STAGE} venv=${VENV} n_jobs=${N_JOBS} ${COMMIT_SUMMARY}"
-PANEL_ARGS=(--config "$CONFIG" --cells "${CELLS[@]}")
-[ -z "$ANALYSIS_ROOT" ] || PANEL_ARGS+=(--analysis-root "$ANALYSIS_ROOT")
-[ -z "$STATE_SPACE_ROOT" ] || PANEL_ARGS+=(--state-space-root "$STATE_SPACE_ROOT")
+FIGURE_ARGS=(--config "$CONFIG" --cells "${CELLS[@]}")
+[ -z "$ANALYSIS_ROOT" ] || FIGURE_ARGS+=(--analysis-root "$ANALYSIS_ROOT")
+[ -z "$STATE_SPACE_ROOT" ] || FIGURE_ARGS+=(--state-space-root "$STATE_SPACE_ROOT")
 run_analyze() {
-    echo "=== stage=pr-a${1:+ $*} started=$(date -Iseconds) ==="
+    echo "=== stage=tables${1:+ $*} started=$(date -Iseconds) ==="
     /usr/bin/time -v "${VENV}/bin/meg-tokens" --config "$CONFIG" state-space analyze \
-        --stage pr-a --n-jobs "$N_JOBS" ${EXTRA[@]+"${EXTRA[@]}"} ${@+"$@"}
+        --n-jobs "$N_JOBS" ${EXTRA[@]+"${EXTRA[@]}"} ${@+"$@"}
 }
-if [ "$STAGE" != "panels-a" ]; then
+if [ "$STAGE" != "figures" ]; then
     run_analyze
     if [ "${SKIP_COMMIT_SHIFT:-0}" != "1" ] && [ "$RUN_SHIFT" = "1" ]; then
         run_analyze --shift-s 0.1
     fi
 fi
-if [ "$STAGE" = "panels-a" ]; then
-    echo "=== stage=panels-a started=$(date -Iseconds) ==="
+if [ "$STAGE" = "figures" ]; then
+    echo "=== stage=figures started=$(date -Iseconds) ==="
     /usr/bin/time -v "${VENV}/bin/python" \
-        "${REPO_ROOT}/scripts/state_space_panels_a.py" \
+        "${REPO_ROOT}/scripts/figures/state_space.py" \
         --config "$CONFIG" ${EXTRA[@]+"${EXTRA[@]}"}
-elif [ "$STAGE" = "all" ] && [ "${SKIP_PANELS:-0}" != "1" ]; then
-    echo "=== stage=panels-a started=$(date -Iseconds) ==="
+elif [ "$STAGE" = "all" ] && [ "${SKIP_FIGURES:-0}" != "1" ]; then
+    echo "=== stage=figures started=$(date -Iseconds) ==="
     /usr/bin/time -v "${VENV}/bin/python" \
-        "${REPO_ROOT}/scripts/state_space_panels_a.py" "${PANEL_ARGS[@]}"
+        "${REPO_ROOT}/scripts/figures/state_space.py" "${FIGURE_ARGS[@]}"
 fi
 echo "finished=$(date -Iseconds)"

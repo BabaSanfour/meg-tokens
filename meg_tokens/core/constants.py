@@ -211,9 +211,9 @@ ROBUSTNESS_CELLS: Final[tuple[str, ...]] = (
 )
 STATE_SPACE_CELLS: Final[tuple[str, ...]] = (DEFAULT_STATE_SPACE_CELL, *ROBUSTNESS_CELLS)
 # Cells with Fast - Slow at matched decision time, its checks, its per-bin table, the slopes on
-# log decision time before estimated commitment and before the press, and panel A2b.
+# log decision time before estimated commitment and before the press, and the figure of the
+# component named "urgency" by speed.
 FAST_SLOW_CELLS: Final[tuple[str, ...]] = (*FULL_STATE_SPACE_CELLS, "dss_induced")
-STATE_SPACE_ANALYSIS_STAGES: Final[tuple[str, ...]] = ("pr-a",)
 
 GLASSER_SECTIONS: Final[dict[str, tuple[str, ...]]] = {
     "Primary Visual Cortex (V1)": ("V1",),
@@ -287,17 +287,16 @@ CHOICE_GATE_SECTIONS: Final[tuple[str, ...]] = (
 ANTERIOR_INSULA_STEMS: Final[tuple[str, ...]] = ("AVI", "AAIC", "MI")
 
 # State-space statistical inference, naming gate, and evaluation windows
-STATE_SPACE_STATS_SEED_BASE: Final[int] = 20261209
-STATS_SEED_OFFSETS: Final[dict[str, int]] = {"A2": 200}
+CLUSTER_PERMUTATION_SEED: Final[int] = 20261409
 CLUSTER_N_PERMUTATIONS: Final[int] = 10_000
 CLUSTER_FORMING_ALPHA: Final[float] = 0.05
 FDR_ALPHA: Final[float] = 0.05
 
 COMPONENT_CANDIDATE_LABELS: Final[tuple[str, ...]] = ("urgency", "choice", "evidence")
 ASSIGNING_TESTS: Final[dict[str, str]] = {
-    "urgency": "A1_class12_rise_and_dt_matched_same_rise",
-    "choice": "A2_prepress_RL_errch+A7_motor_beta_lat",
-    "evidence": "A5_single_regressor_cv_r2",
+    "urgency": "class12_rise_and_dt_matched_same_rise",
+    "choice": "prepress_rl_and_error_side_and_motor_beta_lateralization",
+    "evidence": "single_regressor_cv_r2",
 }
 TOP_ANAT_SECTIONS_K: Final[int] = 3
 TOP_PARCEL_FRACTIONS: Final[tuple[float, ...]] = (0.03, 0.05, 0.10)
@@ -313,7 +312,7 @@ URGENCY_SAME_RISE_MAX_RATIO: Final[float] = 0.5
 CHOICE_GATE_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
 MIN_ERROR_TRIALS_PER_SIDE: Final[int] = 5
 
-A2_SCALAR_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
+SCALAR_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_500ms": CHOICE_GATE_WINDOW_S,
 }
 COMMITMENT_SHIFT_S: Final[float] = 0.1

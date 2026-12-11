@@ -1,4 +1,4 @@
-"""Workflow of the state-space statistical analyses A1 and A2 and the variance table."""
+"""Workflow of the state-space statistics: naming, time courses, decision-time slopes, variance."""
 
 from __future__ import annotations
 
@@ -28,10 +28,6 @@ from meg_tokens.io import (
     save_table,
     write_step_provenance,
 )
-
-
-def _seed(key: str) -> int:
-    return const.STATE_SPACE_STATS_SEED_BASE + const.STATS_SEED_OFFSETS[key]
 
 
 def _write_dataset_description(analysis_root: Path) -> Path:
@@ -196,7 +192,7 @@ def _iter_commitment_dt_subjects(
         yield rec
 
 
-def _run_pr_a_cell(
+def _run_cell(
     config: StateSpaceAnalysisConfig,
     layout: StateSpaceAnalysisLayout,
     cell: str,
@@ -212,7 +208,7 @@ def _run_pr_a_cell(
         ["decision"] if shift_s != 0.0 else list(dict.fromkeys([*ss.project_locks, ss.fit_lock]))
     )
     bundle = _load_step2_cell_bundle(steps, bands, locks)
-    projs, seed_a2 = bundle["projections"], _seed("A2")
+    projs = bundle["projections"]
     subjects = bundle["subjects"]
     if ss.subjects and list(ss.subjects) != subjects:
         raise ValueError(f"config subjects {list(ss.subjects)} differ from Step 2 {subjects}")
@@ -270,7 +266,7 @@ def _run_pr_a_cell(
         naming_df = load_table(
             require_file(
                 layout.table("components", "naming_criteria.tsv", cell, shift_s=0.0),
-                purpose=f"{cell} unshifted naming_criteria.tsv; run stage pr-a at shift_s=0 first",
+                purpose=f"{cell} unshifted naming_criteria.tsv; run the analysis at shift_s=0 first",
             )
         )
         naming_df = naming_df.loc[naming_df["band"].isin(bands)].reset_index(drop=True)
@@ -307,7 +303,7 @@ def _run_pr_a_cell(
                 display_signs=signs,
                 time_shift_s=lk_shift,
                 eval_windows_s=eval_wins,
-                seed=seed_a2 + lock_pos * 10,
+                seed=const.CLUSTER_PERMUTATION_SEED + lock_pos * 10,
                 n_jobs=workers,
             ),
         )
@@ -377,10 +373,10 @@ def _run_pr_a_cell(
     }
 
 
-def run_pr_a(
+def run_state_space_analysis(
     config: StateSpaceAnalysisConfig, *, config_path: str | Path | None = None, n_jobs: int = 1
 ) -> WorkflowResult:
-    """Run analyses A1 and A2: loading, variance, time-course and decision-time tables."""
+    """Write the loading, naming, variance, time-course and decision-time tables of each cell."""
     t0, started_utc = time.perf_counter(), datetime.now(timezone.utc).isoformat()
     env_at_start = runtime_provenance(packages=STATE_SPACE_PACKAGES)
     workers = resolve_n_jobs(n_jobs)
@@ -414,7 +410,7 @@ def run_pr_a(
     health_by_cell: dict[str, dict[str, Any]] = {}
     for cell in target_cells:
         is_ref = cell == default_cell
-        cell_out, health_by_cell[cell] = _run_pr_a_cell(
+        cell_out, health_by_cell[cell] = _run_cell(
             config,
             layout,
             cell,
@@ -427,38 +423,24 @@ def run_pr_a(
     outputs.append(
         write_step_provenance(
             layout.provenance_layout(target_cells, shift_s=config.shift_s),
-            step="pr_a",
+            step="state_space_analysis",
             config=config,
             config_path=config_path,
             elapsed_s=time.perf_counter() - t0,
             started_utc=started_utc,
             env_at_start=env_at_start,
             health={
-                "stage": "pr-a",
                 "cells": target_cells,
                 "shift_s": config.shift_s,
                 "n_jobs": workers,
-                "seeds": {"a2": _seed("A2")},
+                "seeds": {"clusters": const.CLUSTER_PERMUTATION_SEED},
                 "by_cell": health_by_cell,
             },
         )
     )
     return WorkflowResult(
-        stage="state_space_analysis_pr_a", outputs=tuple(outputs), settings=config.to_dict()
+        stage="state_space_analysis", outputs=tuple(outputs), settings=config.to_dict()
     )
 
 
-def run_state_space_analysis(
-    config: StateSpaceAnalysisConfig,
-    *,
-    stage: str = "pr-a",
-    config_path: str | Path | None = None,
-    n_jobs: int = 1,
-) -> WorkflowResult:
-    """Dispatch one state-space statistical analysis stage."""
-    if stage == "pr-a":
-        return run_pr_a(config, config_path=config_path, n_jobs=n_jobs)
-    raise ValueError(f"Unknown state-space analysis stage: {stage!r}")
-
-
-__all__ = ["run_pr_a", "run_state_space_analysis"]
+__all__ = ["run_state_space_analysis"]

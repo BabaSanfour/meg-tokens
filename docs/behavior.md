@@ -153,10 +153,10 @@ with the horizon-dependent exact posterior.
 Publication figures and the cohort summary table are generated from the group
 derivatives by three scripts in `scripts/`:
 
-- `scripts/behavior_figure1.py` — main Figure 1 (task schematic,
+- `scripts/figures/behavior_figure1.py` — main Figure 1 (task schematic,
   behaviour, commitment rule, and held-out model comparison) and shared panel
   builders.
-- `scripts/behavior_figures.py` — main Figure 1, Supplementary
+- `scripts/figures/behavior_figures.py` — main Figure 1, Supplementary
   Figure S1 (condition order, response side, block and within-block decision
   time, decision-time percentiles, conditional accuracy by class and pooled),
   Supplementary Figure S2 (multiplicative urgency vs. filtered fixed
@@ -1710,8 +1710,8 @@ JSON sidecars): `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`,
 `ssmrobustness`, `ssmrobustnessstats`, `ssmparameterrecovery`,
 `ssmparameterrecoverystats`, `ssmmodelrecovery`, and `ssmmodelrecoverystats`.
 Figure 1 and Supplementary Figure S2 are built from these derivatives and
-`scripts/ssm_predictive_checks.py` by `scripts/behavior_figure1.py` and
-`scripts/behavior_figures.py`.
+`scripts/ssm_predictive_checks.py` by `scripts/figures/behavior_figure1.py` and
+`scripts/figures/behavior_figures.py`.
 
 ## References
 

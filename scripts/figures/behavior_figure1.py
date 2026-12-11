@@ -757,7 +757,7 @@ def _urgency_tests(predictive: Path) -> dict[float, float]:
 
 
 def urgency_course_panel(ax, course: pd.DataFrame, tests: dict[float, float]) -> None:
-    """Urgency of multiplicative urgency in Fast and Slow, with A2 tests.
+    """Urgency of multiplicative urgency in Fast and Slow, with the tests at each time.
 
     Bands: within-participant 95% CIs across Fast and Slow at each time.
     """

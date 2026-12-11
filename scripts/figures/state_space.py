@@ -1,4 +1,9 @@
-"""Render the standalone A1 and A2 state-space panels from saved tables only."""
+"""State-space figures, drawn from the saved tables only.
+
+In reading order: the replicated components (replication, agreement across analyses, anatomy) and
+their cortical maps; their time courses to estimated commitment and by fifth of decision time; the
+component named "urgency" by speed, and its checks. Each figure is saved as PDF and PNG.
+"""
 
 from __future__ import annotations
 
@@ -43,59 +48,8 @@ from behavior_figure1 import (
 
 DF = pd.DataFrame
 Pair = tuple[str, int]
-PanelOut = tuple[Path, Path]
+FigureOut = tuple[Path, Path]
 
-SPEED_DEF = (
-    "Before the button press, tokens move every 200 ms in both conditions; after the press, "
-    "remaining tokens move every 20 ms in Fast blocks and every 170 ms in Slow blocks."
-)
-SIGN_NOTE = (
-    'Principal component sign is arbitrary. Components that pass the "urgency" rise test '
-    "are shown rising before the press. Otherwise a qualifying Right − Left difference "
-    "is shown positive, or the component's mean pre-press slope is shown nonnegative."
-)
-URGENCY_SIGN_NOTE = (
-    "Principal component sign is arbitrary; the score is multiplied by −1 where needed so that "
-    'the component named "urgency" rises before the press.'
-)
-# Plain caption sentence for each naming test, keyed by the code naming_criteria.tsv stores.
-NAMING_TEST_SENTENCES = {
-    const.ASSIGNING_TESTS["urgency"]: (
-        '{name} was named "urgency" because its score rose over the 1 s before the press in all '
-        "12 trial classes (slope different from zero in each class, Benjamini–Hochberg-adjusted, "
-        "same sign in all 12), and its rise differed by less than half of its mean rise between "
-        "Right and Left choices and between Easy and Misleading trials (largest end of the 90% "
-        "confidence interval of each difference across participants; correct trials matched on "
-        "decision time); these tests are not counted again as evidence for the name."
-    ),
-    const.ASSIGNING_TESTS["choice"]: (
-        '{name} was named "choice" because, over the 0.5 s before the press, its score differed '
-        "between Right and Left choices, differed in the same direction between error trials "
-        "ending in a Right and a Left press, and followed the motor β lateralization (activity "
-        "opposite the chosen hand minus activity on the same side); these tests are not counted "
-        "again as evidence for the name."
-    ),
-    const.ASSIGNING_TESTS["evidence"]: (
-        '{name} was named "evidence" because the success probability or the low-pass filtered '
-        "evidence signal predicted its single-trial score over the 0.8 s before estimated "
-        "commitment on held-out trials (mean cross-validated R² above 0; one-sided t and "
-        "Wilcoxon tests, Benjamini–Hochberg-adjusted); this test is not counted again as "
-        "evidence for the name."
-    ),
-}
-CLUSTER_NOTE = (
-    "Bars mark intervals with a cluster permutation p value below 0.05 and a "
-    "Benjamini–Hochberg adjusted component p value below 0.05."
-)
-VISUAL_CAVEAT = (
-    "Posterior alpha or visual-cortex components may respond to each token as a lateralised "
-    "visual event rather than track the changing evidence signal."
-)
-INSULA_CAVEAT = (
-    "Minimum-norm MEG can mislocalise buried anterior insula sources by ~3 cm at ~1/50 the "
-    "amplitude of occipital sources (Hauk et al. 2011), so insular weights cannot be separated "
-    "cleanly from adjacent frontal operculum."
-)
 FAST_SLOW_TABLE = "shared_quintile_fast_vs_slow.tsv"
 FAST_SLOW_BINS_TABLE = "shared_quintile_fast_vs_slow_bins.tsv"
 COMMIT_DT_TABLE = "commit_level_vs_dt.tsv"
@@ -115,97 +69,17 @@ def _where(df: DF, **eq: Any) -> DF:
     return df.loc[mask]
 
 
-def _component_meta(naming_df: DF, band: str, comp: int) -> dict[str, Any]:
+def _component(naming_df: DF, band: str, comp: int) -> tuple[str, float]:
+    """Title ("β PC1", with the assigned name in quotes) and display sign of one component."""
     sub = _where(naming_df, band=band, component=comp)
-    sym = style.BAND_SYMBOLS.get(band, band)
-    label_tests = [
-        (str(lbl), NAMING_TEST_SENTENCES[r.assigning_test].format(name=f"{sym} PC{comp}"))
-        for r in _where(sub, gate_status="primary").itertuples(index=False)
-        if pd.notna(lbl := getattr(r, "assigned_quoted_label", "")) and str(lbl)
+    labels = [
+        f'"{lbl}"'
+        for lbl in _where(sub, gate_status="primary")["assigned_quoted_label"].dropna().astype(str)
+        if lbl
     ]
-    lbls = " / ".join(f'"{x}"' for x, _ in label_tests)
-    meta: dict[str, Any] = dict(
-        band=band,
-        component=comp,
-        title=f"{sym} PC{comp} {lbls}" if lbls else f"{sym} PC{comp}",
-        label_tests=label_tests,
-        display_sign=1.0,
-        visual_flag=(band == "alpha"),
-        insula_flag=False,
-        visual_check_status="pending",
-        visual_check_note="",
-    )
-    if sub.empty:
-        return meta
-    first = sub.iloc[0]
-    dis = _where(sub, visual_check_status="disagree") if "visual_check_status" in sub else sub[:0]
-    if not dis.empty:
-        ns = dis["visual_check_note"].dropna().astype(str) if "visual_check_note" in dis else ()
-        vc_st, vc_nt = "disagree", "; ".join(n for n in dict.fromkeys(ns) if n)
-    else:
-        vc_st = str(first.get("visual_check_status", "pending"))
-        vc_nt = "" if pd.isna(rn := first.get("visual_check_note", "")) else str(rn)
-    cav = sub["caveat_note"] if "caveat_note" in sub else pd.Series(dtype=str)
-    meta.update(
-        display_sign=float(first.get("display_sign", 1.0)),
-        visual_flag=band == "alpha" or bool(sub["visual_cortex_flag"].fillna(False).any()),
-        insula_flag=bool(sub["insula_top5_flag"].fillna(False).any())
-        or bool(cav.fillna("").astype(str).str.contains("insula", case=False).any()),
-        visual_check_status=vc_st,
-        visual_check_note=vc_nt,
-    )
-    return meta
-
-
-def _build_caption(
-    lead: str,
-    naming_df: DF,
-    shown: Sequence[Pair],
-    *,
-    include_speed_def: bool = True,
-    extra: str = "",
-    sign_note: str = SIGN_NOTE,
-) -> str:
-    parts = [lead.strip()] + ([SPEED_DEF] if include_speed_def else [])
-    any_vis = any_ins = False
-    for band, comp in dict.fromkeys(shown):
-        m = _component_meta(naming_df, band, comp)
-        any_vis, any_ins = any_vis or m["visual_flag"], any_ins or m["insula_flag"]
-        parts.extend(sentence for _, sentence in m["label_tests"])
-        if m["visual_check_status"] == "disagree":
-            reason = m["visual_check_note"] or "noted in naming_criteria.tsv"
-            parts.append(
-                f"Visual inspection disagreed with the naming test for {band} PC{comp} "
-                f"({reason}); the naming test determined the reported label."
-            )
-    parts.append(sign_note)
-    for ok, note in ((any_vis, VISUAL_CAVEAT), (any_ins, INSULA_CAVEAT), (bool(extra), extra)):
-        if ok:
-            parts.append(note.strip())
-    return " ".join(parts)
-
-
-def _finish(
-    fig: Any,
-    out_dir: Path,
-    stem: str,
-    lead: str,
-    naming_df: DF,
-    shown: Sequence[Pair],
-    *,
-    include_speed_def: bool = True,
-    extra: str = "",
-    sign_note: str = SIGN_NOTE,
-) -> PanelOut:
-    cap = _build_caption(
-        lead,
-        naming_df,
-        shown,
-        include_speed_def=include_speed_def,
-        extra=extra,
-        sign_note=sign_note,
-    )
-    return style.save_panel(fig, out_dir, stem, caption=cap)
+    title = " ".join([f"{style.BAND_SYMBOLS.get(band, band)} PC{comp}", " / ".join(labels)])
+    sign = float(sub["display_sign"].iloc[0]) if not sub.empty else 1.0
+    return title.strip(), sign
 
 
 def _replicated_pairs(naming_df: DF) -> list[Pair]:
@@ -215,15 +89,6 @@ def _replicated_pairs(naming_df: DF) -> list[Pair]:
         [(str(r.band), int(r.component)) for r in sub.itertuples(index=False)],
         key=lambda item: (order.get(item[0], 99), item[1]),
     )
-
-
-def _resolve_cell_comp(
-    rep_df: DF,
-    band: str,
-    base_comp: int,
-) -> pd.Series | None:
-    sub = _where(rep_df, band=band, component=base_comp)
-    return None if sub.empty else sub.iloc[0]
 
 
 def _condition_curves(
@@ -272,17 +137,16 @@ def _commit_to_press_s(steps: Steps) -> float:
     return float(np.mean(per_subject)) / 1000.0
 
 
-def _render_component_grid(
+def _component_grid(
     naming_df: DF,
     out_dir: Path,
     stem: str,
-    lead: str,
     draw: Any,
     key: Sequence[Any],
     *,
     xticks: Sequence[float],
     press_s: float | None = None,
-) -> PanelOut:
+) -> FigureOut:
     """One small plot per replicated component, 5 per row, dotted line at time 0.
 
     press_s, when given, shades commitment to press (time 0 at estimated commitment).
@@ -301,8 +165,9 @@ def _render_component_grid(
             if press_s is not None:
                 ax.axvspan(0.0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0, zorder=0)
             ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
-            draw(ax, band, comp, _component_meta(naming_df, band, comp))
-            ax.set_title(_component_meta(naming_df, band, comp)["title"], loc="left")
+            title, sign = _component(naming_df, band, comp)
+            draw(ax, band, comp, sign)
+            ax.set_title(title, loc="left")
             ax.set_xticks(xticks)
             # Whole-number y ticks in steps of 1, 2, 5 or 10, three to five per panel.
             ax.yaxis.set_major_locator(
@@ -316,7 +181,7 @@ def _render_component_grid(
                 Patch(color=style.INK_MUTED, alpha=0.15, lw=0, label="Commitment to press")
             )
         fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), frameon=False)
-        return _finish(fig, out_dir, stem, lead, naming_df, pairs)
+        return style.save_panel(fig, out_dir, stem)
 
 
 def _letter(fig: Any, ax: Axes, text: str, x: float | None = None) -> None:
@@ -342,8 +207,8 @@ def _row_colorbar(sub: Any, ax: Axes, im: Any, label: str) -> Any:
     return sub.colorbar(im, cax=cax, label=label)
 
 
-def _draw_a1a(sub: Any, layout: Layout, steps_root: str | Path) -> np.ndarray:
-    """A1a: 200-split-half replication per band (columns) for each 2 × 2 method (rows)."""
+def _draw_replication(sub: Any, layout: Layout, steps_root: str | Path) -> np.ndarray:
+    """Split-half replication (200 splits) per band (columns) for each 2 × 2 method (rows)."""
     cells, bands = const.FULL_STATE_SPACE_CELLS, const.BAND_NAMES
     gates = (const.SPLIT_HALF_MEDIAN_MIN, const.SPLIT_HALF_Q05_MIN)
     axes = sub.subplots(len(cells), len(bands), squeeze=False)
@@ -405,7 +270,7 @@ def _draw_a1a(sub: Any, layout: Layout, steps_root: str | Path) -> np.ndarray:
     return axes
 
 
-def _a1c_matrix(
+def _agreement_matrix(
     layout: Layout, pairs: Sequence[Pair], cells: Sequence[str]
 ) -> tuple[list[str], np.ndarray]:
     """|cos| of each main-cell component (rows) with its match in every other cell (columns)."""
@@ -421,12 +286,13 @@ def _a1c_matrix(
     mat = np.full((max(len(pairs), 1), max(len(others), 1)), np.nan, dtype=float)
     for c_i, cell in enumerate(others):
         for r_i, (band, comp) in enumerate(pairs):
-            if (match := _resolve_cell_comp(cell_frames[cell], band, comp)) is not None:
-                mat[r_i, c_i] = float(match["matched_abs_cos"])
+            match = _where(cell_frames[cell], band=band, component=comp)
+            if not match.empty:
+                mat[r_i, c_i] = float(match["matched_abs_cos"].iloc[0])
     return others, mat
 
 
-def _draw_a1c(
+def _draw_agreement(
     sub: Any,
     ax: Axes,
     naming_df: DF,
@@ -434,7 +300,7 @@ def _draw_a1c(
     others: Sequence[str],
     mat: np.ndarray,
 ) -> None:
-    """A1c: agreement of the main analysis's components (rows) with each other analysis."""
+    """Agreement of the main analysis's components (rows) with each other analysis."""
     im = ax.imshow(mat, aspect="auto", cmap="Blues", vmin=0.5, vmax=1.0)
     for r_i, c_i in np.argwhere(np.isfinite(mat)):
         # On "Blues", white text reads better than black above |cos| 0.85.
@@ -451,7 +317,7 @@ def _draw_a1c(
         ax.axvline(n_full - 0.5, color=style.SURFACE, lw=3)
     ax.set(
         yticks=range(len(pairs)),
-        yticklabels=[_component_meta(naming_df, b, c)["title"] for b, c in pairs],
+        yticklabels=[_component(naming_df, b, c)[0] for b, c in pairs],
         xticks=range(len(others)),
         title="Loading |cos| with the main analysis",
     )
@@ -464,12 +330,12 @@ def _draw_a1c(
     _row_colorbar(sub, ax, im, "|cos|")
 
 
-def _draw_a1b(sub: Any, ax: Axes, layout: Layout, naming_df: DF, pairs: Sequence[Pair]) -> None:
-    """A1b: weight per region of each Glasser section, relative to the cortex average."""
+def _draw_anatomy(sub: Any, ax: Axes, layout: Layout, pairs: Sequence[Pair]) -> None:
+    """Weight per region of each Glasser section, relative to the cortex average."""
     anat_df = load_table(layout.table("components", "anatomical_loadings.tsv"))
     sections = list(const.GLASSER_SECTIONS)
     n_parcels = np.array([len(const.GLASSER_SECTIONS[sec]) for sec in sections], dtype=float)
-    # Rows: components, in the same order as A1c; columns: sections.
+    # Rows: components, in the same order as the agreement matrix; columns: sections.
     mat = np.zeros((max(len(pairs), 1), len(sections)), dtype=float)
     for r_i, (band, comp) in enumerate(pairs):
         sub_df = _where(anat_df, band=band, component=comp)
@@ -518,73 +384,32 @@ def _draw_a1b(sub: Any, ax: Axes, layout: Layout, naming_df: DF, pairs: Sequence
     cbar.minorticks_off()
 
 
-def panel_a1_components(
+def components_figure(
     layout: Layout,
     steps_root: str | Path,
     naming_df: DF,
     out_dir: Path,
     cells: Sequence[str],
-) -> PanelOut:
+) -> FigureOut:
     """Supplementary figure: (a) replication, (b) agreement across analyses, (c) anatomy."""
     pairs = _replicated_pairs(naming_df)
-    others, cos_mat = _a1c_matrix(layout, pairs, cells)
+    others, cos_mat = _agreement_matrix(layout, pairs, cells)
     with style.apply_paper_panel_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 7.6))
         fig.get_layout_engine().set(w_pad=0.08, h_pad=0.1)
         top, bottom = fig.subfigures(2, 1, height_ratios=(1.0, 0.9))
-        axes_a = _draw_a1a(top, layout, steps_root)
+        axes_a = _draw_replication(top, layout, steps_root)
         # b and c share their rows: one row per replicated component, in the same order.
         ax_b, ax_c = bottom.subplots(1, 2, sharey=True, width_ratios=(1.0, 3.0))
-        _draw_a1c(bottom, ax_b, naming_df, pairs, others, cos_mat)
-        _draw_a1b(bottom, ax_c, layout, naming_df, pairs)
+        _draw_agreement(bottom, ax_b, naming_df, pairs, others, cos_mat)
+        _draw_anatomy(bottom, ax_c, layout, pairs)
         _letter(fig, axes_a[0, 0], "a")
         _letter(bottom, ax_b, "b")
         _letter(bottom, ax_c, "c", x=-0.04)
-        return _finish(
-            fig,
-            out_dir,
-            "panel_A1_components",
-            (
-                "Reliability and anatomy of the principal components (PCs) of the band-power "
-                "PCA. DSS, denoising source separation; ICA, independent component analysis; "
-                "sLORETA, standardized low-resolution electromagnetic tomography; LCMV, "
-                "linearly constrained minimum variance beamformer; DSS × sLORETA is the main "
-                "analysis. "
-                "(a) Split-half replication of the four leading PCs in each band (columns) for "
-                "each combination of cleaning and source method (rows); each row's PC1-PC4 "
-                "are that method's own components. Grey dots: absolute cosine between the "
-                "loadings of two random halves of 16 participants, one dot per split (200 "
-                "splits). Large markers: median; filled = replicated (median >= "
-                f"{const.SPLIT_HALF_MEDIAN_MIN:.2f} and 5th percentile >= "
-                f"{const.SPLIT_HALF_Q05_MIN:.2f}, dashed lines), open = not replicated. PR: "
-                "participation ratio, the effective number of dimensions of that band's PCA. "
-                "(b) Rows: the replicated components of the main analysis. Each value is the "
-                "absolute cosine between a component's loadings over the 360 regions and those "
-                "of its matched component (Hungarian matching on absolute cosine) in the "
-                "analysis of that column. Left of the white line: the other cleaning × "
-                "source-method combinations; right of it: the main analysis with the task's "
-                "evoked responses removed (Evoked removed) and with log10 power instead of dB "
-                "(log10 power). Values below 0.5 take the lightest colour. "
-                "(c) Rows: the same components as in b. For each of 22 Glasser cortical "
-                "sections (columns; 1 to 15 regions per hemisphere, left and right hemispheres "
-                "pooled): the mean squared loading of the section's regions divided by the "
-                "mean squared loading over all 360 regions; 1 = an average cortical region, "
-                "4 = four times that weight. Logarithmic colour scale (1, 2, 4, 8); values at "
-                "or below 1 are white. Dotted lines separate five groups of sections, named "
-                "below the section names. Section "
-                "abbreviations: MT+, MT+ complex and neighbouring visual areas; somatomotor, "
-                "somatosensory and motor; MCC, mid cingulate cortex; FOP, frontal opercular; "
-                "TPOJ, temporo-parieto-occipital junction; ACC, anterior cingulate cortex; "
-                "mPFC, medial prefrontal cortex; DLPFC, dorsolateral prefrontal cortex; assoc., "
-                "association; post., posterior; sup., superior; inf., inferior."
-            ),
-            naming_df,
-            pairs,
-            include_speed_def=False,
-        )
+        return style.save_panel(fig, out_dir, "components")
 
 
-def panel_a1f_loading_brain_maps(
+def loading_maps_figure(
     layout: Layout,
     naming_df: DF,
     out_dir: Path,
@@ -592,17 +417,17 @@ def panel_a1f_loading_brain_maps(
     cell: str = const.DEFAULT_STATE_SPACE_CELL,
     surfaces: surface.CorticalSurfaces | None = None,
     subjects_dir: str | Path | None = None,
-) -> PanelOut | None:
+) -> list[Path]:
     """Supplementary figure: top-10% loading maps of the replicated components, two columns."""
     parcel_df = load_table(layout.table("components", "parcel_loadings.tsv", cell))
     pairs = _replicated_pairs(naming_df)
     if not pairs or parcel_df.empty:
-        return None
+        return []
     sources = parcel_df["source"].astype(str).drop_duplicates().tolist()
     if surfaces is None:
         if subjects_dir is None or not Path(subjects_dir).is_dir():
             raise FileNotFoundError(
-                f"A1f requires the fsaverage subjects directory: {subjects_dir}"
+                f"The cortical maps need the fsaverage subjects directory: {subjects_dir}"
             )
         surfaces = surface.load_fsaverage_surfaces(subjects_dir, sources)
     # Left column one row longer than the right; the colour bar takes the right's free row.
@@ -634,7 +459,7 @@ def panel_a1f_loading_brain_maps(
                 label = axes[r_i, 0].text(
                     -0.05,
                     0.5,
-                    _component_meta(naming_df, band, comp)["title"],
+                    _component(naming_df, band, comp)[0],
                     ha="right",
                     va="center",
                     fontsize=plt.rcParams["ytick.labelsize"],
@@ -649,29 +474,13 @@ def panel_a1f_loading_brain_maps(
         sm = plt.cm.ScalarMappable(norm=Normalize(-1.0, 1.0), cmap=surface.LOADING_CMAP)
         cbar = fig.colorbar(sm, cax=cax, orientation="horizontal", label="Scaled loading")
         cbar.set_ticks((-1.0, 0.0, 1.0))
-        return _finish(
-            fig,
-            out_dir,
-            "panel_A1f_loading_brain_maps",
-            (
-                "Cortical maps of the replicated components of the main analysis "
-                f"({style.STATE_SPACE_CELL_LABELS[cell]}), one row per component, on the "
-                "inflated fsaverage surface seen from the lateral and medial sides of each "
-                "hemisphere (light grey: gyri; dark grey: sulci). Coloured: the 10% of the 360 "
-                "HCP-MMP1 regions with the largest absolute loading on that component; the colour "
-                "is the loading divided by the largest absolute loading among them (blue "
-                "negative, red positive). Descriptive maps, no statistical test."
-            ),
-            naming_df,
-            pairs,
-            include_speed_def=False,
-        )
+        return list(style.save_panel(fig, out_dir, "loading_maps"))
 
 
-def panel_a2a_named_timecourses(
+def timecourses_figure(
     layout: Layout, steps: Steps, naming_df: DF, out_dir: Path, press_s: float
-) -> PanelOut:
-    """Panel A2a: commitment-locked condition time courses with cluster bars."""
+) -> FigureOut:
+    """Condition time courses, time 0 at estimated commitment, with cluster bars."""
     clusters = load_table(layout.table("timecourses", "lock-decision_clusters.tsv"))
     bar_colors = {"fast_minus_slow": style.INK_MUTED, "right_minus_left": style.INK}
     conditions = [
@@ -680,12 +489,12 @@ def panel_a2a_named_timecourses(
         for side in const.SIDE_LABELS
     ]
 
-    def _draw(ax: Axes, band: str, comp: int, meta: Any) -> None:
+    def _draw(ax: Axes, band: str, comp: int, sign: float) -> None:
         pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
         with h5py.File(pca_path, "r") as handle:
             grp = handle["projections/decision"]
             f_idx, times = index_by_name(handle["fit_groups"]), grp["times"][:]
-            sc = meta["display_sign"] * grp["fit_scores"][:, :, :, comp - 1]
+            sc = sign * grp["fit_scores"][:, :, :, comp - 1]
         curves = [
             (
                 sc[:, f_idx[f"{key}-{side}"]],
@@ -725,22 +534,75 @@ def panel_a2a_named_timecourses(
             label="Right − Left",
         ),
     ]
-    return _render_component_grid(
+    return _component_grid(
         naming_df,
         out_dir,
-        "panel_A2a_named_timecourses",
-        (
-            "Mean scores of the replicated components of the main analysis, time 0 at estimated "
-            "commitment (button press minus the participant's simple reaction time; grey: "
-            f"commitment to press, {1000 * press_s:.0f} ms on average across participants). Fast "
-            "is red, Slow is purple; Right is solid, Left is dashed. Bands: within-participant "
-            "95% confidence intervals (Cousineau–Morey) across the four conditions. Bars below "
-            f"the curves: Fast − Slow (grey) and Right − Left (black). {CLUSTER_NOTE}"
-        ),
+        "timecourses",
         _draw,
         key,
         xticks=(-1.0, 0.0, 1.0, 2.0),
         press_s=press_s,
+    )
+
+
+def fifths_figure(
+    layout: Layout, steps: Steps, naming_df: DF, out_dir: Path, lock: str
+) -> FigureOut:
+    """Mean scores per fifth of decision time, time 0 at the go cue or at the press."""
+    clusters = load_table(layout.table("timecourses", f"lock-{lock}_clusters.tsv"))
+    bar_colors = {"q5_minus_q1_pooled": style.INK}
+    stem, window, xticks = {
+        "go": ("fifths_go", const.WINDOWS["go"], (-0.5, 0.0, 0.5, 1.0)),
+        # Clusters are tested over the whole press window; the plot ends 0.5 s after the press.
+        "enter": ("fifths_press", (const.WINDOWS["enter"][0], 0.5), (-1.0, -0.5, 0.0, 0.5)),
+    }[lock]
+    fifths = range(1, const.QUINTILE_COUNT + 1)
+    colors = matplotlib.colormaps["Blues"](np.linspace(0.35, 1.0, const.QUINTILE_COUNT))
+    # Decision time per fifth is the same in every band file.
+    pca_path = require_file(steps.pca_band(band=const.BAND_NAMES[0]), purpose="Step 2 pca.h5")
+    with h5py.File(pca_path, "r") as handle:
+        grp = handle[f"projections/{lock}"]
+        q_idx, dt_ms = index_by_name(grp["quintile_names"]), grp["quintile_dt_ms"][:]
+    dt_s = [
+        np.nanmean(0.5 * (dt_ms[:, q_idx[f"fast-q{k}"]] + dt_ms[:, q_idx[f"slow-q{k}"]])) / 1000
+        for k in fifths
+    ]
+
+    def _draw(ax: Axes, band: str, comp: int, sign: float) -> None:
+        pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
+        with h5py.File(pca_path, "r") as handle:
+            grp = handle[f"projections/{lock}"]
+            q_idx, times = index_by_name(grp["quintile_names"]), grp["times"][:]
+            sc = sign * grp["quintile_scores"][:, :, :, comp - 1]
+        keep = window_mask(times, window, tol=const.WINDOW_TOL_S)
+        for k, color in zip(fifths, colors, strict=True):
+            pooled = 0.5 * (sc[:, q_idx[f"fast-q{k}"], keep] + sc[:, q_idx[f"slow-q{k}"], keep])
+            ax.plot(times[keep], np.nanmean(pooled, axis=0), color=color)
+        if lock == "go":
+            ax.axvline(FIRST_TOKEN_S, color=style.INK_MUTED, lw=0.5)
+        _draw_cluster_bars(ax, _where(clusters, band=band, component=comp), bar_colors)
+        ax.set_xlim(window)
+
+    key = [
+        Line2D([], [], color=color, label=f"Fifth {k}: {dt:.2f} s")
+        for k, color, dt in zip(fifths, colors, dt_s, strict=True)
+    ] + [
+        Line2D(
+            [],
+            [],
+            color=bar_colors["q5_minus_q1_pooled"],
+            lw=3.5,
+            solid_capstyle="butt",
+            label="Slowest − fastest fifth",
+        )
+    ]
+    return _component_grid(
+        naming_df,
+        out_dir,
+        stem,
+        _draw,
+        key,
+        xticks=xticks,
     )
 
 
@@ -775,24 +637,12 @@ def _matched_bin_lines(ax: Axes, bins_df: DF) -> np.ndarray:
     return stack
 
 
-def _test_text(row: Any, mean_col: str) -> str:
-    """Mean, Student-t 95% CI, t, degrees of freedom, p (``p_holm``) and n of one test row."""
-    n = int(row["n_subjects"])
-    p_val = f"{row['p_holm']:.3f}" if row["p_holm"] >= 0.001 else f"{row['p_holm']:.1e}"
-    return (
-        f"{row[mean_col]:.2f} (95% CI {row['ci95_low']:.2f} to {row['ci95_high']:.2f}), "
-        f"t({n - 1}) = {row['t']:.2f}, p = {p_val}, n = {n} participants"
-    )
-
-
 def _speed_key() -> list[tuple[dict[str, Any], str]]:
     return [({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS]
 
 
-def panel_a2b_matched_dt_fast_slow(
-    layout: Layout, naming_df: DF, out_dir: Path, press_s: float, *, cell: str
-) -> list[Path]:
-    """Panel A2b: the component named "urgency" before estimated commitment and the press.
+def urgency_fast_slow_figure(layout: Layout, out_dir: Path, *, cell: str) -> list[Path]:
+    """The component named "urgency" before estimated commitment and before the press.
 
     One figure per component named "urgency" in the cell; none when nothing is named.
     (a) Fast and Slow per matched decision-time bin over the 0.5 s before estimated
@@ -916,157 +766,19 @@ def panel_a2b_matched_dt_fast_slow(
                 letter(ax, name)
             legend_row(fig, [("Speed", _speed_key())], y=0.04, x=0.065)
             harmonize_text(fig)
-        n_fs, n_out, n_bins = int(row.n_subjects), int(row.n_subjects_excluded), stack.shape[2]
-        fs_txt = _test_text(row._asdict(), "mean_diff")
-        commit_txt, press_txt, diff_txt = (
-            _test_text(tests.loc[out], "mean_beta_log_dt")
-            for out in ("commit_level", "press_level", "commit_minus_press")
-        )
-        holm = (
-            f'; p values are Holm-adjusted across the {len(test)} components named "urgency"'
-            if len(test) > 1
-            else ""
-        )
-        left_out = (
-            f" {n_out} participants without both blocks in every bin are left out." if n_out else ""
-        )
-        lead = (
-            f'{sym} PC{comp} "urgency" ({style.STATE_SPACE_CELL_LABELS[cell]}). Windows: the '
-            "0.5 s before estimated commitment and the 0.5 s before the button press. Estimated "
-            "commitment is the press minus the participant's simple reaction time "
-            f"({1000 * press_s:.0f} ms on average across participants), so a window placed a "
-            "fixed time before the press samples a steeper part of the rise on short decisions. "
-            "Bins: within each participant, trials whose decision time (go cue to estimated "
-            "commitment) lies in the range shared by Fast and Slow blocks are split into "
-            f"{n_bins} equal-count bins. (a) Mean score over the 0.5 s before estimated "
-            "commitment in Fast "
-            "(red) and Slow (purple) blocks, per bin, at the bin's mean decision time (Fast and "
-            "Slow points offset by 12 ms). Error bars: within-participant 95% confidence "
-            f"intervals (Cousineau–Morey) across the {2 * n_bins} bin × block means; they show "
-            "the spread of the means and are not a test per bin. (b) Each participant's Fast − "
-            f"Slow score averaged over the {n_bins} bins (grey, random horizontal spread) and "
-            "the mean across "
-            "participants with its Student-t 95% confidence interval (black): "
-            f"{fs_txt}; {int(row.n_positive)} of {n_fs} have "
-            f"Fast > Slow.{left_out} (c) As (a), over the 0.5 s before the press, with bins "
-            "formed in the same way; same y range as (a). (d) Each participant's slope of the "
-            "single-trial score on the logarithm of decision time (s), with block and trial "
-            "class as covariates, at estimated commitment and at the press (grey dots, a line "
-            "joins each participant's two slopes), and the mean across participants with its "
-            f"Student-t 95% confidence interval (black). Slope at estimated commitment: "
-            f"{commit_txt}; slope at the press: {press_txt}; commitment slope minus press slope "
-            f"(paired t-test, bracket): {diff_txt}. Asterisks: * p < 0.05, ** p < 0.01, "
-            "*** p < 0.001; n.s. "
-            'p ≥ 0.05. These tests were run only on the component named "urgency" (two-sided '
-            f"t-tests, α = 0.05){holm}."
-        )
-        stem = "panel_A2b_matched_dt_fast_slow"
-        if len(test) > 1:
-            stem = f"{stem}_{band}_pc{comp}"
-        written.extend(
-            _finish(
-                fig,
-                out_dir,
-                stem,
-                lead,
-                naming_df,
-                [(band, comp)],
-                sign_note=URGENCY_SIGN_NOTE,
-            )
-        )
+        stem = "urgency_fast_slow" + (f"_{band}_pc{comp}" if len(test) > 1 else "")
+        written.extend(style.save_panel(fig, out_dir, stem))
     return written
 
 
-def panel_a2h_quintile_timecourses(
-    layout: Layout, steps: Steps, naming_df: DF, out_dir: Path, lock: str
-) -> PanelOut:
-    """Panel A2h: mean scores per fifth of decision time, on the go cue or the press."""
-    clusters = load_table(layout.table("timecourses", f"lock-{lock}_clusters.tsv"))
-    bar_colors = {"q5_minus_q1_pooled": style.INK}
-    stem, window, xticks, zero = {
-        "go": (
-            "panel_A2h_quintiles_go",
-            const.WINDOWS["go"],
-            (-0.5, 0.0, 0.5, 1.0),
-            "time 0 at the go cue (thin vertical line: first token, "
-            f"{1000 * FIRST_TOKEN_S:.0f} ms after the go cue)",
-        ),
-        "enter": (
-            "panel_A2h_quintiles_press",
-            (const.WINDOWS["enter"][0], 0.5),
-            (-1.0, -0.5, 0.0, 0.5),
-            "time 0 at the button press. Clusters were tested up to "
-            f"{const.WINDOWS['enter'][1]:.1f} s after the press; the plot ends at 0.5 s",
-        ),
-    }[lock]
-    fifths = range(1, const.QUINTILE_COUNT + 1)
-    colors = matplotlib.colormaps["Blues"](np.linspace(0.35, 1.0, const.QUINTILE_COUNT))
-    # Decision time per fifth is the same in every band file.
-    pca_path = require_file(steps.pca_band(band=const.BAND_NAMES[0]), purpose="Step 2 pca.h5")
-    with h5py.File(pca_path, "r") as handle:
-        grp = handle[f"projections/{lock}"]
-        q_idx, dt_ms = index_by_name(grp["quintile_names"]), grp["quintile_dt_ms"][:]
-    dt_s = [
-        np.nanmean(0.5 * (dt_ms[:, q_idx[f"fast-q{k}"]] + dt_ms[:, q_idx[f"slow-q{k}"]])) / 1000
-        for k in fifths
-    ]
-
-    def _draw(ax: Axes, band: str, comp: int, meta: Any) -> None:
-        pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
-        with h5py.File(pca_path, "r") as handle:
-            grp = handle[f"projections/{lock}"]
-            q_idx, times = index_by_name(grp["quintile_names"]), grp["times"][:]
-            sc = meta["display_sign"] * grp["quintile_scores"][:, :, :, comp - 1]
-        keep = window_mask(times, window, tol=const.WINDOW_TOL_S)
-        for k, color in zip(fifths, colors, strict=True):
-            pooled = 0.5 * (sc[:, q_idx[f"fast-q{k}"], keep] + sc[:, q_idx[f"slow-q{k}"], keep])
-            ax.plot(times[keep], np.nanmean(pooled, axis=0), color=color)
-        if lock == "go":
-            ax.axvline(FIRST_TOKEN_S, color=style.INK_MUTED, lw=0.5)
-        _draw_cluster_bars(ax, _where(clusters, band=band, component=comp), bar_colors)
-        ax.set_xlim(window)
-
-    key = [
-        Line2D([], [], color=color, label=f"Fifth {k}: {dt:.2f} s")
-        for k, color, dt in zip(fifths, colors, dt_s, strict=True)
-    ] + [
-        Line2D(
-            [],
-            [],
-            color=bar_colors["q5_minus_q1_pooled"],
-            lw=3.5,
-            solid_capstyle="butt",
-            label="Slowest − fastest fifth",
-        )
-    ]
-    return _render_component_grid(
-        naming_df,
-        out_dir,
-        stem,
-        (
-            f"Mean scores of the replicated components of the main analysis, {zero}. Trials "
-            "are split into fifths of decision time (go cue to button press) within each block "
-            "(Fast, Slow) and the two blocks averaged. Curves run from the fastest fifth (light) "
-            "to the slowest fifth (dark); the key gives each fifth's mean decision time across "
-            "participants. Bars below the curves: slowest minus fastest fifth. "
-            f"{CLUSTER_NOTE}"
-        ),
-        _draw,
-        key,
-        xticks=xticks,
-    )
-
-
-def panel_a2e_commitment_checks(
-    layout: Layout, naming_df: DF, out_dir: Path, cells: Sequence[str]
-) -> list[Path]:
-    """Panel A2e: rise to estimated commitment, and the slopes in other analyses.
+def urgency_checks_figure(layout: Layout, out_dir: Path, cells: Sequence[str]) -> list[Path]:
+    """The component named "urgency": rise to estimated commitment, slopes in other analyses.
 
     One figure per component named "urgency" in the main cell; none when nothing is named.
     (a) rise from before the go cue to estimated commitment per matched decision-time bin,
     Fast and Slow; (b) slopes on log decision time at commitment, at the press and their
     difference: main cell, main cell with commitment 0.1 s later, and each other cell's
-    components named "urgency", for the tables present; the caption names the rows drawn.
+    components named "urgency", for the tables present.
     """
     base = const.DEFAULT_STATE_SPACE_CELL
     named = _where(
@@ -1109,22 +821,11 @@ def panel_a2e_commitment_checks(
                 tag = f"{style.STATE_SPACE_CELL_LABELS[c]} {style.BAND_SYMBOLS.get(b_c, b_c)}"
                 tag = f"{tag} PC{k_c}" + (f"\ncommitment {sh:g} s later" if sh else "")
                 groups.append((tag, c, sh, rows_c))
-        rows_txt = "Rows: this analysis"
-        if any(c == base and sh for _, c, sh, _ in groups):
-            rows_txt += (
-                f"; the same with estimated commitment placed {const.COMMITMENT_SHIFT_S:g} s later "
-                f"(the commitment window ends {const.COMMITMENT_SHIFT_S:g} s closer to the press; "
-                "the press window is unchanged)"
-            )
-        others = list(dict.fromkeys(c for _, c, _, _ in groups if c != base))
-        if others:
-            names = ", ".join(style.STATE_SPACE_CELL_LABELS[c] for c in others)
-            rows_txt += f'; and the components named "urgency" in {names}'
         with paper_style():
             fig = plt.figure(figsize=(NATURE_WIDTH_IN, 70 / 25.4))
             ax_a = fig.add_axes((0.07, 0.25, 0.30, 0.68))
             ax_b = fig.add_axes((0.66, 0.25, 0.32, 0.68))
-            n_bins = _matched_bin_lines(ax_a, _where(rise, band=band, component=comp)).shape[2]
+            _matched_bin_lines(ax_a, _where(rise, band=band, component=comp))
             ax_a.set(ylabel=f"Rise in {sym} PC{comp} score (a.u.)")
             ax_b.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.6)
             for g_i, (*_, rows_c) in enumerate(groups):
@@ -1154,42 +855,12 @@ def panel_a2e_commitment_checks(
             ]
             legend_row(fig, [("Speed", _speed_key()), ("Slope", slope_key)], y=0.04, x=0.07)
             harmonize_text(fig)
-        lead = (
-            f'{sym} PC{comp} "urgency" ({style.STATE_SPACE_CELL_LABELS[base]}). (a) Rise to '
-            "estimated commitment (button press minus the participant's simple reaction time): "
-            "each trial's mean score over the 0.5 s before estimated commitment minus its mean "
-            "from 0.5 to 0.2 s before the go cue, in Fast (red) and Slow (purple) blocks, per "
-            "bin, at the bin's mean decision time (Fast and Slow points offset by 12 ms). Bins: "
-            "within each participant, trials whose decision time (go cue to estimated "
-            f"commitment) lies in the range shared by Fast and Slow blocks are split into {n_bins} "
-            "equal-count bins. Error bars: within-participant 95% confidence intervals "
-            f"(Cousineau–Morey) across the {2 * n_bins} bin × block means; they are not a test "
-            "per bin. "
-            "(b) Mean across participants of each participant's slope of the single-trial score "
-            "on the logarithm of decision time (s), with block and trial class as covariates, "
-            "over the 0.5 s before estimated commitment (black), over the 0.5 s before the "
-            "press (grey) and the paired difference, commitment slope minus press slope "
-            f"(white), with Student-t 95% confidence intervals. {rows_txt}. Dashed line: slope "
-            "of zero."
-        )
-        stem = "panel_A2e_commitment_checks"
-        if len(named) > 1:
-            stem = f"{stem}_{band}_pc{comp}"
-        written.extend(
-            _finish(
-                fig,
-                out_dir,
-                stem,
-                lead,
-                naming_df,
-                [(band, comp)],
-                sign_note=URGENCY_SIGN_NOTE,
-            )
-        )
+        stem = "urgency_checks" + (f"_{band}_pc{comp}" if len(named) > 1 else "")
+        written.extend(style.save_panel(fig, out_dir, stem))
     return written
 
 
-def render_pr_a_panels(
+def render_figures(
     analysis_root: str | Path,
     steps_root: str | Path,
     *,
@@ -1197,10 +868,10 @@ def render_pr_a_panels(
     surfaces: surface.CorticalSurfaces | None = None,
     cells: Sequence[str] | None = None,
 ) -> list[Path]:
-    """Render standalone panels for the requested analysis cells."""
+    """Draw every figure of the requested cells, in reading order; return the files written."""
     layout, base = Layout(analysis_root), const.DEFAULT_STATE_SPACE_CELL
     if layout.output_root.resolve().is_relative_to(Path(steps_root).resolve()):
-        raise ValueError("Panel output root is inside the state-space inputs")
+        raise ValueError("Figure output root is inside the state-space inputs")
     pool = (
         tuple(cells)
         if cells is not None
@@ -1210,47 +881,32 @@ def render_pr_a_panels(
             if c == base or layout.table("components", "naming_criteria.tsv", c).is_file()
         )
     )
-    written = []
     steps = layout.steps_layout(base, base_steps_root=steps_root)
     press_s = _commit_to_press_s(steps)
+    written: list[Path] = []
     for cell in pool:
-        c_nam = load_table(layout.table("components", "naming_criteria.tsv", cell))
-        c_out = layout.figures_dir(cell)
-        cell_res: list[PanelOut | None] = []
+        naming = load_table(layout.table("components", "naming_criteria.tsv", cell))
+        out = layout.figures_dir(cell)
         if cell == base:
-            cell_res.extend(
-                (
-                    panel_a1_components(layout, steps_root, c_nam, c_out, pool),
-                    panel_a2a_named_timecourses(layout, steps, c_nam, c_out, press_s),
-                    *(
-                        panel_a2h_quintile_timecourses(layout, steps, c_nam, c_out, lock)
-                        for lock in const.QUINTILE_LOCKS
-                    ),
-                    panel_a2e_commitment_checks(layout, c_nam, c_out, pool),
-                )
-            )
-        if cell in const.FAST_SLOW_CELLS:
-            cell_res.append(
-                panel_a2b_matched_dt_fast_slow(layout, c_nam, c_out, press_s, cell=cell)
-            )
+            written += components_figure(layout, steps_root, naming, out, pool)
         if cell in const.FULL_STATE_SPACE_CELLS:
-            cell_res.append(
-                panel_a1f_loading_brain_maps(
-                    layout,
-                    c_nam,
-                    c_out,
-                    cell=cell,
-                    surfaces=surfaces,
-                    subjects_dir=subjects_dir,
-                )
+            written += loading_maps_figure(
+                layout, naming, out, cell=cell, surfaces=surfaces, subjects_dir=subjects_dir
             )
-        written.extend(p for r in cell_res if r is not None for p in r)
+        if cell == base:
+            written += timecourses_figure(layout, steps, naming, out, press_s)
+            for lock in const.QUINTILE_LOCKS:
+                written += fifths_figure(layout, steps, naming, out, lock)
+        if cell in const.FAST_SLOW_CELLS:
+            written += urgency_fast_slow_figure(layout, out, cell=cell)
+        if cell == base:
+            written += urgency_checks_figure(layout, out, pool)
     return written
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     matplotlib.use("Agg")
-    p = argparse.ArgumentParser(description="Render standalone A1 and A2 state-space panels.")
+    p = argparse.ArgumentParser(description="Draw the state-space figures.")
     p.add_argument("--config", help="State-space TOML configuration file.")
     p.add_argument("--analysis-root", dest="analysis_root")
     p.add_argument("--state-space-root", "--steps-root", dest="steps_root")
@@ -1267,7 +923,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         subj = subj or str(cfg.state_space.bids_root.parent / "IRM")
     if not a_root or not s_root:
         p.error("Provide --config or both --analysis-root and --state-space-root.")
-    for path in render_pr_a_panels(a_root, s_root, subjects_dir=subj, cells=args.cells):
+    for path in render_figures(a_root, s_root, subjects_dir=subj, cells=args.cells):
         print(path)
     return 0
 

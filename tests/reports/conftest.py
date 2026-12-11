@@ -7,7 +7,7 @@ import pytest
 
 matplotlib.use("Agg", force=True)
 
-_SCRIPTS = str(Path(__file__).parents[2] / "scripts")
+_SCRIPTS = str(Path(__file__).parents[2] / "scripts" / "figures")
 if _SCRIPTS not in sys.path:
     sys.path.insert(0, _SCRIPTS)
 
