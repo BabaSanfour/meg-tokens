@@ -9,6 +9,7 @@ from matplotlib.figure import Figure
 from scipy import stats as scipy_stats
 
 from meg_tokens.behavior.analyses.sequential_sampling import MECHANISTIC_MODELS
+from meg_tokens.behavior.math.inference import within_participant_ci95
 from meg_tokens.behavior.math.probability import (
     TOTAL_TOKENS,
     classify_design_profile,
@@ -20,7 +21,6 @@ from behavior_figures import (
     _seconds,
     robustness_vertical_panel,
     urgency_contrast_rows,
-    within_subject_error,
 )
 from behavior_figure1 import (
     CLASS_EXAMPLES,
@@ -113,17 +113,16 @@ def test_ci_includes_zero():
     assert _ci_includes_zero(0.1, np.nan)
 
 
-def test_within_subject_error_is_invariant_to_subject_offsets_and_matches_formula():
+def test_within_participant_ci95_is_invariant_to_subject_offsets_and_matches_formula():
     # 3 subjects x 2 conditions with different subject baselines and one all-NaN row.
     base = np.array([[1.0, 2.5], [2.0, 4.5], [3.0, 6.0]])
     shifted = np.vstack([base + np.array([[0.0], [100.0], [-50.0]]), [np.nan, np.nan]])
 
     normalized = base - base.mean(axis=1, keepdims=True) + base.mean()
-    expected_sem = normalized.std(axis=0, ddof=1) * np.sqrt(2 / 1) / np.sqrt(3)
-    expected_ci95 = expected_sem * scipy_stats.t.ppf(0.975, 2)
+    standard_error = normalized.std(axis=0, ddof=1) * np.sqrt(2 / 1) / np.sqrt(3)
+    expected_ci95 = standard_error * scipy_stats.t.ppf(0.975, 2)
 
-    np.testing.assert_allclose(within_subject_error(shifted, kind="sem"), expected_sem)
-    np.testing.assert_allclose(within_subject_error(shifted, kind="ci95"), expected_ci95)
+    np.testing.assert_allclose(within_participant_ci95(shifted), expected_ci95)
 
 
 def test_robustness_vertical_panel_filters_by_model_and_parameter():
