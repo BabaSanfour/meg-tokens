@@ -3,17 +3,11 @@
 # state_space_analysis/robustness/<cell>/steps/ to state_space/robustness/<cell>/,
 # update each moved config.toml output_root and the ica_lcmv trial_tables symlink,
 # archive each cell to nearline with .list and .sha256, verify member counts and
-# checksums, and only then remove each obsolete steps_config.toml.
+# checksums, then remove each obsolete steps_config.toml and make the moved cell read-only.
 #
-# Run as a SLURM job (227 GiB of tar + sha256sum does not belong on a login node):
-#   sbatch scripts/move_state_space_robustness_steps.sh
-
-#SBATCH --account=rrg-kjerbi_cpu
-#SBATCH --job-name=ss-move-robustness
-#SBATCH --cpus-per-task=2
-#SBATCH --mem=8G
-#SBATCH --time=03:00:00
-#SBATCH --output=/project/rrg-kjerbi/hamza97/meg-tokens/archive/state_space_robustness_slurm-%j.out
+# Run on a fir login node inside tmux: /nearline is not mounted on compute nodes.
+#   tmux new -s ss-move
+#   bash scripts/move_state_space_robustness_steps.sh
 
 set -euo pipefail
 
@@ -203,6 +197,9 @@ PY
 
     log "=== [${cell}] Step 5: Remove obsolete ${old_cfg} (archive verified) ==="
     rm -f "${old_cfg}"
+
+    log "=== [${cell}] Step 6: Make ${dst} read-only ==="
+    chmod -R a-w "${dst}"
 done
 
 log "=== POST-EXECUTION VERIFICATION ==="
@@ -211,6 +208,7 @@ for cell in "${CELLS[@]}"; do
     test -d "${dst}" && test -f "${dst}/config.toml" && test -d "${dst}/trial_tables"
     test ! -e "${ANALYSIS_ROOT}/robustness/${cell}/steps"
     test ! -e "${ANALYSIS_ROOT}/robustness/${cell}/steps_config.toml"
+    test -z "$(find "${dst}" -perm /222 -not -type l -print -quit)"
     log "  OK ${cell}: ${dst} (size=$(du -sh "${dst}" | cut -f1), entries=$(find "${dst}" | wc -l))"
 done
 
