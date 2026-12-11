@@ -151,6 +151,21 @@ def panel_label(
 
 
 SPEED_COLORS: Final[Mapping[str, str]] = {"Fast": "#e34948", "Slow": "#4a3aa7"}
+CHOICE_CONTRAST_COLOR: Final[str] = "#009e73"  # teal, distinct from Fast (red) and Slow (indigo)
+OUTCOME_COLORS: Final[Mapping[str, str]] = {"error": "#b2182b", "correct": "#2166ac"}
+FIT_LINE_COLOR: Final[str] = "#b2182b"
+BLOCK_ORDER_COLOR: Final[str] = "#b2182b"
+ROI_COLORS: Final[Mapping[str, str]] = {
+    "frontal_theta": "#b2182b",
+    "M1_S1": "#0072b2",
+    "PMd": "#009e73",
+    "pre_SMA": "#d55e00",
+    "mid_cingulate": "#cc79a7",
+    "ACC": "#e34948",
+    "anterior_insula": "#5c2d91",
+    "visual": "#c98500",
+    "operculum_control": "#52514e",
+}
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "theta": "θ",
