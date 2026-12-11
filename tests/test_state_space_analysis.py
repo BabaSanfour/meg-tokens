@@ -22,8 +22,7 @@ from meg_tokens.behavior.math.inference import one_sample_array_statistics, one_
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
-from meg_tokens.io import write_h5
-from meg_tokens.meg.sentinels import load_sentinel_signals
+from meg_tokens.io import read_sentinel_signals, write_h5
 
 N_SUB, S, CELL, REPLICATED = 8, np.arange(8), "dss_sloreta", {"beta": [1, 2, 3]}
 TIMES = {"enter": np.linspace(-1.0, 0.0, 21), "decision": np.linspace(-0.8, 0.2, 11)}
@@ -249,10 +248,10 @@ def test_evidence_cv_r2_and_lateralization_exact():
     c_i = lat.hemisphere_lateralization(lat.pair_difference(pwr), sides, spd, 2)
     assert c_i[:, 0, 0] == pytest.approx([-1.5, -1.5], abs=1e-12)
     y_dt = np.column_stack([meas[k][:, 0] for k in ("contra", "ipsi", "contra_minus_ipsi")])
-    got = ss.fit_log_dt_slope(y_dt, tr, include_speed=True, include_side=True)
+    got = lat.fit_log_dt_slope(y_dt, tr, include_speed=True, include_side=True)
     assert got == pytest.approx([1.5, 0.5, 1.0], abs=1e-9)
     y_nan = np.vstack([np.full((1, 3), np.nan), y_dt[1:]])
-    got_nan = ss.fit_log_dt_slope(y_nan, tr, include_speed=True, include_side=True)
+    got_nan = lat.fit_log_dt_slope(y_nan, tr, include_speed=True, include_side=True)
     assert got_nan == pytest.approx([1.5, 0.5, 1.0], abs=1e-9)
     align = tables["lateralization/lateralization_vs_pc_corr"].query("component == 1").iloc[0]
     exp_r = np.tanh(np.arctanh(1.0 / np.sqrt(1.0 + (0.2 + 0.05 * S) ** 2)).mean())
@@ -494,9 +493,9 @@ def test_feedback_prepress_decisive_and_sentinels_exact(tmp_path: Path):
     s_path, z2 = tmp_path / "sent.h5", np.ones((2, 3))
     s_d = {"trial_id": np.array(["a", "b"], "S"), **{k: z2 for k in C.SENTINEL_NAMES}}
     write_h5(s_path, {"feedback": s_d}, {})
-    assert load_sentinel_signals(s_path, "feedback", ["a", "b"])["veog"].shape == (2, 3)
+    assert read_sentinel_signals(s_path, "feedback", ["a", "b"])["veog"].shape == (2, 3)
     with pytest.raises(ValueError, match="trial_id mismatch"):
-        load_sentinel_signals(s_path, "feedback", ["a", "c"])
+        read_sentinel_signals(s_path, "feedback", ["a", "c"])
 
 
 def test_commit_scalars_and_spd_at_shift_exact():

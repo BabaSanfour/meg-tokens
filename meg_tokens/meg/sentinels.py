@@ -16,7 +16,6 @@ from meg_tokens.core import RunSpec, StateSpaceConfig, WorkflowResult, constants
 from meg_tokens.io import (
     DerivativeLayout,
     StateSpaceLayout,
-    read_sentinel_signals as load_sentinel_signals,
     require_file,
     runtime_provenance,
 )
@@ -157,5 +156,4 @@ __all__ = [
     "RIM_BANDS_HZ",
     "extract_state_space_sentinels",
     "extract_subject_sentinels",
-    "load_sentinel_signals",
 ]

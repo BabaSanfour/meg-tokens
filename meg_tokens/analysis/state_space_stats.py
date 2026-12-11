@@ -1905,7 +1905,6 @@ __all__ = [
     "evaluate_choice_gate_terms",
     "evaluate_urgency_gate",
     "fit_contrasts",
-    "fit_log_dt_slope",
     "summarize_projected_variance",
     "summarize_replication",
     "toward_chosen_fifths",
