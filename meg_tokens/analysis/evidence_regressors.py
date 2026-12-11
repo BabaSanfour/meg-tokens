@@ -116,6 +116,7 @@ def collinearity_rows(
             pts = pts[np.isfinite(pts).all(axis=1)]
             r = np.corrcoef(pts.T)[0, 1] if len(pts) > 2 else np.nan
             with np.errstate(divide="ignore", invalid="ignore"):
+                # With two regressors, 1 / (1 - r^2) equals statsmodels' variance_inflation_factor.
                 vif = 1.0 / (1.0 - r**2)
             rows.append({"condition": cond, "trial_class": cls, "lag_ms": lag, "r": r, "vif": vif})
     return rows
@@ -275,6 +276,11 @@ def single_regressor_table(
         vals = grp["r2"].to_numpy(dtype=float)
         vals = vals[np.isfinite(vals)]
         st = one_sample_statistics(vals)
+        p_gt0 = (
+            float(stats.ttest_1samp(vals, 0.0, alternative="greater").pvalue)
+            if np.isfinite(st["t"])
+            else np.nan
+        )
         wilcoxon = (
             stats.wilcoxon(vals, alternative="greater").pvalue
             if len(vals) >= 2 and vals.any()
@@ -295,15 +301,29 @@ def single_regressor_table(
                 "ci95_low": st["ci95_low"],
                 "ci95_high": st["ci95_high"],
                 "t": st["t"],
-                "p_gt0": float(stats.t.sf(st["t"], st["n_subjects"] - 1)),
+                "p_gt0": p_gt0,
                 "p_wilcoxon_gt0": float(wilcoxon),
                 "cohens_dz": st["cohens_dz"],
             }
         )
-    columns = (
-        "cell band component lock window regressor lag_mode lag_ms n_subjects mean_cv_r2 "
-        "ci95_low ci95_high t p_gt0 p_wilcoxon_gt0 cohens_dz"
-    ).split()
+    columns = [
+        "cell",
+        "band",
+        "component",
+        "lock",
+        "window",
+        "regressor",
+        "lag_mode",
+        "lag_ms",
+        "n_subjects",
+        "mean_cv_r2",
+        "ci95_low",
+        "ci95_high",
+        "t",
+        "p_gt0",
+        "p_wilcoxon_gt0",
+        "cohens_dz",
+    ]
     out = pd.DataFrame(rows, columns=columns)
     out["family"] = out["lag_mode"] + out["lag_ms"].astype(str) + out["window"]
     out = grouped_p_adjust(out, ["family"], p_col="p_gt0", q_col="q_fdr_t")
@@ -392,10 +412,17 @@ def decile_table(
                         "n_subjects": st["n_subjects"],
                     }
                 )
-    columns = (
-        "band component regressor decile_idx mean_regressor_val mean_score ci95_low ci95_high "
-        "n_subjects"
-    ).split()
+    columns = [
+        "band",
+        "component",
+        "regressor",
+        "decile_idx",
+        "mean_regressor_val",
+        "mean_score",
+        "ci95_low",
+        "ci95_high",
+        "n_subjects",
+    ]
     return pd.DataFrame(rows, columns=columns)
 
 
