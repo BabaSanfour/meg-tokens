@@ -577,15 +577,27 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         err_ev_names=np.array(list(C.ERROR_EVIDENCE_SIDE_QUERIES), "S"),
         err_ch_names=np.array(list(C.ERROR_CHOSEN_SIDE_QUERIES), "S"),
     )
-    _write_h5(
-        steps.pca_band(band="beta"),
-        {
-            "fit_groups": np.array(list(C.FIT_GROUP_QUERIES), "S"),
-            "projections/decision": proj,
-            "projections/enter": proj,
-        },
-        {"band": "beta"},
+    # Decision-time fifths (A2h): fifth k scores k in both blocks. A2h reads the fifths' decision
+    # times from the first band's file, so that band is written too.
+    q_names = [f"{sp}-q{k}" for sp in ("fast", "slow") for k in range(1, C.QUINTILE_COUNT + 1)]
+    quintiles = dict(
+        quintile_scores=np.tile(np.arange(1.0, 6.0), 2)[None, :, None, None]
+        * np.ones((4, 10, 11, 3)),
+        quintile_names=np.array(q_names, "S"),
+        quintile_dt_ms=np.tile(np.linspace(600.0, 1400.0, 5), 2) * np.ones((4, 1)),
     )
+    q_proj = {**proj, **quintiles}
+    for band in ("beta", C.BAND_NAMES[0]):
+        _write_h5(
+            steps.pca_band(band=band),
+            {
+                "fit_groups": np.array(list(C.FIT_GROUP_QUERIES), "S"),
+                "projections/decision": proj,
+                "projections/enter": q_proj,
+                "projections/go": q_proj,
+            },
+            {"band": band},
+        )
     # Step 1: two participants with motor baselines 400 and 500 ms (A2a and A2d shading).
     save_table(steps.trial_summary(), pd.DataFrame({"subject": ["H01", "H02"], "lock": "decision"}))
     for sub, mb in (("H01", 400.0), ("H02", 500.0)):
@@ -643,22 +655,16 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         "band component lock window mean_diff ci95_low ci95_high q_fdr",
         [("beta", 1, "decision", "pre_500ms", 0.4, 0.1, 0.7, 0.01)],
     )
-    _tsv(
-        "timecourses",
-        "quintile_slopes.tsv",
-        "band component lock speed window mean_slope_per_s ci95_low ci95_high q_fdr",
-        [
-            ("beta", 1, lock, "pooled", "pre_500ms", 0.2, 0.0, 0.4, 0.04)
-            for lock in C.QUINTILE_LOCKS
-        ],
-    )
     cl_cols = "band component lock contrast t_start_s t_end_s p_cluster q_fdr"
-    for lk in ("decision", "enter"):
+    for lk in ("decision", *C.QUINTILE_LOCKS):
         _tsv(
             "timecourses",
             f"lock-{lk}_clusters.tsv",
             cl_cols,
-            [("beta", 1, lk, "right_minus_left", -0.3, -0.1, 0.005, 0.01)],
+            [
+                ("beta", 1, lk, "right_minus_left", -0.3, -0.1, 0.005, 0.01),
+                ("beta", 1, lk, "q5_minus_q1_pooled", 0.1, 0.3, 0.005, 0.01),
+            ],
         )
     errors = _tsv(
         "timecourses",
@@ -699,7 +705,8 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     _write_h5(layout.table("trajectories", "class12_trajectory_curves.h5"), traj_ds, traj_attrs)
     outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, surfaces=_tiny_surfaces())
     stems, fig_dir = {p.stem for p in outputs if p.suffix == ".pdf"}, layout.figures_dir()
-    assert len(stems) == 10
+    assert len(stems) == 12
+    assert {"panel_A2h_quintiles_go", "panel_A2h_quintiles_press"} <= stems
     req = (
         C.ASSIGNING_TESTS["urgency"],
         'pass the "urgency" rise test',

@@ -1,4 +1,4 @@
-"""Render all 12 standalone PR-A state-space panels from saved tables only."""
+"""Render the standalone PR-A state-space panels from saved tables only."""
 
 from __future__ import annotations
 
