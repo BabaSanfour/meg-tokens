@@ -362,14 +362,16 @@ def evaluate_urgency_gate(
     return pd.concat([rise_df, pd.DataFrame(extra_rows)], ignore_index=True)
 
 
-def evaluate_choice_gate_terms(
-    enter: Mapping[str, Mapping[str, Any]], replicated: Mapping[str, Sequence[int]]
+def _choice_terms_for_window(
+    lock_projs: Mapping[str, Mapping[str, Any]],
+    replicated: Mapping[str, Sequence[int]],
+    window_s: tuple[float, float],
 ) -> pd.DataFrame:
-    """Test pre-press Right minus Left, overall and on errors in the same direction."""
+    """Test Right minus Left (overall and same-direction errors) over ``window_s``."""
     rows, terms = [], ("choice_rl", "choice_err_ch")
     for band, comps in replicated.items():
-        proj = enter[band]
-        win = window_mask(proj["times"], const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
+        proj = lock_projs[band]
+        win = window_mask(proj["times"], window_s, tol=const.WINDOW_TOL_S)
         rl = fit_contrasts(proj["fit_scores"], proj["fit_names"])["right_minus_left"]
         idx = index_by_name(proj["err_ch_names"])
         r_i = [idx[f"{sp}-err-ch_right"] for sp in const.TASK_CONDITION_KEYS]
@@ -396,6 +398,49 @@ def evaluate_choice_gate_terms(
         out[f"{term}_pass"] = out[f"{term}_q_fdr"].lt(const.FDR_ALPHA)
     out["choice_err_ch_pass"] &= (out["choice_rl_mean"] * out["choice_err_ch_mean"]).gt(0)
     return out
+
+
+def evaluate_choice_gate_terms(
+    enter: Mapping[str, Mapping[str, Any]], replicated: Mapping[str, Sequence[int]]
+) -> pd.DataFrame:
+    """Test pre-press Right minus Left, overall and on errors in the same direction."""
+    return _choice_terms_for_window(enter, replicated, const.LEVEL_WINDOW_S)
+
+
+def evaluate_choice_pre_movement_terms(
+    enter: Mapping[str, Mapping[str, Any]],
+    decision: Mapping[str, Mapping[str, Any]],
+    replicated: Mapping[str, Sequence[int]],
+    main_choice: pd.DataFrame,
+) -> pd.DataFrame:
+    """Evaluate the choice gate terms over pre-movement windows alongside main pass flags."""
+    specs = (
+        ("enter", enter, const.PRE_MOVEMENT_WINDOW_S),
+        ("decision", decision, const.LEVEL_WINDOW_S),
+    )
+    frames = []
+    for lock, lock_projs, win_s in specs:
+        frame = _choice_terms_for_window(lock_projs, replicated, win_s)
+        frame.insert(2, "lock", lock)
+        frame.insert(3, "window_s", f"{win_s[0]:+.2f},{win_s[1]:+.2f}")
+        frames.append(frame)
+    combined = pd.concat(frames, ignore_index=True)
+    main_flags = main_choice[["band", "component", "choice_rl_pass", "choice_err_ch_pass"]].rename(
+        columns={
+            "choice_rl_pass": "main_choice_rl_pass",
+            "choice_err_ch_pass": "main_choice_err_ch_pass",
+        }
+    )
+    merged = combined.merge(main_flags, on=["band", "component"], how="left")
+    head = [
+        "band",
+        "component",
+        "lock",
+        "window_s",
+        "main_choice_rl_pass",
+        "main_choice_err_ch_pass",
+    ]
+    return merged[[*head, *(c for c in merged.columns if c not in head)]]
 
 
 def compute_display_signs(
@@ -1900,6 +1945,7 @@ __all__ = [
     "compute_toward_chosen_errors",
     "dt_quintile_bins",
     "evaluate_choice_gate_terms",
+    "evaluate_choice_pre_movement_terms",
     "evaluate_urgency_gate",
     "fit_contrasts",
     "summarize_projected_variance",

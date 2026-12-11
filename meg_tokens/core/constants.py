@@ -308,6 +308,7 @@ URGENCY_SAME_RISE_COVERAGE: Final[float] = 0.90
 URGENCY_SAME_RISE_MAX_RATIO: Final[float] = 0.5
 # Window of the level before estimated commitment and before the press, and its table label.
 LEVEL_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
+PRE_MOVEMENT_WINDOW_S: Final[tuple[float, float]] = (-0.5, -0.15)
 LEVEL_WINDOW: Final[str] = "pre_500ms"
 COMMITMENT_SHIFT_S: Final[float] = 0.1
 COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)

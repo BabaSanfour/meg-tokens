@@ -592,6 +592,9 @@ def _cell_component_gates(ctx: _CellContext, emitter: _TableEmitter) -> dict[str
         replicated,
     )
     choice_df = stats.evaluate_choice_gate_terms(projs["enter"], replicated)
+    choice_pre_df = stats.evaluate_choice_pre_movement_terms(
+        projs["enter"], projs["decision"], replicated, choice_df
+    )
     signs = stats.compute_display_signs(urg_df, choice_df)
     for fname, frame in (
         ("replication_summary.tsv", rep_df),
@@ -599,6 +602,7 @@ def _cell_component_gates(ctx: _CellContext, emitter: _TableEmitter) -> dict[str
         ("parcel_loadings.tsv", parcel_df),
         ("urgency_gate_slopes.tsv", urg_df),
         ("choice_gate_terms.tsv", choice_df),
+        ("choice_gate_pre_movement.tsv", choice_pre_df),
     ):
         emitter.emit("components", fname, frame)
     emitter.emit(
