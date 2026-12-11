@@ -1,9 +1,4 @@
-"""State-space figures, drawn from the saved tables only.
-
-In reading order: the replicated components (replication, agreement across analyses, anatomy) and
-their cortical maps; their time courses to estimated commitment and by fifth of decision time; the
-component named "urgency" by speed, and its checks. Each figure is saved as PDF and PNG.
-"""
+"""Draw state-space figures from the saved analysis tables and component projections."""
 
 from __future__ import annotations
 
@@ -19,13 +14,12 @@ from matplotlib.axes import Axes
 from matplotlib.colors import LogNorm, Normalize
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.ticker import FormatStrFormatter, MaxNLocator, MultipleLocator
+from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import ScaledTranslation, blended_transform_factory
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from meg_tokens.behavior.math.inference import within_participant_ci95
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as const
 from meg_tokens.io import (
     StateSpaceAnalysisLayout as Layout,
@@ -42,7 +36,28 @@ from behavior_figure1 import (
     legend_row,
     letter,
     paper_style,
-    significance_marker,
+)
+from state_space_details import (
+    _component,
+    _condition_curves,
+    _draw_cluster_bars,
+    _matched_bin_lines,
+    _mean_ci_point,
+    _paired_slopes,
+    _replicated_pairs,
+    _speed_key,
+    _where,
+    choice_by_dt_figure,
+    class_paths_figure,
+    evidence_comparison_figure,
+    evidence_lag_figure,
+    lateralization_maps,
+    motor_beta_by_dt_figure,
+    roi_lateralization_figure,
+    secondary_passers_figure,
+    separation_figure,
+    toward_chosen_errors_figure,
+    visual_check_figure,
 )
 
 DF = pd.DataFrame
@@ -54,76 +69,6 @@ FAST_SLOW_BINS_TABLE = "shared_quintile_fast_vs_slow_bins.tsv"
 COMMIT_DT_TABLE = "commit_level_vs_dt.tsv"
 COMMIT_DT_SLOPES_TABLE = "commit_level_vs_dt_slopes.tsv"
 RISE_WINDOW = f"{const.LEVEL_WINDOW}_minus_pre_go"
-SLOPE_LABEL = "Slope on log\ndecision time (a.u.)"
-# First token, about 214 ms after the go cue (docs/behavior.md).
-FIRST_TOKEN_S = 0.214
-
-
-def _where(df: DF, **eq: Any) -> DF:
-    if df.empty:
-        return df
-    mask = pd.Series(True, index=df.index)
-    for col, val in eq.items():
-        mask &= df[col].eq(val)
-    return df.loc[mask]
-
-
-def _component(naming_df: DF, band: str, comp: int) -> tuple[str, float]:
-    """Title ("β PC1", with the assigned name in quotes) and display sign of one component."""
-    sub = _where(naming_df, band=band, component=comp)
-    labels = [
-        f'"{lbl}"'
-        for lbl in _where(sub, gate_status="primary")["assigned_quoted_label"].dropna().astype(str)
-        if lbl
-    ]
-    title = " ".join([f"{style.BAND_SYMBOLS.get(band, band)} PC{comp}", " / ".join(labels)])
-    sign = float(sub["display_sign"].iloc[0]) if not sub.empty else 1.0
-    return title.strip(), sign
-
-
-def _replicated_pairs(naming_df: DF) -> list[Pair]:
-    sub = _where(naming_df, replicated=True).drop_duplicates(["band", "component"])
-    order = {b: i for i, b in enumerate(const.BAND_NAMES)}
-    return sorted(
-        [(str(r.band), int(r.component)) for r in sub.itertuples(index=False)],
-        key=lambda item: (order.get(item[0], 99), item[1]),
-    )
-
-
-def _condition_curves(
-    ax: Axes, times: np.ndarray, curves: Sequence[tuple[np.ndarray, dict]]
-) -> None:
-    """Mean curves with within-participant 95% CI bands (Cousineau–Morey) across the curves.
-
-    Each curve is a (participants × time) array with its line keywords (color, ls, label).
-    """
-    stack = np.stack([vals for vals, _ in curves], axis=1)
-    half = within_participant_ci95(stack)
-    with np.errstate(all="ignore"):
-        means = np.nanmean(stack, axis=0)
-    for mean, hw, (_, kw) in zip(means, half, curves, strict=True):
-        ax.plot(times, mean, **kw)
-        ax.fill_between(times, mean - hw, mean + hw, color=kw["color"], alpha=0.14, lw=0)
-
-
-def _draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> None:
-    if clusters_df.empty:
-        return
-    sig = clusters_df.loc[
-        np.isfinite(clusters_df["q_fdr"])
-        & (clusters_df["q_fdr"] < const.FDR_ALPHA)
-        & (clusters_df["p_cluster"] < const.FDR_ALPHA)
-        & np.isfinite(clusters_df["t_start_s"])
-    ]
-    if sig.empty:
-        return
-    ymin, ymax = ax.get_ylim()
-    span = ymax - ymin if ymax > ymin else 1.0
-    # One fixed row per contrast, in the order of ``colors``.
-    for row_i, (contrast, col) in enumerate(colors.items()):
-        y_bar = ymin + (0.04 + 0.035 * row_i) * span
-        for row in sig.loc[sig["contrast"] == contrast].itertuples(index=False):
-            ax.plot([row.t_start_s, row.t_end_s], [y_bar, y_bar], color=col, lw=1.8)
 
 
 def _commit_to_press_s(steps: Steps) -> float:
@@ -579,7 +524,7 @@ def fifths_figure(
             pooled = 0.5 * (sc[:, q_idx[f"fast-q{k}"], keep] + sc[:, q_idx[f"slow-q{k}"], keep])
             ax.plot(times[keep], np.nanmean(pooled, axis=0), color=color)
         if lock == "go":
-            ax.axvline(FIRST_TOKEN_S, color=style.INK_MUTED, lw=0.5)
+            ax.axvline(const.FIRST_TOKEN_S, color=style.INK_MUTED, lw=0.5)
         _draw_cluster_bars(ax, _where(clusters, band=band, component=comp), bar_colors)
         ax.set_xlim(window)
 
@@ -606,63 +551,6 @@ def fifths_figure(
     )
 
 
-def _matched_bin_lines(ax: Axes, bins_df: DF) -> np.ndarray:
-    """Fast and Slow means per matched decision-time bin, within-participant 95% CI bars.
-
-    Uses the participants with a value in every bin for both blocks; x is each bin's mean
-    decision time. Returns their values, shape (participants, speed, bin).
-    """
-    scores = bins_df.pivot(index="subject", columns=["speed", "bin"], values="mean_score")
-    scores = scores.dropna()
-    stack = np.stack([scores[sp].to_numpy() for sp in const.TASK_CONDITIONS], axis=1)
-    half = within_participant_ci95(stack.reshape(len(scores), -1)).reshape(stack.shape[1:])
-    in_stack = bins_df["subject"].isin(scores.index)
-    bin_dt = bins_df.loc[in_stack].groupby("bin")["mean_dt_s"].mean().to_numpy()
-    for sp_i, (speed, offset) in enumerate(zip(const.TASK_CONDITIONS, (-0.012, 0.012))):
-        ax.errorbar(
-            bin_dt + offset,
-            stack[:, sp_i].mean(axis=0),
-            yerr=half[sp_i],
-            color=style.SPEED_COLORS[speed],
-            marker="o",
-            ms=3.5,
-            lw=1.2,
-            elinewidth=0.85,
-            capsize=0,
-        )
-    ax.set(xlabel="Decision time (s)")
-    ax.xaxis.set_major_locator(MultipleLocator(0.5))
-    ax.xaxis.set_major_formatter(FormatStrFormatter("%.1f"))
-    ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
-    return stack
-
-
-def _mean_ci_point(ax: Axes, x: float, mean: float, low: float, high: float, p: float) -> None:
-    """Group mean with its 95% CI and the significance marker of ``p`` above it."""
-    ax.errorbar(
-        [x],
-        [mean],
-        yerr=[[mean - low], [high - mean]],
-        color="black",
-        marker="o",
-        ms=3.5,
-        elinewidth=0.9,
-        capsize=0,
-    )
-    ax.annotate(
-        significance_marker(p),
-        (x, high),
-        xytext=(0, 2),
-        textcoords="offset points",
-        ha="center",
-        va="bottom",
-    )
-
-
-def _speed_key() -> list[tuple[dict[str, Any], str]]:
-    return [({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS]
-
-
 def urgency_fast_slow_figure(layout: Layout, out_dir: Path, *, cell: str) -> list[Path]:
     """The component named "urgency" before estimated commitment and before the press.
 
@@ -683,7 +571,6 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path, *, cell: str) -> lis
     slopes_df = _where(
         load_table(layout.table("timecourses", COMMIT_DT_SLOPES_TABLE, cell)), speed_scope="all"
     )
-    levels = ["commit_level", "press_level"]
     written: list[Path] = []
     for row in test.itertuples(index=False):
         band, comp = str(row.band), int(row.component)
@@ -692,7 +579,6 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path, *, cell: str) -> lis
         wide = _where(slopes_df, band=band, component=comp).pivot(
             index="subject", columns="outcome", values="beta_log_dt"
         )
-        wide = wide.reindex(columns=levels).to_numpy(dtype=float)
         sym = style.BAND_SYMBOLS.get(band, band)
         with paper_style():
             fig = plt.figure(figsize=(NATURE_WIDTH_IN, 55 / 25.4))
@@ -717,41 +603,7 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path, *, cell: str) -> lis
             ax_b.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
             ax_b.spines["bottom"].set_visible(False)
             ax_d.axhline(0.0, color="#cccccc", lw=0.6)
-            ax_d.plot([0.0, 1.0], wide.T, color=GREY, lw=0.4, alpha=0.6, marker="o", ms=2.2, mew=0)
-            for x_m, level in zip((-0.3, 1.3), levels):
-                t_row = tests.loc[level]
-                _mean_ci_point(
-                    ax_d,
-                    x_m,
-                    t_row["mean_beta_log_dt"],
-                    t_row["ci95_low"],
-                    t_row["ci95_high"],
-                    t_row["p_holm"],
-                )
-            y_lo, y_hi = ax_d.get_ylim()
-            span = y_hi - y_lo
-            top = max(np.nanmax(wide), tests.loc[levels, "ci95_high"].max()) + 0.12 * span
-            ax_d.plot(
-                [0.0, 0.0, 1.0, 1.0],
-                [top - 0.03 * span, top, top, top - 0.03 * span],
-                color="black",
-                lw=0.6,
-            )
-            ax_d.text(
-                0.5,
-                top,
-                significance_marker(tests.loc["commit_minus_press", "p_holm"]),
-                ha="center",
-                va="bottom",
-            )
-            ax_d.set(
-                ylim=(y_lo, top + 0.15 * span),
-                xlim=(-0.6, 1.6),
-                xticks=[0.0, 1.0],
-                xticklabels=["Commitment", "Press"],
-                ylabel=SLOPE_LABEL,
-            )
-            ax_d.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+            _paired_slopes(ax_d, wide, tests)
             for ax, name in zip((ax_a, ax_b, ax_c, ax_d), "abcd"):
                 letter(ax, name)
             legend_row(fig, [("Speed", _speed_key())], y=0.04, x=0.065)
@@ -851,8 +703,10 @@ def render_figures(
     subjects_dir: str | Path | None = None,
     surfaces: surface.CorticalSurfaces | None = None,
     cells: Sequence[str] | None = None,
+    smooth_s: float = 0.2,
+    exclude_components: Sequence[Pair] = (),
 ) -> list[Path]:
-    """Draw every figure of the requested cells, in reading order; return the files written."""
+    """Draw figures in reading order, omitting selected components from base-cell supplements."""
     layout, base = Layout(analysis_root), const.DEFAULT_STATE_SPACE_CELL
     pool = (
         tuple(cells)
@@ -863,26 +717,55 @@ def render_figures(
             if c == base or layout.table("components", "naming_criteria.tsv", c).is_file()
         )
     )
-    steps = layout.steps_layout(base, base_steps_root=steps_root)
-    press_s = _commit_to_press_s(steps)
     written: list[Path] = []
-    for cell in pool:
-        naming = load_table(layout.table("components", "naming_criteria.tsv", cell))
+    if base in pool:
+        naming = load_table(layout.table("components", "naming_criteria.tsv"))
+        steps = layout.steps_layout(base, base_steps_root=steps_root)
+        out = layout.cell_dir(base) / "figures"
+        press_s = _commit_to_press_s(steps)
+        parcels = load_table(layout.table("components", "parcel_loadings.tsv"))
+        sources = parcels["source"].drop_duplicates().tolist()
+        base_surfaces = surfaces
+        if base_surfaces is None:
+            if subjects_dir is None:
+                raise FileNotFoundError("The cortical maps need the fsaverage subjects directory")
+            base_surfaces = surface.load_fsaverage_surfaces(subjects_dir, sources)
+        named_choice = not _where(naming, candidate_label="choice", gate_status="primary").empty
+        written += urgency_fast_slow_figure(layout, out, cell=base)
+        written += separation_figure(layout, steps, naming, out, press_s)
+        written += class_paths_figure(layout, out, base, smooth_s=smooth_s)
+        written += evidence_comparison_figure(layout, naming, out, base_surfaces, sources)
+        written += roi_lateralization_figure(layout, naming, out, press_s, motor=True)
+        written += motor_beta_by_dt_figure(layout, out)
+        if named_choice:
+            written += choice_by_dt_figure(layout, naming, out)
+
+        written += components_figure(layout, steps_root, naming, out, pool)
+        written += secondary_passers_figure(naming, out)
+        written += visual_check_figure(layout, steps, naming, out, base_surfaces, parcels)
+        comp_idx = pd.MultiIndex.from_frame(naming[["band", "component"]])
+        supplement = naming.loc[~comp_idx.isin(exclude_components)]
+        written += loading_maps_figure(layout, supplement, out, surfaces=base_surfaces)
+        written += timecourses_figure(layout, steps, supplement, out, press_s)
+        written += urgency_checks_figure(layout, out, pool)
+        for lock in const.QUINTILE_LOCKS:
+            written += fifths_figure(layout, steps, naming, out, lock)
+        if named_choice:
+            written += toward_chosen_errors_figure(layout, naming, out, press_s)
+        written += evidence_lag_figure(layout, naming, out)
+        written += roi_lateralization_figure(layout, naming, out, press_s, motor=False)
+        written += lateralization_maps(layout, out, base_surfaces, sources, slopes=False)
+        written += lateralization_maps(layout, out, base_surfaces, sources, slopes=True)
+    for cell in (c for c in pool if c != base):
         out = layout.cell_dir(cell) / "figures"
-        if cell == base:
-            written += components_figure(layout, steps_root, naming, out, pool)
         if cell in const.FULL_STATE_SPACE_CELLS:
+            naming = load_table(layout.table("components", "naming_criteria.tsv", cell))
             written += loading_maps_figure(
                 layout, naming, out, cell=cell, surfaces=surfaces, subjects_dir=subjects_dir
             )
-        if cell == base:
-            written += timecourses_figure(layout, steps, naming, out, press_s)
-            for lock in const.QUINTILE_LOCKS:
-                written += fifths_figure(layout, steps, naming, out, lock)
+            written += class_paths_figure(layout, out, cell, smooth_s=smooth_s)
         if cell in const.FAST_SLOW_CELLS:
             written += urgency_fast_slow_figure(layout, out, cell=cell)
-        if cell == base:
-            written += urgency_checks_figure(layout, out, pool)
     return written
 
 
@@ -897,7 +780,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     written = render_figures(
         cfg.resolved_analysis_root,
         ss.output_root,
-        subjects_dir=ss.bids_root.parent / "IRM",
+        subjects_dir=cfg.subjects_dir,
         cells=args.cells,
     )
     for path in written:
