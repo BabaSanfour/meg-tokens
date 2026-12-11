@@ -320,9 +320,8 @@ def evidence_slopes_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> l
         return list(style.save_panel(fig, out, "evidence_slope_timecourses"))
 
 
-def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path, surfaces, sources):
+def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path):
     comp = load_table(layout.table("evidence_regressors", "cv_r2_comparison.tsv"))
-    reg_df = load_table(layout.table("evidence_regressors", "regional_180pair_clusters.tsv"))
     b_pos = {b: i for i, b in enumerate(const.BAND_NAMES)}
     r_pos = {r: i for i, r in enumerate(style.ROI_LABELS)}
     idx = ["band", "target_type", "target"]
@@ -331,7 +330,7 @@ def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path, 
         key=lambda item: _evidence_target_key(item, b_pos, r_pos),
     )
     key_labels = [_evidence_target_label(naming, *k) for k in keys]
-    n_tgt, nv = max(len(keys), 1), 4
+    n_tgt = max(len(keys), 1)
     dr2 = "Difference in R²"
     heights = (
         *(max(2.6, 0.11 * n_tgt + 0.5),) * len(const.EVIDENCE_CONTRASTS),
@@ -341,8 +340,7 @@ def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path, 
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, sum(heights)))
         subs = fig.subfigures(len(heights), 1, height_ratios=heights)
         for sub, (a, b) in zip(subs[:-1], const.EVIDENCE_CONTRASTS, strict=True):
-            gs = sub.add_gridspec(len(const.BAND_NAMES), 1 + nv, width_ratios=(3.2, 1, 1, 1, 1))
-            ax = sub.add_subplot(gs[:, 0])
+            ax = sub.add_subplot()
             c_df = (
                 ss_plot.filter_rows(comp, model_a=a, model_b=b, window=MAIN)
                 .set_index(idx)
@@ -353,16 +351,6 @@ def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path, 
                 lbls = [_evidence_target_label(naming, *k) for k in c_df.index]
                 ss_plot.plot_forest(ax, c_df, lbls, "mean_delta_r2")
             ax.set(title=style.EVIDENCE_CONTRAST_LABELS[a, b], xlabel=dr2)
-            r_sub = ss_plot.filter_rows(reg_df, model_contrast=f"{a}_vs_{b}")
-            s_rows = [
-                (
-                    style.BAND_SYMBOLS[bd],
-                    _cluster_values(ss_plot.filter_rows(r_sub, band=bd), "mean_delta_r2"),
-                )
-                for bd in const.BAND_NAMES
-            ]
-            views = np.array([[sub.add_subplot(gs[r, c + 1]) for c in range(nv)] for r in range(5)])
-            surface.render_surface_rows(sub, views, s_rows, surfaces, sources, dr2)
         _draw_evidence_checks(subs[-1], comp, keys, key_labels, idx, dr2)
         return style.save_panel(fig, out, "filtered_evidence_vs_success_probability")
 

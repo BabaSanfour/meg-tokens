@@ -1464,7 +1464,6 @@ def _geometry_turn_rows(
 def _geometry_speed_stats(
     base: Mapping[str, Any],
     cm: Mapping[str, np.ndarray],
-    pm: Mapping[str, Mapping[str, np.ndarray]],
     band_geom: Mapping[str, Any],
     arms_map: Mapping[str, tuple[list[int], list[int]]],
     sigmas: Sequence[float],
@@ -1473,14 +1472,12 @@ def _geometry_speed_stats(
     """Clusters of the trajectory-speed contrasts over time, and their scalar summaries."""
     sigma = sigmas[0]
     contrasts = fit_contrasts(cm[f"speed_timecourse_sigma{sigma:.0f}ms"], band_geom["groups"])
-    jobs = [("condition_mean", name, contrasts[name]) for name in arms_map]
-    for pair, name in (("fast_vs_slow", "fast_minus_slow"), ("right_vs_left", "right_minus_left")):
-        for source in ("equal_n_speed", "cv_speed_sq"):
-            jobs.append((source, name, pm[pair][f"{source}_a"] - pm[pair][f"{source}_b"]))
     clusters: list[dict[str, Any]] = []
-    for source, name, diff in jobs:
-        prefix = {**base, "metric_source": source, "contrast": name, "sigma_ms": sigma}
-        clusters += cluster_rows(diff, band_geom["speed_times"], prefix, **cluster_settings)
+    for name in arms_map:
+        prefix = {**base, "contrast": name, "sigma_ms": sigma}
+        clusters += cluster_rows(
+            contrasts[name], band_geom["speed_times"], prefix, **cluster_settings
+        )
     scalars = [
         {
             **base,
@@ -1515,17 +1512,15 @@ def _geometry_separation_stats(
         cv_a, cv_b = pm[pair_a]["cv_separation_sq"], pm[pair_b]["cv_separation_sq"]
         prefix = {**base, "pair": name, "metric": "cv_separation_sq_diff", "tail": 0}
         clusters += cluster_rows(cv_a - cv_b, times, prefix, **cluster_settings)
-        values = {
-            key: (pm[pair_a][key], pm[pair_b][key])
-            for key in ("centroid_auc", "centroid_peak", "centroid_peak_time")
-        }
-        values["cv_separation_sq_auc"] = tuple(
-            np.trapezoid(cv, times, axis=-1) for cv in (cv_a, cv_b)
+        auc = (np.trapezoid(cv, times, axis=-1) for cv in (cv_a, cv_b))
+        scalars.append(
+            {
+                **base,
+                "comparison": name,
+                "scalar_metric": "cv_separation_sq_auc",
+                **_paired_row(*auc),
+            }
         )
-        scalars += [
-            {**base, "comparison": name, "scalar_metric": key, **_paired_row(*pair_values)}
-            for key, pair_values in values.items()
-        ]
     return clusters, scalars
 
 
@@ -1542,10 +1537,6 @@ def _geometry_cross_turn_rows(
     """
     metrics = {band: values["condition_metrics"] for band, values in geom.items()}
     pairs = []
-    if all("top4" in metrics.get(band, {}) for band in ("alpha", "beta")):
-        head = {"band": "alpha_vs_beta", "space": "top4", "n_replicated": np.nan}
-        head["contrast"] = "alpha_top4_minus_beta_top4"
-        pairs.append((head, metrics["alpha"]["top4"], metrics["beta"]["top4"]))
     primary = naming.query("gate_status == 'primary'").set_index("candidate_label")
     named = {
         label: list(
@@ -1575,7 +1566,7 @@ def _geometry_cross_turn_rows(
 
 
 def _adjusted_geometry_tables(
-    rows: Mapping[str, list[Any]], sigma_main: float
+    rows: Mapping[str, list[Any]],
 ) -> dict[str, pd.DataFrame]:
     """Geometry tables with ``q_fdr`` within each family of bands and component spaces."""
     tables = {name: pd.DataFrame(values) for name, values in rows.items() if values}
@@ -1588,17 +1579,11 @@ def _adjusted_geometry_tables(
     for name, family in families.items():
         tables[name] = grouped_p_adjust(tables[name], family, q_col="q_fdr")
     cluster_families = {
-        "speed_clusters": ["metric_source", "contrast", "sigma_ms"],
+        "speed_clusters": ["contrast", "sigma_ms"],
         "separation_clusters": ["pair", "metric", "tail"],
     }
     for name, family in cluster_families.items():
         tables[name] = cluster_p_adjust(tables[name], ["band", "space"], family)
-    tests = tables["turn_time_tests"]
-    passed = tests["q_fdr"].lt(const.FDR_ALPHA)
-    keys = ["band", "space", "contrast"]
-    narrow = tests.loc[passed & tests["window_tag"].eq("narrow") & tests["sigma_ms"].eq(sigma_main)]
-    in_narrow = pd.MultiIndex.from_frame(tests[keys]).isin(pd.MultiIndex.from_frame(narrow[keys]))
-    tests["wide_only_flag"] = tests["window_tag"].eq("wide") & passed & ~in_narrow
     return tables
 
 
@@ -1650,7 +1635,7 @@ def compute_geometry_stats(
             rows["turn_time_tests"] += tests
             subject_frames += frames
             clusters, scalars = _geometry_speed_stats(
-                head, cm, pm, band_geom, arms_map, sigmas, cluster_settings
+                head, cm, band_geom, arms_map, sigmas, cluster_settings
             )
             rows["speed_clusters"] += clusters
             rows["speed_scalars"] += scalars
@@ -1662,7 +1647,7 @@ def compute_geometry_stats(
     rows["turn_time_tests"] += _geometry_cross_turn_rows(
         geom, replicated, naming, fit_specs, margin
     )
-    tables = _adjusted_geometry_tables(rows, sigma_main)
+    tables = _adjusted_geometry_tables(rows)
     return {**tables, "turn_time_subjects": pd.concat(subject_frames, ignore_index=True)}
 
 

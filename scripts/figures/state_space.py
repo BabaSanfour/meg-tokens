@@ -774,7 +774,7 @@ def render_figures(
             written += dyn.toward_chosen_errors_figure(layout, naming, out, press_s)
             written += dyn.choice_by_dt_figure(layout, naming, out)
         written += dyn.evidence_slopes_figure(layout, naming, out)
-        written += dyn.evidence_comparison_figure(layout, naming, out, base_surfaces, sources)
+        written += dyn.evidence_comparison_figure(layout, naming, out)
         written += dyn.evidence_lag_figure(layout, naming, out)
         written += dyn.roi_lateralization_figure(layout, naming, out, press_s, motor=True)
         written += dyn.roi_lateralization_figure(layout, naming, out, press_s, motor=False)

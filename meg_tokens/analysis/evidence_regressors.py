@@ -21,7 +21,6 @@ import pandas as pd
 from scipy import stats
 
 from meg_tokens.analysis.lateralization import (
-    SPATIAL_RENAME,
     cluster_rows,
     curve_table,
     roi_means,
@@ -317,19 +316,16 @@ def evidence_target_slice(
     meta_index: Any,
     window: np.ndarray,
     band: str,
-    stems: Sequence[str],
     rois: Mapping[str, np.ndarray],
 ) -> tuple[list[np.ndarray], list[tuple[str, str, Any]]]:
-    """Extract component, 180-pair, and ROI target arrays and labels for one band."""
-    pair = diff[meta_index][:, window]
+    """Component and cortical-region target arrays and labels for one band."""
     pc_y = pc_band[meta_index][:, window]
-    roi_y = roi_means(pair, rois)
+    roi_y = roi_means(diff[meta_index][:, window], rois)
     targets: list[tuple[str, str, Any]] = [
         *((band, "component", k + 1) for k in range(pc_y.shape[-1])),
-        *((band, "pair", name) for name in stems),
         *((band, "roi", name) for name in rois),
     ]
-    return [pc_y, pair, roi_y], targets
+    return [pc_y, roi_y], targets
 
 
 def subject_evidence_fit(
@@ -345,7 +341,7 @@ def subject_evidence_fit(
     """One participant's evidence-regressor results on the window samples.
 
     ``y`` is ``(n, T, q)`` with one column per row of ``targets`` (``band, target_type, target``;
-    target types ``component``, ``pair`` and ``roi``); ``regs`` maps regressor names to
+    target types ``component`` and ``roi``); ``regs`` maps regressor names to
     ``(n_lags, n, T)``; ``level`` marks the samples of the 0.5 s window; ``scalars`` are the
     trial-table values at commitment; ``drift_scale`` ``(n,)`` is each trial's fitted Fast or Slow
     ``drift_scale``. R2 is averaged over the planned window and over the 0.5 s window.
@@ -390,16 +386,9 @@ def subject_evidence_fit(
         frames.append(
             targets.assign(model=name, window=const.EVIDENCE_LEVEL_WINDOW, lag_ms=np.nan, r2=r2_c)
         )
-    pairs = targets["target_type"].eq("pair").to_numpy()
     joint = np.stack([regs["e_filt"], regs["spd"]], axis=3)
     return {
         "r2": pd.concat(frames, ignore_index=True),
-        "delta": {
-            f"{a}_vs_{b}": r2[a]["nested"][:, pairs] - r2[b]["nested"][:, pairs]
-            for a, b in const.EVIDENCE_CONTRASTS
-        }
-        if r2
-        else {},
         "vif": collinearity_rows(joint, trials, const.EVIDENCE_LAGS_MS),
         "fold_groups": fold_group_sizes(trials),
         "slopes": subject_evidence_slopes(
@@ -486,7 +475,7 @@ def comparison_table(r2: pd.DataFrame, replicated: Mapping[str, Sequence[int]]) 
         ),
         "unit_gain": (("e_filt_unit_gain", "spd_pooled"),),
     }
-    nested = r2.loc[r2["lag_ms"].isna() & r2["target_type"].ne("pair")]
+    nested = r2.loc[r2["lag_ms"].isna()]
     nested = nested.assign(target=nested["target"].astype(str))
     is_rep = [
         tt == "roi" or int(t) in replicated.get(b, ())
@@ -619,29 +608,6 @@ def vif_table(rows: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
     return out.assign(lock="decision")
 
 
-def regional_cluster_table(
-    deltas: Sequence[Mapping[str, np.ndarray]],
-    targets: pd.DataFrame,
-    times: np.ndarray,
-    adj_180: Any,
-    stems: Sequence[str],
-    seed: int,
-    n_jobs: int,
-) -> pd.DataFrame:
-    """Spatiotemporal clusters of 180-pair delta R2 per band and contrast; BH over both."""
-    pair_bands = targets.loc[targets["target_type"].eq("pair"), "band"].to_numpy()
-    seed_seq, rows = np.random.SeedSequence(seed), []
-    for contrast in deltas[0]:
-        for band in dict.fromkeys(pair_bands):
-            data = np.stack([d[contrast][:, pair_bands == band] for d in deltas])
-            prefix = {"band": band, "lock": "decision", "model_contrast": contrast}
-            rows += cluster_rows(
-                data, times, prefix, seed_seq, n_jobs, adjacency=adj_180, space_labels=stems
-            )
-    table = pd.DataFrame(rows).rename(columns={**SPATIAL_RENAME, "mean_diff": "mean_delta_r2"})
-    return cluster_p_adjust(table, ["band", "model_contrast"])
-
-
 __all__ = [
     "collinearity_rows",
     "commit_scalars",
@@ -653,7 +619,6 @@ __all__ = [
     "evidence_target_slice",
     "fold_group_sizes",
     "fold_group_summary",
-    "regional_cluster_table",
     "single_regressor_table",
     "spatial_regressors",
     "subject_evidence_fit",

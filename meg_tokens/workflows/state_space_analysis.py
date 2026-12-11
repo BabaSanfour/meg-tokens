@@ -67,7 +67,6 @@ class _SubjectContext:
     locks: Sequence[str]
     rois: Mapping[str, np.ndarray]
     rois_fb: Mapping[str, np.ndarray]
-    stems: Sequence[str]
     single_trials: bool
     feedback_basis: Mapping[str, tuple[np.ndarray, np.ndarray, Sequence[int]]] | None
 
@@ -401,7 +400,6 @@ def _subject_band_power(
             lk["meta"].index,
             lk["window"],
             band,
-            ctx.stems,
             ctx.rois,
         )
         acc["evidence_scores"].extend(arrays)
@@ -639,7 +637,6 @@ def _cell_power_batch(ctx: _CellContext) -> list[dict[str, Any]]:
         locks=("decision",) if ctx.shift_s else ctx.ss.project_locks,
         rois=rois,
         rois_fb=rois_fb,
-        stems=ctx.stems,
         single_trials=ctx.full,
         feedback_basis=fb_basis,
     )
@@ -734,19 +731,6 @@ def _emit_evidence_tables(
         "evidence_regressors",
         "cv_r2_comparison.tsv",
         evidence.comparison_table(r2, gates["replicated"]),
-    )
-    emitter.emit(
-        "evidence_regressors",
-        "regional_180pair_clusters.tsv",
-        evidence.regional_cluster_table(
-            [r["fit"]["delta"] for r in results],
-            targets,
-            times["evidence"],
-            ctx.adj_180,
-            ctx.stems,
-            const.EVIDENCE_SEED,
-            ctx.workers,
-        ),
     )
     emitter.emit(
         "evidence_regressors",

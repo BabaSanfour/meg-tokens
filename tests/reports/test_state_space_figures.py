@@ -156,10 +156,6 @@ def _write_evidence_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
             ["condition", "trial_class", "lag_ms", "mean_vif_efilt"],
             [(s, c, lg, 1.5) for s, c, lg in product(C.TASK_CONDITIONS, C.TRIAL_CLASSES, (0, 50))],
         ),
-        "regional_180pair_clusters.tsv": (
-            ["band", "model_contrast", "p_cluster", "q_fdr", "pairs", "mean_delta_r2"],
-            [("beta", f"{a}_vs_{b}", 0.01, 0.01, "4", 0.1) for a, b in C.EVIDENCE_CONTRASTS],
-        ),
     }
     for filename, (cols, rows) in tables.items():
         save_table(layout.table("evidence_regressors", filename), pd.DataFrame(rows, columns=cols))

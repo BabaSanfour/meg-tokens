@@ -375,13 +375,6 @@ def _geometry_fixture_tables(subs: list[str]) -> dict[str, Any]:
         v = 3.0 if pn == "fast_vs_slow" else 1.0
         pm[pn] = {
             "cv_separation_sq": np.full((N_SUB, t.size), v) + 0.05 * S[:, None],
-            "centroid_auc": np.full(N_SUB, v) + 0.05 * S,
-            "centroid_peak": np.full(N_SUB, v) + 0.05 * S,
-            "centroid_peak_time": np.zeros(N_SUB),
-            "equal_n_speed_a": np.full((N_SUB, st.size), 2.0),
-            "equal_n_speed_b": np.zeros((N_SUB, st.size)),
-            "cv_speed_sq_a": np.full((N_SUB, st.size), 2.0),
-            "cv_speed_sq_b": np.zeros((N_SUB, st.size)),
         }
     g_b = {
         "subjects": subs,
