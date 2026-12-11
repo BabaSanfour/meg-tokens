@@ -348,31 +348,6 @@ def test_cluster_bh_uses_one_p_per_tested_component() -> None:
     pd.testing.assert_frame_equal(result[table.columns], table)
 
 
-def test_a2_k_cells_scaling_exact() -> None:
-    scores, c_map = np.zeros((8, 12, 3, 2)), {n: i for i, n in enumerate(C.TWELVE_CONDITIONS)}
-    cells = [(s, c) for s in C.TASK_CONDITION_KEYS for c in C.TRIAL_CLASSES]
-    for idx, (sp, cls) in enumerate(cells, start=1):
-        u_val, sep = float(idx), 1.5 * float(idx) + 0.4
-        r_i, l_i = c_map[f"{sp}-{cls}-right"], c_map[f"{sp}-{cls}-left"]
-        scores[:, [r_i, l_i], :, 0] = u_val
-        scores[:, r_i, :, 1], scores[:, l_i, :, 1] = 0.5 * sep, -0.5 * sep
-    cols = "band component replicated candidate_label gate_status display_sign".split()
-    naming = pd.DataFrame(
-        [("beta", 1, True, "urgency", "primary", 1.0), ("beta", 2, True, "choice", "primary", 1.0)],
-        columns=cols,
-    )
-    c12 = _c12(np.linspace(-0.2, 0.0, 3), scores, 5)
-    c12["counts"][0, 0] = 0
-    k_df, named = ss.compute_k_cells_scaling({"beta": c12}, naming)
-    assert len(k_df) == 4
-    assert named["mean_slope"].to_numpy() == pytest.approx([1.5], abs=1e-12)
-    assert named["n_subjects"].tolist() == [7]
-    naming["gate_status"] = "gate_unmet"
-    all_pairs, named = ss.compute_k_cells_scaling({"beta": c12}, naming)
-    pd.testing.assert_frame_equal(all_pairs, k_df)
-    assert named["gate_status"].tolist() == ["gate_unmet"]
-
-
 def test_a2_shared_quintile_matched_dt_exact() -> None:
     dt_f = np.linspace(600.0, 1400.0, 20)
     dts, conds = np.concatenate([dt_f, dt_f, np.full(5, 3000.0)]), ["Fast"] * 20 + ["Slow"] * 25
@@ -682,18 +657,6 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         for pc in (1, 2, 3)
     }
     _write_h5(layout.table("timecourses", "error_decoupling_curves.h5"), error_curves, {})
-    _tsv(
-        "timecourses",
-        "k_cells_scaling.tsv",
-        "gate_status urgency_component choice_component mean_slope ci95_low ci95_high q_fdr",
-        [("candidate", "beta_pc1", "beta_pc2", 0.5, 0.2, 0.8, 0.02)],
-    )
-    _tsv(
-        "timecourses",
-        "k_cells_named_pair.tsv",
-        "gate_status urgency_component choice_component mean_slope ci95_low ci95_high q_fdr",
-        [("gate_unmet", "beta_pc1", "", np.nan, np.nan, np.nan, np.nan)],
-    )
     traj_ds, traj_attrs, _ = ss.build_class_trajectories(
         "dss_sloreta",
         {lk: {"beta": _c12(times, c12_sc, 5)} for lk in C.TRAJECTORY_LOCKS},
@@ -705,7 +668,7 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     _write_h5(layout.table("trajectories", "class12_trajectory_curves.h5"), traj_ds, traj_attrs)
     outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, surfaces=_tiny_surfaces())
     stems, fig_dir = {p.stem for p in outputs if p.suffix == ".pdf"}, layout.figures_dir()
-    assert len(stems) == 12
+    assert len(stems) == 11
     assert {"panel_A2h_quintiles_go", "panel_A2h_quintiles_press"} <= stems
     req = (
         C.ASSIGNING_TESTS["urgency"],

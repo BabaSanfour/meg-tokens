@@ -352,12 +352,6 @@ def _run_pr_a_cell(
                 and (qd := _split_view(projs[lk], bands, "quintile", extra=("dt_ms",)))
             ],
         )
-    if "decision" in projs:
-        pairs, named_pairs = stats.compute_k_cells_scaling(
-            _split_view(projs["decision"], bands, "class12"), naming_df, time_shift_s=shift_s
-        )
-        emit("timecourses", "k_cells_scaling.tsv", pairs)
-        emit("timecourses", "k_cells_named_pair.tsv", named_pairs)
     error_frames: list[pd.DataFrame] = []
     error_samples: dict[str, Any] = {}
     for idx_e, lk in enumerate(dec_enter):

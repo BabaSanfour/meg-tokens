@@ -875,106 +875,6 @@ def panel_a2h_quintile_timecourses(
     )
 
 
-def panel_a2c_class12_kcells(
-    layout: Layout, steps: Steps, naming_df: DF, out_dir: Path
-) -> PanelOut:
-    """Panel A2c: Press-locked class12 curves and B1 k_cells scaling slopes."""
-    k_df = load_table(layout.table("timecourses", "k_cells_scaling.tsv"))
-    named = load_table(layout.table("timecourses", "k_cells_named_pair.tsv"))
-    pairs = _replicated_pairs(naming_df)
-    focus = _focus_urgency(naming_df)
-    with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(1, 3, width="double", panel_height_in=2.4)
-        classes, candidates, named_ax = axes[0]
-        if focus is not None:
-            band, comp = focus
-            meta = _component_meta(naming_df, band, comp)
-            pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
-            with h5py.File(pca_path, "r") as handle:
-                grp = handle["projections/enter"]
-                times, c_idx = grp["times"][:], index_by_name(grp["class12_names"])
-                sc = meta["display_sign"] * grp["class12_scores"][:, :, :, comp - 1]
-            for t_cls in const.TRIAL_CLASSES:
-                for side in const.SIDE_LABELS:
-                    curve = 0.5 * (
-                        sc[:, c_idx[f"fast-{t_cls}-{side}"]] + sc[:, c_idx[f"slow-{t_cls}-{side}"]]
-                    )
-                    with np.errstate(all="ignore"):
-                        mean_c = np.nanmean(curve, axis=0)
-                    classes.plot(
-                        times,
-                        mean_c,
-                        color=style.CLASS_COLORS[t_cls],
-                        ls=style.SIDE_LINESTYLES[side],
-                        label=f"{t_cls} {side}",
-                    )
-            classes.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
-            classes.set(title=meta["title"], xlabel="Time (s)")
-        else:
-            classes.text(
-                0.5, 0.5, 'No component named "urgency"', ha="center", transform=classes.transAxes
-            )
-            classes.set_axis_off()
-        if not k_df.empty:
-            slopes = k_df.pivot(
-                index="urgency_component", columns="choice_component", values="mean_slope"
-            )
-            values = slopes.to_numpy(float)
-            lim = float(np.max(np.abs(values[np.isfinite(values)]), initial=0.0)) or 1.0
-            im = candidates.imshow(values, cmap="RdBu_r", vmin=-lim, vmax=lim)
-            candidates.set(
-                xticks=range(len(slopes.columns)),
-                yticks=range(len(slopes.index)),
-                xlabel="Right − Left component",
-                ylabel="Mean level component",
-                title="Replicated pairs",
-            )
-            candidates.set_xticklabels(slopes.columns, rotation=90)
-            candidates.set_yticklabels(slopes.index)
-            fig.colorbar(im, ax=candidates, label="Mean slope", shrink=0.55)
-        else:
-            candidates.set_axis_off()
-        valid_k = named.loc[named["gate_status"] != "gate_unmet"]
-        if not valid_k.empty:
-            lbls = [
-                f"{r.urgency_component} → {r.choice_component}"
-                for r in valid_k.itertuples(index=False)
-            ]
-            _forest_ci_ax(
-                named_ax,
-                valid_k,
-                lbls,
-                "mean_slope",
-                title="“Choice” separation and “urgency” level",
-                xlabel="Slope (95% CI)",
-            )
-        else:
-            named_ax.text(
-                0.5,
-                0.5,
-                "No named pair",
-                ha="center",
-                va="center",
-                transform=named_ax.transAxes,
-            )
-            named_ax.set_axis_off()
-        return _finish(
-            fig,
-            out_dir,
-            "panel_A2c_class12_kcells",
-            (
-                "Press-locked scores for the “urgency” component (left, when named). Easy is "
-                "green, Ambiguous is blue and Misleading is orange. Right is solid and Left is "
-                "dashed. The middle panel shows the slope of Right − Left separation on mean "
-                "score at estimated commitment across the six speed × trial-class cells, "
-                "for each replicated component pair. The right panel shows the slope for the "
-                "named pair when both names have been assigned."
-            ),
-            naming_df,
-            pairs,
-        )
-
-
 def panel_a2d_pc_error_decoupling(
     layout: Layout, naming_df: DF, out_dir: Path, press_s: float, *, cell: str
 ) -> PanelOut:
@@ -1475,7 +1375,6 @@ def render_pr_a_panels(
                         panel_a2h_quintile_timecourses(layout, steps, c_nam, c_out, lock)
                         for lock in const.QUINTILE_LOCKS
                     ),
-                    panel_a2c_class12_kcells(layout, steps, c_nam, c_out),
                     panel_a2e_commitment_level_vs_dt(layout, c_nam, c_out, pool),
                     panel_a3_projected_variance_by_lock(layout, c_nam, c_out, pool),
                 )
