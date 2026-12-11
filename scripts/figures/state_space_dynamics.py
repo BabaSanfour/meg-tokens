@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from coco_pipe.dim_reduction import apply_pca_score_baseline, window_mask
-import h5py
 from matplotlib.axes import Axes
 from matplotlib.colors import Normalize, to_rgb
 from matplotlib.lines import Line2D
@@ -25,6 +24,9 @@ from meg_tokens.io import (
     StateSpaceLayout as Steps,
     index_by_name,
     load_table,
+    read_class_paths_3d,
+    read_pca_band,
+    read_toward_chosen_error_curves,
 )
 from meg_tokens.reports import style, surface
 from behavior_figure1 import (
@@ -176,10 +178,11 @@ def separation_figure(layout: Layout, steps: Steps, naming: DF, out: Path, press
             row = urg.iloc[0]
             band, comp = str(row["band"]), int(row["component"])
             title, sign = _component(naming, band, comp)
-            with h5py.File(steps.pca_band(band=band), "r") as handle:
-                grp = handle["projections/decision"]
-                times, idx = grp["times"][:], index_by_name(grp["class12_names"])
-                scores = sign * grp["class12_scores"][:, :, :, comp - 1]
+            grp = read_pca_band(steps, band, locks=("decision",), load_basis=False)["projections"][
+                "decision"
+            ]
+            times, idx = grp["times"], index_by_name(grp["class12_names"])
+            scores = sign * grp["class12_scores"][:, :, :, comp - 1]
             ax = next(panels)
             ax.axvspan(0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0)
             curves = []
@@ -225,72 +228,72 @@ def class_paths_figure(
     if axes.empty:
         return []
     written = []
-    with h5py.File(layout.table("trajectories", "class_paths_3d.h5", cell), "r") as handle:
-        for row in axes.itertuples(index=False):
-            grp = handle[row.band]
-            times, paths = grp["times"][:], grp["paths"][:][..., [0, 2, 1]]
-            span = int(round(smooth_s / np.median(np.diff(times))))
-            if span > 1:
-                paths = uniform_filter1d(paths, span, axis=1, mode="nearest")
-            with paper_style():
-                fig = plt.figure(figsize=(4.7, 4.2))
-                ax = fig.add_axes((0.02, 0.16, 0.92, 0.80), projection="3d", computed_zorder=False)
-                limits = [np.zeros((1, 3))]
-                z = zip(
-                    grp["class_names"].asstr()[:],
-                    paths,
-                    grp["t_first_token_s"][:],
-                    grp["t_press_s"][:],
-                    grp["first_token_clipped"][:],
-                    strict=True,
-                )
-                for name, path, first, press, clipped in z:
-                    if not np.isfinite(path).any() or not np.isfinite(first + press):
-                        continue
-                    cls, side = name.split("-")
-                    lo = 0 if clipped else np.argmin(np.abs(times - first))
-                    hi = np.argmin(np.abs(times - press))
-                    t = times[lo : hi + 1]
-                    xy = apply_pca_score_baseline(t, pd.DataFrame(path[lo : hi + 1].T), n_points=1)
-                    xy = xy.to_numpy().T
-                    limits.append(xy)
-                    rgb = to_rgb(CLASS[cls])
-                    segments = np.stack([xy[:-1], xy[1:]], axis=1)
-                    alpha = np.linspace(0.25, 1, len(segments)) ** 1.2
-                    keep = ((t[:-1] - t[0]) // 0.04) % 2 == 0 if side == "left" else slice(None)
-                    cols = [(*rgb, a) for a in alpha[keep]]
-                    ax.add_collection3d(Line3DCollection(segments[keep], colors=cols, lw=1.2))
-                    marks = [(xy[-1], "D")]
-                    if t[0] <= 0 <= t[-1]:
-                        marks.append((xy[np.argmin(np.abs(t))], "o"))
-                    for pos, marker in marks:
-                        ax.scatter(*pos, marker=marker, s=13, c=[rgb], depthshade=False, zorder=5)
-                ax.scatter(0, 0, 0, marker="s", s=13, color=style.INK, depthshade=False)
-                sym = style.BAND_SYMBOLS[row.band]
-                ax.set(
-                    xlabel=f'{sym} PC{row.urgency_component} "urgency"',
-                    ylabel=f"{sym} PC{row.third_component}",
-                    zlabel=f'{sym} PC{row.choice_component} "choice"',
-                )
-                ax.auto_scale_xyz(*np.concatenate(limits).T)
-                ax.view_init(elev=12, azim=-72)
-                ax.grid(False)
-                for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
-                    axis.set_pane_color((1, 1, 1, 0))
-                    axis.set_major_locator(MaxNLocator(nbins=3))
-                cls_k = [({"color": co}, c.capitalize()) for c, co in CLASS.items()]
-                sd_k = [
-                    ({"ls": ls, "color": style.INK}, s.title())
-                    for s, ls in style.SIDE_LINESTYLES.items()
-                ]
-                ev_k = [
-                    ({"lw": 0, "marker": m, "color": style.INK}, n)
-                    for m, n in (("s", "Origin"), ("o", "Commitment"), ("D", "Press"))
-                ]
-                legend_row(fig, [("Class", cls_k), ("Choice", sd_k)], y=0.08)
-                legend_row(fig, [("", ev_k)], y=0.04)
-                stem = "class_paths_3d" + (f"_{row.band}" if len(axes) > 1 else "")
-                written.extend(style.save_panel(fig, out, stem))
+    paths_by_band = read_class_paths_3d(layout.table("trajectories", "class_paths_3d.h5", cell))
+    for row in axes.itertuples(index=False):
+        grp = paths_by_band[row.band]
+        times, paths = grp["times"], grp["paths"][..., [0, 2, 1]]
+        span = int(round(smooth_s / np.median(np.diff(times))))
+        if span > 1:
+            paths = uniform_filter1d(paths, span, axis=1, mode="nearest")
+        with paper_style():
+            fig = plt.figure(figsize=(4.7, 4.2))
+            ax = fig.add_axes((0.02, 0.16, 0.92, 0.80), projection="3d", computed_zorder=False)
+            limits = [np.zeros((1, 3))]
+            z = zip(
+                grp["class_names"],
+                paths,
+                grp["t_first_token_s"],
+                grp["t_press_s"],
+                grp["first_token_clipped"],
+                strict=True,
+            )
+            for name, path, first, press, clipped in z:
+                if not np.isfinite(path).any() or not np.isfinite(first + press):
+                    continue
+                cls, side = name.split("-")
+                lo = 0 if clipped else np.argmin(np.abs(times - first))
+                hi = np.argmin(np.abs(times - press))
+                t = times[lo : hi + 1]
+                xy = apply_pca_score_baseline(t, pd.DataFrame(path[lo : hi + 1].T), n_points=1)
+                xy = xy.to_numpy().T
+                limits.append(xy)
+                rgb = to_rgb(CLASS[cls])
+                segments = np.stack([xy[:-1], xy[1:]], axis=1)
+                alpha = np.linspace(0.25, 1, len(segments)) ** 1.2
+                keep = ((t[:-1] - t[0]) // 0.04) % 2 == 0 if side == "left" else slice(None)
+                cols = [(*rgb, a) for a in alpha[keep]]
+                ax.add_collection3d(Line3DCollection(segments[keep], colors=cols, lw=1.2))
+                marks = [(xy[-1], "D")]
+                if t[0] <= 0 <= t[-1]:
+                    marks.append((xy[np.argmin(np.abs(t))], "o"))
+                for pos, marker in marks:
+                    ax.scatter(*pos, marker=marker, s=13, c=[rgb], depthshade=False, zorder=5)
+            ax.scatter(0, 0, 0, marker="s", s=13, color=style.INK, depthshade=False)
+            sym = style.BAND_SYMBOLS[row.band]
+            ax.set(
+                xlabel=f'{sym} PC{row.urgency_component} "urgency"',
+                ylabel=f"{sym} PC{row.third_component}",
+                zlabel=f'{sym} PC{row.choice_component} "choice"',
+            )
+            ax.auto_scale_xyz(*np.concatenate(limits).T)
+            ax.view_init(elev=12, azim=-72)
+            ax.grid(False)
+            for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+                axis.set_pane_color((1, 1, 1, 0))
+                axis.set_major_locator(MaxNLocator(nbins=3))
+            cls_k = [({"color": co}, c.capitalize()) for c, co in CLASS.items()]
+            sd_k = [
+                ({"ls": ls, "color": style.INK}, s.title())
+                for s, ls in style.SIDE_LINESTYLES.items()
+            ]
+            ev_k = [
+                ({"lw": 0, "marker": m, "color": style.INK}, n)
+                for m, n in (("s", "Origin"), ("o", "Commitment"), ("D", "Press"))
+            ]
+            legend_row(fig, [("Class", cls_k), ("Choice", sd_k)], y=0.08)
+            legend_row(fig, [("", ev_k)], y=0.04)
+            stem = "class_paths_3d" + (f"_{row.band}" if len(axes) > 1 else "")
+            written.extend(style.save_panel(fig, out, stem))
     return written
 
 
@@ -525,6 +528,10 @@ def visual_check_figure(layout: Layout, steps: Steps, naming: DF, out: Path, sur
         window=MAIN,
     )
     sources = parcels["source"].drop_duplicates().tolist()
+    pca_by_band = {
+        band: read_pca_band(steps, band, locks=("enter", "decision"), load_basis=False)
+        for band in dict.fromkeys(band for band, _ in pairs)
+    }
     with style.apply_paper_panel_style():
         fig, axes = style.figure_grid(len(pairs), 4, panel_height_in=1.45)
         for view, (band, comp) in zip(axes, pairs, strict=True):
@@ -538,34 +545,38 @@ def visual_check_figure(layout: Layout, steps: Steps, naming: DF, out: Path, sur
             )["region_group"]
             lines = [style.GLASSER_SECTION_LABELS.get(name, name) for name in sections]
             view[0].set_title(title + "\n" + "\n".join(lines))
-            with h5py.File(steps.pca_band(band=band), "r") as handle:
-                enter = handle["projections/enter"]
-                t = enter["times"][:]
-                keep = window_mask(t, const.VISUAL_CHECK_WINDOW_S, tol=const.WINDOW_TOL_S)
-                means = sign * np.nanmean(enter["class12_scores"][:, :, :, comp - 1], axis=0)
-                for name, vals in zip(enter["class12_names"].asstr()[:], means, strict=True):
-                    _, cls, side = name.split("-")
-                    view[1].plot(
-                        t[keep], vals[keep], color=CLASS[cls], ls=style.SIDE_LINESTYLES[side]
-                    )
-                specs = (
-                    ("enter", "fit_scores", handle["fit_groups"], style.INK, "-", "Press"),
-                    ("decision", "fit_scores", handle["fit_groups"], style.INK, "--", "Commitment"),
-                    ("enter", "err_ch_scores", enter["err_ch_names"], GREY, "-", "Errors · press"),
+            pca_by_band_row = pca_by_band[band]
+            enter = pca_by_band_row["projections"]["enter"]
+            t = enter["times"]
+            keep = window_mask(t, const.VISUAL_CHECK_WINDOW_S, tol=const.WINDOW_TOL_S)
+            means = sign * np.nanmean(enter["class12_scores"][:, :, :, comp - 1], axis=0)
+            for name, vals in zip(enter["class12_names"], means, strict=True):
+                _, cls, side = name.split("-")
+                view[1].plot(t[keep], vals[keep], color=CLASS[cls], ls=style.SIDE_LINESTYLES[side])
+            specs = (
+                ("enter", "fit_scores", pca_by_band_row["fit_groups"], style.INK, "-", "Press"),
+                (
+                    "decision",
+                    "fit_scores",
+                    pca_by_band_row["fit_groups"],
+                    style.INK,
+                    "--",
+                    "Commitment",
+                ),
+                ("enter", "err_ch_scores", enter["err_ch_names"], GREY, "-", "Errors · press"),
+            )
+            for lock, key, lbls, color, ls, label in specs:
+                grp = pca_by_band_row["projections"][lock]
+                scores = sign * grp[key][:, :, :, comp - 1]
+                right, left = (
+                    np.nanmean(scores[:, [n.endswith(s) for n in lbls]], 1)
+                    for s in const.SIDE_LABELS
                 )
-                for lock, key, names, color, ls, label in specs:
-                    grp = handle[f"projections/{lock}"]
-                    scores = sign * grp[key][:, :, :, comp - 1]
-                    lbls = names.asstr()[:]
-                    right, left = (
-                        np.nanmean(scores[:, [n.endswith(s) for n in lbls]], 1)
-                        for s in const.SIDE_LABELS
-                    )
-                    diff = right - left
-                    lo, hi = np.array([t_confidence_interval(col) for col in diff.T]).T
-                    times = grp["times"][:]
-                    view[2].plot(times, np.nanmean(diff, axis=0), color=color, ls=ls, label=label)
-                    view[2].fill_between(times, lo, hi, color=color, alpha=0.13, lw=0)
+                diff = right - left
+                lo, hi = np.array([t_confidence_interval(col) for col in diff.T]).T
+                times = grp["times"]
+                view[2].plot(times, np.nanmean(diff, axis=0), color=color, ls=ls, label=label)
+                view[2].fill_between(times, lo, hi, color=color, alpha=0.13, lw=0)
             for reg, (label, color) in REGRESSORS.items():
                 d = _where(deciles, band=band, component=comp, regressor=reg)
                 r2 = _where(cv, band=band, component=comp, regressor=reg)["mean_cv_r2"]
@@ -596,56 +607,56 @@ def toward_chosen_errors_figure(layout: Layout, naming: DF, out: Path, press_s: 
     labels = ("Errors · evidence against choice", "Correct", "Errors · evidence for choice")
     sets = tuple(const.TOWARD_CHOSEN_SET_QUERIES)
     written = []
-    with h5py.File(layout.table("timecourses", "toward_chosen_error_curves.h5"), "r") as handle:
-        for (band, comp), rows in groups:
-            grp = handle[f"{band}/pc{comp}"]
-            tests = rows.set_index("set_or_contrast")
-            with paper_style():
-                fig = plt.figure(figsize=(5.45, 2.3))
-                ax_a = fig.add_axes((0.14, 0.28, 0.47, 0.65))
-                ax_b = fig.add_axes((0.73, 0.28, 0.25, 0.65))
-                ax_a.axvspan(0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0)
-                ax_a.axhline(0, color=LIGHT, lw=0.6)
-                trans = blended_transform_factory(ax_a.transData, ax_a.transAxes)
-                ax_a.plot(const.LEVEL_WINDOW_S, [0.98, 0.98], color=LIGHT, lw=2, transform=trans)
-                curves = [
-                    (grp[f"curve_{name}"][:], {"color": col, "ls": ls})
-                    for name, col, ls in zip(sets, colors, ("-", "-", "--"), strict=True)
-                ]
-                _condition_curves(ax_a, grp["times"][:], curves)
-                title = _component(naming, band, comp)[0]
-                ax_a.set(
-                    xlim=const.TOWARD_CHOSEN_CURVE_WINDOW_S,
-                    xlabel="Time (s)",
-                    ylabel=f"{title}\nToward-chosen score (a.u.)",
+    curves_by_pc = read_toward_chosen_error_curves(
+        layout.table("timecourses", "toward_chosen_error_curves.h5")
+    )
+    for (band, comp), rows in groups:
+        grp = curves_by_pc[(str(band), int(comp))]
+        tests = rows.set_index("set_or_contrast")
+        with paper_style():
+            fig = plt.figure(figsize=(5.45, 2.3))
+            ax_a = fig.add_axes((0.14, 0.28, 0.47, 0.65))
+            ax_b = fig.add_axes((0.73, 0.28, 0.25, 0.65))
+            ax_a.axvspan(0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0)
+            ax_a.axhline(0, color=LIGHT, lw=0.6)
+            trans = blended_transform_factory(ax_a.transData, ax_a.transAxes)
+            ax_a.plot(const.LEVEL_WINDOW_S, [0.98, 0.98], color=LIGHT, lw=2, transform=trans)
+            curves = [
+                (grp[f"curve_{name}"], {"color": col, "ls": ls})
+                for name, col, ls in zip(sets, colors, ("-", "-", "--"), strict=True)
+            ]
+            _condition_curves(ax_a, grp["times"], curves)
+            title = _component(naming, band, comp)[0]
+            ax_a.set(
+                xlim=const.TOWARD_CHOSEN_CURVE_WINDOW_S,
+                xlabel="Time (s)",
+                ylabel=f"{title}\nToward-chosen score (a.u.)",
+            )
+            rng = np.random.default_rng(0)
+            ax_b.axhline(0, color=LIGHT, lw=0.6)
+            for x, name in enumerate(sets[:2]):
+                vals, r = grp[f"window_{name}"], tests.loc[name]
+                ax_b.scatter(x - 0.1 + rng.uniform(-0.08, 0.08, len(vals)), vals, s=5, color=GREY)
+                _mean_ci_point(
+                    ax_b, x + 0.14, r["mean"], r["ci95_low"], r["ci95_high"], r["p_holm"]
                 )
-                rng = np.random.default_rng(0)
-                ax_b.axhline(0, color=LIGHT, lw=0.6)
-                for x, name in enumerate(sets[:2]):
-                    vals, r = grp[f"window_{name}"][:], tests.loc[name]
-                    ax_b.scatter(
-                        x - 0.1 + rng.uniform(-0.08, 0.08, len(vals)), vals, s=5, color=GREY
-                    )
-                    _mean_ci_point(
-                        ax_b, x + 0.14, r["mean"], r["ci95_low"], r["ci95_high"], r["p_holm"]
-                    )
-                contrast = tests.loc[f"{sets[0]}_minus_{sets[1]}", "p_holm"]
-                top = ax_b.get_ylim()[1]
-                ax_b.plot([0.14, 1.14], [top, top], color=style.INK, lw=0.6, clip_on=False)
-                ax_b.text(0.64, top, significance_marker(contrast), ha="center", va="bottom")
-                ax_b.set(
-                    xticks=[0, 1],
-                    xticklabels=["Evidence\nagainst", "Correct"],
-                    ylabel="Window mean (a.u.)",
-                )
-                for ax, lab in zip((ax_a, ax_b), ("a", "b")):
-                    ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True, min_n_ticks=3))
-                    letter(ax, lab)
-                key = [(kw, label) for (_, kw), label in zip(curves, labels, strict=True)]
-                legend_row(fig, [("", key)], y=0.045, x=0.07)
-                harmonize_text(fig)
-            stem = "toward_chosen_errors" + (f"_{band}_pc{comp}" if len(groups) > 1 else "")
-            written.extend(style.save_panel(fig, out, stem))
+            contrast = tests.loc[f"{sets[0]}_minus_{sets[1]}", "p_holm"]
+            top = ax_b.get_ylim()[1]
+            ax_b.plot([0.14, 1.14], [top, top], color=style.INK, lw=0.6, clip_on=False)
+            ax_b.text(0.64, top, significance_marker(contrast), ha="center", va="bottom")
+            ax_b.set(
+                xticks=[0, 1],
+                xticklabels=["Evidence\nagainst", "Correct"],
+                ylabel="Window mean (a.u.)",
+            )
+            for ax, lab in zip((ax_a, ax_b), ("a", "b")):
+                ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True, min_n_ticks=3))
+                letter(ax, lab)
+            key = [(kw, label) for (_, kw), label in zip(curves, labels, strict=True)]
+            legend_row(fig, [("", key)], y=0.045, x=0.07)
+            harmonize_text(fig)
+        stem = "toward_chosen_errors" + (f"_{band}_pc{comp}" if len(groups) > 1 else "")
+        written.extend(style.save_panel(fig, out, stem))
     return written
 
 

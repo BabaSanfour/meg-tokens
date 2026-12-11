@@ -14,11 +14,10 @@ from meg_tokens.analysis.geometry import compute_band_geometry
 from meg_tokens.analysis.pca import fit_pca, pca_replication
 from meg_tokens.analysis.trials import join_trial_table
 from meg_tokens.core import StateSpaceConfig, constants as C
-from meg_tokens.io import DerivativeLayout, StateSpaceLayout
+from meg_tokens.io import DerivativeLayout, StateSpaceLayout, load_band_container
 from meg_tokens.meg.evoked import build_quintile_groups
 from meg_tokens.meg.sources import VOLUME_LABELS
 from meg_tokens.workflows.state_space import (
-    _load_band_container,
     fit_state_space_basis,
     project_state_space_locks,
 )
@@ -326,14 +325,14 @@ def test_load_band_container_log10_centers_and_masks_nonfinite(tmp_path):
     mask = np.array([True, True, False])
     with h5py.File(tmp_path / "bp.h5", "w") as h:
         h["power"] = power
-        dc, center = _load_band_container(h["power"], 0, mask, trials, measure="log10")
+        dc, center = load_band_container(h["power"], 0, mask, trials, measure="log10")
         assert_allclose(center, [8.0 / 3.0, 2.0], atol=1e-12)
         expected = [
             [[-2.0 / 3.0, -2.0 / 3.0], [-1.0, -1.0]],
             [[np.nan, 4.0 / 3.0], [2.0, np.nan]],
         ]
         assert_allclose(dc.X, expected, atol=1e-12, equal_nan=True)
-        dc_ref, c_ref = _load_band_container(
+        dc_ref, c_ref = load_band_container(
             h["power"],
             0,
             mask,

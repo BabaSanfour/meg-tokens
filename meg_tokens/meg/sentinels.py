@@ -13,7 +13,13 @@ import numpy as np
 from scipy import signal
 
 from meg_tokens.core import RunSpec, StateSpaceConfig, WorkflowResult, constants as const
-from meg_tokens.io import DerivativeLayout, StateSpaceLayout, require_file, runtime_provenance
+from meg_tokens.io import (
+    DerivativeLayout,
+    StateSpaceLayout,
+    read_sentinel_signals as load_sentinel_signals,
+    require_file,
+    runtime_provenance,
+)
 from meg_tokens.meg.band_power import invalid_samples, validated_epoch_samples, window
 from meg_tokens.meg.checks import rim_index
 from meg_tokens.meg.meg_bids import RAW_MEG_RUNS, epoched_meg_runs, resolve_subjects
@@ -144,26 +150,6 @@ def extract_state_space_sentinels(
         tuple(outputs),
         {"subjects": selected, "streams": list(target_streams)},
     )
-
-
-def load_sentinel_signals(
-    path: str | Path, lock: str, trial_ids: Sequence[str]
-) -> dict[str, np.ndarray]:
-    """Load the four sentinel traces for ``lock`` on the decimated power grid.
-
-    Verifies exact ``trial_id`` alignment; the time axis is the same
-    ``window(sfreq, lock)`` grid decimated by ``LATERALIZATION_DECIMATE_FACTOR``
-    as the band-power arrays.
-    """
-    expected = [str(t) for t in trial_ids]
-    with h5py.File(path, "r") as h:
-        grp = h[lock]
-        stored = [str(s) for s in grp["trial_id"].asstr()[:].tolist()]
-        if stored != expected:
-            raise ValueError(
-                f"{path} ({lock}): trial_id mismatch ({len(stored)} vs {len(expected)})"
-            )
-        return {name: grp[name][:] for name in const.SENTINEL_NAMES}
 
 
 __all__ = [

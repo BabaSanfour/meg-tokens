@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from coco_pipe.dim_reduction import window_mask
-import h5py
 import matplotlib
 from matplotlib.axes import Axes
 from matplotlib.colors import LogNorm, Normalize
@@ -33,6 +32,9 @@ from meg_tokens.io import (
     StateSpaceLayout as Steps,
     index_by_name,
     load_table,
+    read_pca_band,
+    read_pca_replication,
+    read_trial_table,
     require_file,
 )
 from meg_tokens.reports import style, surface
@@ -216,7 +218,7 @@ def _commit_to_press_s(steps: Steps) -> float:
     """Mean over participants of the motor baseline (estimated commitment to press), in s."""
     summary = load_table(require_file(steps.trial_summary(), purpose="Step 1 trial summary"))
     per_subject = [
-        load_table(steps.trial_table(subject=sub, lock="decision"))["motor_baseline_ms"].mean()
+        read_trial_table(steps, sub, "decision")["motor_baseline_ms"].mean()
         for sub in _where(summary, lock="decision")["subject"].astype(str)
     ]
     return float(np.mean(per_subject)) / 1000.0
@@ -303,11 +305,7 @@ def _draw_replication(sub: Any, layout: Layout, steps_root: str | Path) -> np.nd
         cell_sum = load_table(steps.pca_summary())
         for col_i, band in enumerate(bands):
             b_df = _where(cell_sum, band=band).sort_values("component")
-            rep_h5 = require_file(
-                steps.pca_replication(band=band), purpose=f"{cell} Step 2 replication"
-            )
-            with h5py.File(rep_h5, "r") as handle:
-                arr = handle["split_half/abs_cosines"][:]
+            arr = read_pca_replication(steps, band)
             ax = axes[row_i, col_i]
             for g_val in gates:
                 ax.axhline(g_val, color=style.INK_MUTED, ls="--", lw=0.6)
@@ -575,12 +573,16 @@ def timecourses_figure(
         for side in const.SIDE_LABELS
     ]
 
+    pca_by_band = {
+        band: read_pca_band(steps, band, locks=("decision",), load_basis=False)
+        for band in dict.fromkeys(b for b, _ in _replicated_pairs(naming_df))
+    }
+
     def _draw(ax: Axes, band: str, comp: int, sign: float) -> None:
-        pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
-        with h5py.File(pca_path, "r") as handle:
-            grp = handle["projections/decision"]
-            f_idx, times = index_by_name(handle["fit_groups"]), grp["times"][:]
-            sc = sign * grp["fit_scores"][:, :, :, comp - 1]
+        pca = pca_by_band[band]
+        grp = pca["projections"]["decision"]
+        f_idx, times = index_by_name(pca["fit_groups"]), grp["times"]
+        sc = sign * grp["fit_scores"][:, :, :, comp - 1]
         curves = [
             (
                 sc[:, f_idx[f"{key}-{side}"]],
@@ -645,21 +647,23 @@ def fifths_figure(
     fifths = range(1, const.QUINTILE_COUNT + 1)
     colors = matplotlib.colormaps["Blues"](np.linspace(0.35, 1.0, const.QUINTILE_COUNT))
     # Decision time per fifth is the same in every band file.
-    pca_path = require_file(steps.pca_band(band=const.BAND_NAMES[0]), purpose="Step 2 pca.h5")
-    with h5py.File(pca_path, "r") as handle:
-        grp = handle[f"projections/{lock}"]
-        q_idx, dt_ms = index_by_name(grp["quintile_names"]), grp["quintile_dt_ms"][:]
+    needed_bands = list(
+        dict.fromkeys([const.BAND_NAMES[0], *(b for b, _ in _replicated_pairs(naming_df))])
+    )
+    pca_by_band = {
+        band: read_pca_band(steps, band, locks=(lock,), load_basis=False) for band in needed_bands
+    }
+    first_grp = pca_by_band[const.BAND_NAMES[0]]["projections"][lock]
+    q_idx, dt_ms = index_by_name(first_grp["quintile_names"]), first_grp["quintile_dt_ms"]
     dt_s = [
         np.nanmean(0.5 * (dt_ms[:, q_idx[f"fast-q{k}"]] + dt_ms[:, q_idx[f"slow-q{k}"]])) / 1000
         for k in fifths
     ]
 
     def _draw(ax: Axes, band: str, comp: int, sign: float) -> None:
-        pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
-        with h5py.File(pca_path, "r") as handle:
-            grp = handle[f"projections/{lock}"]
-            q_idx, times = index_by_name(grp["quintile_names"]), grp["times"][:]
-            sc = sign * grp["quintile_scores"][:, :, :, comp - 1]
+        grp = pca_by_band[band]["projections"][lock]
+        q_idx, times = index_by_name(grp["quintile_names"]), grp["times"]
+        sc = sign * grp["quintile_scores"][:, :, :, comp - 1]
         keep = window_mask(times, window, tol=const.WINDOW_TOL_S)
         for k, color in zip(fifths, colors, strict=True):
             pooled = 0.5 * (sc[:, q_idx[f"fast-q{k}"], keep] + sc[:, q_idx[f"slow-q{k}"], keep])

@@ -22,8 +22,8 @@ from meg_tokens.behavior.math.inference import one_sample_array_statistics, one_
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
+from meg_tokens.io import write_h5
 from meg_tokens.meg.sentinels import load_sentinel_signals
-from meg_tokens.workflows.state_space import _write_h5
 
 N_SUB, S, CELL, REPLICATED = 8, np.arange(8), "dss_sloreta", {"beta": [1, 2, 3]}
 TIMES = {"enter": np.linspace(-1.0, 0.0, 21), "decision": np.linspace(-0.8, 0.2, 11)}
@@ -459,7 +459,7 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     assert np.nanmean(db["adj_map"]) == pytest.approx(2.0, abs=1e-4)
     s_path, z2 = tmp_path / "sent.h5", np.ones((2, 3))
     s_d = {"trial_id": np.array(["a", "b"], "S"), **{k: z2 for k in C.SENTINEL_NAMES}}
-    _write_h5(s_path, {"feedback": s_d}, {})
+    write_h5(s_path, {"feedback": s_d}, {})
     assert load_sentinel_signals(s_path, "feedback", ["a", "b"])["veog"].shape == (2, 3)
     with pytest.raises(ValueError, match="trial_id mismatch"):
         load_sentinel_signals(s_path, "feedback", ["a", "c"])

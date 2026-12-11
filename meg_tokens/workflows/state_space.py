@@ -11,7 +11,6 @@ import time
 from typing import Any
 
 from coco_pipe.dim_reduction import project_basis, projected_explained_variance, window_mask
-from coco_pipe.io import DataContainer
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 import h5py
 import numpy as np
@@ -19,7 +18,15 @@ import pandas as pd
 
 from meg_tokens.analysis.pca import fit_pca, pca_replication
 from meg_tokens.core import StateSpaceConfig, WorkflowResult, constants as const
-from meg_tokens.io import DerivativeLayout, StateSpaceLayout, require_file
+from meg_tokens.io import (
+    DerivativeLayout,
+    StateSpaceLayout,
+    band_power_path,
+    load_band_container,
+    read_band_power_meta,
+    read_trial_table,
+    write_h5,
+)
 from meg_tokens.io.provenance import (
     STATE_SPACE_PACKAGES,
     runtime_provenance,
@@ -28,82 +35,6 @@ from meg_tokens.io.provenance import (
 from meg_tokens.meg.evoked import build_quintile_groups
 from meg_tokens.meg.meg_bids import resolve_subjects
 from meg_tokens.meg.sources import VOLUME_LABELS
-
-
-def _band_power_path(
-    meg_layout: DerivativeLayout,
-    config: StateSpaceConfig,
-    subject: str,
-    lock: str,
-) -> Path:
-    path = meg_layout.band_power(
-        subject=subject,
-        stream=config.stream,
-        lock=lock,
-        space=const.PARCELLATION,
-        variant=config.source_variant,
-    )
-    return require_file(path, purpose=f"{subject} {config.stream} {lock} band power")
-
-
-def _read_trials(run_layout: StateSpaceLayout, subject: str, lock: str) -> pd.DataFrame:
-    path = require_file(
-        run_layout.trial_table(subject=subject, lock=lock),
-        purpose=f"{subject} {lock} trial table",
-    )
-    return pd.read_csv(path, sep="\t", low_memory=False)
-
-
-def _write_h5(path: Path, datasets: Mapping[str, Any], attrs: Mapping[str, Any]) -> Path:
-    """Write flat or one-level grouped HDF5 datasets and root attributes."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with h5py.File(path, "w") as handle:
-        for key, val in datasets.items():
-            if isinstance(val, Mapping):
-                grp = handle.create_group(key)
-                for sub_key, sub_val in val.items():
-                    grp.create_dataset(sub_key, data=sub_val)
-            else:
-                handle.create_dataset(key, data=val)
-        handle.attrs.update(attrs)
-    return path
-
-
-def _load_band_container(
-    power_ds: h5py.Dataset,
-    band_idx: int,
-    cortex_mask: np.ndarray,
-    trials: pd.DataFrame,
-    *,
-    measure: str | None = None,
-    baseline_ref: np.ndarray | None = None,
-    time_mask: np.ndarray | None = None,
-) -> tuple[DataContainer, np.ndarray | None]:
-    """Read one cortical band into a ``DataContainer`` and normalize."""
-    raw = power_ds[:, band_idx, cortex_mask, :]
-    if time_mask is not None:
-        raw = raw[..., time_mask]
-    if measure == "db_run":
-        base = np.asarray(baseline_ref, dtype=np.float64)[:, :, None]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            arr = 10.0 * np.log10(raw / base)
-    elif measure == "log10":
-        with np.errstate(divide="ignore", invalid="ignore"):
-            arr = np.log10(raw, dtype=np.float64)
-    else:
-        arr = np.asarray(raw, dtype=np.float64)
-    del raw
-    arr[~np.isfinite(arr)] = np.nan
-    ids = trials["trial_id"].astype(str).to_numpy(dtype=object)
-    dc = DataContainer(arr, dims=("obs", "space", "time"), ids=ids)
-    if measure != "log10":
-        return dc, None
-    if baseline_ref is not None:
-        dc.data -= np.asarray(baseline_ref, dtype=np.float64)[None, :, None]
-        return dc, None
-    center = dc.data.mean(dim=("obs", "time"))
-    dc.data -= center
-    return dc, center.to_numpy()
 
 
 def _subject_run_baselines(
@@ -116,18 +47,18 @@ def _subject_run_baselines(
     """Compute per-run pre-go linear baseline via ``DataContainer``."""
     meg_layout = DerivativeLayout(config.bids_root, task=config.task)
     run_layout = StateSpaceLayout(config.output_root)
-    go_trials = _read_trials(run_layout, subject, const.BASELINE_LOCK)
+    go_trials = read_trial_table(run_layout, subject, const.BASELINE_LOCK)
     pairs = list(zip(go_trials["condition"], go_trials["run"], strict=True))
     run_counts = go_trials.groupby(["condition", "run"]).size()
     # xarray turns a list of tuples into a 2-D string array.
     obs_index = run_counts.index.to_flat_index()
     b_run = np.full((len(run_counts), len(band_idx), int(cortex_mask.sum())), np.nan)
-    go_path = _band_power_path(meg_layout, config, subject, const.BASELINE_LOCK)
+    go_path = band_power_path(meg_layout, config, subject, const.BASELINE_LOCK)
     with h5py.File(go_path, "r") as go_h:
         span = window_mask(go_h["times"][:], const.DB_RUN_BASELINE_S, tol=const.WINDOW_TOL_S)
         by_run = [pair for pair in pairs for _ in range(int(span.sum()))]
         for b_pos, file_b in enumerate(band_idx):
-            dc, _ = _load_band_container(
+            dc, _ = load_band_container(
                 go_h["power"],
                 file_b,
                 cortex_mask,
@@ -160,7 +91,7 @@ def _subject_lock_means(
     """Load one subject/lock, compute split means, and project when ``basis`` is provided."""
     meg_layout = DerivativeLayout(config.bids_root, task=config.task)
     run_layout = StateSpaceLayout(config.output_root)
-    trials = _read_trials(run_layout, subject, lock)
+    trials = read_trial_table(run_layout, subject, lock)
     splits = {
         "fit": {
             name: trials.query(q).index.to_numpy(dtype=int)
@@ -198,7 +129,7 @@ def _subject_lock_means(
     log10_centers: list[np.ndarray] = []
     fit_g_by_band: list[np.ndarray] = []
     scores_by_band: list[dict[str, np.ndarray]] = []
-    src_path = _band_power_path(meg_layout, config, subject, lock)
+    src_path = band_power_path(meg_layout, config, subject, lock)
     st_path: Path | None = None
 
     with ExitStack() as stack:
@@ -232,7 +163,7 @@ def _subject_lock_means(
                 base_b = np.stack([baseline_ref[rk][b_pos] for rk in run_keys])
             else:
                 base_b = None if baseline_ref is None else baseline_ref[b_pos]
-            band_dc, center_b = _load_band_container(
+            band_dc, center_b = load_band_container(
                 src["power"],
                 file_b,
                 cortex_mask,
@@ -312,11 +243,12 @@ def fit_state_space_basis(
 ) -> tuple[list[Path], dict[str, Any], dict[str, Any]]:
     """Load fit-lock group means, fit grand-average PCA and replication, write basis files."""
     bands = list(config.bands)
-    first_path = _band_power_path(meg_layout, config, subjects[0], config.fit_lock)
-    with h5py.File(first_path, "r") as handle:
-        all_sources = handle["sources"].asstr()[:].tolist()
-        file_bands = handle["bands"].asstr()[:].tolist()
-        fit_full_times = handle["times"][:]
+    first_meta = read_band_power_meta(
+        band_power_path(meg_layout, config, subjects[0], config.fit_lock)
+    )
+    all_sources = first_meta["sources"]
+    file_bands = first_meta["bands"]
+    fit_full_times = first_meta["times"]
     cortex_mask = ~np.isin(all_sources, VOLUME_LABELS)
     cortex_sources = np.array(all_sources)[cortex_mask]
     band_idx = [file_bands.index(b) for b in bands]
@@ -406,7 +338,7 @@ def fit_state_space_basis(
             "baseline_window_s": list(const.DB_RUN_BASELINE_S),
             "min_trials_flag": int(const.RUN_BASELINE_MIN_TRIALS),
         }
-        outputs.append(_write_h5(run_layout.pca_run_baselines(), rb_datasets, rb_attrs))
+        outputs.append(write_h5(run_layout.pca_run_baselines(), rb_datasets, rb_attrs))
 
     summary_frames: list[pd.DataFrame] = []
     for band, keep, res in zip(bands, keep_regions_by_band, fit_band_res, strict=True):
@@ -415,7 +347,7 @@ def fit_state_space_basis(
         kept_sources = cortex_sources[keep]
         dropped_sources = cortex_sources[~keep]
         outputs.append(
-            _write_h5(
+            write_h5(
                 run_layout.pca_band(band=band),
                 {
                     **summary,
@@ -439,7 +371,7 @@ def fit_state_space_basis(
             )
         )
         outputs.append(
-            _write_h5(
+            write_h5(
                 run_layout.pca_replication(band=band),
                 {"split_half": sh_res},
                 {"band": band},
@@ -513,9 +445,9 @@ def project_state_space_locks(
         if lock == config.fit_lock:
             lock_times = fit_full_times
         else:
-            path = _band_power_path(meg_layout, config, subjects[0], lock)
-            with h5py.File(path, "r") as handle:
-                lock_times = handle["times"][:]
+            lock_times = read_band_power_meta(
+                band_power_path(meg_layout, config, subjects[0], lock)
+            )["times"]
         lock_worker = partial(
             _subject_lock_means,
             lock=lock,

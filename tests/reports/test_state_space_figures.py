@@ -9,8 +9,7 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.core import constants as C
-from meg_tokens.io import StateSpaceAnalysisLayout, StateSpaceLayout, save_table
-from meg_tokens.workflows.state_space import _write_h5
+from meg_tokens.io import StateSpaceAnalysisLayout, StateSpaceLayout, save_table, write_h5
 from state_space import render_figures
 from tests.test_state_space_analysis import analysis_tables, regional_tables
 
@@ -33,7 +32,7 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
     groups = {f"projections/{lk}": proj for lk in ("decision", *C.QUINTILE_LOCKS)}
     groups["fit_groups"] = np.array(list(C.FIT_GROUP_QUERIES), "S")
     for band in ("beta", C.BAND_NAMES[0]):
-        _write_h5(steps.pca_band(band=band), groups, {"band": band})
+        write_h5(steps.pca_band(band=band), groups, {"band": band})
     g_t, g_st = np.linspace(-0.5, 0.2, 8), np.linspace(-0.45, 0.15, 7)
     g_h5 = {
         "subjects": np.array(["H01", "H02", "H03", "H04"], "S"),
@@ -44,7 +43,7 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         "pair_metrics/top4/fast_vs_slow/cv_separation_sq": np.ones((4, g_t.size)),
         "pair_metrics/top4/right_vs_left/cv_separation_sq": np.full((4, g_t.size), 0.5),
     }
-    _write_h5(steps.geometry_band(band="beta"), g_h5, {"band": "beta"})
+    write_h5(steps.geometry_band(band="beta"), g_h5, {"band": "beta"})
     save_table(steps.trial_summary(), pd.DataFrame({"subject": ["H01"], "lock": "decision"}))
     trials = steps.trial_table(subject="H01", lock="decision")
     save_table(trials, pd.DataFrame({"motor_baseline_ms": [450.0]}))
@@ -59,14 +58,14 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         cell_steps.pca_summary().parent.mkdir(parents=True, exist_ok=True)
         summary.to_csv(cell_steps.pca_summary(), sep="\t", index=False)
         for band in C.BAND_NAMES:
-            _write_h5(cell_steps.pca_replication(band=band), split_half, {"band": band})
+            write_h5(cell_steps.pca_replication(band=band), split_half, {"band": band})
     for path, val in {**analysis_tables(), **regional_tables()}.items():
         if path.startswith("_"):
             continue
         if isinstance(val, pd.DataFrame):
             save_table(layout.table(*f"{path}.tsv".split("/")), val)
         else:
-            _write_h5(layout.table(*path.split("/")), val, {"cell": "dss_sloreta"})
+            write_h5(layout.table(*path.split("/")), val, {"cell": "dss_sloreta"})
     lks, hm = ("decision", "enter"), ("contra", "ipsi")
     vis = ("evidence_window", "leading_timevarying", "token_by_token")
     rois = [("beta", "choice", r) for r in C.MOTOR_BETA_ROIS] + [

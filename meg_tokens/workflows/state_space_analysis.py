@@ -12,19 +12,16 @@ from typing import Any
 from coco_pipe.dim_reduction import window_mask
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
 import h5py
-from mne_bids import make_dataset_description
 import numpy as np
 import pandas as pd
 from scipy import signal
 
-from meg_tokens import __version__
 from meg_tokens.analysis import evidence_regressors as evidence
 from meg_tokens.analysis import lateralization, state_space_regional as regional
 from meg_tokens.analysis import state_space_stats as stats
 from meg_tokens.analysis.adjacency import build_hcpmmp1_adjacency
 from meg_tokens.analysis.trials import spd_at_shift, trial_latent_time_courses
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
-from meg_tokens.behavior.tables import read_behavior_table
 from meg_tokens.core import (
     ProjectConfig,
     StateSpaceAnalysisConfig,
@@ -37,130 +34,32 @@ from meg_tokens.io import (
     DerivativeLayout,
     StateSpaceAnalysisLayout,
     StateSpaceLayout,
+    band_power_path,
     index_by_name,
+    load_band_container,
     load_table,
+    read_band_power_meta,
+    read_geometry_band,
+    read_hdf5_strings,
+    read_pca_band,
+    read_run_baselines,
+    read_sentinel_signals,
+    read_single_trial_scores,
+    read_ssm_fits,
+    read_stage1_behavior,
+    read_step2_cell_bundle,
+    read_trial_latents,
+    read_trial_table,
     require_file,
     runtime_provenance,
     save_table,
+    write_analysis_dataset_description,
+    write_h5,
     write_step_provenance,
 )
-from meg_tokens.meg.sentinels import load_sentinel_signals
 from meg_tokens.meg.sources import VOLUME_LABELS
-from meg_tokens.workflows.state_space import _band_power_path, _load_band_container, _write_h5
-from meg_tokens.workflows.trial_tables import read_ssm_fits
 
 LEVEL_LOCKS = ("decision", "enter")
-
-
-def _write_dataset_description(analysis_root: Path) -> Path:
-    analysis_root.mkdir(parents=True, exist_ok=True)
-    make_dataset_description(
-        path=analysis_root,
-        name="MEG Tokens state-space analysis derivatives",
-        dataset_type="derivative",
-        overwrite=True,
-        generated_by=[
-            {
-                "Name": "meg-tokens",
-                "Version": __version__,
-                "Description": "State-space and cortical time-frequency analyses.",
-            }
-        ],
-    )
-    return analysis_root / "dataset_description.json"
-
-
-def _read_strs(ds: h5py.Dataset) -> list[str]:
-    return [str(s) for s in ds.asstr()[:].tolist()]
-
-
-def _read_st_h5(
-    path: Path, top_k: int, *, with_bands: bool = False, with_ids: bool = False
-) -> dict[str, Any]:
-    with h5py.File(path, "r") as h:
-        out: dict[str, Any] = {"times": h["times"][:], "scores": h["scores"][..., :top_k]}
-        if with_bands:
-            out["bands"] = _read_strs(h["bands"])
-        if with_ids:
-            out["trial_ids"] = _read_strs(h["trial_id"])
-    return out
-
-
-def _load_step2_cell_bundle(
-    steps: StateSpaceLayout, bands: list[str], locks: list[str]
-) -> dict[str, Any]:
-    """Load Step 2 PCA bases and lock projections for one cell."""
-    summary_df = load_table(require_file(steps.pca_summary(), purpose="Step 2 pca/summary.tsv"))
-    summary_df = summary_df.loc[summary_df["band"].isin(bands)].reset_index(drop=True)
-    projections: dict[str, dict[str, dict[str, Any]]] = {}
-    bundle: dict[str, Any] = {
-        "summary": summary_df,
-        "components": {},
-        "mean": {},
-        "sources": {},
-        "subjects": [],
-        "projections": projections,
-        "variance": {},
-    }
-    for band in bands:
-        pca_path = require_file(steps.pca_band(band=band), purpose=f"Step 2 {band} pca.h5")
-        with h5py.File(pca_path, "r") as h:
-            bundle["components"][band] = h["components"][:]
-            bundle["mean"][band] = h["mean"][:]
-            bundle["sources"][band] = _read_strs(h["sources"])
-            fit_names = _read_strs(h["fit_groups"])
-            band_subjects = _read_strs(h["subjects"])
-            if bundle["subjects"] and band_subjects != bundle["subjects"]:
-                raise ValueError(f"{pca_path}: subjects differ from the other bands")
-            bundle["subjects"] = band_subjects
-            pvr_by_lock: dict[str, np.ndarray] = {}
-            for lock in locks:
-                if f"projections/{lock}" not in h:
-                    raise KeyError(f"{pca_path}: no projections for lock {lock!r}")
-                grp = h[f"projections/{lock}"]
-                entry: dict[str, Any] = {
-                    "times": grp["times"][:],
-                    "fit_scores": grp["fit_scores"][:],
-                    "fit_names": fit_names,
-                }
-                splits = ("class12", "quintile") if lock in const.QUINTILE_LOCKS else ("class12",)
-                if lock == "enter":
-                    splits += ("err_ch",)
-                for pfx in splits:
-                    entry[f"{pfx}_scores"] = grp[f"{pfx}_scores"][:]
-                    entry[f"{pfx}_counts"] = grp[f"{pfx}_counts"][:]
-                    entry[f"{pfx}_names"] = _read_strs(grp[f"{pfx}_names"])
-                pvr_by_lock[lock] = grp["projected_variance_ratio"][:]
-                projections.setdefault(lock, {})[band] = entry
-            band_sum = summary_df.loc[summary_df["band"] == band].sort_values("component")
-            bundle["variance"][band] = {
-                "fit_evr": h["explained_variance_ratio"][:],
-                "replicated_mask": band_sum["named"].to_numpy(dtype=bool),
-                "projected_variance_ratio": pvr_by_lock,
-            }
-    return bundle
-
-
-def _h5_tree(node: h5py.Group | h5py.Dataset) -> Any:
-    return {k: _h5_tree(v) for k, v in node.items()} if isinstance(node, h5py.Group) else node[:]
-
-
-def _load_geometry_bundle(steps: StateSpaceLayout, bands: Sequence[str]) -> dict[str, Any]:
-    """Load Step 3 per-band geometry metrics HDF5 files."""
-    attrs = ("smooth_sigmas_ms", "turn_window_s", "turn_wide_window_s", "turn_margin_s")
-    out: dict[str, Any] = {}
-    for band in bands:
-        path = require_file(steps.geometry_band(band=band), purpose=f"Step 3 {band} geometry.h5")
-        with h5py.File(path, "r") as h:
-            out[band] = {
-                **{k: _read_strs(h[k]) for k in ("subjects", "groups")},
-                **{
-                    k: _h5_tree(h[k])
-                    for k in ("times", "speed_times", "condition_metrics", "pair_metrics")
-                },
-                **{k: h.attrs[k] for k in attrs if k in h.attrs},
-            }
-    return out
 
 
 def _iter_single_trial_lock(
@@ -168,14 +67,13 @@ def _iter_single_trial_lock(
 ) -> Iterator[dict[str, Any]]:
     """Yield one subject's trial table and top-K single-trial scores for one lock."""
     for sub in subjects:
-        tr = require_file(steps.trial_table(subject=sub, lock=lock), purpose="Step 1 trial table")
-        st = require_file(
-            steps.pca_single_trials(subject=sub, lock=lock), purpose="Step 2 single trials"
-        )
+        st = read_single_trial_scores(steps, sub, lock, top_k=top_k)
         yield {
-            **_read_st_h5(st, top_k, with_bands=True),
+            "times": st["times"],
+            "scores": st["scores"],
+            "bands": st["bands"],
             "subject": sub,
-            "trials": load_table(tr),
+            "trials": read_trial_table(steps, sub, lock),
         }
 
 
@@ -184,58 +82,23 @@ def _iter_commitment_dt_subjects(
 ) -> Iterator[dict[str, Any]]:
     """Yield one subject's decision, go and enter single-trial scores."""
     for sub in subjects:
-        dec_tr = require_file(
-            steps.trial_table(subject=sub, lock="decision"), purpose="Step 1 trial table"
-        )
-        dec_st = require_file(
-            steps.pca_single_trials(subject=sub, lock="decision"), purpose="Step 2 single trials"
-        )
-        go_st = require_file(
-            steps.pca_single_trials(subject=sub, lock="go"), purpose="Step 2 single trials"
-        )
-        go_tr = require_file(
-            steps.trial_table(subject=sub, lock="go"), purpose="Step 1 trial table"
-        )
-        dec = _read_st_h5(dec_st, top_k, with_bands=True)
-        go = _read_st_h5(go_st, top_k, with_ids=True)
-        bands = dec.pop("bands")
-        rec: dict[str, Any] = {
+        dec = read_single_trial_scores(steps, sub, "decision", top_k=top_k)
+        go = read_single_trial_scores(steps, sub, "go", top_k=top_k)
+        ent = read_single_trial_scores(steps, sub, "enter", top_k=top_k)
+        yield {
             "subject": sub,
-            "bands": bands,
-            "decision_trials": load_table(dec_tr),
-            "go_trials": load_table(go_tr),
-            **{f"decision_{k}": v for k, v in dec.items()},
-            **{f"go_{k}": v for k, v in go.items()},
+            "bands": dec["bands"],
+            "decision_trials": read_trial_table(steps, sub, "decision"),
+            "go_trials": read_trial_table(steps, sub, "go"),
+            "enter_trials": read_trial_table(steps, sub, "enter"),
+            "decision_times": dec["times"],
+            "decision_scores": dec["scores"],
+            "go_times": go["times"],
+            "go_scores": go["scores"],
+            "go_trial_ids": go["trial_ids"],
+            "enter_times": ent["times"],
+            "enter_scores": ent["scores"],
         }
-        ent_tr = require_file(
-            steps.trial_table(subject=sub, lock="enter"), purpose="Step 1 trial table"
-        )
-        ent_st = require_file(
-            steps.pca_single_trials(subject=sub, lock="enter"), purpose="Step 2 single trials"
-        )
-        rec["enter_trials"] = load_table(ent_tr)
-        rec.update({f"enter_{k}": v for k, v in _read_st_h5(ent_st, top_k).items()})
-        yield rec
-
-
-def _load_stage1_behavior(
-    beh: DerivativeLayout,
-    subject: str,
-    trial_tables: Sequence[pd.DataFrame],
-    conditions: Sequence[str],
-) -> dict[tuple[str, int], pd.DataFrame]:
-    """Read Stage 1 behaviour run tables for only the ``(condition, run)`` pairs present."""
-    pairs: set[tuple[str, int]] = set()
-    for table in trial_tables:
-        present = table.loc[table["condition"].isin(conditions), ["condition", "run"]].dropna()
-        for cond, run in present.itertuples(index=False):
-            pairs.add((str(cond), int(run)))
-    return {
-        (cond, run): read_behavior_table(
-            beh.behavior(subject=subject, run=f"{run:02d}", condition=const.CONDITION_KEYS[cond])
-        )
-        for cond, run in sorted(pairs)
-    }
 
 
 def _subject_power(
@@ -251,6 +114,7 @@ def _subject_power(
     stems: Sequence[str],
     single_trials: bool,
     feedback_basis: Mapping[str, tuple[np.ndarray, np.ndarray, Sequence[int]]] | None = None,
+    run_baselines: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Participant-level cortical power curves, slopes and evidence-signal fits."""
     q = const.LATERALIZATION_DECIMATE_FACTOR
@@ -259,20 +123,17 @@ def _subject_power(
     beh = DerivativeLayout(config.behavior_root, task=config.task)
     power_locks = tuple(dict.fromkeys((*locks, "feedback"))) if shift_s else tuple(locks)
     trials = {
-        lock: load_table(
-            steps.trial_table(subject=subject, lock=lock), converters={"token_directions": str}
-        )
+        lock: read_trial_table(steps, subject, lock)
         for lock in dict.fromkeys((*power_locks, "enter", config.fit_lock))
     }
     press = trials["enter"].set_index("trial_id")["model_time_at_lock_zero_s"]
     motor_ms = float(trials["enter"]["motor_baseline_ms"].dropna().iloc[0])
     refs = {}
     if config.measure == "db_run":
-        with h5py.File(require_file(steps.pca_run_baselines(), purpose="run baselines")) as h:
-            rows = np.flatnonzero(h["subject"].asstr()[:] == subject)
-            keys = zip(h["condition"].asstr()[rows], h["run"].asstr()[rows], strict=True)
-            runs = dict(zip(keys, h["b_run_linear"][rows], strict=True))
-            bands = _read_strs(h["bands"])
+        rb = read_run_baselines(steps) if run_baselines is None else run_baselines
+        rows = [i for i, sub_i in enumerate(rb["subject"]) if sub_i == subject]
+        runs = {(rb["condition"][i], rb["run"][i]): rb["b_run_linear"][i] for i in rows}
+        bands = list(rb["bands"])
         refs = {
             lock: np.stack([runs[key] for key in zip(tr["condition"], tr["run"].astype(str))])
             for lock, tr in trials.items()
@@ -280,12 +141,12 @@ def _subject_power(
         }
     else:
         lock = config.fit_lock
-        with h5py.File(_band_power_path(meg, config, subject, lock)) as h:
-            bands = _read_strs(h["bands"])
-            cortex = ~np.isin(_read_strs(h["sources"]), VOLUME_LABELS)
+        with h5py.File(band_power_path(meg, config, subject, lock), "r") as h:
+            bands = read_hdf5_strings(h["bands"])
+            cortex = ~np.isin(read_hdf5_strings(h["sources"]), VOLUME_LABELS)
             fit = window_mask(h["times"][:], config.fit_window_s, tol=const.WINDOW_TOL_S)
             centers = {
-                band: _load_band_container(
+                band: load_band_container(
                     h["power"],
                     bands.index(band),
                     cortex,
@@ -303,11 +164,11 @@ def _subject_power(
     rois_enter = {k: v for k, v in rois_fb.items() if k != "frontal_theta"}
     sent_path = StateSpaceLayout(sentinels_root).sentinels(subject=subject, stream=config.stream)
     beh_by_run = (
-        _load_stage1_behavior(
+        read_stage1_behavior(
             beh, subject, [trials[lk] for lk in power_locks], const.TASK_CONDITIONS
         )
         if shift_s
-        else _load_stage1_behavior(beh, subject, [trials["enter"]], (const.SLOW_CONDITION,))
+        else read_stage1_behavior(beh, subject, [trials["enter"]], (const.SLOW_CONDITION,))
     )
     for lock in power_locks:
         tr, in_locks = trials[lock], lock in locks
@@ -323,7 +184,7 @@ def _subject_power(
             meta = tr.query(stats.SLOPE_TRIAL_QUERY)
             fifth = stats.dt_quintile_bins(meta, pooled=True)
             dt = meta["dt_ms"] / 1000.0
-        with h5py.File(_band_power_path(meg, config, subject, lock)) as h:
+        with h5py.File(band_power_path(meg, config, subject, lock), "r") as h:
             dec_times = h["times"][:][::q]
             relative = dec_times - shift_s if lock == "decision" else dec_times
             keep = (
@@ -338,13 +199,13 @@ def _subject_power(
                     if shift_s
                     else tr["spd"].to_numpy(dtype=float)
                 )
-                s_fb = load_sentinel_signals(sent_path, "feedback", tr["trial_id"].astype(str))
+                s_fb = read_sentinel_signals(sent_path, "feedback", tr["trial_id"].astype(str))
                 fb_prep = regional.subject_feedback_prep(tr, dec_times, s_fb, spd, shift_s=shift_s)
                 times["feedback_curve"], fb_sent = fb_prep["t_cv"], fb_prep["sentinels"]
             if lock == "enter" and not shift_s:
                 w_dt = window_mask(dec_times, const.PREPRESS_DT_WINDOW_S, tol=const.WINDOW_TOL_S)
                 times["prepress_dt"] = dec_times[w_dt]
-                s_en = load_sentinel_signals(sent_path, "enter", tr["trial_id"].astype(str))
+                s_en = read_sentinel_signals(sent_path, "enter", tr["trial_id"].astype(str))
                 dec_prep = regional.subject_decisive_prep(tr, dec_times, s_en, beh_by_run)
                 times["decisive"] = dec_prep["t_dec"]
                 dec_meta = {
@@ -358,16 +219,12 @@ def _subject_power(
                     .to_numpy(dtype=int)
                 )
                 sides.update(lateralization.token_sides(tr.iloc[rows], dec_times[keep], press_s))
-            band_pos = index_by_name(_read_strs(h["bands"]))
-            cortex = ~np.isin(_read_strs(h["sources"]), VOLUME_LABELS)
+            band_pos = index_by_name(read_hdf5_strings(h["bands"]))
+            cortex = ~np.isin(read_hdf5_strings(h["sources"]), VOLUME_LABELS)
             if fit_level:
                 level = window_mask(relative, const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
             if fit_evidence or align_evidence:
-                scores = _read_st_h5(
-                    steps.pca_single_trials(subject=subject, lock=lock),
-                    config.top_k,
-                    with_bands=True,
-                )
+                scores = read_single_trial_scores(steps, subject, lock, top_k=config.top_k)
                 pc = decimate(scores["scores"], axis=2)
                 pc_bands = index_by_name(scores["bands"])
             if fit_evidence:
@@ -375,7 +232,7 @@ def _subject_power(
                 evidence_times, model_times = relative[window], dec_times[window]
             for band in config.bands:
                 ref = refs[lock][:, bands.index(band)] if refs else centers[band]
-                dc, _ = _load_band_container(
+                dc, _ = load_band_container(
                     h["power"], band_pos[band], cortex, tr, measure=config.measure, baseline_ref=ref
                 )
                 power = decimate(dc.data.to_numpy()).astype(np.float32)
@@ -454,8 +311,7 @@ def _subject_power(
                 trials["decision"], fits, extra_samples=round(shift_s / SOLVER_STEP_S)
             )
         else:
-            with h5py.File(steps.trial_latents(subject=subject, lock="decision")) as h:
-                latents = {key: h[key][:] for key in h if key != "trial_id"}
+            latents = read_trial_latents(steps, subject, "decision")
         lags = np.asarray(const.EVIDENCE_LAGS_MS, dtype=float) / 1000.0
         zero = decision["model_time_at_lock_zero_s"].to_numpy(dtype=float)
         regressors = {
@@ -527,7 +383,7 @@ def _run_cell(
     locks = (
         ["decision"] if shift_s != 0.0 else list(dict.fromkeys([*ss.project_locks, ss.fit_lock]))
     )
-    bundle = _load_step2_cell_bundle(steps, bands, locks)
+    bundle = read_step2_cell_bundle(steps, bands, locks)
     projs = bundle["projections"]
     subjects = bundle["subjects"]
     if ss.subjects and list(ss.subjects) != subjects:
@@ -599,8 +455,10 @@ def _run_cell(
         signs = {(r.band, int(r.component)): float(r.display_sign) for r in rr.itertuples()}
 
     meg = DerivativeLayout(ss.bids_root, task=ss.task)
-    with h5py.File(_band_power_path(meg, ss, subjects[0], "decision")) as h:
-        sources = [s for s in _read_strs(h["sources"]) if s not in VOLUME_LABELS]
+    first_sources = read_band_power_meta(band_power_path(meg, ss, subjects[0], "decision"))[
+        "sources"
+    ]
+    sources = [s for s in first_sources if s not in VOLUME_LABELS]
     subjects_dir = ProjectConfig(ss.bids_root.parent).subjects_dir
     adj_360, adj_180, stems = build_hcpmmp1_adjacency(subjects_dir, sources)
     rois = lateralization.roi_columns(stems)
@@ -609,6 +467,7 @@ def _run_cell(
     if not shift_s:
         idx_b = {b: [src_pos[s] for s in bundle["sources"][b]] for b in bands}
         fb_basis = {b: (bundle["components"][b], bundle["mean"][b], idx_b[b]) for b in bands}
+    run_baselines = read_run_baselines(steps) if ss.measure == "db_run" else None
     results = run_task_batch(
         subjects,
         partial(
@@ -623,6 +482,7 @@ def _run_cell(
             locks=("decision",) if shift_s else ss.project_locks,
             single_trials=full,
             feedback_basis=fb_basis,
+            run_baselines=run_baselines,
         ),
         workers,
     )
@@ -830,7 +690,7 @@ def _run_cell(
             stats.toward_chosen_fifths(choice_trials),
         )
         path = layout.table("timecourses", "toward_chosen_error_curves.h5", cell, shift_s=shift_s)
-        outputs.append(_write_h5(path, curves, {"cell": cell, "time_shift_s": shift_s}))
+        outputs.append(write_h5(path, curves, {"cell": cell, "time_shift_s": shift_s}))
     emit(
         "timecourses",
         "separation_scaling.tsv",
@@ -840,13 +700,13 @@ def _run_cell(
         paths, axes = stats.build_class_paths_3d(
             cell,
             projs["decision"],
-            [load_table(steps.trial_table(subject=s, lock="decision")) for s in subjects],
+            [read_trial_table(steps, s, "decision") for s in subjects],
             naming_df,
             decision_clusters,
         )
         emit("trajectories", "class_paths_3d_axes.tsv", axes)
         path = layout.table("trajectories", "class_paths_3d.h5", cell)
-        outputs.append(_write_h5(path, paths, {"cell": cell}))
+        outputs.append(write_h5(path, paths, {"cell": cell}))
     power_tables = lateralization.commit_dt_tables(
         stack("slopes"),
         stack("quintiles"),
@@ -860,7 +720,7 @@ def _run_cell(
 
     if not shift_s:
         motor_ms = {s: r["motor_baseline_ms"] for s, r in zip(subjects, results)}
-        geom = _load_geometry_bundle(steps, bands)
+        geom = {band: read_geometry_band(steps, band) for band in bands}
         geom_tables = stats.compute_geometry_stats(
             geom, replicated, motor_ms, naming=naming_df, n_jobs=workers
         )
@@ -871,11 +731,6 @@ def _run_cell(
             fw = stats.compute_familywise_separation_auc(ent_it, bands, replicated, n_jobs=workers)
             emit("geometry_stats", "familywise_separation_auc.tsv", fw)
     if not shift_s and ss.measure == "db_run":
-        with h5py.File(require_file(steps.pca_run_baselines(), purpose="run baselines")) as h:
-            run_baselines = {
-                key: _read_strs(h[key]) if h[key].dtype.kind in ("S", "O", "U") else h[key][:]
-                for key in h
-            }
         tonic_tables = regional.tonic_baseline_tables(
             run_baselines=run_baselines,
             components=bundle["components"],
@@ -959,14 +814,11 @@ def run_state_space_analysis(
         ref_steps = StateSpaceLayout(ss.output_root)
         ref_comp, ref_src = {}, {}
         for band in ss.bands:
-            ref_path = require_file(
-                ref_steps.pca_band(band=band), purpose=f"Reference {default_cell} {band} pca.h5"
-            )
-            with h5py.File(ref_path, "r") as h:
-                ref_comp[band] = h["components"][:]
-                ref_src[band] = _read_strs(h["sources"])
+            ref_band = read_pca_band(ref_steps, band, load_basis=True)
+            ref_comp[band] = ref_band["components"]
+            ref_src[band] = ref_band["sources"]
 
-    outputs: list[Path] = [_write_dataset_description(layout.output_root)]
+    outputs: list[Path] = [write_analysis_dataset_description(layout.output_root)]
     for cell in target_cells:
         is_ref = cell == default_cell
         cell_out, health = _run_cell(

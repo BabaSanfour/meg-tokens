@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-import h5py
 from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
@@ -17,6 +16,7 @@ from meg_tokens.io import (
     StateSpaceLayout as Steps,
     index_by_name,
     load_table,
+    read_geometry_band,
 )
 from meg_tokens.reports import style
 from behavior_figure1 import GREY, letter, significance_marker
@@ -139,13 +139,13 @@ def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Pa
         bars = {k: CONTRAST_COLORS[k] for k in ("fast_minus_slow", "right_minus_left")}
         fast_col = style.SPEED_COLORS[const.FAST_CONDITION]
         slow_col = style.SPEED_COLORS[const.SLOW_CONDITION]
-        speed_key = f"condition_metrics/top4/speed_timecourse_{MAIN_SIGMA_TAG}"
+        speed_key = f"speed_timecourse_{MAIN_SIGMA_TAG}"
         for i, band in enumerate(bands):
             ax = fig.add_subplot(gs[0, i])
-            with h5py.File(steps.geometry_band(band=band), "r") as h:
-                t = h["speed_times"][:]
-                grps = index_by_name([str(s) for s in h["groups"].asstr()[:]])
-                sp = h[speed_key][:]
+            geom = read_geometry_band(steps, band)
+            t = geom["speed_times"]
+            grps = index_by_name(geom["groups"])
+            sp = geom["condition_metrics"]["top4"][speed_key]
             fast = sp[:, [grps["fast-right"], grps["fast-left"]]].mean(axis=1)
             slow = sp[:, [grps["slow-right"], grps["slow-left"]]].mean(axis=1)
             c_fast = {"color": fast_col, "lw": 1.1, "label": "Fast" if i == 0 else None}
@@ -185,10 +185,11 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
         bars = {k: CONTRAST_COLORS[k] for k in ("fast_vs_slow", "right_vs_left")}
         for i, band in enumerate(bands):
             ax = fig.add_subplot(gs[0, i])
-            with h5py.File(steps.geometry_band(band=band), "r") as h:
-                t = h["times"][:]
-                fs = h["pair_metrics/top4/fast_vs_slow/cv_separation_sq"][:]
-                rl = h["pair_metrics/top4/right_vs_left/cv_separation_sq"][:]
+            geom = read_geometry_band(steps, band)
+            t = geom["times"]
+            pm = geom["pair_metrics"]["top4"]
+            fs = pm["fast_vs_slow"]["cv_separation_sq"]
+            rl = pm["right_vs_left"]["cv_separation_sq"]
             c_fs = {
                 "color": CONTRAST_COLORS["fast_vs_slow"],
                 "lw": 1.1,
