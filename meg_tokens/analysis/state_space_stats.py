@@ -22,6 +22,7 @@ from coco_pipe.dim_reduction.evaluation import (
 import numpy as np
 import pandas as pd
 from scipy import stats
+import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import cluster_rows, fit_log_dt_slope
 from meg_tokens.behavior.math.inference import (
@@ -1389,23 +1390,21 @@ def _ols_turn_vs_commitment(commit: np.ndarray, turn: np.ndarray) -> dict[str, f
     """Across-participant OLS of hinge turn time on commitment time, testing slope != 1."""
     if commit.size < 3 or np.ptp(commit) <= 0.0:
         return {}
-    fit = stats.linregress(commit, turn)
-    dof = int(commit.size) - 2
-    t_crit = float(stats.t.ppf(0.975, dof))
-    t_slope_ne1 = (fit.slope - 1.0) / fit.stderr
-    t_intercept = fit.intercept / fit.intercept_stderr
+    fit = sm.OLS(turn, sm.add_constant(commit)).fit()
+    (intercept_low, intercept_high), (slope_low, slope_high) = fit.conf_int()
+    slope_ne1 = fit.t_test("x1 = 1")
     return {
-        "ols_slope": fit.slope,
-        "slope_ci95_low": fit.slope - t_crit * fit.stderr,
-        "slope_ci95_high": fit.slope + t_crit * fit.stderr,
-        "p_slope_ne0": fit.pvalue,
-        "t_slope_ne1": t_slope_ne1,
-        "p_slope_ne1": 2.0 * stats.t.sf(abs(t_slope_ne1), dof),
-        "ols_intercept": fit.intercept,
-        "intercept_ci95_low": fit.intercept - t_crit * fit.intercept_stderr,
-        "intercept_ci95_high": fit.intercept + t_crit * fit.intercept_stderr,
-        "t_intercept": t_intercept,
-        "p_intercept": 2.0 * stats.t.sf(abs(t_intercept), dof),
+        "ols_slope": fit.params[1],
+        "slope_ci95_low": slope_low,
+        "slope_ci95_high": slope_high,
+        "p_slope_ne0": fit.pvalues[1],
+        "t_slope_ne1": float(slope_ne1.tvalue.item()),
+        "p_slope_ne1": float(slope_ne1.pvalue),
+        "ols_intercept": fit.params[0],
+        "intercept_ci95_low": intercept_low,
+        "intercept_ci95_high": intercept_high,
+        "t_intercept": fit.tvalues[0],
+        "p_intercept": fit.pvalues[0],
     }
 
 
