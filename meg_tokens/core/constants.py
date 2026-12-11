@@ -334,6 +334,16 @@ SIX_CONDITIONS: Final[tuple[str, ...]] = tuple(
 UNCHOSEN_LEAD_ERROR_QUERY: Final[str] = (
     f"{ELIGIBLE_QUERY} and error_lead_favoured_unchosen == True"
 )
+# Toward-chosen score: trial sets by the token lead at estimated commitment relative to the
+# chosen side (tied errors are in no set), the inclusion threshold on the first set, and the
+# plotted time range.
+TOWARD_CHOSEN_SET_QUERIES: Final[dict[str, str]] = {
+    "evidence_against_choice": "isCorrect == False and token_lead_at_decision_chosen < 0",
+    "correct": "isCorrect == True",
+    "evidence_for_choice": "isCorrect == False and token_lead_at_decision_chosen > 0",
+}
+TOWARD_CHOSEN_MIN_TRIALS: Final[int] = 8
+TOWARD_CHOSEN_CURVE_WINDOW_S: Final[tuple[float, float]] = (-1.5, 0.5)
 
 A2_SCALAR_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_500ms": CHOICE_GATE_WINDOW_S,

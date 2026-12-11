@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 from meg_tokens.analysis import evidence_regressors as er, lateralization as lat
 from meg_tokens.analysis import state_space_stats as ss
@@ -268,3 +269,98 @@ def test_config_toml_round_trip_cli_stage_and_table_schemas(tmp_path: Path) -> N
     assert parsed.stage == "pr-b"
     assert all(len(cols) == len(set(cols)) for cols in PR_B_TABLES.values())
     assert PR_B_TABLES["frame_choice_clusters.tsv"][-1] == "onset_s"
+
+
+def _toward_chosen_record(subject: str, amp: float, against: dict[tuple[str, int], int]) -> dict:
+    """Trials per speed and chosen side: 3 correct, ``against`` errors with the token lead
+    against the choice, 2 with it for the choice, 1 tied, and 1 ineligible trial. Component 1
+    follows the choice (amp x chosen side), component 2 the evidence (amp x favoured side)."""
+    rows, comp1, comp2 = [], [], []
+    for speed in C.TASK_CONDITIONS:
+        for side, sign in ((1, 1.0), (2, -1.0)):
+            n_against = against.get((speed, side), 0)
+            for kind, n, lead, dt, ev in (
+                ("correct", 3, 2.0, 1000.0, sign),
+                ("against", n_against, -1.0, 1500.0, -sign),
+                ("for", 2, 1.0, 1200.0, sign),
+                ("tied", 1, 0.0, 900.0, 0.0),
+                ("ineligible", 1, -1.0, 1500.0, 100.0),
+            ):
+                for _ in range(n):
+                    rows.append(
+                        {
+                            "primary_analysis_eligible": kind != "ineligible",
+                            "condition": speed,
+                            "trial_class_name": C.TRIAL_CLASSES[0],
+                            "choice_side": side,
+                            "isCorrect": kind == "correct",
+                            "token_lead_at_decision_chosen": lead,
+                            "dt_ms": dt,
+                        }
+                    )
+                    comp1.append(amp * sign if kind != "ineligible" else 100.0)
+                    comp2.append(amp * ev)
+    times = np.round(np.linspace(-1.6, 0.6, 23), 10)
+    scores = np.stack([comp1, comp2], axis=-1)[None, :, None, :] * np.ones((1, 1, times.size, 1))
+    return {
+        "subject": subject,
+        "trials": pd.DataFrame(rows),
+        "times": times,
+        "scores": scores,
+        "bands": ["beta"],
+    }
+
+
+def test_toward_chosen_errors_choice_and_evidence_components_exact() -> None:
+    amps = np.array([1.0, 2.0, 3.0, 4.0, 6.0])
+    two_each = {(sp, side): 2 for sp in C.TASK_CONDITIONS for side in (1, 2)}
+    records = [_toward_chosen_record(f"H0{i + 1}", a, two_each) for i, a in enumerate(amps)]
+    seven = {**two_each, ("Slow", 2): 1}
+    one_side = {(sp, 1): 4 for sp in C.TASK_CONDITIONS}
+    records += [
+        _toward_chosen_record("H06", 5.0, seven),
+        _toward_chosen_record("H07", 5.0, one_side),
+    ]
+    labels = {("beta", 1): "choice", ("beta", 2): "choice"}
+    df, curves = ss.compute_toward_chosen_errors(records, {"beta": [1, 2]}, labels)
+    assert list(df.columns) == PR_B_TABLES["toward_chosen_errors.tsv"]
+    t1 = stats.ttest_1samp(amps, 0.0)
+    rows = df.set_index(["component", "set_or_contrast"])
+    against, correct = "evidence_against_choice", "correct"
+    diff = f"{against}_minus_{correct}"
+    assert rows["n_subjects"].tolist() == [5] * 6
+    assert rows["n_subjects_excluded"].tolist() == [2] * 6
+    # Choice-following: positive on errors with evidence against the choice, as on correct trials.
+    assert rows.loc[(1, against), "mean"] == pytest.approx(amps.mean(), abs=1e-12)
+    assert rows.loc[(1, against), "t"] == pytest.approx(t1.statistic, abs=1e-9)
+    assert rows.loc[(1, correct), "mean"] == pytest.approx(amps.mean(), abs=1e-12)
+    assert rows.loc[(1, diff), "mean"] == pytest.approx(0.0, abs=1e-12)
+    assert np.isnan(rows.loc[(1, diff), "p"])
+    # Evidence-following: negative on those errors; the difference is -2 x amplitude.
+    assert rows.loc[(2, against), "mean"] == pytest.approx(-amps.mean(), abs=1e-12)
+    assert rows.loc[(2, against), "t"] == pytest.approx(-t1.statistic, abs=1e-9)
+    assert rows.loc[(2, diff), "mean"] == pytest.approx(-2.0 * amps.mean(), abs=1e-12)
+    assert rows.loc[(2, diff), "t"] == pytest.approx(-t1.statistic, abs=1e-9)
+    # Holm across the two components; the NaN p of component 1's difference is not counted.
+    assert rows.loc[(1, against), "p_holm"] == pytest.approx(2.0 * t1.pvalue, abs=1e-12)
+    assert rows.loc[(2, correct), "p_holm"] == pytest.approx(2.0 * t1.pvalue, abs=1e-12)
+    assert rows.loc[(2, diff), "p_holm"] == pytest.approx(t1.pvalue, abs=1e-12)
+    assert rows.loc[(1, against), "median_dt_s"] == pytest.approx(1.5)
+    assert rows.loc[(1, correct), "median_dt_s"] == pytest.approx(1.0)
+    assert np.isnan(rows.loc[(1, diff), "median_dt_s"])
+    h5_cols = PR_B_TABLES["toward_chosen_error_curves.h5"]
+    for comp, sign in ((1, 1.0), (2, -1.0)):
+        grp = curves[f"beta/pc{comp}"]
+        assert sorted(grp) == sorted(h5_cols)
+        assert grp["subjects"].tolist() == [f"H0{i + 1}".encode() for i in range(5)]
+        assert grp["times"] == pytest.approx(np.round(np.linspace(-1.5, 0.5, 21), 10))
+        assert grp[f"curve_{against}"] == pytest.approx(sign * amps[:, None] * np.ones((5, 21)))
+        assert grp[f"window_{against}"] == pytest.approx(sign * amps)
+        assert grp["curve_evidence_for_choice"] == pytest.approx(amps[:, None] * np.ones((5, 21)))
+        assert grp[f"n_trials_{against}"].tolist() == [8] * 5
+        assert grp["median_dt_s_evidence_for_choice"] == pytest.approx([1.2] * 5)
+    one, _ = ss.compute_toward_chosen_errors(records, {"beta": [2]}, labels)
+    np.testing.assert_allclose(one["p_holm"], one["p"])
+    none, none_curves = ss.compute_toward_chosen_errors(records, {"beta": []}, labels)
+    assert none.empty and list(none.columns) == PR_B_TABLES["toward_chosen_errors.tsv"]
+    assert none_curves == {}

@@ -8,12 +8,26 @@ from pathlib import Path
 
 import h5py
 import matplotlib
+from matplotlib.ticker import MaxNLocator
+from matplotlib.transforms import blended_transform_factory
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from behavior_figure1 import (
+    GREY,
+    LIGHT,
+    harmonize_text,
+    legend_row,
+    letter,
+    paper_style,
+    significance_marker,
+)
+from behavior_figures import within_subject_error
 from state_space_panels_a import (
     CLUSTER_NOTE,
     MARKER_NOTE,
     VISUAL_CAVEAT,
+    commit_to_press_s,
     component_meta,
     draw_cluster_bars,
     finish_panel,
@@ -525,6 +539,184 @@ def panel_a7e_motor_beta_commit_vs_dt(layout, naming_df, out_dir):
         return style.save_panel(fig, out_dir, "panel_A7e_motor_beta_commit_vs_dt", caption=cap)
 
 
+TOWARD_SPECS = (
+    ("evidence_against_choice", "Errors, evidence against the choice", {"color": "black"}),
+    ("correct", "Correct", {"color": "0.5"}),
+    ("evidence_for_choice", "Errors, evidence for the choice", {"color": "0.72", "ls": "--"}),
+)
+
+
+def _test_text(r: pd.Series) -> str:
+    """Mean, Student-t 95% CI, t and Holm-adjusted p of one ``toward_chosen_errors.tsv`` row."""
+    p = f"{r['p_holm']:.3f}" if r["p_holm"] >= 0.001 else f"{r['p_holm']:.1e}"
+    return (
+        f"{r['mean']:.2f} (95% CI {r['ci95_low']:.2f} to {r['ci95_high']:.2f}), "
+        f"t({int(r['n_subjects']) - 1}) = {r['t']:.2f}, p = {p}"
+    )
+
+
+def panel_a2i_toward_chosen_errors(
+    layout: Layout, naming_df: DF, out_dir: Path, press_s: float
+) -> list[Path]:
+    """Panel A2i: toward-chosen score on errors by evidence direction ("choice" components).
+
+    One panel per component named "choice" in the main cell; none when nothing is named.
+    (a) time courses per trial set, (b) each participant's window value and the tests.
+    """
+    cell = const.DEFAULT_STATE_SPACE_CELL
+    table = load_table(layout.table("timecourses", "toward_chosen_errors.tsv", cell))
+    if table.empty:
+        return []
+    against, correct, for_choice = (name for name, _, _ in TOWARD_SPECS)
+    contrast = f"{against}_minus_{correct}"
+    n_named = table[["band", "component"]].drop_duplicates().shape[0]
+    path = layout.table("timecourses", "toward_chosen_error_curves.h5", cell)
+    written: list[Path] = []
+    with h5py.File(path, "r") as handle:
+        for (band, comp), rows in table.groupby(["band", "component"], sort=False):
+            row = rows.set_index("set_or_contrast")
+            grp = handle[f"{band}/pc{comp}"]
+            times = grp["times"][:]
+            stack = np.stack([grp[f"curve_{name}"][:] for name, _, _ in TOWARD_SPECS], axis=1)
+            half = np.stack([within_subject_error(stack[:, :, t]) for t in range(times.size)], 1)
+            sym = style.BAND_SYMBOLS.get(band, band)
+            with paper_style():
+                fig = plt.figure(figsize=(89 / 25.4, 52 / 25.4))
+                ax_a = fig.add_axes((0.13, 0.27, 0.56, 0.66))
+                ax_b = fig.add_axes((0.80, 0.27, 0.17, 0.66))
+                ax_a.axvspan(0.0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0, zorder=0)
+                ax_a.axhline(0.0, color="#cccccc", lw=0.6)
+                top = blended_transform_factory(ax_a.transData, ax_a.transAxes)
+                ax_a.plot(
+                    const.A2_SCALAR_WINDOWS_S["pre_500ms"],
+                    [0.98, 0.98],
+                    color=LIGHT,
+                    lw=2.0,
+                    transform=top,
+                    solid_capstyle="butt",
+                )
+                for (_, _, kw), mean, hw in zip(TOWARD_SPECS, np.nanmean(stack, axis=0), half):
+                    ax_a.plot(times, mean, lw=1.1, **kw)
+                    ax_a.fill_between(
+                        times, mean - hw, mean + hw, color=kw["color"], alpha=0.14, lw=0
+                    )
+                ax_a.set(
+                    xlim=const.TOWARD_CHOSEN_CURVE_WINDOW_S,
+                    xticks=(-1.5, -1.0, -0.5, 0.0, 0.5),
+                    xlabel="Time from estimated commitment (s)",
+                    ylabel=f"{sym} PC{comp} toward chosen (a.u.)",
+                )
+                ax_a.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+                rng = np.random.default_rng(0)
+                ax_b.axhline(0.0, color="#cccccc", lw=0.6)
+                for x_pos, (name, _, kw) in enumerate(TOWARD_SPECS[:2]):
+                    vals = grp[f"window_{name}"][:]
+                    ax_b.scatter(
+                        x_pos - 0.12 + rng.uniform(-0.1, 0.1, vals.size),
+                        vals,
+                        s=5,
+                        color=GREY,
+                        alpha=0.7,
+                        lw=0,
+                    )
+                    r = row.loc[name]
+                    ax_b.errorbar(
+                        [x_pos + 0.2],
+                        [r["mean"]],
+                        yerr=[[r["mean"] - r["ci95_low"]], [r["ci95_high"] - r["mean"]]],
+                        color=kw["color"],
+                        marker="o",
+                        ms=3.5,
+                        elinewidth=0.9,
+                        capsize=0,
+                    )
+                    ax_b.annotate(
+                        significance_marker(r["p_holm"]),
+                        (x_pos + 0.2, r["ci95_high"]),
+                        xytext=(0, 2),
+                        textcoords="offset points",
+                        ha="center",
+                        va="bottom",
+                    )
+                y_top = ax_b.get_ylim()[1]
+                ax_b.plot([0.2, 1.2], [y_top, y_top], color="black", lw=0.6, clip_on=False)
+                ax_b.annotate(
+                    significance_marker(row.loc[contrast, "p_holm"]),
+                    (0.7, y_top),
+                    xytext=(0, 2),
+                    textcoords="offset points",
+                    ha="center",
+                    va="bottom",
+                    annotation_clip=False,
+                )
+                ax_b.set(xlim=(-0.4, 1.5), xticks=[0.0, 1.0], ylabel="Window mean (a.u.)")
+                ax_b.set_xticklabels(["Evidence\nagainst", "Correct"])
+                ax_b.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+                letter(ax_a, "a")
+                letter(ax_b, "b")
+                key = [({"lw": 1.1, **kw}, label) for _, label, kw in TOWARD_SPECS]
+                legend_row(fig, [("Trials", key)], y=0.04, x=0.13)
+                harmonize_text(fig)
+            n_trials = grp[f"n_trials_{against}"][:]
+            dts = {name: np.median(grp[f"median_dt_s_{name}"][:]) for name, _, _ in TOWARD_SPECS}
+            a, c, d = row.loc[against], row.loc[correct], row.loc[contrast]
+            n, n_out = int(a["n_subjects"]), int(a["n_subjects_excluded"])
+
+            slower = (
+                "; errors with evidence against the choice are slower than correct trials"
+                if dts[against] > dts[correct]
+                else ""
+            )
+            holm = (
+                f' p values are Holm-adjusted across the {n_named} components named "choice".'
+                if n_named > 1
+                else ""
+            )
+            lead = (
+                f'{sym} PC{comp} "choice" ({style.STATE_SPACE_CELL_LABELS[cell]}): toward-chosen '
+                "score on single trials, time 0 at estimated commitment (button press minus the "
+                "participant's simple reaction time; grey strip: commitment to press, "
+                f"{1000 * press_s:.0f} ms on average). For each participant and block (Fast, "
+                "Slow), the midpoint is the mean of the right-choice mean and the left-choice "
+                "mean over all trials; the toward-chosen score is the score minus that midpoint, "
+                "with its sign flipped on left-choice trials, so positive values are toward the "
+                "chosen side. Trials are sorted by the token lead at estimated commitment "
+                "relative to the chosen side: errors where the tokens favoured the side not "
+                "chosen (evidence against the choice, black), errors where they favoured the "
+                "chosen side (evidence for the choice, light grey, dashed) and correct trials "
+                "(mid grey); errors with tied tokens are not used. Each set's value is the mean "
+                "of its right-choice and left-choice means in each block, averaged over the "
+                "blocks. A component that follows the choice stays positive on errors with "
+                "evidence against the choice; a component that follows the evidence turns "
+                "negative on them. Participants with at least "
+                f"{const.TOWARD_CHOSEN_MIN_TRIALS} errors with evidence against the choice, at "
+                f"least one per chosen side, are included: n = {n} participants, {n_out} left "
+                "out; errors with evidence against the choice per participant: median "
+                f"{np.median(n_trials):g}, range {n_trials.min()} to {n_trials.max()}. Median "
+                "decision time (go cue to estimated commitment; median over participants of "
+                f"each participant's median): {dts[against]:.2f} s for errors with evidence "
+                f"against the choice, {dts[for_choice]:.2f} s for errors with evidence for the "
+                f"choice and {dts[correct]:.2f} s for correct trials{slower}. (a) Mean over "
+                "participants. Bands: within-participant 95% confidence intervals "
+                "(Cousineau–Morey) across the three trial sets. Light grey bar at the top: the "
+                "window from 0.5 s before estimated commitment to estimated commitment. (b) Each "
+                "participant's mean toward-chosen score in that window (grey, random horizontal "
+                "spread) and the mean across participants with its Student-t 95% confidence "
+                f"interval: errors with evidence against the choice {_test_text(a)}; correct trials "
+                f"{_test_text(c)}; difference (errors with evidence against the choice minus correct "
+                f"trials, paired) {_test_text(d)}. Asterisks above each interval: one-sample t-test "
+                "against zero; above the bracket: the paired t-test; * p < 0.05, ** p < 0.01, "
+                f"*** p < 0.001, n.s. p ≥ 0.05.{holm} The 95% confidence interval spans "
+                f"{a['ci95_high'] - a['ci95_low']:.2f} units for errors with evidence against the "
+                f"choice and {c['ci95_high'] - c['ci95_low']:.2f} units for correct trials."
+            )
+            stem = "panel_A2i_toward_chosen_errors"
+            if n_named > 1:
+                stem = f"{stem}_{band}_pc{comp}"
+            written.extend(finish_panel(fig, out_dir, stem, lead, naming_df, [(band, comp)]))
+    return written
+
+
 def render_pr_b_panels(
     analysis_root: str | Path,
     steps_root: str | Path,
@@ -553,6 +745,7 @@ def render_pr_b_panels(
         panel_a1d_secondary_passers(naming, out),
         panel_a1e_visual_check_sheet(layout, steps, naming, out, surfaces),
         panel_a2c_separation_vs_level(layout, steps, naming, out),
+        panel_a2i_toward_chosen_errors(layout, naming, out, commit_to_press_s(steps)),
         panel_a5a_efilt_vs_spd(layout, naming, out, surfaces, sources),
         panel_a5b_lag_profiles_and_vif(layout, naming, out),
         panel_a7a_motor_choice(layout, naming, out),

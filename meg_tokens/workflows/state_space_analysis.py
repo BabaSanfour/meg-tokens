@@ -68,7 +68,7 @@ from meg_tokens.io import (
     write_step_provenance,
 )
 from meg_tokens.meg.sources import VOLUME_LABELS
-from meg_tokens.workflows.state_space import _band_power_path, _load_band_container
+from meg_tokens.workflows.state_space import _band_power_path, _load_band_container, _write_h5
 from meg_tokens.workflows.trial_tables import read_ssm_fits
 
 
@@ -590,6 +590,15 @@ PR_B_TABLES: dict[str, list[str]] = {
         "unit_name mean_slope t p q_fdr cluster_p",
         "k_cells_scaling.tsv": _K_CELLS,
         "k_cells_named_pair.tsv": _K_CELLS,
+        "toward_chosen_errors.tsv": "band component assigned_label lock window set_or_contrast "
+        "n_subjects n_subjects_excluded mean ci95_low ci95_high t p p_holm median_dt_s",
+        # Datasets in each <band>/pc<k> group of the curves file.
+        "toward_chosen_error_curves.h5": "times subjects "
+        + " ".join(
+            f"{kind}_{name}"
+            for name in const.TOWARD_CHOSEN_SET_QUERIES
+            for kind in ("window", "curve", "median_dt_s", "n_trials")
+        ),
     }.items()
 }
 
@@ -1071,6 +1080,24 @@ def _run_pr_b_cell(
     for name in ("cv_r2_comparison.tsv", "partial_beta_timecourses.tsv"):
         if name in a5_tables:
             a5_tables[name] = _with_labels(a5_tables[name], labels, "band", "target")
+    if full:
+        is_choice = naming["candidate_label"].eq("choice") & naming["gate_status"].eq("primary")
+        choice_named = {
+            b: sorted(map(int, naming.loc[is_choice & naming["band"].eq(b), "component"]))
+            for b in bands
+        }
+        toward_df, toward_curves = stats.compute_toward_chosen_errors(
+            _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
+            choice_named,
+            labels,
+            display_signs=signs,
+            time_shift_s=shift,
+        )
+        emit("timecourses", "toward_chosen_errors.tsv", toward_df)
+        curves_path = layout.table(
+            "timecourses", "toward_chosen_error_curves.h5", cell, shift_s=shift
+        )
+        outputs.append(_write_h5(curves_path, toward_curves, {"cell": cell, "time_shift_s": shift}))
     for name, frame in a5_tables.items():
         emit("evidence_regressors", name, frame)
     for name, frame in lat_tables.items():

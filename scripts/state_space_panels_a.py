@@ -315,7 +315,7 @@ def forest_ci_ax(
     ax.invert_yaxis()
 
 
-def _commit_to_press_s(steps: Steps) -> float:
+def commit_to_press_s(steps: Steps) -> float:
     """Mean over participants of the motor baseline (estimated commitment to press), in s."""
     summary = load_table(require_file(steps.trial_summary(), purpose="Step 1 trial summary"))
     per_subject = [
@@ -1260,7 +1260,7 @@ def render_pr_a_panels(
     )
     written = []
     steps = layout.steps_layout(base, base_steps_root=steps_root)
-    press_s = _commit_to_press_s(steps)
+    press_s = commit_to_press_s(steps)
     for cell in pool:
         c_nam = load_table(layout.table("components", "naming_criteria.tsv", cell))
         c_out = layout.figures_dir(cell)

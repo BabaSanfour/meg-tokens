@@ -1106,6 +1106,147 @@ def compute_k_cells_scaling(
     return candidates, pd.DataFrame(named_rows)
 
 
+def _toward_chosen(values: np.ndarray, speed: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """Score minus the per-speed midpoint of the right- and left-choice means, sign by side.
+
+    ``values`` is ``(n_trials,)`` or ``(n_trials, n_times)``; speeds without both sides stay NaN.
+    """
+    out = np.full(values.shape, np.nan)
+    flip = np.where(right, 1.0, -1.0).reshape(-1, *([1] * (values.ndim - 1)))
+    for sp in const.TASK_CONDITIONS:
+        in_sp = speed == sp
+        if (in_sp & right).any() and (in_sp & ~right).any():
+            mid = 0.5 * (
+                np.nanmean(values[in_sp & right], axis=0)
+                + np.nanmean(values[in_sp & ~right], axis=0)
+            )
+            out[in_sp] = (values[in_sp] - mid) * flip[in_sp]
+    return out
+
+
+def _side_balanced(
+    values: np.ndarray, in_set: np.ndarray, speed: np.ndarray, right: np.ndarray
+) -> np.ndarray:
+    """Per speed, mean of the right- and left-choice means of ``in_set``; then over speeds."""
+    per_speed = [
+        0.5 * (np.nanmean(values[m & right], axis=0) + np.nanmean(values[m & ~right], axis=0))
+        for m in (in_set & (speed == sp) for sp in const.TASK_CONDITIONS)
+        if (m & right).any() and (m & ~right).any()
+    ]
+    if not per_speed:
+        return np.full(values.shape[1:], np.nan)
+    return np.mean(per_speed, axis=0)
+
+
+def compute_toward_chosen_errors(
+    subject_records: Iterable[Mapping[str, Any]],
+    named_components: Mapping[str, Sequence[int]],
+    assigned_labels: Mapping[tuple[str, int], str],
+    *,
+    display_signs: Mapping[tuple[str, int], float] | None = None,
+    time_shift_s: float = 0.0,
+    min_trials: int = const.TOWARD_CHOSEN_MIN_TRIALS,
+) -> tuple[pd.DataFrame, dict[str, dict[str, np.ndarray]]]:
+    """Toward-chosen score on decision-lock single trials, by trial set ("choice" components).
+
+    Per participant and speed, the midpoint is the mean of the right-choice and left-choice means
+    over all ``commitment_eligible`` trials; the toward-chosen score is the score minus that
+    midpoint, times +1 on right-choice and -1 on left-choice trials (display sign applied). The
+    sets are ``const.TOWARD_CHOSEN_SET_QUERIES``. A set's value is the mean of its right- and
+    left-choice means per speed, averaged over the speeds that have both sides. Participants
+    with at least ``min_trials`` "evidence_against_choice" trials, at least one per chosen side,
+    and finite window values in that set and in "correct" enter the tests: one-sample t-tests of
+    "evidence_against_choice" and "correct" over the 0.5 s before estimated commitment, and the
+    paired t-test of their difference; p values are Holm-adjusted across the components.
+    ``median_dt_s`` is the median over those participants of each participant's median decision
+    time in the set. The curves map ``<band>/pc<k>`` to the times, the participants, and per set
+    the curves over ``const.TOWARD_CHOSEN_CURVE_WINDOW_S``, the window values, the median decision
+    times (s) and the trial counts of those participants.
+    """
+    lock, w_name = "decision", "pre_500ms"
+    sets = list(const.TOWARD_CHOSEN_SET_QUERIES)
+    against, correct = sets[0], sets[1]
+    comp_keys = _comp_keys(named_components)
+    per_subject: dict[tuple[str, int], list[dict[str, Any]]] = {k: [] for k in comp_keys}
+    n_total = 0
+    curve_times = np.array([])
+    for rec in subject_records:
+        n_total += 1
+        trials = rec["trials"].reset_index(drop=True)
+        el = trials.loc[commitment_eligible(trials)]
+        in_set = {
+            name: el.index.isin(el.query(q).index)
+            for name, q in const.TOWARD_CHOSEN_SET_QUERIES.items()
+        }
+        right = el["choice_side"].eq(const.SIDE_CODE_BY_LABEL["right"]).to_numpy(dtype=bool)
+        sides = right[in_set[against]]
+        if sides.size < min_trials or sides.all() or not sides.any():
+            continue
+        speed = el["condition"].to_numpy()
+        dt_s = el["dt_ms"].to_numpy(dtype=float) / 1000.0
+        times = np.asarray(rec["times"], dtype=float) - float(time_shift_s)
+        w_mask = window_mask(times, const.A2_SCALAR_WINDOWS_S[w_name], tol=const.WINDOW_TOL_S)
+        c_mask = window_mask(times, const.TOWARD_CHOSEN_CURVE_WINDOW_S, tol=const.WINDOW_TOL_S)
+        curve_times = times[c_mask]
+        scores = np.asarray(rec["scores"], dtype=float)
+        band_pos = index_by_name(rec["bands"])
+        el_pos = el.index.to_numpy(dtype=int)
+        for band, comp in comp_keys:
+            if band not in band_pos:
+                continue
+            score = _sign(display_signs, band, comp) * scores[band_pos[band]][el_pos, :, comp - 1]
+            win = score[:, w_mask]
+            win = np.where(np.all(np.isfinite(win), axis=1), win.mean(axis=1), np.nan)
+            c_win = _toward_chosen(win, speed, right)
+            c_curve = _toward_chosen(score[:, c_mask], speed, right)
+            entry: dict[str, Any] = {"subject": rec["subject"]}
+            for name in sets:
+                entry[f"window_{name}"] = _side_balanced(
+                    c_win, in_set[name] & np.isfinite(c_win), speed, right
+                )
+                entry[f"curve_{name}"] = _side_balanced(c_curve, in_set[name], speed, right)
+                entry[f"median_dt_s_{name}"] = (
+                    float(np.median(dt_s[in_set[name]])) if in_set[name].any() else np.nan
+                )
+                entry[f"n_trials_{name}"] = int(in_set[name].sum())
+            if np.isfinite(entry[f"window_{against}"]) and np.isfinite(entry[f"window_{correct}"]):
+                per_subject[(band, comp)].append(entry)
+
+    def _row(
+        band: str, comp: int, quantity: str, st: Mapping[str, Any], dt: float
+    ) -> dict[str, Any]:
+        return {
+            **_comp_prefix(band, comp, assigned_labels, lock, window=w_name),
+            "set_or_contrast": quantity,
+            "n_subjects": int(st["n_subjects"]),
+            "n_subjects_excluded": n_total - int(st["n_subjects"]),
+            **{k: float(st[k]) for k in ("mean", "ci95_low", "ci95_high", "t", "p")},
+            "p_holm": np.nan,
+            "median_dt_s": dt,
+        }
+
+    empty = dict.fromkeys(("mean", "ci95_low", "ci95_high", "t", "p"), np.nan)
+    columns = list(_row("", 0, "", {"n_subjects": 0, **empty}, np.nan))
+    rows: list[dict[str, Any]] = []
+    curves: dict[str, dict[str, np.ndarray]] = {}
+    for (band, comp), entries in per_subject.items():
+        table = {k: np.array([e[k] for e in entries]) for k in (entries[0] if entries else {})}
+        vals = {name: table.get(f"window_{name}", np.array([])) for name in sets}
+        for name in (against, correct):
+            dts = table.get(f"median_dt_s_{name}", np.array([]))
+            st = subject_summary_row(vals[name], mean_key="mean", include_q_fdr=False)
+            rows.append(_row(band, comp, name, st, float(np.median(dts)) if dts.size else np.nan))
+        st = subject_summary_row(vals[against], vals[correct], mean_key="mean", include_q_fdr=False)
+        rows.append(_row(band, comp, f"{against}_minus_{correct}", st, np.nan))
+        if entries:
+            subjects = table.pop("subject").astype("S")
+            curves[f"{band}/pc{comp}"] = {"times": curve_times, "subjects": subjects, **table}
+    df = pd.DataFrame(rows, columns=columns)
+    if not df.empty:
+        df["p_holm"] = df.groupby("set_or_contrast")["p"].transform(_holm)
+    return df, curves
+
+
 def compute_fast_slow_bins(
     lock: str,
     subject_records: Iterable[Mapping[str, Any]],
@@ -1634,6 +1775,7 @@ __all__ = [
     "compute_lock_scalar_windows",
     "compute_lock_timecourse_clusters",
     "compute_shared_quintile_fast_vs_slow",
+    "compute_toward_chosen_errors",
     "evaluate_choice_gate_terms",
     "evaluate_urgency_gate",
     "summarize_projected_variance",
