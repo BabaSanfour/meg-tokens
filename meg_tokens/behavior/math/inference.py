@@ -7,6 +7,7 @@ from itertools import combinations
 from typing import Any
 import warnings
 
+from coco_pipe.utils import permute_labels_within_strata
 import numpy as np
 from scipy import stats
 import statsmodels.api as sm
@@ -414,22 +415,28 @@ def label_permutation_p(
 
     ``splits`` holds each participant's rows of the two labels. The statistic is the one-sample
     t across participants of the difference between label means; each permutation shuffles the
-    labels of the rows within every participant.
+    labels of the rows within every participant (``permute_labels_within_strata``).
     """
     diffs = np.stack([values[a].mean(axis=0) - values[b].mean(axis=0) for a, b in splits])
     n_valid = np.isfinite(diffs).sum(axis=0)
     valid = n_valid >= 2
     if not valid.any():
         return np.full(values.shape[1], np.nan)
-    rng = np.random.default_rng(seed_seq.spawn(1)[0])
+    rows = [np.r_[a, b] for a, b in splits]
+    in_a = np.concatenate([np.arange(r.size) < len(a) for r, (a, _) in zip(rows, splits)])
+    strata = np.repeat(np.arange(len(rows)), [r.size for r in rows])
+    labels = permute_labels_within_strata(
+        in_a,
+        strata,
+        random_state=np.random.default_rng(seed_seq.spawn(1)[0]),
+        n_permutations=n_permutations,
+    )
     total = np.zeros((n_permutations, values.shape[1]))
     squares = np.zeros_like(total)
-    for diff, (rows_a, rows_b) in zip(diffs, splits):
-        weights = np.r_[
-            np.full(len(rows_a), 1.0 / len(rows_a)), np.full(len(rows_b), -1.0 / len(rows_b))
-        ]
-        shuffled = rng.permuted(np.broadcast_to(weights, (n_permutations, weights.size)), axis=1)
-        draws = shuffled @ np.where(np.isfinite(diff), values[np.r_[rows_a, rows_b]], 0.0)
+    for i, (diff, row, (rows_a, rows_b)) in enumerate(zip(diffs, rows, splits)):
+        drawn = labels[:, strata == i]
+        weights = np.where(drawn, 1.0 / len(rows_a), -1.0 / len(rows_b))
+        draws = weights @ np.where(np.isfinite(diff), values[row], 0.0)
         total += draws
         squares += draws * draws
     n = np.where(valid, n_valid, np.nan)
