@@ -35,8 +35,12 @@ from state_space_panels_a import (
     finish_panel,
     focus_urgency,
     forest_ci_ax,
+    format_test,
     render_pr_a_panels,
     replicated_pairs,
+    slope_pair_ax,
+    speed_bin_lines,
+    speed_key,
     where_rows,
 )
 
@@ -541,6 +545,100 @@ def panel_a7e_motor_beta_commit_vs_dt(layout, naming_df, out_dir):
         return style.save_panel(fig, out_dir, "panel_A7e_motor_beta_commit_vs_dt", caption=cap)
 
 
+def panel_a7g_choice_commit_vs_dt(
+    layout: Layout, naming_df: DF, out_dir: Path, press_s: float
+) -> list[Path]:
+    """Panel A7g: toward-chosen level of each "choice" component against decision time.
+
+    One figure per component named "choice" in the main cell; none when nothing is named.
+    (a) Fast and Slow per decision-time fifth within each block over the 0.5 s before
+    estimated commitment; (b) each participant's slope on log decision time at commitment and
+    at the press, their one-sample tests and the paired test.
+    """
+    cell = const.DEFAULT_STATE_SPACE_CELL
+    tables = {
+        key: load_table(layout.table("timecourses", f"toward_chosen_commit_{key}.tsv", cell))
+        for key in ("vs_dt", "vs_dt_slopes", "dt_fifths")
+    }
+    reg = where_rows(tables["vs_dt"], speed_scope="all")
+    if reg.empty:
+        return []
+    slopes_df = where_rows(tables["vs_dt_slopes"], speed_scope="all")
+    named = reg[["band", "component"]].drop_duplicates()
+    levels = ["commit_level", "press_level"]
+    written: list[Path] = []
+    for band, comp in named.itertuples(index=False):
+        tests = where_rows(reg, band=band, component=comp).set_index("outcome")
+        wide = where_rows(slopes_df, band=band, component=comp).pivot(
+            index="subject", columns="outcome", values="beta_log_dt"
+        )
+        wide = wide.reindex(columns=levels).to_numpy(dtype=float)
+        sym = style.BAND_SYMBOLS.get(band, band)
+        with paper_style():
+            fig = plt.figure(figsize=(120 / 25.4, 55 / 25.4))
+            ax_a = fig.add_axes((0.09, 0.27, 0.48, 0.66))
+            ax_b = fig.add_axes((0.72, 0.27, 0.26, 0.66))
+            speed_bin_lines(ax_a, where_rows(tables["dt_fifths"], band=band, component=comp))
+            ax_a.set(ylabel=f"{sym} PC{comp} toward chosen (a.u.)")
+            ax_b.axhline(0.0, color=style.INK_MUTED, lw=0.6, ls="--")
+            slope_pair_ax(ax_b, wide, tests, levels)
+            letter(ax_a, "a")
+            letter(ax_b, "b")
+            legend_row(fig, [("Speed", speed_key())], y=0.04, x=0.09)
+            harmonize_text(fig)
+        commit_txt, press_txt, diff_txt = (
+            format_test(tests.loc[out], "mean_beta_log_dt")
+            for out in ("commit_level", "press_level", "commit_minus_press")
+        )
+        lo, hi = tests.loc["commit_level", ["ci95_low", "ci95_high"]].to_numpy(dtype=float)
+        if lo > 0.0 or hi < 0.0:
+            ci_txt = (
+                f"The 95% confidence interval of the slope at estimated commitment ({lo:.2f} to "
+                f"{hi:.2f}) excludes zero, the slope a fixed threshold predicts."
+            )
+        else:
+            ci_txt = (
+                f"The 95% confidence interval of the slope at estimated commitment ({lo:.2f} to "
+                f"{hi:.2f}) includes zero; it excludes slopes below {lo:.2f} and above {hi:.2f}."
+            )
+        holm = (
+            f'; p values are Holm-adjusted across the {len(named)} components named "choice"'
+            if len(named) > 1
+            else ""
+        )
+        lead = (
+            f'{sym} PC{comp} "choice" ({style.STATE_SPACE_CELL_LABELS[cell]}), toward-chosen '
+            "score: within each participant and block, the score minus the midpoint of the mean "
+            "right-choice and mean left-choice scores, with the sign flipped on left-choice "
+            "trials, so that positive values lie toward the chosen side. Windows: the 0.5 s "
+            "before estimated commitment (button press minus the participant's simple reaction "
+            f"time, {1000 * press_s:.0f} ms on average across participants) and the 0.5 s before "
+            "the press. A fixed threshold on this component predicts a slope of zero on decision "
+            "time at estimated commitment. (a) Mean toward-chosen score over the 0.5 s before "
+            "estimated commitment in Fast (red) and Slow (purple) blocks, per decision-time "
+            "fifth (go cue to estimated commitment) within each block, at the fifth's mean "
+            "decision time in that block (Fast and Slow points offset by 12 ms). Error bars: "
+            "within-participant 95% confidence intervals (Cousineau–Morey) across the ten fifth "
+            "× block means; they show the spread of the means and are not a test per fifth. "
+            "(b) Each participant's slope of the single-trial toward-chosen score on the "
+            "logarithm of decision time (s), with block and trial class as covariates, at "
+            "estimated commitment and at the press (grey dots, a line joins each participant's "
+            "two slopes), and the mean across participants with its Student-t 95% confidence "
+            "interval (black); dashed line: slope of zero. Slope at estimated commitment: "
+            f"{commit_txt}; slope at the press: {press_txt}; commitment slope minus press slope "
+            f"(paired t-test, bracket): {diff_txt}. {ci_txt} A slope whose confidence interval "
+            "includes zero does not show that the level at commitment is constant, because no "
+            "equivalence test is run. Asterisks: * p < 0.05, ** p < 0.01, *** p < 0.001; n.s. "
+            'p ≥ 0.05. These tests were run only on the components named "choice" (two-sided '
+            f"t-tests, α = 0.05){holm}."
+        )
+        stem = "panel_A7g_choice_commit_vs_dt"
+        if len(named) > 1:
+            stem = f"{stem}_{band}_pc{comp}"
+        written.extend(finish_panel(fig, out_dir, stem, lead, naming_df, [(band, int(comp))]))
+    return written
+
+
 TOWARD_SPECS = (
     ("evidence_against_choice", "Errors, evidence against the choice", {"color": "black"}),
     ("correct", "Correct", {"color": "0.5"}),
@@ -880,6 +978,7 @@ def render_pr_b_panels(
     naming = load_table(layout.table("components", "naming_criteria.tsv"))
     out = layout.figures_dir(cell)
     steps = layout.steps_layout(cell, base_steps_root=steps_root)
+    press_s = commit_to_press_s(steps)
     parcels = load_table(layout.table("components", "parcel_loadings.tsv"))
     sources = parcels["source"].astype(str).drop_duplicates().tolist()
     surfaces = surfaces or surface.load_fsaverage_surfaces(subjects_dir, sources)
@@ -892,7 +991,7 @@ def render_pr_b_panels(
         panel_a1d_secondary_passers(naming, out),
         panel_a1e_visual_check_sheet(layout, steps, naming, out, surfaces),
         panel_a2c_separation_vs_level(layout, steps, naming, out),
-        panel_a2i_toward_chosen_errors(layout, naming, out, commit_to_press_s(steps)),
+        panel_a2i_toward_chosen_errors(layout, naming, out, press_s),
         panel_a2g_trajectories_3d(layout, naming, out, cell=cell),
         *(
             panel_a2g_trajectories_3d(
@@ -945,6 +1044,7 @@ def render_pr_b_panels(
             f"chosen hand; negative values follow the leading evidence. {LAT_DEF}",
         ),
         panel_a7e_motor_beta_commit_vs_dt(layout, naming, out),
+        panel_a7g_choice_commit_vs_dt(layout, naming, out, press_s),
         _map_panel(
             [
                 (

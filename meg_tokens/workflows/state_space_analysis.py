@@ -592,6 +592,14 @@ PR_B_TABLES: dict[str, list[str]] = {
         "k_cells_named_pair.tsv": _K_CELLS,
         "toward_chosen_errors.tsv": "band component assigned_label lock window set_or_contrast "
         "n_subjects n_subjects_excluded mean ci95_low ci95_high t p p_holm median_dt_s",
+        "toward_chosen_commit_vs_dt.tsv": "cell band component assigned_label display_sign "
+        "outcome lock window_s shift_s speed_scope n_subjects mean_n_trials n_subjects_excluded "
+        "mean_beta_log_dt ci95_low ci95_high bca_low bca_high t p p_wilcoxon cohens_dz n_positive "
+        "p_holm",
+        "toward_chosen_commit_vs_dt_slopes.tsv": "cell band component assigned_label display_sign "
+        "outcome lock window_s shift_s speed_scope subject beta_log_dt n_trials",
+        "toward_chosen_commit_dt_fifths.tsv": "band component assigned_label lock window subject "
+        "bin speed mean_score n_trials mean_dt_s",
         "class_paths_3d_axes.tsv": "cell band urgency_component choice_component third_component "
         "third_cluster_time_s window_start_s window_end_s",
         # Datasets in each <band> group of the class paths file.
@@ -1103,6 +1111,25 @@ def _run_pr_b_cell(
             "timecourses", "toward_chosen_error_curves.h5", cell, shift_s=shift
         )
         outputs.append(_write_h5(curves_path, toward_curves, {"cell": cell, "time_shift_s": shift}))
+        choice_tables = stats.compute_commitment_dt_regression(
+            cell,
+            _iter_commitment_dt_subjects(steps, subjects, ss.top_k),
+            choice_named,
+            labels,
+            display_signs=signs,
+            time_shift_s=shift,
+            toward_chosen=True,
+        )
+        for name, frame in zip(
+            (
+                "toward_chosen_commit_vs_dt.tsv",
+                "toward_chosen_commit_vs_dt_slopes.tsv",
+                "toward_chosen_commit_dt_fifths.tsv",
+            ),
+            choice_tables,
+            strict=True,
+        ):
+            emit("timecourses", name, frame)
     if full and shift == 0.0:
         clusters = load_table(
             require_file(

@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
+from statsmodels.stats.multitest import multipletests
 
 from meg_tokens.analysis import evidence_regressors as er, lateralization as lat
 from meg_tokens.analysis import state_space_stats as ss
@@ -506,3 +507,104 @@ def test_class_paths_3d_third_axis_rule_ties_and_named_bands_exact() -> None:
     )
     assert ds0 == {} and axes0.empty
     assert list(axes0.columns) == PR_B_TABLES["class_paths_3d_axes.tsv"]
+
+
+def _choice_commit_records(n_sub: int = 8) -> list[dict[str, object]]:
+    """Records for the commitment regression; every score has opposite signs on the two sides.
+
+    Each block x trial class has four decision times, each with one right and one left trial.
+    Right choice = +1, left = -1 (``side``). Before estimated commitment: PC1 = side (2 + 0.1 s),
+    a constant toward-chosen level; PC2 = side (0.3 + g log(dt)), g = 1.5 + 0.1 s; PC3 = side
+    (-0.2 + h log(dt)), h = 0.5 + 0.2 (s mod 3), for participant s = 0, 1, ... Before the press
+    the log(dt) terms are absent.
+    """
+    t_dec, t_go = np.array([-0.4, -0.2, 0.0]), np.array([-0.5, -0.35, -0.2])
+    out = []
+    for s_i in range(n_sub):
+        rows = [
+            (sp, cls, side, base + 600.0 * sp_i + 20.0 * c_i + 10.0 * s_i)
+            for sp_i, sp in enumerate(C.TASK_CONDITIONS)
+            for c_i, cls in enumerate(C.TRIAL_CLASSES)
+            for base in (600.0, 800.0, 1000.0, 1200.0)
+            for side in (1, 2)
+        ]
+        tr = pd.DataFrame(rows, columns=["condition", "trial_class_name", "choice_side", "dt_ms"])
+        tr.insert(0, "trial_id", [f"t{i}" for i in range(len(tr))])
+        tr.insert(1, "primary_analysis_eligible", True)
+        side = np.where(tr["choice_side"].eq(1), 1.0, -1.0)
+        log_dt = np.log(tr["dt_ms"].to_numpy() / 1000.0)
+        g, h = 1.5 + 0.1 * s_i, 0.5 + 0.2 * (s_i % 3)
+        commit = side[:, None] * np.stack(
+            [np.full(log_dt.shape, 2.0 + 0.1 * s_i), 0.3 + g * log_dt, -0.2 + h * log_dt], axis=1
+        )
+        press = side[:, None] * np.array([2.0 + 0.1 * s_i, 0.3, -0.2])
+        n_tr, ids = len(tr), tr["trial_id"].tolist()
+        out.append(
+            dict(
+                subject=f"H{s_i + 1:02d}",
+                bands=["beta"],
+                decision_trials=tr,
+                decision_times=t_dec,
+                decision_scores=np.repeat(commit[None, :, None, :], t_dec.size, axis=2),
+                go_trials=tr,
+                go_times=t_go,
+                go_scores=np.zeros((1, n_tr, t_go.size, 3)),
+                go_trial_ids=ids,
+                enter_trials=tr,
+                enter_times=t_dec,
+                enter_scores=np.repeat(press[None, :, None, :], t_dec.size, axis=2),
+            )
+        )
+    return out
+
+
+def test_choice_toward_chosen_slopes_where_the_signed_score_cancels_exact() -> None:
+    labels = {("beta", c): "choice" for c in (1, 2, 3)}
+
+    def run(named: list[int], **kw: object) -> tuple[pd.DataFrame, ...]:
+        return ss.compute_commitment_dt_regression(
+            "dss_sloreta", _choice_commit_records(), {"beta": named}, labels, n_resamples=50, **kw
+        )
+
+    reg, slopes, fifths = run([1, 2], toward_chosen=True)
+    names = ("toward_chosen_commit_vs_dt", "toward_chosen_commit_vs_dt_slopes")
+    assert list(reg.columns) == PR_B_TABLES[f"{names[0]}.tsv"]
+    assert list(slopes.columns) == PR_B_TABLES[f"{names[1]}.tsv"]
+    assert list(fifths.columns) == PR_B_TABLES["toward_chosen_commit_dt_fifths.tsv"]
+    assert set(reg["outcome"]) == {"commit_level", "press_level", "commit_minus_press"}
+    g = 1.5 + 0.1 * np.arange(8)
+    all_sc = slopes.query("speed_scope == 'all'")
+    commit = all_sc.query("outcome == 'commit_level'").pivot(
+        index="subject", columns="component", values="beta_log_dt"
+    )
+    # Constant toward-chosen level: slope 0; level growing with decision time: slope g.
+    np.testing.assert_allclose(commit[1], 0.0, atol=1e-9)
+    np.testing.assert_allclose(commit[2], g, atol=1e-9)
+    press = all_sc.query("outcome == 'press_level'")["beta_log_dt"].to_numpy()
+    np.testing.assert_allclose(press, 0.0, atol=1e-9)
+    row = reg.query("component == 2 and speed_scope == 'all'").set_index("outcome")
+    t_ref = stats.ttest_1samp(g, 0.0)
+    got = row.loc["commit_level", ["mean_beta_log_dt", "t", "p"]].to_numpy(dtype=float)
+    assert got == pytest.approx([g.mean(), t_ref.statistic, t_ref.pvalue], rel=1e-9)
+    assert row.loc["commit_minus_press", "mean_beta_log_dt"] == pytest.approx(g.mean(), rel=1e-9)
+    # Fifths within each block: 8 participants x 2 blocks x 5 fifths per component; the
+    # constant component sits at 2 + 0.1 s in every fifth.
+    pc1 = fifths.query("component == 1")
+    assert len(pc1) == 80 and pc1["n_trials"].sum() == 8 * 48
+    level = 2.0 + 0.1 * pc1["subject"].str[1:].astype(int).sub(1)
+    np.testing.assert_allclose(pc1["mean_score"], level, atol=1e-9)
+    # The signed score pooled over right and left choices cancels for the growing component.
+    _, signed, _ = run([2])
+    signed_commit = signed.query("outcome == 'commit_level' and speed_scope == 'all'")
+    np.testing.assert_allclose(signed_commit["beta_log_dt"], 0.0, atol=1e-9)
+    # Holm across the components named "choice": none, one, two.
+    none = run([], toward_chosen=True)
+    assert all(frame.empty for frame in none)
+    assert list(none[0].columns) == PR_B_TABLES[f"{names[0]}.tsv"]
+    one = run([2], toward_chosen=True)[0]
+    np.testing.assert_allclose(one["p_holm"], one["p"])
+    two = run([2, 3], toward_chosen=True)[0].query("speed_scope == 'all'")
+    for outcome in ("commit_level", "commit_minus_press"):
+        grp = two.query("outcome == @outcome")
+        want = multipletests(grp["p"].to_numpy(), method="holm")[1]
+        np.testing.assert_allclose(grp["p_holm"].to_numpy(), want)

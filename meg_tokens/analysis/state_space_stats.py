@@ -1551,6 +1551,7 @@ def compute_commitment_dt_regression(
     time_shift_s: float = 0.0,
     seed: int = const.STATE_SPACE_STATS_SEED_BASE + const.STATS_SEED_OFFSETS["A2"] + 75,
     n_resamples: int = const.BOOTSTRAP_N_RESAMPLES,
+    toward_chosen: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Slopes on log decision time of the score before estimated commitment and before the press.
 
@@ -1569,13 +1570,22 @@ def compute_commitment_dt_regression(
     (``compute_fast_slow_bins`` columns) of the rise (window ``pre_500ms_minus_pre_go``) and of
     the press level (lock ``enter``, window ``pre_500ms``). Each press-locked trial takes the
     bin of the same trial at estimated commitment.
+
+    With ``toward_chosen`` (components named "choice"), the commitment and press levels are
+    toward-chosen scores (``_toward_chosen``: per participant and block, the score minus the
+    midpoint of the right-choice and left-choice means, sign flipped on left choices); there is
+    no rise; the third table holds each participant's mean commitment level per decision-time
+    fifth within each block (lock ``decision``, window ``pre_500ms``; ``mean_dt_s`` is the
+    fifth's mean decision time in that block).
     """
     rng = np.random.default_rng(seed)
     shift = float(time_shift_s)
     w_name = "pre_500ms"
     win = const.A2_SCALAR_WINDOWS_S[w_name]
     scopes = ("all", const.FAST_CONDITION, const.SLOW_CONDITION)
-    levels = ("commit_level", "pretoken_to_commit_rise", "press_level")
+    levels: tuple[str, ...] = ("commit_level", "pretoken_to_commit_rise", "press_level")
+    if toward_chosen:
+        levels = ("commit_level", "press_level")
     win_str = {sh: f"{win[0] + sh:.2f}_{win[1] + sh:.2f}s" for sh in (shift, 0.0)}
     outcome_meta = {
         "commit_level": ("decision", shift),
@@ -1687,7 +1697,16 @@ def compute_commitment_dt_regression(
             press[in_both] = np.where(ent_ok[e_pos], sign * ent_means[b_i, e_pos, k], np.nan)
             commit = np.where(in_both, commit, np.nan)
             cond = dec_tr["condition"].to_numpy()
-            for out_name, vals in zip(levels, (commit, rise, press)):
+            if toward_chosen:
+                right = dec_tr["choice_side"].eq(const.SIDE_CODE_BY_LABEL["right"]).to_numpy()
+                commit, press = (_toward_chosen(v, cond, right) for v in (commit, press))
+            by_name = {
+                "commit_level": commit,
+                "pretoken_to_commit_rise": rise,
+                "press_level": press,
+            }
+            for out_name in levels:
+                vals = by_name[out_name]
                 ok = np.isfinite(vals)
                 for scope in scopes:
                     sel = ok if scope == "all" else ok & (cond == scope)
@@ -1704,7 +1723,24 @@ def compute_commitment_dt_regression(
                                 "n_trials": int(sel.sum()),
                             }
                         )
-            if binned is not None:
+            if toward_chosen:
+                pre = _comp_prefix(band, comp, assigned_labels, "decision", window=w_name)
+                fifths = dt_quintile_bins(dec_tr, np.isfinite(commit))
+                dt_s = dec_tr["dt_ms"].to_numpy(dtype=float) / 1000.0
+                bin_rows.extend(
+                    {
+                        **pre,
+                        "subject": rec["subject"],
+                        "bin": q_i + 1,
+                        "speed": speed,
+                        "mean_score": float(np.mean(commit[pos])),
+                        "n_trials": int(pos.size),
+                        "mean_dt_s": float(np.mean(dt_s[pos])),
+                    }
+                    for speed in const.TASK_CONDITIONS
+                    for q_i, pos in enumerate(fifths[speed])
+                )
+            elif binned is not None:
                 ov, bins, n_found = binned
                 ov_pos = ov.index.to_numpy(dtype=int)
                 is_fast = ov["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=bool)

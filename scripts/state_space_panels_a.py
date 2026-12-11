@@ -791,21 +791,22 @@ def panel_a2a_named_timecourses(
     )
 
 
-def _matched_bin_lines(ax: Axes, bins_df: DF) -> np.ndarray:
-    """Fast and Slow means per matched decision-time bin, within-participant 95% CI bars.
+def speed_bin_lines(ax: Axes, bins_df: DF) -> np.ndarray:
+    """Fast and Slow means per decision-time bin, within-participant 95% CI bars.
 
-    Uses the participants with a value in every bin for both blocks; x is each bin's mean
-    decision time. Returns their values, shape (participants, speed, bin).
+    Uses the participants with a value in every bin for both blocks; x is the bin's mean
+    decision time in each block (the same for both blocks when bins are shared), Fast and Slow
+    offset by 12 ms. Returns their values, shape (participants, speed, bin).
     """
     scores = bins_df.pivot(index="subject", columns=["speed", "bin"], values="mean_score")
     scores = scores.dropna()
     stack = np.stack([scores[sp].to_numpy() for sp in const.TASK_CONDITIONS], axis=1)
     half = within_subject_error(stack.reshape(len(scores), -1)).reshape(stack.shape[1:])
     in_stack = bins_df["subject"].isin(scores.index)
-    bin_dt = bins_df.loc[in_stack].groupby("bin")["mean_dt_s"].mean().to_numpy()
+    bin_dt = bins_df.loc[in_stack].groupby(["speed", "bin"])["mean_dt_s"].mean()
     for sp_i, (speed, offset) in enumerate(zip(const.TASK_CONDITIONS, (-0.012, 0.012))):
         ax.errorbar(
-            bin_dt + offset,
+            bin_dt[speed].to_numpy() + offset,
             stack[:, sp_i].mean(axis=0),
             yerr=half[sp_i],
             color=style.SPEED_COLORS[speed],
@@ -822,7 +823,7 @@ def _matched_bin_lines(ax: Axes, bins_df: DF) -> np.ndarray:
     return stack
 
 
-def _test_text(row: Any, mean_col: str) -> str:
+def format_test(row: Any, mean_col: str) -> str:
     """Mean, Student-t 95% CI, t, degrees of freedom, p (``p_holm``) and n of one test row."""
     n = int(row["n_subjects"])
     p_val = f"{row['p_holm']:.3f}" if row["p_holm"] >= 0.001 else f"{row['p_holm']:.1e}"
@@ -832,8 +833,62 @@ def _test_text(row: Any, mean_col: str) -> str:
     )
 
 
-def _speed_key() -> list[tuple[dict[str, Any], str]]:
+def speed_key() -> list[tuple[dict[str, Any], str]]:
     return [({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS]
+
+
+def slope_pair_ax(ax: Axes, wide: np.ndarray, tests: DF, levels: Sequence[str]) -> None:
+    """Each participant's slope at commitment and at the press, group means and tests.
+
+    ``wide`` is (participants, 2) in the order of ``levels``; ``tests`` is indexed by outcome
+    and holds the two one-sample rows and ``commit_minus_press`` (the bracket).
+    """
+    ax.plot([0.0, 1.0], wide.T, color=GREY, lw=0.4, alpha=0.6, marker="o", ms=2.2, mew=0)
+    for x_m, level in zip((-0.3, 1.3), levels):
+        t_row = tests.loc[level]
+        mean = t_row["mean_beta_log_dt"]
+        ax.errorbar(
+            [x_m],
+            [mean],
+            yerr=[[mean - t_row["ci95_low"]], [t_row["ci95_high"] - mean]],
+            color="black",
+            marker="o",
+            ms=3.5,
+            elinewidth=0.9,
+            capsize=0,
+        )
+        ax.annotate(
+            significance_marker(t_row["p_holm"]),
+            (x_m, t_row["ci95_high"]),
+            xytext=(0, 2),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+        )
+    y_lo, y_hi = ax.get_ylim()
+    span = y_hi - y_lo
+    top = max(np.nanmax(wide), tests.loc[levels, "ci95_high"].max()) + 0.12 * span
+    ax.plot(
+        [0.0, 0.0, 1.0, 1.0],
+        [top - 0.03 * span, top, top, top - 0.03 * span],
+        color="black",
+        lw=0.6,
+    )
+    ax.text(
+        0.5,
+        top,
+        significance_marker(tests.loc["commit_minus_press", "p_holm"]),
+        ha="center",
+        va="bottom",
+    )
+    ax.set(
+        ylim=(y_lo, top + 0.15 * span),
+        xlim=(-0.6, 1.6),
+        xticks=[0.0, 1.0],
+        xticklabels=["Commitment", "Press"],
+        ylabel=SLOPE_LABEL,
+    )
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
 
 
 def panel_a2b_matched_dt_fast_slow(
@@ -880,8 +935,8 @@ def panel_a2b_matched_dt_fast_slow(
             ax_b = fig.add_axes((0.36, 0.27, 0.05, 0.66))
             ax_c = fig.add_axes((0.475, 0.27, 0.24, 0.66))
             ax_d = fig.add_axes((0.80, 0.27, 0.18, 0.66))
-            stack = _matched_bin_lines(ax_a, where_rows(sub, lock="decision"))
-            _matched_bin_lines(ax_c, where_rows(sub, lock="enter"))
+            stack = speed_bin_lines(ax_a, where_rows(sub, lock="decision"))
+            speed_bin_lines(ax_c, where_rows(sub, lock="enter"))
             y_lim = (
                 min(ax_a.get_ylim()[0], ax_c.get_ylim()[0]),
                 max(ax_a.get_ylim()[1], ax_c.get_ylim()[1]),
@@ -915,60 +970,15 @@ def panel_a2b_matched_dt_fast_slow(
             ax_b.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
             ax_b.spines["bottom"].set_visible(False)
             ax_d.axhline(0.0, color="#cccccc", lw=0.6)
-            ax_d.plot([0.0, 1.0], wide.T, color=GREY, lw=0.4, alpha=0.6, marker="o", ms=2.2, mew=0)
-            for x_m, level in zip((-0.3, 1.3), levels):
-                t_row = tests.loc[level]
-                mean = t_row["mean_beta_log_dt"]
-                ax_d.errorbar(
-                    [x_m],
-                    [mean],
-                    yerr=[[mean - t_row["ci95_low"]], [t_row["ci95_high"] - mean]],
-                    color="black",
-                    marker="o",
-                    ms=3.5,
-                    elinewidth=0.9,
-                    capsize=0,
-                )
-                ax_d.annotate(
-                    significance_marker(t_row["p_holm"]),
-                    (x_m, t_row["ci95_high"]),
-                    xytext=(0, 2),
-                    textcoords="offset points",
-                    ha="center",
-                    va="bottom",
-                )
-            y_lo, y_hi = ax_d.get_ylim()
-            span = y_hi - y_lo
-            top = max(np.nanmax(wide), tests.loc[levels, "ci95_high"].max()) + 0.12 * span
-            ax_d.plot(
-                [0.0, 0.0, 1.0, 1.0],
-                [top - 0.03 * span, top, top, top - 0.03 * span],
-                color="black",
-                lw=0.6,
-            )
-            ax_d.text(
-                0.5,
-                top,
-                significance_marker(tests.loc["commit_minus_press", "p_holm"]),
-                ha="center",
-                va="bottom",
-            )
-            ax_d.set(
-                ylim=(y_lo, top + 0.15 * span),
-                xlim=(-0.6, 1.6),
-                xticks=[0.0, 1.0],
-                xticklabels=["Commitment", "Press"],
-                ylabel=SLOPE_LABEL,
-            )
-            ax_d.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+            slope_pair_ax(ax_d, wide, tests, levels)
             for ax, name in zip((ax_a, ax_b, ax_c, ax_d), "abcd"):
                 letter(ax, name)
-            legend_row(fig, [("Speed", _speed_key())], y=0.04, x=0.065)
+            legend_row(fig, [("Speed", speed_key())], y=0.04, x=0.065)
             harmonize_text(fig)
         n_fs, n_out = int(row.n_subjects), int(row.n_subjects_excluded)
-        fs_txt = _test_text(row._asdict(), "mean_diff")
+        fs_txt = format_test(row._asdict(), "mean_diff")
         commit_txt, press_txt, diff_txt = (
-            _test_text(tests.loc[out], "mean_beta_log_dt")
+            format_test(tests.loc[out], "mean_beta_log_dt")
             for out in ("commit_level", "press_level", "commit_minus_press")
         )
         holm = (
@@ -1167,7 +1177,7 @@ def panel_a2e_commitment_checks(
             fig = plt.figure(figsize=(NATURE_WIDTH_IN, 70 / 25.4))
             ax_a = fig.add_axes((0.07, 0.25, 0.30, 0.68))
             ax_b = fig.add_axes((0.66, 0.25, 0.32, 0.68))
-            _matched_bin_lines(ax_a, where_rows(rise, band=band, component=comp))
+            speed_bin_lines(ax_a, where_rows(rise, band=band, component=comp))
             ax_a.set(ylabel=f"Rise in {sym} PC{comp} score (a.u.)")
             ax_b.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.6)
             for g_i, (_, rows_c) in enumerate(groups):
@@ -1195,7 +1205,7 @@ def panel_a2e_commitment_checks(
                 ({"color": face, "mec": style.INK, "marker": "o", "ms": 3.5, "lw": 0}, label)
                 for _, label, face in measures
             ]
-            legend_row(fig, [("Speed", _speed_key()), ("Slope", slope_key)], y=0.04, x=0.07)
+            legend_row(fig, [("Speed", speed_key()), ("Slope", slope_key)], y=0.04, x=0.07)
             harmonize_text(fig)
         lead = (
             f'{sym} PC{comp} "urgency" ({style.STATE_SPACE_CELL_LABELS[base]}). (a) Rise to '
