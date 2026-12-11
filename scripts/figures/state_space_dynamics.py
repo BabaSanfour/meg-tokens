@@ -119,12 +119,12 @@ def separation_figure(
                     m = scores[
                         :, [idx[f"{sp}-{cls}-{sd}"] for sp in const.TASK_CONDITION_KEYS]
                     ].mean(1)
-                    kw = {
+                    line_style = {
                         "color": style.TRIAL_CLASS_COLORS[cls],
                         "ls": style.SIDE_LINESTYLES[sd],
                         "label": f"{cls.capitalize()} · {sd.capitalize()}",
                     }
-                    curves.append((m, kw))
+                    curves.append((m, line_style))
             ss_plot.plot_condition_curves(ax, times, curves)
             ax.set(title=title, xlabel="Time (s)", ylabel="Score (a.u.)")
             ax.legend(ncols=2, fontsize=5)
@@ -251,8 +251,8 @@ def _draw_evidence_checks(
             y = y_base + 0.2 * (j - (len(specs) - 1) / 2)
             ax.hlines(y, d["ci95_low"], d["ci95_high"], color=color, lw=0.9)
             face = np.where(d["q_fdr"].lt(const.FDR_ALPHA), color, style.SURFACE)
-            kw = {"facecolor": face, "edgecolor": color, "marker": mk, "s": 11, "zorder": 3}
-            ax.scatter(d["mean_delta_r2"], y, **kw)
+            marker_style = {"marker": mk, "s": 11, "zorder": 3}
+            ax.scatter(d["mean_delta_r2"], y, facecolor=face, edgecolor=color, **marker_style)
         ax.set(title=style.EVIDENCE_CONTRAST_LABELS[specs[0][:2]], xlabel=dr2, yticks=y_base)
         ax.set(yticklabels=key_labels, ylim=(n_tgt - 0.5, -0.5))
         ax.tick_params(axis="y", labelleft=ax is chk_axs[0])
@@ -435,13 +435,13 @@ def motor_beta_by_dt_figure(layout: Layout, out: Path):
                 ["hemisphere_measure", "lock"]
             ):
                 r = rows.sort_values("quintile")
-                kw = {
+                errorbar_style = {
                     "yerr": r["within_ci95_half"],
                     "color": style.HEMISPHERE_COLORS[m],
                     "ls": "-" if lk == "decision" else "--",
                     "label": f"{style.HEMISPHERE_LABELS[m]} · {style.LOCK_LABELS[lk]}",
                 }
-                ax.errorbar(r["mean_dt_s"], r["mean_value"], **kw)
+                ax.errorbar(r["mean_dt_s"], r["mean_value"], **errorbar_style)
             ax.set(
                 title=style.ROI_LABELS[roi], xlabel="Decision time (s)", ylabel="Beta power (dB)"
             )
@@ -682,7 +682,9 @@ def toward_chosen_errors_figure(layout: Layout, naming: pd.DataFrame, out: Path,
             for ax, lab in zip((ax_a, ax_b), ("a", "b")):
                 ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True, min_n_ticks=3))
                 style.letter(ax, lab)
-            key = [(kw, label) for (_, kw), label in zip(curves, labels, strict=True)]
+            key = [
+                (line_style, label) for (_, line_style), label in zip(curves, labels, strict=True)
+            ]
             style.legend_row(fig, [("", key)], y=0.045, x=0.07)
             style.harmonize_text(fig)
         stem = "toward_chosen_errors" + (f"_{band}_pc{comp}" if len(groups) > 1 else "")
