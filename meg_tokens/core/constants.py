@@ -210,7 +210,8 @@ ROBUSTNESS_CELLS: Final[tuple[str, ...]] = (
     *GROUP_STATE_SPACE_CELLS,
 )
 STATE_SPACE_CELLS: Final[tuple[str, ...]] = (DEFAULT_STATE_SPACE_CELL, *ROBUSTNESS_CELLS)
-# Cells with Fast - Slow at matched decision time, its checks, its per-bin table and panel A2b.
+# Cells with Fast - Slow at matched decision time, its checks, its per-bin table, the slopes on
+# log decision time before estimated commitment and before the press, and panel A2b.
 FAST_SLOW_CELLS: Final[tuple[str, ...]] = (*FULL_STATE_SPACE_CELLS, "dss_induced")
 STATE_SPACE_ANALYSIS_STAGES: Final[tuple[str, ...]] = ("pr-a",)
 

@@ -34,6 +34,7 @@ from meg_tokens.io import (
 from meg_tokens.reports import style, surface
 from behavior_figure1 import (
     GREY,
+    NATURE_WIDTH_IN,
     harmonize_text,
     legend_row,
     letter,
@@ -54,6 +55,10 @@ SIGN_NOTE = (
     'Principal component sign is arbitrary. Components that pass the "urgency" rise test '
     "are shown rising before the press. Otherwise a qualifying Right − Left difference "
     "is shown positive, or the component's mean pre-press slope is shown nonnegative."
+)
+URGENCY_SIGN_NOTE = (
+    "Principal component sign is arbitrary; the score is multiplied by −1 where needed so that "
+    'the component named "urgency" rises before the press.'
 )
 # Plain caption sentence for each naming test, keyed by the code naming_criteria.tsv stores.
 NAMING_TEST_SENTENCES = {
@@ -95,6 +100,10 @@ INSULA_CAVEAT = (
 )
 FAST_SLOW_TABLE = "shared_quintile_fast_vs_slow.tsv"
 FAST_SLOW_BINS_TABLE = "shared_quintile_fast_vs_slow_bins.tsv"
+COMMIT_DT_TABLE = "commit_level_vs_dt.tsv"
+COMMIT_DT_SLOPES_TABLE = "commit_level_vs_dt_slopes.tsv"
+RISE_WINDOW = "pre_500ms_minus_pre_go"
+SLOPE_LABEL = "Slope on log\ndecision time (a.u.)"
 # First token, about 214 ms after the go cue (docs/behavior.md).
 FIRST_TOKEN_S = 0.214
 
@@ -150,14 +159,6 @@ def _component_meta(naming_df: DF, band: str, comp: int) -> dict[str, Any]:
     return meta
 
 
-def _df_titles(naming_df: DF, df: DF, suffix_col: str = "") -> list[str]:
-    return [
-        _component_meta(naming_df, str(r.band), int(r.component))["title"]
-        + (f" ({getattr(r, suffix_col)})" if suffix_col else "")
-        for r in df.itertuples(index=False)
-    ]
-
-
 def _build_caption(
     lead: str,
     naming_df: DF,
@@ -165,6 +166,7 @@ def _build_caption(
     *,
     include_speed_def: bool = True,
     extra: str = "",
+    sign_note: str = SIGN_NOTE,
 ) -> str:
     parts = [lead.strip()] + ([SPEED_DEF] if include_speed_def else [])
     any_vis = any_ins = False
@@ -178,7 +180,7 @@ def _build_caption(
                 f"Visual inspection disagreed with the naming test for {band} PC{comp} "
                 f"({reason}); the naming test determined the reported label."
             )
-    parts.append(SIGN_NOTE)
+    parts.append(sign_note)
     for ok, note in ((any_vis, VISUAL_CAVEAT), (any_ins, INSULA_CAVEAT), (bool(extra), extra)):
         if ok:
             parts.append(note.strip())
@@ -195,8 +197,16 @@ def _finish(
     *,
     include_speed_def: bool = True,
     extra: str = "",
+    sign_note: str = SIGN_NOTE,
 ) -> PanelOut:
-    cap = _build_caption(lead, naming_df, shown, include_speed_def=include_speed_def, extra=extra)
+    cap = _build_caption(
+        lead,
+        naming_df,
+        shown,
+        include_speed_def=include_speed_def,
+        extra=extra,
+        sign_note=sign_note,
+    )
     return style.save_panel(fig, out_dir, stem, caption=cap)
 
 
@@ -207,13 +217,6 @@ def _replicated_pairs(naming_df: DF) -> list[Pair]:
         [(str(r.band), int(r.component)) for r in sub.itertuples(index=False)],
         key=lambda item: (order.get(item[0], 99), item[1]),
     )
-
-
-def _focus_urgency(naming_df: DF) -> Pair | None:
-    urg = _where(naming_df, candidate_label="urgency", gate_status="primary")
-    if not urg.empty:
-        return str(urg.iloc[0]["band"]), int(urg.iloc[0]["component"])
-    return None
 
 
 def _resolve_cell_comp(
@@ -259,47 +262,6 @@ def _draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> Non
         y_bar = ymin + (0.04 + 0.035 * row_i) * span
         for row in sig.loc[sig["contrast"] == contrast].itertuples(index=False):
             ax.plot([row.t_start_s, row.t_end_s], [y_bar, y_bar], color=col, lw=1.8)
-
-
-def _forest_ci_ax(
-    ax: Axes,
-    df: DF,
-    labels: Sequence[str],
-    est_col: str,
-    *,
-    lo_col: str = "ci95_low",
-    hi_col: str = "ci95_high",
-    q_col: str = "q_fdr",
-    color: str = style.INK,
-    ref_x: float = 0.0,
-    ref_label: str | None = None,
-    title: str = "",
-    xlabel: str = "",
-) -> None:
-    if df.empty:
-        return
-    est, q_vals = df[est_col].to_numpy(float), df[q_col].to_numpy(float)
-    lo, hi = df[lo_col].to_numpy(float), df[hi_col].to_numpy(float)
-    sig = np.isfinite(q_vals) & (q_vals < const.FDR_ALPHA)
-    ax.axvline(ref_x, color=style.INK_MUTED, ls="--", lw=0.7)
-    if ref_label and len(labels):
-        ax.text(
-            ref_x,
-            -0.65,
-            ref_label,
-            ha="center",
-            va="bottom",
-            color=style.INK_SECONDARY,
-        )
-    for idx, (val, l_v, h_v, is_sig) in enumerate(zip(est, lo, hi, sig, strict=True)):
-        if not np.isfinite(val):
-            continue
-        if np.isfinite(l_v) and np.isfinite(h_v):
-            ax.plot([l_v, h_v], [idx, idx], color=color, lw=1.1)
-        fc = color if is_sig else style.SURFACE
-        ax.scatter([val], [idx], color=fc, edgecolor=color, s=18, zorder=3)
-    ax.set(yticks=np.arange(len(labels)), yticklabels=labels, title=title, xlabel=xlabel)
-    ax.invert_yaxis()
 
 
 def _commit_to_press_s(steps: Steps) -> float:
@@ -784,49 +746,102 @@ def panel_a2a_named_timecourses(
     )
 
 
-def panel_a2b_matched_dt_fast_slow(
-    layout: Layout, naming_df: DF, out_dir: Path, *, cell: str
-) -> list[Path]:
-    """Panel A2b: Fast and Slow before estimated commitment at matched decision time.
+def _matched_bin_lines(ax: Axes, bins_df: DF) -> np.ndarray:
+    """Fast and Slow means per matched decision-time bin, within-participant 95% CI bars.
 
-    One panel per component named "urgency" in the cell; none when nothing is named.
-    (a) per-bin Fast and Slow means, (b) each participant's Fast - Slow and the test.
+    Uses the participants with a value in every bin for both blocks; x is each bin's mean
+    decision time. Returns their values, shape (participants, speed, bin).
     """
-    where = {"lock": "decision", "window": "pre_500ms"}
-    test = _where(load_table(layout.table("timecourses", FAST_SLOW_TABLE, cell)), **where)
+    scores = bins_df.pivot(index="subject", columns=["speed", "bin"], values="mean_score")
+    scores = scores.dropna()
+    stack = np.stack([scores[sp].to_numpy() for sp in const.TASK_CONDITIONS], axis=1)
+    half = within_subject_error(stack.reshape(len(scores), -1)).reshape(stack.shape[1:])
+    in_stack = bins_df["subject"].isin(scores.index)
+    bin_dt = bins_df.loc[in_stack].groupby("bin")["mean_dt_s"].mean().to_numpy()
+    for sp_i, (speed, offset) in enumerate(zip(const.TASK_CONDITIONS, (-0.012, 0.012))):
+        ax.errorbar(
+            bin_dt + offset,
+            stack[:, sp_i].mean(axis=0),
+            yerr=half[sp_i],
+            color=style.SPEED_COLORS[speed],
+            marker="o",
+            ms=3.5,
+            lw=1.2,
+            elinewidth=0.85,
+            capsize=0,
+        )
+    ax.set(xlabel="Decision time (s)")
+    ax.xaxis.set_major_locator(MultipleLocator(0.5))
+    ax.xaxis.set_major_formatter(FormatStrFormatter("%.1f"))
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+    return stack
+
+
+def _test_text(row: Any, mean_col: str) -> str:
+    """Mean, Student-t 95% CI, t, degrees of freedom, p (``p_holm``) and n of one test row."""
+    n = int(row["n_subjects"])
+    p_val = f"{row['p_holm']:.3f}" if row["p_holm"] >= 0.001 else f"{row['p_holm']:.1e}"
+    return (
+        f"{row[mean_col]:.2f} (95% CI {row['ci95_low']:.2f} to {row['ci95_high']:.2f}), "
+        f"t({n - 1}) = {row['t']:.2f}, p = {p_val}, n = {n} participants"
+    )
+
+
+def _speed_key() -> list[tuple[dict[str, Any], str]]:
+    return [({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS]
+
+
+def panel_a2b_matched_dt_fast_slow(
+    layout: Layout, naming_df: DF, out_dir: Path, press_s: float, *, cell: str
+) -> list[Path]:
+    """Panel A2b: the component named "urgency" before estimated commitment and the press.
+
+    One figure per component named "urgency" in the cell; none when nothing is named.
+    (a) Fast and Slow per matched decision-time bin over the 0.5 s before estimated
+    commitment; (b) each participant's Fast - Slow and its test; (c) as (a) over the 0.5 s
+    before the press; (d) each participant's slope on log decision time at commitment and at
+    the press, their one-sample tests and the paired test.
+    """
+    test = _where(
+        load_table(layout.table("timecourses", FAST_SLOW_TABLE, cell)),
+        lock="decision",
+        window="pre_500ms",
+    )
     if test.empty:
         return []
-    bins_df = _where(load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, cell)), **where)
+    bins_df = _where(
+        load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, cell)), window="pre_500ms"
+    )
+    reg = _where(load_table(layout.table("timecourses", COMMIT_DT_TABLE, cell)), speed_scope="all")
+    slopes_df = _where(
+        load_table(layout.table("timecourses", COMMIT_DT_SLOPES_TABLE, cell)), speed_scope="all"
+    )
+    levels = ["commit_level", "press_level"]
     written: list[Path] = []
     for row in test.itertuples(index=False):
         band, comp = str(row.band), int(row.component)
         sub = _where(bins_df, band=band, component=comp)
-        scores = sub.pivot(index="subject", columns=["speed", "bin"], values="mean_score").dropna()
-        stack = np.stack([scores[sp].to_numpy() for sp in const.TASK_CONDITIONS], axis=1)
-        half = within_subject_error(stack.reshape(len(scores), -1)).reshape(stack.shape[1:])
-        bin_dt = sub.loc[sub["subject"].isin(scores.index)].groupby("bin")["mean_dt_s"].mean()
-        diffs = stack[:, 0].mean(axis=1) - stack[:, 1].mean(axis=1)
+        tests = _where(reg, band=band, component=comp).set_index("outcome")
+        wide = _where(slopes_df, band=band, component=comp).pivot(
+            index="subject", columns="outcome", values="beta_log_dt"
+        )
+        wide = wide.reindex(columns=levels).to_numpy(dtype=float)
         sym = style.BAND_SYMBOLS.get(band, band)
         with paper_style():
-            fig = plt.figure(figsize=(89 / 25.4, 52 / 25.4))
-            ax_a = fig.add_axes((0.13, 0.27, 0.56, 0.66))
-            ax_b = fig.add_axes((0.82, 0.27, 0.15, 0.66))
-            for sp_i, (speed, offset) in enumerate(zip(const.TASK_CONDITIONS, (-0.012, 0.012))):
-                ax_a.errorbar(
-                    bin_dt.to_numpy() + offset,
-                    stack[:, sp_i].mean(axis=0),
-                    yerr=half[sp_i],
-                    color=style.SPEED_COLORS[speed],
-                    marker="o",
-                    ms=3.5,
-                    lw=1.2,
-                    elinewidth=0.85,
-                    capsize=0,
-                )
-            ax_a.set(xlabel="Decision time (s)", ylabel=f"{sym} PC{comp} score (a.u.)")
-            ax_a.xaxis.set_major_locator(MultipleLocator(0.5))
-            ax_a.xaxis.set_major_formatter(FormatStrFormatter("%.1f"))
-            ax_a.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+            fig = plt.figure(figsize=(NATURE_WIDTH_IN, 55 / 25.4))
+            ax_a = fig.add_axes((0.065, 0.27, 0.24, 0.66))
+            ax_b = fig.add_axes((0.36, 0.27, 0.05, 0.66))
+            ax_c = fig.add_axes((0.475, 0.27, 0.24, 0.66))
+            ax_d = fig.add_axes((0.80, 0.27, 0.18, 0.66))
+            stack = _matched_bin_lines(ax_a, _where(sub, lock="decision"))
+            _matched_bin_lines(ax_c, _where(sub, lock="enter"))
+            y_lim = (
+                min(ax_a.get_ylim()[0], ax_c.get_ylim()[0]),
+                max(ax_a.get_ylim()[1], ax_c.get_ylim()[1]),
+            )
+            for ax in (ax_a, ax_c):
+                ax.set(ylim=y_lim, ylabel=f"{sym} PC{comp} score (a.u.)")
+            diffs = stack[:, 0].mean(axis=1) - stack[:, 1].mean(axis=1)
             x_jit = np.random.default_rng(0).uniform(-0.25, 0.25, diffs.size)
             ax_b.axhline(0.0, color="#cccccc", lw=0.6)
             ax_b.scatter(x_jit, diffs, s=5, color=GREY, alpha=0.7, lw=0)
@@ -852,17 +867,65 @@ def panel_a2b_matched_dt_fast_slow(
             ax_b.set(xlim=(-0.4, 0.9), xticks=[], ylabel="Fast − Slow (a.u.)")
             ax_b.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
             ax_b.spines["bottom"].set_visible(False)
-            letter(ax_a, "a")
-            letter(ax_b, "b")
-            key = [
-                ({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS
-            ]
-            legend_row(fig, [("Speed", key)], y=0.04, x=0.13)
+            ax_d.axhline(0.0, color="#cccccc", lw=0.6)
+            ax_d.plot([0.0, 1.0], wide.T, color=GREY, lw=0.4, alpha=0.6, marker="o", ms=2.2, mew=0)
+            for x_m, level in zip((-0.3, 1.3), levels):
+                t_row = tests.loc[level]
+                mean = t_row["mean_beta_log_dt"]
+                ax_d.errorbar(
+                    [x_m],
+                    [mean],
+                    yerr=[[mean - t_row["ci95_low"]], [t_row["ci95_high"] - mean]],
+                    color="black",
+                    marker="o",
+                    ms=3.5,
+                    elinewidth=0.9,
+                    capsize=0,
+                )
+                ax_d.annotate(
+                    significance_marker(t_row["p_holm"]),
+                    (x_m, t_row["ci95_high"]),
+                    xytext=(0, 2),
+                    textcoords="offset points",
+                    ha="center",
+                    va="bottom",
+                )
+            y_lo, y_hi = ax_d.get_ylim()
+            span = y_hi - y_lo
+            top = max(np.nanmax(wide), tests.loc[levels, "ci95_high"].max()) + 0.12 * span
+            ax_d.plot(
+                [0.0, 0.0, 1.0, 1.0],
+                [top - 0.03 * span, top, top, top - 0.03 * span],
+                color="black",
+                lw=0.6,
+            )
+            ax_d.text(
+                0.5,
+                top,
+                significance_marker(tests.loc["commit_minus_press", "p_holm"]),
+                ha="center",
+                va="bottom",
+            )
+            ax_d.set(
+                ylim=(y_lo, top + 0.15 * span),
+                xlim=(-0.6, 1.6),
+                xticks=[0.0, 1.0],
+                xticklabels=["Commitment", "Press"],
+                ylabel=SLOPE_LABEL,
+            )
+            ax_d.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+            for ax, name in zip((ax_a, ax_b, ax_c, ax_d), "abcd"):
+                letter(ax, name)
+            legend_row(fig, [("Speed", _speed_key())], y=0.04, x=0.065)
             harmonize_text(fig)
-        p_val = f"{row.p_holm:.3f}" if row.p_holm >= 0.001 else f"{row.p_holm:.1e}"
-        n, n_out = int(row.n_subjects), int(row.n_subjects_excluded)
+        n_fs, n_out = int(row.n_subjects), int(row.n_subjects_excluded)
+        fs_txt = _test_text(row._asdict(), "mean_diff")
+        commit_txt, press_txt, diff_txt = (
+            _test_text(tests.loc[out], "mean_beta_log_dt")
+            for out in ("commit_level", "press_level", "commit_minus_press")
+        )
         holm = (
-            f'; p is Holm-adjusted across the {len(test)} components named "urgency"'
+            f'; p values are Holm-adjusted across the {len(test)} components named "urgency"'
             if len(test) > 1
             else ""
         )
@@ -870,27 +933,47 @@ def panel_a2b_matched_dt_fast_slow(
             f" {n_out} participants without both blocks in every bin are left out." if n_out else ""
         )
         lead = (
-            f'{sym} PC{comp} "urgency" ({style.STATE_SPACE_CELL_LABELS[cell]}): mean score over '
-            "the 0.5 s before estimated commitment (button press minus the participant's simple "
-            "reaction time) in Fast (red) and Slow (purple) blocks at matched decision time (go "
-            "cue to estimated commitment). Within each participant, trials whose decision time "
-            "lies in the range shared by the two blocks are split into five equal-count bins. "
-            "(a) Mean over participants in each bin, at the bin's mean decision time (Fast and "
+            f'{sym} PC{comp} "urgency" ({style.STATE_SPACE_CELL_LABELS[cell]}). Windows: the '
+            "0.5 s before estimated commitment and the 0.5 s before the button press. Estimated "
+            "commitment is the press minus the participant's simple reaction time "
+            f"({1000 * press_s:.0f} ms on average across participants), so a window placed a "
+            "fixed time before the press samples a steeper part of the rise on short decisions. "
+            "Bins: within each participant, trials whose decision time (go cue to estimated "
+            "commitment) lies in the range shared by Fast and Slow blocks are split into five "
+            "equal-count bins. (a) Mean score over the 0.5 s before estimated commitment in Fast "
+            "(red) and Slow (purple) blocks, per bin, at the bin's mean decision time (Fast and "
             "Slow points offset by 12 ms). Error bars: within-participant 95% confidence "
             "intervals (Cousineau–Morey) across the ten bin × block means; they show the spread "
             "of the means and are not a test per bin. (b) Each participant's Fast − Slow score "
             "averaged over the five bins (grey, random horizontal spread) and the mean across "
-            f"participants with its Student-t 95% confidence interval (black): {row.mean_diff:.2f} "
-            f"(95% CI {row.ci95_low:.2f} to {row.ci95_high:.2f}), t({n - 1}) = {row.t:.2f}, "
-            f"p = {p_val}, n = {n} participants; {int(row.n_positive)} of {n} have Fast > Slow."
-            f"{left_out} Asterisks: * p < 0.05, ** p < 0.01, *** p < 0.001. Fast − Slow was "
-            'tested only on the component named "urgency" (two-sided one-sample t-test, '
-            f"α = 0.05){holm}."
+            "participants with its Student-t 95% confidence interval (black): "
+            f"{fs_txt}; {int(row.n_positive)} of {n_fs} have "
+            f"Fast > Slow.{left_out} (c) As (a), over the 0.5 s before the press, with bins "
+            "formed in the same way; same y range as (a). (d) Each participant's slope of the "
+            "single-trial score on the logarithm of decision time (s), with block and trial "
+            "class as covariates, at estimated commitment and at the press (grey dots, a line "
+            "joins each participant's two slopes), and the mean across participants with its "
+            f"Student-t 95% confidence interval (black). Slope at estimated commitment: "
+            f"{commit_txt}; slope at the press: {press_txt}; commitment slope minus press slope "
+            f"(paired t-test, bracket): {diff_txt}. Asterisks: * p < 0.05, ** p < 0.01, "
+            "*** p < 0.001; n.s. "
+            'p ≥ 0.05. These tests were run only on the component named "urgency" (two-sided '
+            f"t-tests, α = 0.05){holm}."
         )
         stem = "panel_A2b_matched_dt_fast_slow"
         if len(test) > 1:
             stem = f"{stem}_{band}_pc{comp}"
-        written.extend(_finish(fig, out_dir, stem, lead, naming_df, [(band, comp)]))
+        written.extend(
+            _finish(
+                fig,
+                out_dir,
+                stem,
+                lead,
+                naming_df,
+                [(band, comp)],
+                sign_note=URGENCY_SIGN_NOTE,
+            )
+        )
     return written
 
 
@@ -974,154 +1057,124 @@ def panel_a2h_quintile_timecourses(
     )
 
 
-def panel_a2e_commitment_level_vs_dt(
+def panel_a2e_commitment_checks(
     layout: Layout, naming_df: DF, out_dir: Path, cells: Sequence[str]
-) -> PanelOut | None:
-    """Panel A2e: Commitment level and pre-token rise vs log(dt)."""
-    t_tbl = "commit_level_vs_dt.tsv"
-    reg_p = layout.table("timecourses", t_tbl)
-    q_p = layout.table("timecourses", "commit_level_dt_quintiles.tsv")
-    reg_df, q_df, pairs = load_table(reg_p), load_table(q_p), _replicated_pairs(naming_df)
-    if reg_df.empty or not pairs:
-        return None
-    focus = _focus_urgency(naming_df)
+) -> list[Path]:
+    """Panel A2e: rise to estimated commitment, and the slopes in other analyses.
+
+    One figure per component named "urgency" in the main cell; none when nothing is named.
+    (a) rise from before the go cue to estimated commitment per matched decision-time bin,
+    Fast and Slow; (b) slopes on log decision time at commitment, at the press and their
+    difference: main cell, main cell with commitment 0.1 s later, and each other cell's
+    components named "urgency".
+    """
     base = const.DEFAULT_STATE_SPACE_CELL
-    q_specs = {
-        "commit_level": "Level at estimated commitment",
-        "pretoken_to_commit_rise": "Rise to estimated commitment",
-        "press_level": "Level at the press",
+    named = _where(
+        load_table(layout.table("timecourses", COMMIT_DT_TABLE, base)),
+        outcome="commit_level",
+        speed_scope="all",
+    )
+    if named.empty:
+        return []
+    rise = _where(
+        load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, base)), window=RISE_WINDOW
+    )
+    sources = [
+        (base, 0.0),
+        (base, const.COMMITMENT_SHIFT_S),
+        *((c, 0.0) for c in cells if c in const.FAST_SLOW_CELLS and c != base),
+    ]
+    tables = {
+        (c, sh): _where(load_table(path), speed_scope="all")
+        for c, sh in sources
+        if (path := layout.table("timecourses", COMMIT_DT_TABLE, c, shift_s=sh)).is_file()
     }
-    with style.apply_paper_panel_style():
-        fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 5.4), layout="constrained")
-        mosaic = [
-            [
-                "commit_level",
-                "commit_level",
-                "pretoken_to_commit_rise",
-                "pretoken_to_commit_rise",
-                "press_level",
-                "press_level",
-            ],
-            ["regression", "regression", "regression", "robustness", "robustness", "robustness"],
-        ]
-        axes = fig.subplot_mosaic(mosaic)
-        fq = q_df.iloc[:0] if focus is None else _where(q_df, band=focus[0], component=focus[1])
-        for out_name, title in q_specs.items():
-            ax, sub_q = axes[out_name], _where(fq, outcome=out_name)
-            for sp in const.TASK_CONDITIONS:
-                sp_df = _where(sub_q, speed=sp).sort_values("quintile")
-                if not sp_df.empty:
-                    ax.errorbar(
-                        sp_df["mean_dt_s"],
-                        sp_df["mean_score"],
-                        yerr=sp_df["within_sem_score"],
-                        color=style.SPEED_COLORS[sp],
+    measures = (
+        ("commit_level", "Commitment", style.INK),
+        ("press_level", "Press", GREY),
+        ("commit_minus_press", "Commitment − press", style.SURFACE),
+    )
+    written: list[Path] = []
+    for row in named.itertuples(index=False):
+        band, comp = str(row.band), int(row.component)
+        sym = style.BAND_SYMBOLS.get(band, band)
+        groups: list[tuple[str, DF]] = []
+        for (c, sh), df_c in tables.items():
+            pairs = df_c[["band", "component"]].drop_duplicates().itertuples(index=False)
+            for b_c, k_c in [(band, comp)] if c == base else pairs:
+                rows_c = _where(df_c, band=b_c, component=k_c).set_index("outcome")
+                tag = f"{style.STATE_SPACE_CELL_LABELS[c]} {style.BAND_SYMBOLS.get(b_c, b_c)}"
+                tag = f"{tag} PC{k_c}" + ("\ncommitment 0.1 s later" if sh else "")
+                groups.append((tag, rows_c))
+        with paper_style():
+            fig = plt.figure(figsize=(NATURE_WIDTH_IN, 70 / 25.4))
+            ax_a = fig.add_axes((0.07, 0.25, 0.30, 0.68))
+            ax_b = fig.add_axes((0.66, 0.25, 0.32, 0.68))
+            _matched_bin_lines(ax_a, _where(rise, band=band, component=comp))
+            ax_a.set(ylabel=f"Rise in {sym} PC{comp} score (a.u.)")
+            ax_b.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.6)
+            for g_i, (_, rows_c) in enumerate(groups):
+                for m_i, (out_name, _, face) in enumerate(measures):
+                    y_m, r_m = g_i + 0.22 * (m_i - 1), rows_c.loc[out_name]
+                    ax_b.plot([r_m["ci95_low"], r_m["ci95_high"]], [y_m, y_m], color=style.INK)
+                    ax_b.plot(
+                        [r_m["mean_beta_log_dt"]],
+                        [y_m],
                         marker="o",
-                        label=sp,
+                        ms=3.5,
+                        mfc=face,
+                        mec=style.INK,
+                        lw=0,
                     )
-            ax.set(title=title, xlabel="Decision time (s)", ylabel="Oriented score")
-            if focus is None:
-                ax.text(
-                    0.5, 0.5, 'No component named "urgency"', ha="center", transform=ax.transAxes
-                )
-                ax.set_axis_off()
-            elif ax.lines:
-                ax.legend(title=_component_meta(naming_df, *focus)["title"])
-        all_reg = _where(reg_df, speed_scope="all")
-        all_reg = all_reg.loc[
-            all_reg["outcome"].isin(("commit_level", "pretoken_to_commit_rise", "press_level"))
-        ]
-        _forest_ci_ax(
-            axes["regression"],
-            all_reg,
-            _df_titles(naming_df, all_reg, "outcome"),
-            "mean_beta_log_dt",
-            ref_label="fixed-threshold prediction",
-            title="Covariate-adjusted β_log(dt)",
-            xlabel="Slope on log(dt)",
+            ax_b.set(
+                yticks=np.arange(len(groups)),
+                yticklabels=[tag for tag, _ in groups],
+                ylim=(len(groups) - 0.5, -0.5),
+                xlabel="Slope on log decision time (a.u.)",
+            )
+            letter(ax_a, "a")
+            letter(ax_b, "b", top_ax=ax_a)
+            slope_key = [
+                ({"color": face, "mec": style.INK, "marker": "o", "ms": 3.5, "lw": 0}, label)
+                for _, label, face in measures
+            ]
+            legend_row(fig, [("Speed", _speed_key()), ("Slope", slope_key)], y=0.04, x=0.07)
+            harmonize_text(fig)
+        lead = (
+            f'{sym} PC{comp} "urgency" ({style.STATE_SPACE_CELL_LABELS[base]}). (a) Rise to '
+            "estimated commitment (button press minus the participant's simple reaction time): "
+            "each trial's mean score over the 0.5 s before estimated commitment minus its mean "
+            "from 0.5 to 0.2 s before the go cue, in Fast (red) and Slow (purple) blocks, per "
+            "bin, at the bin's mean decision time (Fast and Slow points offset by 12 ms). Bins: "
+            "within each participant, trials whose decision time (go cue to estimated "
+            "commitment) lies in the range shared by Fast and Slow blocks are split into five "
+            "equal-count bins. Error bars: within-participant 95% confidence intervals "
+            "(Cousineau–Morey) across the ten bin × block means; they are not a test per bin. "
+            "(b) Mean across participants of each participant's slope of the single-trial score "
+            "on the logarithm of decision time (s), with block and trial class as covariates, "
+            "over the 0.5 s before estimated commitment (black), over the 0.5 s before the "
+            "press (grey) and the paired difference, commitment slope minus press slope "
+            "(white), with Student-t 95% confidence intervals. Rows: this analysis; the same "
+            "with estimated commitment placed 0.1 s later (the commitment window ends 0.1 s "
+            "closer to the press; the press window is unchanged); and each other analysis in "
+            'which a component is named "urgency", for that analysis\'s named component. '
+            "Dashed line: slope of zero."
         )
-        rob_specs = [
-            (style.STATE_SPACE_CELL_LABELS[base], base, 0.0),
-            (f"{style.STATE_SPACE_CELL_LABELS[base]} (+0.1 s)", base, const.COMMITMENT_SHIFT_S),
-            *(
-                (style.STATE_SPACE_CELL_LABELS[c], c, 0.0)
-                for c in cells
-                if c in const.FULL_STATE_SPACE_CELLS and c != base
-            ),
-        ]
-        rob_rows: list[dict[str, Any]] = []
-        unavailable = []
-        for tag, cid, sh in rob_specs:
-            if focus is None:
-                break
-            f_band, f_comp = focus
-            p_c = layout.table("timecourses", t_tbl, cid, shift_s=sh)
-            if not p_c.is_file():
-                continue
-            df_c = load_table(p_c)
-            match_sign = 1.0
-            if cid == base:
-                matched = f_comp
-            else:
-                rp = layout.table("components", "replication_summary.tsv", cid)
-                match = _resolve_cell_comp(
-                    load_table(rp) if rp.is_file() else pd.DataFrame(),
-                    f_band,
-                    f_comp,
-                )
-                if match is None:
-                    unavailable.append(tag)
-                    continue
-                matched, match_sign = int(match["matched_idx"]), float(match["matched_sign"])
-            hit = _where(
-                df_c, band=f_band, component=matched, outcome="commit_level", speed_scope="all"
+        stem = "panel_A2e_commitment_checks"
+        if len(named) > 1:
+            stem = f"{stem}_{band}_pc{comp}"
+        written.extend(
+            _finish(
+                fig,
+                out_dir,
+                stem,
+                lead,
+                naming_df,
+                [(band, comp)],
+                sign_note=URGENCY_SIGN_NOTE,
             )
-            if hit.empty:
-                unavailable.append(tag)
-                continue
-            row = hit.iloc[0].to_dict()
-            factor = _component_meta(naming_df, *focus)["display_sign"]
-            factor *= match_sign * float(row["display_sign"])
-            if factor < 0:
-                row["mean_beta_log_dt"] *= -1
-                row["ci95_low"], row["ci95_high"] = -row["ci95_high"], -row["ci95_low"]
-            rob_rows.append({**row, "tag": f"{tag} (PC{matched})"})
-        if rob_rows:
-            rob_df = pd.DataFrame(rob_rows)
-            _forest_ci_ax(
-                axes["robustness"],
-                rob_df,
-                rob_df["tag"].tolist(),
-                "mean_beta_log_dt",
-                ref_label="fixed-threshold prediction",
-                title="+0.1 s shift & 2×2 cells",
-                xlabel="Slope on log(dt)",
-            )
-        else:
-            axes["robustness"].set_axis_off()
-        extra = ""
-        if focus is None:
-            extra = 'Quintile curves require a component named "urgency".'
-        elif unavailable:
-            extra = (
-                "No tested slope was available for the loading-matched component in "
-                f"{', '.join(unavailable)}."
-            )
-        return _finish(
-            fig,
-            out_dir,
-            "panel_A2e_commitment_level_vs_dt",
-            (
-                "Single-trial component score at estimated commitment (decision [-0.2, 0.0] s), "
-                "pre-token-to-commitment rise (relative to go [-0.5, -0.2] s), and press-locked "
-                "comparison (enter [-0.2, 0.0] s) across decision-time quintiles and "
-                "covariate-adjusted per-participant OLS slopes on log(dt_ms / 1000) controlling "
-                "speed and trial class. A flat slope of zero matches a fixed commitment threshold."
-            ),
-            naming_df,
-            pairs,
-            extra=extra,
         )
+    return written
 
 
 def _select_2d_pairs(naming_df: DF, band: str) -> list[tuple[int, int]]:
@@ -1423,12 +1476,14 @@ def render_pr_a_panels(
                         panel_a2h_quintile_timecourses(layout, steps, c_nam, c_out, lock)
                         for lock in const.QUINTILE_LOCKS
                     ),
-                    panel_a2e_commitment_level_vs_dt(layout, c_nam, c_out, pool),
+                    panel_a2e_commitment_checks(layout, c_nam, c_out, pool),
                     panel_a3_projected_variance_by_lock(layout, c_nam, c_out, pool),
                 )
             )
         if cell in const.FAST_SLOW_CELLS:
-            cell_res.append(panel_a2b_matched_dt_fast_slow(layout, c_nam, c_out, cell=cell))
+            cell_res.append(
+                panel_a2b_matched_dt_fast_slow(layout, c_nam, c_out, press_s, cell=cell)
+            )
         if cell in const.FULL_STATE_SPACE_CELLS:
             cell_res.extend(
                 (

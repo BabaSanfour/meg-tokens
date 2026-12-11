@@ -23,7 +23,6 @@ from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERV
 from meg_tokens.behavior.math.inference import (
     bca_confidence_interval,
     confidence_interval,
-    morey_within_sem,
     ols_slopes,
     one_sample_statistics,
     paired_subject_statistics,
@@ -31,7 +30,6 @@ from meg_tokens.behavior.math.inference import (
 )
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
-from meg_tokens.meg.evoked import build_quintile_groups
 
 
 def _sign(signs: Mapping[tuple[str, int], float] | None, band: str, comp: int) -> float:
@@ -1041,7 +1039,9 @@ def compute_fast_slow_bins(
 ) -> pd.DataFrame:
     """Mean window score per participant, matched-decision-time bin and speed ("urgency" only).
 
-    Each row also holds the trial count and the bin's mean decision time over both speeds (s).
+    The bins come from the trials of ``lock``: on the decision lock and on the enter lock they
+    follow the same rule. Each row also holds the trial count and the bin's mean decision time
+    over both speeds (s).
     """
     win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
     comp_keys = _comp_keys(named_components)
@@ -1068,22 +1068,41 @@ def compute_fast_slow_bins(
                 ok = np.all(np.isfinite(c_win), axis=1)
                 vals = _sign(display_signs, band, comp) * c_win.mean(axis=1)
                 pre = _comp_prefix(band, comp, assigned_labels, lock, window=w_name)
-                for b_id in range(n_found):
-                    in_bin = bins == b_id
-                    for speed, in_speed in zip(const.TASK_CONDITIONS, (is_fast, ~is_fast)):
-                        sel = in_bin & in_speed & ok
-                        rows.append(
-                            {
-                                **pre,
-                                "subject": rec["subject"],
-                                "bin": b_id + 1,
-                                "speed": speed,
-                                "mean_score": float(vals[sel].mean()) if sel.any() else np.nan,
-                                "n_trials": int(sel.sum()),
-                                "mean_dt_s": float(dt_s[in_bin].mean()),
-                            }
-                        )
+                rows.extend(_bin_rows(pre, rec["subject"], vals, ok, bins, n_found, is_fast, dt_s))
     return pd.DataFrame(rows)
+
+
+def _bin_rows(
+    prefix: Mapping[str, Any],
+    subject: str,
+    vals: np.ndarray,
+    ok: np.ndarray,
+    bins: np.ndarray,
+    n_found: int,
+    is_fast: np.ndarray,
+    dt_s: np.ndarray,
+) -> list[dict[str, Any]]:
+    """Mean of ``vals`` where ``ok`` per matched-decision-time bin and speed.
+
+    Each row also holds the trial count and the bin's mean decision time over both speeds (s).
+    """
+    rows = []
+    for b_id in range(n_found):
+        in_bin = bins == b_id
+        for speed, in_speed in zip(const.TASK_CONDITIONS, (is_fast, ~is_fast)):
+            sel = in_bin & in_speed & ok
+            rows.append(
+                {
+                    **prefix,
+                    "subject": subject,
+                    "bin": b_id + 1,
+                    "speed": speed,
+                    "mean_score": float(vals[sel].mean()) if sel.any() else np.nan,
+                    "n_trials": int(sel.sum()),
+                    "mean_dt_s": float(dt_s[in_bin].mean()),
+                }
+            )
+    return rows
 
 
 def compute_fast_slow_checks(
@@ -1401,29 +1420,51 @@ def _fit_log_dt_slope(y: np.ndarray, meta: pd.DataFrame, *, include_speed: bool)
 def compute_commitment_dt_regression(
     cell: str,
     subject_records: Iterable[Mapping[str, Any]],
-    replicated_components: Mapping[str, Sequence[int]],
+    named_components: Mapping[str, Sequence[int]],
     assigned_labels: Mapping[tuple[str, int], str],
     *,
     display_signs: Mapping[tuple[str, int], float] | None = None,
-    commit_window_s: tuple[float, float] = const.COMMITMENT_WINDOW_S,
     pretoken_window_s: tuple[float, float] = const.DB_RUN_BASELINE_S,
     time_shift_s: float = 0.0,
-    n_quantiles: int = const.QUINTILE_COUNT,
     seed: int = const.STATE_SPACE_STATS_SEED_BASE + const.STATS_SEED_OFFSETS["A2"] + 75,
     n_resamples: int = const.BOOTSTRAP_N_RESAMPLES,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Regress single-trial commitment level, pre-token rise, and press level on log(dt)."""
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Slopes on log decision time of the score before estimated commitment and before the press.
+
+    Windows: the 0.5 s before estimated commitment (decision lock, ``time_shift_s`` later)
+    and the 0.5 s before the press (enter lock). The rise is the commitment value minus the
+    same trial's mean over ``pretoken_window_s`` on the go lock. Per participant, outcome and
+    speed scope, single trials: OLS slope on log(dt_ms / 1000) with block (scope "all") and
+    trial class as covariates. Group: one-sample t-test of each slope, and paired t-test of
+    the commitment slope minus the press slope (``commit_minus_press``); ``p_holm`` is
+    Holm-adjusted across ``named_components`` within each outcome and speed scope.
+
+    Returns the group table (no rows, same columns, when no component is given), each
+    participant's slopes, and each participant's mean rise per matched-decision-time bin and
+    speed (``compute_fast_slow_bins`` columns, window ``pre_500ms_minus_pre_go``).
+    """
     rng = np.random.default_rng(seed)
     shift = float(time_shift_s)
-    outcomes = ["commit_level", "pretoken_to_commit_rise"]
-    if time_shift_s == 0.0:
-        outcomes.append("press_level")
+    w_name = "pre_500ms"
+    win = const.A2_SCALAR_WINDOWS_S[w_name]
     scopes = ("all", const.FAST_CONDITION, const.SLOW_CONDITION)
-    q_speeds = (*const.TASK_CONDITIONS, "pooled")
-    comp_keys = _comp_keys(replicated_components)
-    slope_store: dict[tuple[str, int, str, str], list[tuple[float, int]]] = defaultdict(list)
-    subj_slope_paired: dict[tuple[str, int, str], list[tuple[float, float]]] = defaultdict(list)
-    q_store: dict[tuple[str, int, str, str], list[np.ndarray]] = defaultdict(list)
+    levels = ("commit_level", "pretoken_to_commit_rise", "press_level")
+    win_str = {sh: f"{win[0] + sh:.2f}_{win[1] + sh:.2f}s" for sh in (shift, 0.0)}
+    outcome_meta = {
+        "commit_level": ("decision", win_str[shift]),
+        "pretoken_to_commit_rise": ("decision", win_str[shift]),
+        "press_level": ("enter", win_str[0.0]),
+        "commit_minus_press": ("decision_vs_enter", win_str[shift]),
+    }
+    reg_kw: dict[str, Any] = {
+        "mean_key": "mean_beta_log_dt",
+        "include_q_fdr": False,
+        "bca_rng": rng,
+        "bca_n_resamples": n_resamples,
+        "include_wilcoxon": True,
+        "include_n_positive": True,
+    }
+    comp_keys = _comp_keys(named_components)
     n_total = 0
 
     def _eligible_mask(df: pd.DataFrame) -> np.ndarray:
@@ -1435,143 +1476,16 @@ def compute_commitment_dt_regression(
         ok &= df["choice_side"].isin(const.SIDE_NAMES).to_numpy(dtype=bool)
         return ok
 
-    def _dt_bins(trials: pd.DataFrame, eligible: np.ndarray) -> dict[str, list[np.ndarray]]:
-        valid = trials.loc[eligible]
-        within_speed = valid.groupby("condition").filter(lambda group: len(group) >= n_quantiles)
-        groups, _ = build_quintile_groups(within_speed, n_quantiles=n_quantiles)
-        bins = {
-            speed: [groups[f"{const.CONDITION_KEYS[speed]}-q{i + 1}"] for i in range(n_quantiles)]
-            for speed in const.TASK_CONDITIONS
-        }
-        if len(valid) >= n_quantiles:
-            pooled = pd.qcut(valid["dt_ms"].rank(method="first"), n_quantiles, labels=False)
-            bins["pooled"] = [pooled.index[pooled.eq(i)].to_numpy() for i in range(n_quantiles)]
-        return bins
+    def _window_means(
+        rec: Mapping[str, Any], lock: str, win_s: tuple[float, float], shift_s: float
+    ) -> np.ndarray:
+        """Mean score over ``win_s`` per band, trial and component."""
+        times = np.asarray(rec[f"{lock}_times"], dtype=float) - shift_s
+        t_mask = window_mask(times, win_s, tol=const.WINDOW_TOL_S)
+        return np.asarray(rec[f"{lock}_scores"], dtype=float)[:, :, t_mask].mean(axis=2)
 
-    def _load_lock(
-        rec: Mapping[str, Any], key: str, win: tuple[float, float], shift_s: float = 0.0
-    ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, np.ndarray] | None:
-        trials: pd.DataFrame = rec[f"{key}_trials"].reset_index(drop=True)
-        times_s = np.asarray(rec[f"{key}_times"], dtype=float) - shift_s
-        mask = window_mask(times_s, win, tol=const.WINDOW_TOL_S)
-        if not mask.any():
-            return None
-        return trials, np.asarray(rec[f"{key}_scores"], dtype=float), mask, _eligible_mask(trials)
-
-    def _window_trials(
-        scores_b: np.ndarray,
-        t_mask: np.ndarray,
-        k: int,
-        sign: float,
-        elig: np.ndarray | None = None,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        win_arr = scores_b[:, t_mask, k]
-        fin = np.all(np.isfinite(win_arr), axis=1)
-        if elig is not None:
-            fin &= elig
-        return sign * win_arr.mean(axis=1), fin
-
-    for rec in subject_records:
-        n_total += 1
-        band_pos = index_by_name(rec["bands"])
-        dec_pack = _load_lock(rec, "decision", commit_window_s, shift)
-        if dec_pack is None:
-            continue
-        dec_trials, dec_scores, dec_mask, dec_elig = dec_pack
-        dec_bins = _dt_bins(dec_trials, dec_elig)
-        go_times = np.asarray(rec["go_times"], dtype=float)
-        go_mask = window_mask(go_times, pretoken_window_s, tol=const.WINDOW_TOL_S)
-        has_go = bool(go_mask.any())
-        go_scores = np.asarray(rec["go_scores"], dtype=float)
-        go_ids = pd.Index(rec["go_trial_ids"])
-        go_trials = rec["go_trials"].set_index("trial_id", verify_integrity=True).loc[go_ids]
-        go_elig = _eligible_mask(go_trials)
-        go_match = go_ids.get_indexer(dec_trials["trial_id"])
-        ent_pack = (
-            _load_lock(rec, "enter", commit_window_s)
-            if (time_shift_s == 0.0 and "enter_scores" in rec and "enter_trials" in rec)
-            else None
-        )
-        ent_bins = _dt_bins(ent_pack[0], ent_pack[3]) if ent_pack is not None else {}
-
-        for band, comps in replicated_components.items():
-            if not comps or band not in band_pos:
-                continue
-            bp = band_pos[band]
-            for comp in comps:
-                comp_i = int(comp)
-                k = comp_i - 1
-                sign = _sign(display_signs, band, comp_i)
-                dec_val, dec_fin = _window_trials(dec_scores[bp], dec_mask, k, sign, dec_elig)
-                rise_val = np.full(dec_val.shape, np.nan, dtype=float)
-                if has_go:
-                    go_val_all, go_fin_all = _window_trials(
-                        go_scores[bp], go_mask, k, sign, go_elig
-                    )
-                    cand_pos = np.flatnonzero(dec_fin & (go_match >= 0))
-                    matched = go_match[cand_pos]
-                    ok_go = go_fin_all[matched]
-                    rise_pos = cand_pos[ok_go]
-                    rise_val[rise_pos] = dec_val[rise_pos] - go_val_all[matched[ok_go]]
-                rise_fin = np.isfinite(rise_val)
-
-                out_inputs: dict[str, tuple[pd.DataFrame, np.ndarray, np.ndarray]] = {
-                    "commit_level": (dec_trials, dec_val, dec_fin),
-                    "pretoken_to_commit_rise": (dec_trials, rise_val, rise_fin),
-                }
-                if ent_pack is not None:
-                    ent_trials, ent_scores, ent_mask, ent_elig = ent_pack
-                    ent_val, ent_fin = _window_trials(ent_scores[bp], ent_mask, k, sign, ent_elig)
-                    out_inputs["press_level"] = (ent_trials, ent_val, ent_fin)
-
-                by_outcome: dict[tuple[str, str], float] = {}
-                for out_name, (tr_df, vals, ok_mask) in out_inputs.items():
-                    cond = tr_df["condition"].to_numpy()
-                    dt_s = tr_df["dt_ms"].to_numpy(dtype=float) / 1000.0
-                    for scope in scopes:
-                        sc_mask = ok_mask if scope == "all" else ok_mask & (cond == scope)
-                        n_tr = int(sc_mask.sum())
-                        slope = _fit_log_dt_slope(
-                            vals[sc_mask], tr_df.loc[sc_mask], include_speed=(scope == "all")
-                        )
-                        if np.isfinite(slope):
-                            slope_store[(band, comp_i, out_name, scope)].append((slope, n_tr))
-                        by_outcome[(out_name, scope)] = slope
-
-                    bins = ent_bins if out_name == "press_level" else dec_bins
-                    for sp, groups in bins.items():
-                        q_pairs = np.full((n_quantiles, 2), np.nan)
-                        for q, group in enumerate(groups):
-                            positions = group[ok_mask[group]]
-                            if positions.size:
-                                q_pairs[q] = (dt_s[positions].mean(), vals[positions].mean())
-                        q_store[(band, comp_i, out_name, sp)].append(q_pairs)
-                if ent_pack is not None:
-                    for scope in scopes:
-                        c_s = by_outcome.get(("commit_level", scope), float("nan"))
-                        p_s = by_outcome.get(("press_level", scope), float("nan"))
-                        if np.isfinite(c_s) and np.isfinite(p_s):
-                            subj_slope_paired[(band, comp_i, scope)].append((c_s, p_s))
-
-    c0, c1 = commit_window_s
-    win_commit = f"{c0 + shift:.2f}_{c1 + shift:.2f}s"
-    win_press = f"{c0:.2f}_{c1:.2f}s"
-    outcome_meta = {
-        "commit_level": ("decision", win_commit, shift),
-        "pretoken_to_commit_rise": ("decision", win_commit, shift),
-        "press_level": ("enter", win_press, shift),
-        "commit_minus_press": ("decision_vs_enter", win_commit, 0.0),
-    }
-    reg_kw: dict[str, Any] = {
-        "mean_key": "mean_beta_log_dt",
-        "sem_key": "sem_beta_log_dt",
-        "bca_rng": rng,
-        "bca_n_resamples": n_resamples,
-        "include_wilcoxon": True,
-        "include_n_positive": True,
-    }
-
-    def _out_prefix(band: str, comp: int, out_name: str) -> dict[str, Any]:
+    def _prefix(band: str, comp: int, out_name: str) -> dict[str, Any]:
+        lock, w_str = outcome_meta[out_name]
         return {
             "cell": cell,
             "band": band,
@@ -1579,7 +1493,9 @@ def compute_commitment_dt_regression(
             "assigned_label": assigned_labels.get((band, comp), ""),
             "display_sign": _sign(display_signs, band, comp),
             "outcome": out_name,
-            "lock": outcome_meta[out_name][0],
+            "lock": lock,
+            "window_s": w_str,
+            "shift_s": shift,
         }
 
     def _reg_row(
@@ -1591,15 +1507,9 @@ def compute_commitment_dt_regression(
         vals_b: np.ndarray | None = None,
         mean_n: float = float("nan"),
     ) -> dict[str, Any]:
-        _, win_str, shift_val = outcome_meta[out_name]
-        pre = {
-            **_out_prefix(band, comp, out_name),
-            "window_s": win_str,
-            "shift_s": shift_val,
-            "speed_scope": scope,
-        }
         return {
-            **pre,
+            **_prefix(band, comp, out_name),
+            "speed_scope": scope,
             **subject_summary_row(
                 vals_a,
                 vals_b,
@@ -1608,58 +1518,98 @@ def compute_commitment_dt_regression(
             ),
         }
 
+    reg_cols = list(_reg_row("", 0, "commit_level", "all", np.array([])))
+    slope_cols = [
+        *_prefix("", 0, "commit_level"),
+        "speed_scope",
+        "subject",
+        "beta_log_dt",
+        "n_trials",
+    ]
+    bin_cols = [
+        *_comp_prefix("", 0, {}, "decision", window=""),
+        *("subject", "bin", "speed", "mean_score", "n_trials", "mean_dt_s"),
+    ]
+    if not comp_keys:
+        return (
+            pd.DataFrame(columns=[*reg_cols, "p_holm"]),
+            pd.DataFrame(columns=slope_cols),
+            pd.DataFrame(columns=bin_cols),
+        )
+    slope_rows: list[dict[str, Any]] = []
+    bin_rows: list[dict[str, Any]] = []
+    for rec in subject_records:
+        n_total += 1
+        band_pos = index_by_name(rec["bands"])
+        dec_tr = rec["decision_trials"].reset_index(drop=True)
+        ent_tr = rec["enter_trials"].reset_index(drop=True)
+        go_ids = pd.Index(rec["go_trial_ids"])
+        go_tr = rec["go_trials"].set_index("trial_id", verify_integrity=True).loc[go_ids]
+        go_pos = go_ids.get_indexer(dec_tr["trial_id"])
+        has_go = go_pos >= 0
+        dec_ok, ent_ok, go_ok = map(_eligible_mask, (dec_tr, ent_tr, go_tr))
+        dec_means = _window_means(rec, "decision", win, shift)
+        ent_means = _window_means(rec, "enter", win, 0.0)
+        go_means = _window_means(rec, "go", pretoken_window_s, 0.0)
+        binned = _fast_slow_bins(dec_tr, const.ELIGIBLE_QUERY, const.QUINTILE_COUNT)
+        for band, comp in comp_keys:
+            if band not in band_pos:
+                continue
+            b_i, k, sign = band_pos[band], comp - 1, _sign(display_signs, band, comp)
+            commit = np.where(dec_ok, sign * dec_means[b_i, :, k], np.nan)
+            pre_go = np.full(commit.shape, np.nan)
+            g_pos = go_pos[has_go]
+            pre_go[has_go] = np.where(go_ok[g_pos], sign * go_means[b_i, g_pos, k], np.nan)
+            rise = commit - pre_go
+            press = np.where(ent_ok, sign * ent_means[b_i, :, k], np.nan)
+            for out_name, tr, vals in zip(levels, (dec_tr, dec_tr, ent_tr), (commit, rise, press)):
+                ok = np.isfinite(vals)
+                cond = tr["condition"].to_numpy()
+                for scope in scopes:
+                    sel = ok if scope == "all" else ok & (cond == scope)
+                    slope = _fit_log_dt_slope(vals[sel], tr.loc[sel], include_speed=scope == "all")
+                    if np.isfinite(slope):
+                        slope_rows.append(
+                            {
+                                **_prefix(band, comp, out_name),
+                                "speed_scope": scope,
+                                "subject": rec["subject"],
+                                "beta_log_dt": slope,
+                                "n_trials": int(sel.sum()),
+                            }
+                        )
+            if binned is not None:
+                ov, bins, n_found = binned
+                ov_rise = rise[ov.index.to_numpy(dtype=int)]
+                is_fast = ov["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=bool)
+                dt_s = ov["dt_ms"].to_numpy(dtype=float) / 1000.0
+                pre = _comp_prefix(
+                    band, comp, assigned_labels, "decision", window=f"{w_name}_minus_pre_go"
+                )
+                ok_rise = np.isfinite(ov_rise)
+                bin_rows.extend(
+                    _bin_rows(pre, rec["subject"], ov_rise, ok_rise, bins, n_found, is_fast, dt_s)
+                )
+
+    slopes = pd.DataFrame(slope_rows, columns=slope_cols)
     reg_rows: list[dict[str, Any]] = []
     for band, comp in comp_keys:
-        for out_name in outcomes:
-            for scope in scopes:
-                entries = slope_store[(band, comp, out_name, scope)]
-                slopes = np.array([s for s, _ in entries], dtype=float)
-                mean_n = float(np.mean([n for _, n in entries])) if entries else float("nan")
-                reg_rows.append(_reg_row(band, comp, out_name, scope, slopes, mean_n=mean_n))
-    if time_shift_s == 0.0:
-        for band, comp in comp_keys:
-            for scope in scopes:
-                pairs = subj_slope_paired[(band, comp, scope)]
-                pa = np.asarray(pairs, dtype=float).reshape(-1, 2)
-                reg_rows.append(
-                    _reg_row(band, comp, "commit_minus_press", scope, pa[:, 0], pa[:, 1])
-                )
-    reg_df = pd.DataFrame(reg_rows)
-    if not reg_df.empty:
-        reg_df = grouped_bh_fdr(
-            reg_df, ("outcome", "speed_scope"), p_col="p", q_col="q_fdr", alpha=const.FDR_ALPHA
-        )
-
-    q_rows: list[dict[str, Any]] = []
-    for band, comp in comp_keys:
-        for out_name in outcomes:
-            for sp in q_speeds:
-                pair_list = q_store[(band, comp, out_name, sp)]
-                if not pair_list:
-                    continue
-                mat = np.stack(pair_list, axis=0)
-                dt_mat = mat[:, :, 0]
-                val_mat = mat[:, :, 1]
-                w_sem = morey_within_sem(val_mat)
-                q_base = {**_out_prefix(band, comp, out_name), "shift_s": shift, "speed": sp}
-                for q_i in range(n_quantiles):
-                    dt_st = one_sample_statistics(dt_mat[:, q_i])
-                    sc_st = one_sample_statistics(val_mat[:, q_i])
-                    q_rows.append(
-                        {
-                            **q_base,
-                            "quintile": q_i + 1,
-                            "n_subjects": int(sc_st["n_subjects"]),
-                            "mean_dt_s": float(dt_st["mean"]),
-                            "sem_dt_s": float(dt_st["sem"]),
-                            "mean_score": float(sc_st["mean"]),
-                            "sem_score": float(sc_st["sem"]),
-                            "within_sem_score": float(w_sem[q_i]),
-                            "ci95_low": float(sc_st.get("ci95_low", np.nan)),
-                            "ci95_high": float(sc_st.get("ci95_high", np.nan)),
-                        }
-                    )
-    return reg_df, pd.DataFrame(q_rows)
+        for scope in scopes:
+            sub = slopes.query("band == @band and component == @comp and speed_scope == @scope")
+            wide = sub.pivot(index="subject", columns="outcome", values="beta_log_dt")
+            wide = wide.reindex(columns=list(levels))
+            mean_n = sub.groupby("outcome")["n_trials"].mean()
+            for out_name in levels:
+                vals = wide[out_name].dropna().to_numpy()
+                n_tr = float(mean_n.get(out_name, np.nan))
+                reg_rows.append(_reg_row(band, comp, out_name, scope, vals, mean_n=n_tr))
+            pair = wide[["commit_level", "press_level"]].dropna().to_numpy()
+            reg_rows.append(
+                _reg_row(band, comp, "commit_minus_press", scope, pair[:, 0], pair[:, 1])
+            )
+    reg_df = pd.DataFrame(reg_rows, columns=reg_cols)
+    reg_df["p_holm"] = reg_df.groupby(["outcome", "speed_scope"])["p"].transform(_holm)
+    return reg_df, slopes, pd.DataFrame(bin_rows, columns=bin_cols)
 
 
 def summarize_projected_variance(

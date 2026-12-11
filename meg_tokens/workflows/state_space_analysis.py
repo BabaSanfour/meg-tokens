@@ -168,9 +168,9 @@ def _iter_single_trial_lock(
 
 
 def _iter_commitment_dt_subjects(
-    steps: StateSpaceLayout, subjects: list[str], top_k: int, *, include_enter: bool
+    steps: StateSpaceLayout, subjects: list[str], top_k: int
 ) -> Iterator[dict[str, Any]]:
-    """Yield one subject's decision, go, and optional enter single-trial scores."""
+    """Yield one subject's decision, go and enter single-trial scores."""
     for sub in subjects:
         dec_tr = require_file(
             steps.trial_table(subject=sub, lock="decision"), purpose="Step 1 trial table"
@@ -195,15 +195,14 @@ def _iter_commitment_dt_subjects(
             **{f"decision_{k}": v for k, v in dec.items()},
             **{f"go_{k}": v for k, v in go.items()},
         }
-        if include_enter:
-            ent_tr = require_file(
-                steps.trial_table(subject=sub, lock="enter"), purpose="Step 1 trial table"
-            )
-            ent_st = require_file(
-                steps.pca_single_trials(subject=sub, lock="enter"), purpose="Step 2 single trials"
-            )
-            rec["enter_trials"] = load_table(ent_tr)
-            rec.update({f"enter_{k}": v for k, v in _read_st_h5(ent_st, top_k).items()})
+        ent_tr = require_file(
+            steps.trial_table(subject=sub, lock="enter"), purpose="Step 1 trial table"
+        )
+        ent_st = require_file(
+            steps.pca_single_trials(subject=sub, lock="enter"), purpose="Step 2 single trials"
+        )
+        rec["enter_trials"] = load_table(ent_tr)
+        rec.update({f"enter_{k}": v for k, v in _read_st_h5(ent_st, top_k).items()})
         yield rec
 
 
@@ -381,6 +380,17 @@ def _run_pr_a_cell(
                 for lk in dec_enter
             ],
         )
+        reg_df, slopes_df, rise_bins_df = stats.compute_commitment_dt_regression(
+            cell,
+            _iter_commitment_dt_subjects(steps, subjects, ss.top_k),
+            urgency_named,
+            labels,
+            display_signs=signs,
+            time_shift_s=shift_s,
+            seed=seed_a2 + 75,
+        )
+        emit("timecourses", "commit_level_vs_dt.tsv", reg_df)
+        emit("timecourses", "commit_level_vs_dt_slopes.tsv", slopes_df)
         if any(urgency_named.values()):
             order_path = DerivativeLayout(ss.behavior_root, task=ss.task).behavior_analysis(
                 "conditionorder"
@@ -406,27 +416,21 @@ def _run_pr_a_cell(
             emit(
                 "timecourses",
                 "shared_quintile_fast_vs_slow_bins.tsv",
-                stats.compute_fast_slow_bins(
-                    "decision",
-                    _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
-                    urgency_named,
-                    labels,
-                    display_signs=signs,
-                    time_shift_s=shift_s,
-                ),
+                [
+                    *(
+                        stats.compute_fast_slow_bins(
+                            lk,
+                            _iter_single_trial_lock(steps, subjects, lk, ss.top_k),
+                            urgency_named,
+                            labels,
+                            display_signs=signs,
+                            time_shift_s=shift_s if lk == "decision" else 0.0,
+                        )
+                        for lk in dec_enter
+                    ),
+                    rise_bins_df,
+                ],
             )
-    if include_st:
-        reg_df, q_df = stats.compute_commitment_dt_regression(
-            cell,
-            _iter_commitment_dt_subjects(steps, subjects, ss.top_k, include_enter=shift_s == 0.0),
-            replicated,
-            labels,
-            display_signs=signs,
-            time_shift_s=shift_s,
-            seed=seed_a2 + 75,
-        )
-        emit("timecourses", "commit_level_vs_dt.tsv", reg_df)
-        emit("timecourses", "commit_level_dt_quintiles.tsv", q_df)
 
     return outputs, {
         "include_single_trials": include_st,

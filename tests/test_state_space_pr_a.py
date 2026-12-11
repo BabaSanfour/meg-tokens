@@ -214,6 +214,61 @@ def _commit_records(n_sub: int = 8) -> list[dict[str, object]]:
     return out
 
 
+def _varied_commit_records(n_sub: int = 6) -> list[dict]:
+    """``_commit_records`` whose slopes before estimated commitment vary across participants.
+
+    Participant s = 0, 1, ... has slope 3 + 0.1 s² (PC1) and 0.5 + 0.2 s (PC2) before
+    estimated commitment; before the press the slopes stay 3 (PC1) and 0 (PC2).
+    """
+    out = _commit_records(n_sub)
+    for s_i, rec in enumerate(out):
+        log_dt = np.log(rec["decision_trials"]["dt_ms"].to_numpy() / 1000.0)[:, None]
+        dec = rec["decision_scores"].copy()
+        dec[0, :, :, 0] += 0.1 * s_i**2 * log_dt
+        dec[0, :, :, 1] += (0.5 + 0.2 * s_i) * log_dt
+        rec["decision_scores"] = dec
+    return out
+
+
+def _rise_records(n_sub: int = 2) -> list[dict]:
+    """Fast and Slow trials at decision times 0.60 to 1.36 s (40 ms steps) in both blocks.
+
+    The score is 5 (6 in Fast) before estimated commitment and 2 × decision time (s) before
+    the go cue, so the rise is 5 (6 in Fast) − 2 × decision time (s).
+    """
+    dt = np.tile(600.0 + 40.0 * np.arange(20), 2)
+    conds = np.repeat(["Fast", "Slow"], 20)
+    ids = [f"t{i}" for i in range(40)]
+    tr = pd.DataFrame(
+        dict(
+            trial_id=ids,
+            primary_analysis_eligible=True,
+            condition=conds,
+            trial_class_name=np.resize(C.TRIAL_CLASSES, 40),
+            choice_side=np.tile([1, 2], 20),
+            dt_ms=dt,
+        )
+    )
+    commit = 5.0 + (conds == "Fast")
+    dec_sc = np.broadcast_to(commit[None, :, None, None], (1, 40, 3, 1)).copy()
+    go_sc = np.broadcast_to((2.0 * dt / 1000.0)[None, :, None, None], (1, 40, 3, 1)).copy()
+    t_dec = np.array([-0.4, -0.2, 0.0])
+    rec = dict(
+        bands=["beta"],
+        decision_trials=tr,
+        decision_times=t_dec,
+        decision_scores=dec_sc,
+        go_trials=tr,
+        go_times=np.array([-0.5, -0.35, -0.2]),
+        go_scores=go_sc[:, ::-1],
+        go_trial_ids=ids[::-1],
+        enter_trials=tr,
+        enter_times=t_dec,
+        enter_scores=dec_sc,
+    )
+    return [{**rec, "subject": f"H{s + 1:02d}"} for s in range(n_sub)]
+
+
 def _tiny_surfaces() -> surface.CorticalSurfaces:
     rr_lh = np.array([[-2.0, 0.0, 0.0], [-1.0, 1.0, 0.0], [-1.0, 0.0, 1.0], [-2.0, 1.0, 1.0]])
     rr_rh, sulc = rr_lh + [3.0, 0.0, 0.0], np.array([1.0, 1.0, -1.0, -1.0])
@@ -518,37 +573,140 @@ def test_fast_slow_checks_and_per_bin_table_exact() -> None:
     )
 
 
-def test_addition2_commitment_and_rise_ols_decouples_speed_offset() -> None:
+def test_commitment_and_rise_slopes_decouple_speed_offset() -> None:
     args = ("dss_sloreta", _commit_records(n_sub=8), {"beta": [1, 2]}, {("beta", 1): "urgency"})
     col = "mean_beta_log_dt"
-    reg_df, q_df = ss.compute_commitment_dt_regression(*args, n_resamples=200)
+    reg_df, _, _ = ss.compute_commitment_dt_regression(*args, n_resamples=200)
     sub = reg_df.loc[reg_df["speed_scope"] == "all"].set_index(["component", "outcome"])
     keys = [(1, "commit_level"), (1, "pretoken_to_commit_rise"), (2, "commit_level")]
     assert [float(sub.loc[k, col]) for k in keys] == pytest.approx([3.0, 2.0, 0.0], abs=1e-10)
-    assert not q_df.empty
-    reg_s, _ = ss.compute_commitment_dt_regression(*args, time_shift_s=0.1, n_resamples=200)
-    assert "press_level" not in set(reg_s["outcome"])
+    assert sub.loc[(1, "commit_level"), "window_s"] == "-0.50_0.00s"
+    assert sub.loc[(1, "press_level"), "window_s"] == "-0.50_0.00s"
+    # Commitment 0.1 s later: the window covers -0.4 to 0.1 s, where the last sample adds
+    # 3 log(dt); the press window is unchanged.
+    reg_s, _, _ = ss.compute_commitment_dt_regression(*args, time_shift_s=0.1, n_resamples=200)
     sh = reg_s.loc[reg_s["speed_scope"] == "all"].set_index(["component", "outcome"])
-    assert sh.loc[(1, "commit_level"), "window_s"] == "-0.10_0.10s"
-    assert [float(sh.loc[k, col]) for k in keys[:2]] == pytest.approx([4.0, 3.0], abs=1e-10)
+    assert sh.loc[(1, "commit_level"), "window_s"] == "-0.40_0.10s"
+    assert sh.loc[(1, "press_level"), "window_s"] == "-0.50_0.00s"
+    keys_s = [*keys[:2], (1, "press_level"), (1, "commit_minus_press")]
+    assert [float(sh.loc[k, col]) for k in keys_s] == pytest.approx(
+        [3.75, 2.75, 3.0, 0.75], abs=1e-10
+    )
 
 
-def test_commitment_dt_quintiles_keep_eligible_decision_trial_bins() -> None:
+def test_commitment_rise_drops_trials_ineligible_on_the_go_lock() -> None:
     records = _commit_records(1)
     trial = records[0]["decision_trials"]
-    fast = trial.loc[trial["condition"].eq("Fast")].sort_values("dt_ms")
+    first_fast = trial.loc[trial["condition"].eq("Fast"), "trial_id"].iloc[0]
     go = records[0]["go_trials"].copy()
-    go.loc[go["trial_id"].eq(fast.iloc[0]["trial_id"]), "primary_analysis_eligible"] = False
+    go.loc[go["trial_id"].eq(first_fast), "primary_analysis_eligible"] = False
     records[0]["go_trials"] = go
-    _, q_df = ss.compute_commitment_dt_regression(
+    _, slopes, _ = ss.compute_commitment_dt_regression(
         "dss_sloreta", records, {"beta": [1]}, {}, n_resamples=200
     )
-    first = q_df.query("speed == 'Fast' and quintile == 1").set_index("outcome")
-    dt = fast["dt_ms"].iloc[:3].to_numpy() / 1000.0
-    assert first.loc["commit_level", "mean_dt_s"] == pytest.approx(dt.mean(), abs=1e-12)
-    assert first.loc["pretoken_to_commit_rise", "mean_dt_s"] == pytest.approx(
-        dt[1:].mean(), abs=1e-12
+    n_trials = slopes.query("speed_scope == 'all'").set_index("outcome")["n_trials"]
+    assert n_trials.to_dict() == {
+        "commit_level": 30,
+        "pretoken_to_commit_rise": 29,
+        "press_level": 30,
+    }
+
+
+def test_commitment_dt_regression_named_components_only_with_holm_exact() -> None:
+    def _unread():
+        raise AssertionError("single trials read without a named component")
+        yield {}
+
+    labels = {("beta", 1): "urgency", ("beta", 2): "urgency"}
+    reg0, slopes0, rise0 = ss.compute_commitment_dt_regression(
+        "dss_sloreta", _unread(), {"beta": []}, labels
     )
+    assert reg0.empty and slopes0.empty and rise0.empty
+    reg1, slopes1, _ = ss.compute_commitment_dt_regression(
+        "dss_sloreta", _varied_commit_records(), {"beta": [1]}, labels, n_resamples=200
+    )
+    reg2, slopes2, _ = ss.compute_commitment_dt_regression(
+        "dss_sloreta", _varied_commit_records(), {"beta": [1, 2]}, labels, n_resamples=200
+    )
+    assert list(reg0.columns) == list(reg1.columns) == list(reg2.columns)
+    assert list(slopes0.columns) == list(slopes1.columns)
+    assert "q_fdr" not in reg1 and not reg1.columns.str.contains("sem").any()
+    s = np.arange(6)
+    expected = {1: 3.0 + 0.1 * s**2, 2: 0.5 + 0.2 * s}
+    commit = slopes2.query("outcome == 'commit_level' and speed_scope == 'all'")
+    for comp, vals in expected.items():
+        got = commit.loc[commit["component"] == comp, "beta_log_dt"].to_numpy()
+        assert got == pytest.approx(vals, abs=1e-10)
+    p = {comp: stats.ttest_1samp(vals, 0.0).pvalue for comp, vals in expected.items()}
+    lo, hi = sorted(p.values())
+    holm = {comp: max(min(1.0, 2.0 * lo), p_c if p_c == hi else 0.0) for comp, p_c in p.items()}
+    rows2 = reg2.query("outcome == 'commit_level' and speed_scope == 'all'").set_index("component")
+    assert rows2["p"].to_dict() == pytest.approx(p, rel=1e-6)
+    assert rows2["p_holm"].to_dict() == pytest.approx(holm, rel=1e-6)
+    row1 = reg1.query("outcome == 'commit_level' and speed_scope == 'all'").iloc[0]
+    assert row1["p_holm"] == row1["p"]
+    assert row1["p"] == pytest.approx(p[1], rel=1e-6)
+    diff = reg2.query("outcome == 'commit_minus_press' and speed_scope == 'all'")
+    diff = diff.set_index("component")
+    assert diff.loc[1, "mean_beta_log_dt"] == pytest.approx(np.mean(0.1 * s**2), abs=1e-10)
+    assert diff.loc[1, "p"] == pytest.approx(stats.ttest_1samp(0.1 * s**2, 0.0).pvalue, rel=1e-6)
+    assert diff.loc[1, "n_subjects"] == 6
+    press = reg2.query("outcome == 'press_level' and speed_scope == 'all'").set_index("component")
+    assert press.loc[1, "mean_beta_log_dt"] == pytest.approx(3.0, abs=1e-10)
+    assert set(press["lock"]) == {"enter"}
+
+
+def test_commitment_rise_by_matched_bins_exact() -> None:
+    labels = {("beta", 1): "urgency"}
+    records = _rise_records()
+    _, _, rise = ss.compute_commitment_dt_regression(
+        "dss_sloreta", records, {"beta": [1]}, labels, n_resamples=200
+    )
+    assert set(rise["window"]) == {"pre_500ms_minus_pre_go"} and set(rise["lock"]) == {"decision"}
+    assert len(rise) == 2 * C.QUINTILE_COUNT * 2
+    first = rise.query("subject == 'H01'").set_index(["bin", "speed"])
+    cols = ["mean_score", "n_trials", "mean_dt_s"]
+    assert tuple(first.loc[(1, "Fast"), cols]) == pytest.approx((4.68, 4, 0.66))
+    assert tuple(first.loc[(1, "Slow"), cols]) == pytest.approx((3.68, 4, 0.66))
+    assert tuple(first.loc[(5, "Slow"), cols]) == pytest.approx((2.4, 4, 1.3))
+    # Same bins as the commitment-window table.
+    single = [
+        dict(
+            subject=r["subject"],
+            bands=r["bands"],
+            trials=r["decision_trials"],
+            times=r["decision_times"],
+            scores=r["decision_scores"],
+        )
+        for r in records
+    ]
+    commit = ss.compute_fast_slow_bins("decision", single, {"beta": [1]}, labels)
+    keys = ["subject", "bin", "speed", "n_trials", "mean_dt_s"]
+    commit = commit.query("window == 'pre_500ms'")[keys].reset_index(drop=True)
+    pd.testing.assert_frame_equal(rise[keys].reset_index(drop=True), commit)
+
+
+def test_fast_slow_bins_before_the_press_exact() -> None:
+    deltas, err = [1.0, 1.5], 1.1
+    named, labels = {"beta": [1]}, {("beta", 1): "urgency"}
+    press_records = _fast_slow_check_records(deltas, err)
+    for rec in press_records:
+        sc = rec["scores"]
+        rec["times"] = np.array([-0.7, -0.4, -0.2, 0.0, 0.2])
+        rec["scores"] = np.concatenate([sc[:, :, :1] + 100.0, sc, sc[:, :, :1] - 100.0], axis=2)
+    press = ss.compute_fast_slow_bins("enter", press_records, named, labels)
+    press = press.query("window == 'pre_500ms'").reset_index(drop=True)
+    assert set(press["lock"]) == {"enter"} and len(press) == 2 * C.QUINTILE_COUNT * 2
+    by_bin = press.set_index(["subject", "bin", "speed"])
+    cols = ["mean_score", "n_trials", "mean_dt_s"]
+    assert tuple(by_bin.loc[("H01", 1, "Fast"), cols]) == pytest.approx((1.25, 4, 0.66))
+    assert tuple(by_bin.loc[("H02", 5, "Slow"), cols]) == pytest.approx(((err - 1.0) / 4, 4, 1.3))
+    commit = ss.compute_fast_slow_bins(
+        "decision", _fast_slow_check_records(deltas, err), named, labels
+    )
+    keys = ["subject", "bin", "speed", "mean_score", "n_trials", "mean_dt_s"]
+    commit = commit.query("window == 'pre_500ms'")[keys].reset_index(drop=True)
+    pd.testing.assert_frame_equal(press[keys], commit)
 
 
 def test_commitment_dt_requires_identified_slope_and_minimum_trial_count() -> None:
@@ -763,18 +921,28 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         projected_variance_ratio={lk: 0.8 * evr for lk in C.PROJECT_LOCKS},
     )
     var_df = ss.summarize_projected_variance({"dss_sloreta": {"beta": var_in}}, top_k=3)
-    reg_df, q_df = ss.compute_commitment_dt_regression(
-        "dss_sloreta", _commit_records(4), {"beta": [1]}, {("beta", 1): "urgency"}, n_resamples=200
+    reg_args = ("dss_sloreta", _varied_commit_records(4), {"beta": [1]}, {("beta", 1): "urgency"})
+    reg_df, slopes_df, _ = ss.compute_commitment_dt_regression(*reg_args, n_resamples=200)
+    reg_shift, _, _ = ss.compute_commitment_dt_regression(
+        *reg_args, time_shift_s=C.COMMITMENT_SHIFT_S, n_resamples=200
     )
     save_table(layout.table("components", "anatomical_loadings.tsv"), anat_df)
     save_table(layout.table("components", "parcel_loadings.tsv"), parcel_df)
     save_table(layout.table("components", "naming_criteria.tsv"), naming)
-    save_table(layout.table("timecourses", "commit_level_vs_dt.tsv"), reg_df)
-    save_table(layout.table("timecourses", "commit_level_dt_quintiles.tsv"), q_df)
+    save_table(
+        layout.table(
+            "timecourses", "commit_level_vs_dt.tsv", "dss_sloreta", shift_s=C.COMMITMENT_SHIFT_S
+        ),
+        reg_shift,
+    )
     save_table(layout.table("variance", "projected_variance_by_lock.tsv"), var_df)
     assert layout.table("components", "naming_criteria.tsv").with_suffix(".json").is_file()
-    # A2b: Fast - Slow test and per-bin scores of beta PC1 for four participants.
-    fs_tables = {}
+    # A2b and A2e: Fast - Slow test, slopes on log decision time, and per-bin scores of beta
+    # PC1 for four participants before estimated commitment (decision), before the press
+    # (enter) and the rise to estimated commitment.
+    fs_tables = {"commit_level_vs_dt.tsv": reg_df, "commit_level_vs_dt_slopes.tsv": slopes_df}
+    for name, frame in fs_tables.items():
+        save_table(layout.table("timecourses", name), frame)
     fs_tables["shared_quintile_fast_vs_slow.tsv"] = _tsv(
         "timecourses",
         "shared_quintile_fast_vs_slow.tsv",
@@ -787,7 +955,12 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         "shared_quintile_fast_vs_slow_bins.tsv",
         "band component lock window subject bin speed mean_score n_trials mean_dt_s",
         [
-            ("beta", 1, "decision", "pre_500ms", f"H0{s}", b, sp, b + s + (sp == "Fast"), 9, b / 2)
+            ("beta", 1, lk, win, f"H0{s}", b, sp, b + s + (sp == "Fast") + off, 9, b / 2)
+            for lk, win, off in (
+                ("decision", "pre_500ms", 0),
+                ("enter", "pre_500ms", 2),
+                ("decision", "pre_500ms_minus_pre_go", -1),
+            )
             for s in range(1, 5)
             for b in range(1, C.QUINTILE_COUNT + 1)
             for sp in C.TASK_CONDITIONS
@@ -817,29 +990,52 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     stems, fig_dir = {p.stem for p in outputs if p.suffix == ".pdf"}, layout.figures_dir()
     assert len(stems) == 10
     assert {"panel_A2h_quintiles_go", "panel_A2h_quintiles_press"} <= stems
+    assert {"panel_A2b_matched_dt_fast_slow", "panel_A2e_commitment_checks"} <= stems
     req = (
         'β PC1 was named "urgency" because its score rose over the 1 s before the press',
         "these tests are not counted again as evidence for the name",
-        'pass the "urgency" rise test',
         "Hauk et al. 2011",
         "Visual inspection disagreed with the naming test",
+    )
+    urgency_sign = (
+        "Principal component sign is arbitrary; the score is multiplied by −1 where needed so "
+        'that the component named "urgency" rises before the press.'
     )
     for stem in stems:
         cap = (fig_dir / f"{stem}.caption.txt").read_text(encoding="utf-8")
         assert all(t in cap for t in req) and "bound" not in cap.lower()
         assert C.ASSIGNING_TESTS["urgency"] not in cap and "fixed before" not in cap
         assert "pre-registered" not in cap and "PR-B" not in cap
+        assert "oriented" not in cap.lower() and "fixed-threshold" not in cap
+        sign_text = urgency_sign if stem.startswith(("panel_A2b", "panel_A2e")) else "rise test"
+        assert sign_text in cap
     a2b = (fig_dir / "panel_A2b_matched_dt_fast_slow.caption.txt").read_text(encoding="utf-8")
+    commit = reg_df.query("outcome == 'commit_level' and speed_scope == 'all'").iloc[0]
     assert all(
         t in a2b
         for t in (
-            'tested only on the component named "urgency"',
+            'These tests were run only on the component named "urgency"',
             "p = 0.025, n = 4 participants; 3 of 4 have Fast > Slow",
             "not a test per bin",
+            "the 0.5 s before estimated commitment and the 0.5 s before the button press",
+            "split into five equal-count bins",
+            "with block and trial class as covariates",
+            "(450 ms on average across participants), so a window placed a fixed time before "
+            "the press samples a steeper part of the rise on short decisions",
+            f"Slope at estimated commitment: {commit['mean_beta_log_dt']:.2f} (95% CI "
+            f"{commit['ci95_low']:.2f} to {commit['ci95_high']:.2f}), t(3) = {commit['t']:.2f}",
+            "commitment slope minus press slope (paired t-test, bracket): ",
         )
     )
-    a2e = (fig_dir / "panel_A2e_commitment_level_vs_dt.caption.txt").read_text(encoding="utf-8")
-    assert all(t in a2e for t in ("20 ms", "170 ms", "200 ms", "fixed commitment threshold"))
+    a2e = (fig_dir / "panel_A2e_commitment_checks.caption.txt").read_text(encoding="utf-8")
+    assert all(
+        t in a2e
+        for t in (
+            "from 0.5 to 0.2 s before the go cue",
+            "with estimated commitment placed 0.1 s later",
+            "Student-t 95% confidence intervals",
+        )
+    )
     # Group cells: A2b only in the evoked-removed cell, no panel in the other.
     for cell in C.GROUP_STATE_SPACE_CELLS:
         save_table(layout.table("components", "naming_criteria.tsv", cell), naming)
