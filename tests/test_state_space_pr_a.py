@@ -53,18 +53,109 @@ def _make_urgency_class12(
     return _c12(times, sc, count=10)
 
 
+def _same_rise_records(
+    rl: list[float], em: list[float], *, sparse: int | None = None
+) -> list[dict[str, object]]:
+    """Enter-lock records whose trials have slope 2 + rl/2 (right) or - rl/2 (left), plus em/2
+    (Easy) or - em/2 (Misleading). Every group holds the same decision times, so the matched
+    draws take every trial and the matched contrasts equal rl and em exactly. Participant
+    ``sparse`` keeps 2 correct Easy trials per side and speed: 8 matched Easy - Misleading
+    trials per group, below the minimum of 10.
+    """
+    times = np.linspace(-1.0, 0.0, 21)
+    rows = [
+        (sp, cls, side, dt)
+        for sp in C.TASK_CONDITIONS
+        for cls in C.TRIAL_CLASSES
+        for side in (1, 2)
+        for dt in np.arange(600.0, 1200.0, 100.0)
+    ]
+    cols = "condition trial_class_name choice_side dt_ms".split()
+    base = pd.DataFrame(rows, columns=cols).assign(primary_analysis_eligible=True, isCorrect=True)
+    cls_term = base["trial_class_name"].map({"easy": 0.5, "ambiguous": 0.0, "misleading": -0.5})
+    side_term = np.where(base["choice_side"].eq(1), 0.5, -0.5)
+    out = []
+    for i, (a, b) in enumerate(zip(rl, em, strict=True)):
+        tr = base.copy()
+        if i == sparse:
+            tr.loc[tr["trial_class_name"].eq("easy") & tr["dt_ms"].gt(700.0), "isCorrect"] = False
+        slope = 2.0 + a * side_term + b * cls_term.to_numpy()
+        scores = (slope[:, None] * times)[None, :, :, None]
+        rec = dict(subject=f"H{i + 1:02d}", trials=tr, times=times, scores=scores)
+        out.append({**rec, "bands": ["beta"]})
+    return out
+
+
 def _urg_df(specs: list[tuple[str, int, float, bool]]) -> pd.DataFrame:
-    cols = "cell band component test_type contrast_or_class mean_val t equivalence_bound_dz passed"
+    cols = (
+        "cell band component test_type contrast_or_class mean_val t passed n_subjects "
+        "n_subjects_left_out ci90_low ci90_high ci90_max_abs rise_abs_mean_slope "
+        "ci90_max_abs_over_rise"
+    )
+    same = (16, 0, -0.1, 0.1, 0.1, 1.0, 0.1)
     rows = [
         ("dss_sloreta", b, c, *row)
         for b, c, t_val, ok in specs
         for row in (
-            ("rise_summary", "min_abs_t", 1.0, t_val, np.nan, ok),
-            ("equivalence", "right_minus_left", 0.0, 0.0, 0.2, True),
-            ("equivalence", "easy_minus_misleading", 0.0, 0.0, 0.2, True),
+            ("rise_summary", "min_abs_t", 1.0, t_val, ok, 16, *[np.nan] * 6),
+            ("same_rise", "right_minus_left", 0.0, np.nan, True, *same),
+            ("same_rise", "easy_minus_misleading", 0.0, np.nan, True, *same),
         )
     ]
     return pd.DataFrame(rows, columns=cols.split())
+
+
+def _fast_slow_records(offsets: list[tuple[float, float]]) -> list[dict[str, object]]:
+    """Fast and Slow share 20 decision times (plus 5 Slow trials outside the shared range).
+
+    Component k scores 2 * dt (s) + offsets[i][k] in Fast and 2 * dt in Slow trials.
+    """
+    dt_f = np.linspace(600.0, 1400.0, 20)
+    dts, conds = np.concatenate([dt_f, dt_f, np.full(5, 3000.0)]), ["Fast"] * 20 + ["Slow"] * 25
+    tr = pd.DataFrame(dict(primary_analysis_eligible=True, condition=conds, dt_ms=dts))
+    is_fast = np.array(conds) == "Fast"
+    out = []
+    for i, offs in enumerate(offsets):
+        y = 2.0 * (dts / 1000.0)[:, None] + np.where(is_fast[:, None], offs, 0.0)
+        sc = np.broadcast_to(y[None, :, None, :], (1, dts.size, 3, 2)).copy()
+        rec = dict(subject=f"H{i + 1:02d}", trials=tr, times=np.linspace(-0.2, 0.0, 3))
+        out.append({**rec, "scores": sc, "bands": ["beta"]})
+    return out
+
+
+def _fast_slow_check_records(deltas: list[float], err: float) -> list[dict[str, object]]:
+    """Fast and Slow share 20 decision times (600 to 1360 ms), four per matched bin.
+
+    Per bin, Fast holds Easy, Easy, Ambiguous, Misleading and Slow holds Easy, Ambiguous,
+    Misleading, Misleading; the last trial of each four is an error in both speeds. Score:
+    deltas[i] in Fast, plus 1 (Easy), 0 (Ambiguous) or -1 (Misleading), plus ``err`` on Slow
+    errors.
+    """
+    k = np.arange(20)
+    dts = np.tile(600.0 + 40.0 * k, 2)
+    conds = np.repeat(["Fast", "Slow"], 20)
+    fast_cls = np.array(["easy", "easy", "ambiguous", "misleading"])[k % 4]
+    slow_cls = np.array(["easy", "ambiguous", "misleading", "misleading"])[k % 4]
+    classes = np.concatenate([fast_cls, slow_cls])
+    correct = np.tile(k % 4 != 3, 2)
+    tr = pd.DataFrame(
+        dict(
+            primary_analysis_eligible=True,
+            isCorrect=correct,
+            condition=conds,
+            trial_class_name=classes,
+            dt_ms=dts,
+        )
+    )
+    cls_off = pd.Series(classes).map({"easy": 1.0, "ambiguous": 0.0, "misleading": -1.0})
+    err_off = np.where((conds == "Slow") & ~correct, err, 0.0)
+    out = []
+    for i, delta in enumerate(deltas):
+        y = np.where(conds == "Fast", delta, 0.0) + cls_off.to_numpy() + err_off
+        sc = np.broadcast_to(y[None, :, None, None], (1, dts.size, 3, 1)).copy()
+        rec = dict(subject=f"H{i + 1:02d}", trials=tr, times=np.linspace(-0.2, 0.0, 3))
+        out.append({**rec, "scores": sc, "bands": ["beta"]})
+    return out
 
 
 def _class12_trials_df() -> pd.DataFrame:
@@ -196,42 +287,54 @@ def test_inference_and_io_shared_helpers() -> None:
 
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])
-def test_urgency_gate_passes_both_signs_and_rejects_flip_or_bias(sign: float) -> None:
+def test_urgency_rise_passes_both_signs_and_rejects_flip(sign: float) -> None:
+    records = _same_rise_records([0.0] * 4, [0.0] * 4)
+
     def _run(**kw) -> pd.DataFrame:
         dat = {"beta": _make_urgency_class12(sign=sign, **kw)}
-        return ss.evaluate_urgency_gate("dss_sloreta", dat, {"beta": [1]}, min_samples=11)
+        return ss.evaluate_urgency_gate("dss_sloreta", dat, records, {"beta": [1]}, min_samples=11)
 
     urg, key = _run(), "contrast_or_class"
     by_c = urg.set_index(key)
-    eq = by_c.loc[["right_minus_left", "easy_minus_misleading"]]
-    assert bool(by_c.loc["min_abs_t", "passed"]) and eq["passed"].all()
+    assert bool(by_c.loc["min_abs_t", "passed"])
     assert float(by_c.loc["min_abs_t", "mean_val"]) == pytest.approx(sign * 2.0, abs=1e-10)
     assert ss.compute_display_signs(urg, pd.DataFrame())[("beta", 1)] == sign
-    exp_dz = [float(stats.t.ppf(0.95, 15) / 4.0)] * 2
-    assert eq["equivalence_bound_dz"].to_numpy() == pytest.approx(exp_dz, abs=1e-6)
     assert not bool(_run(flip_idx=3).set_index(key).loc["min_abs_t", "passed"])
-    assert not bool(_run(rl_diff=0.5).set_index(key).loc["right_minus_left", "passed"])
 
 
-def test_urgency_equivalence_requires_defined_standardized_bound() -> None:
-    times = np.linspace(-1.0, 0.0, 11)
-    slope = np.linspace(1.0, 2.0, 16)
-    scores = np.broadcast_to(
-        slope[:, None, None, None] * times[None, None, :, None],
-        (
-            len(slope),
-            12,
-            len(times),
-            1,
-        ),
-    )
+@pytest.mark.parametrize(
+    ("rl_shift", "em_shift", "passed"),
+    [(0.0, 0.0, (True, True)), (1.5, 0.0, (False, True)), (0.0, 1.5, (True, False))],
+)
+def test_urgency_same_rise_limit_relative_to_rise(
+    rl_shift: float, em_shift: float, passed: tuple[bool, bool]
+) -> None:
+    rl = rl_shift + np.linspace(-0.2, 0.3, 8)
+    em = em_shift + np.linspace(-0.3, 0.2, 8)
+    records = _same_rise_records(list(rl), list(em), sparse=0)
     table = ss.evaluate_urgency_gate(
-        "dss_sloreta", {"beta": _c12(times, scores, 5)}, {"beta": [1]}, min_samples=11
+        "dss_sloreta", {"beta": _make_urgency_class12()}, records, {"beta": [1]}, min_samples=11
     )
-    eq = table.query("test_type == 'equivalence'")
-    assert eq["equivalence_bound"].tolist() == [0.0, 0.0]
-    assert eq["equivalence_bound_dz"].isna().all()
-    assert eq["passed"].tolist() == [False, False]
+    same = table.query("test_type == 'same_rise'").set_index("contrast_or_class")
+    for label, vals, n_out, ok in (
+        ("right_minus_left", rl, 0, passed[0]),
+        ("easy_minus_misleading", em[1:], 1, passed[1]),
+    ):
+        half = float(stats.t.ppf(0.95, vals.size - 1) * vals.std(ddof=1) / np.sqrt(vals.size))
+        lo, hi = vals.mean() - half, vals.mean() + half
+        d_max = max(abs(lo), abs(hi))
+        row = same.loc[label]
+        assert (row["n_subjects"], row["n_subjects_left_out"], row["passed"]) == (
+            vals.size,
+            n_out,
+            ok,
+        )
+        cols = ["mean_val", "ci90_low", "ci90_high", "ci90_max_abs", "rise_abs_mean_slope"]
+        exp = [vals.mean(), lo, hi, d_max, 2.0]
+        assert row[cols].to_numpy(float) == pytest.approx(exp, abs=1e-9)
+        assert row["ci90_max_abs_over_rise"] == pytest.approx(d_max / 2.0, abs=1e-9)
+    rise = table.query("test_type == 'rise_summary'")
+    assert rise["passed"].all() and "equivalence_bound_dz" not in table
 
 
 def test_naming_gate_g1_ranking_gate_unmet_and_visual_check_schema() -> None:
@@ -259,6 +362,8 @@ def test_naming_gate_g1_ranking_gate_unmet_and_visual_check_schema() -> None:
     assert tuple(urg.loc[("beta", 2), cols]) == (1, "primary", "urgency")
     assert tuple(urg.loc[("beta", 1), cols]) == (2, "secondary_passer", "")
     assert tuple(urg.loc[("theta", 1), cols[1:]]) == ("gate_unmet", "")
+    same_cols = ["urgency_rl_ci90_max_abs_over_rise", "urgency_em_n", "urgency_rise_abs_mean_slope"]
+    assert tuple(urg.loc[("beta", 2), same_cols]) == (0.1, 16, 1.0)
     assert (naming["visual_check_status"] == "pending").all()
     assert (naming["visual_check_note"] == "").all()
     prov = naming.query("replicated == True and candidate_label in ('choice', 'evidence')")
@@ -348,23 +453,80 @@ def test_cluster_bh_uses_one_p_per_tested_component() -> None:
     pd.testing.assert_frame_equal(result[table.columns], table)
 
 
-def test_a2_shared_quintile_matched_dt_exact() -> None:
-    dt_f = np.linspace(600.0, 1400.0, 20)
-    dts, conds = np.concatenate([dt_f, dt_f, np.full(5, 3000.0)]), ["Fast"] * 20 + ["Slow"] * 25
-    y = 2.0 * (dts / 1000.0) + np.where(np.array(conds) == "Fast", 5.0, 2.0)
-    tr = pd.DataFrame(dict(primary_analysis_eligible=True, condition=conds, dt_ms=dts))
-    sc = np.broadcast_to(y[None, :, None, None], (1, dts.size, 3, 1)).copy()
-    base = dict(trials=tr, times=np.linspace(-0.2, 0.0, 3), scores=sc, bands=["beta"])
-    tied = {**base, "trials": tr.assign(dt_ms=1000.0)}
-    m1 = ss.compute_shared_quintile_fast_vs_slow(
+def test_fast_slow_gatekeeping_on_named_components_with_holm() -> None:
+    offsets = [(3.0, 0.5), (3.2, -0.4), (2.8, 0.3), (3.1, -0.2), (2.9, 0.1), (3.3, 0.6)]
+    records = _fast_slow_records(offsets)
+    tied = {**records[0], "trials": records[0]["trials"].assign(dt_ms=1000.0)}
+    labels = {("beta", 1): "urgency"}
+
+    def _run(named: dict[str, list[int]]) -> pd.DataFrame:
+        return ss.compute_shared_quintile_fast_vs_slow("decision", [*records, tied], named, labels)
+
+    schema = (
+        "band component assigned_label lock window n_subjects mean_diff ci95_low ci95_high t p "
+        "cohens_dz n_positive mean_n_common_bins n_subjects_excluded p_holm"
+    ).split()
+    none = _run({"beta": []})
+    assert none.empty and list(none.columns) == schema
+    one = _run({"beta": [1]}).set_index("window")
+    d1, d2 = (np.array([o[k] for o in offsets]) for k in (0, 1))
+    p1, p2 = (float(stats.ttest_1samp(d, 0.0).pvalue) for d in (d1, d2))
+    row = one.loc["pre_500ms"]
+    assert tuple(row[["band", "component", "assigned_label", "lock"]]) == (
+        "beta",
+        1,
+        "urgency",
         "decision",
-        [*([base] * 6), tied],
-        {"beta": [1]},
-        {("beta", 1): "urgency"},
     )
-    row = m1.set_index("window").loc["pre_500ms"]
-    assert float(row["mean_diff"]) == pytest.approx(3.0, abs=1e-10)
-    assert tuple(row[["n_subjects", "n_subjects_excluded", "mean_n_common_bins"]]) == (6, 1, 30 / 7)
+    assert (row["mean_diff"], row["p"], row["p_holm"]) == pytest.approx((d1.mean(), p1, p1))
+    exp = (6, 1, 6, 30 / 7)
+    got = ("n_subjects", "n_subjects_excluded", "n_positive", "mean_n_common_bins")
+    assert tuple(row[list(got)]) == pytest.approx(exp)
+    two = _run({"beta": [1, 2]}).query("window == 'pre_500ms'").set_index("component")
+    lo_p, hi_p = sorted((p1, p2))
+    holm = {lo_p: min(1.0, 2.0 * lo_p)}
+    holm[hi_p] = max(holm[lo_p], hi_p)
+    assert two["p_holm"].tolist() == pytest.approx([holm[p1], holm[p2]])
+    assert two["mean_diff"].tolist() == pytest.approx([d1.mean(), d2.mean()])
+
+
+def test_fast_slow_checks_and_per_bin_table_exact() -> None:
+    deltas, err = [1.0 + 0.1 * i for i in range(6)], 1.1
+    records = _fast_slow_check_records(deltas, err)
+    order = {f"H{i + 1:02d}": ("fast" if i % 2 == 0 else "slow") for i in range(6)}
+    named, labels = {"beta": [1]}, {("beta", 1): "urgency"}
+    planned = np.array(deltas) + 0.25 - (err - 1.0) / 4.0
+    test = ss.compute_shared_quintile_fast_vs_slow("decision", records, named, labels)
+    assert test.set_index("window").loc["pre_500ms", "mean_diff"] == pytest.approx(planned.mean())
+    checks = ss.compute_fast_slow_checks("decision", records, named, labels, order)
+    chk = checks.query("window == 'pre_500ms'").set_index("check")
+    v_f, v_s = planned[::2], planned[1::2]
+    exp_mean = {
+        "correct_trials_only": np.mean(deltas) + 2.0 / 3.0,
+        "trial_class_matched": np.mean(deltas) - 2.0 * err / 11.0,
+        "fast_block_first": v_f.mean(),
+        "slow_block_first": v_s.mean(),
+        "fast_first_minus_slow_first": v_f.mean() - v_s.mean(),
+        "adjusted_for_block_order": 0.5 * (v_f.mean() + v_s.mean()),
+    }
+    assert list(chk.index) == list(exp_mean)
+    assert chk["mean_diff"].to_numpy() == pytest.approx(list(exp_mean.values()), abs=1e-10)
+    assert chk["n_subjects"].tolist() == [6, 6, 3, 3, 6, 6]
+    assert (chk["n_subjects_excluded"] == 0).all()
+    pooled_var = 0.5 * (v_f.var(ddof=1) + v_s.var(ddof=1))
+    welch_t = (v_f.mean() - v_s.mean()) / np.sqrt(v_f.var(ddof=1) / 3 + v_s.var(ddof=1) / 3)
+    adj_t = 0.5 * (v_f.mean() + v_s.mean()) / (0.5 * np.sqrt(pooled_var * (2.0 / 3.0)))
+    assert chk.loc["fast_first_minus_slow_first", "t"] == pytest.approx(welch_t, abs=1e-9)
+    assert chk.loc["adjusted_for_block_order", "t"] == pytest.approx(adj_t, abs=1e-9)
+    bins = ss.compute_fast_slow_bins("decision", records, named, labels)
+    first = bins.query("window == 'pre_500ms' and subject == 'H01'").set_index(["bin", "speed"])
+    assert len(bins) == 6 * 2 * C.QUINTILE_COUNT * 2
+    assert tuple(first.loc[(1, "Fast"), ["mean_score", "n_trials", "mean_dt_s"]]) == pytest.approx(
+        (deltas[0] + 0.25, 4, 0.66)
+    )
+    assert tuple(first.loc[(5, "Slow"), ["mean_score", "n_trials", "mean_dt_s"]]) == pytest.approx(
+        ((err - 1.0) / 4.0, 4, 1.3)
+    )
 
 
 def test_addition2_commitment_and_rise_ols_decouples_speed_offset() -> None:
@@ -624,11 +786,24 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     save_table(layout.table("timecourses", "commit_level_dt_quintiles.tsv"), q_df)
     save_table(layout.table("variance", "projected_variance_by_lock.tsv"), var_df)
     assert layout.table("components", "naming_criteria.tsv").with_suffix(".json").is_file()
+    # A2b: Fast - Slow test and per-bin scores of beta PC1 for four participants.
     _tsv(
         "timecourses",
         "shared_quintile_fast_vs_slow.tsv",
-        "band component lock window mean_diff ci95_low ci95_high q_fdr",
-        [("beta", 1, "decision", "pre_500ms", 0.4, 0.1, 0.7, 0.01)],
+        "band component lock window n_subjects mean_diff ci95_low ci95_high t p n_positive "
+        "n_subjects_excluded p_holm",
+        [("beta", 1, "decision", "pre_500ms", 4, 0.4, 0.1, 0.7, 4.2, 0.0246, 3, 0, 0.0246)],
+    )
+    _tsv(
+        "timecourses",
+        "shared_quintile_fast_vs_slow_bins.tsv",
+        "band component lock window subject bin speed mean_score n_trials mean_dt_s",
+        [
+            ("beta", 1, "decision", "pre_500ms", f"H0{s}", b, sp, b + s + (sp == "Fast"), 9, b / 2)
+            for s in range(1, 5)
+            for b in range(1, C.QUINTILE_COUNT + 1)
+            for sp in C.TASK_CONDITIONS
+        ],
     )
     cl_cols = "band component lock contrast t_start_s t_end_s p_cluster q_fdr"
     for lk in ("decision", *C.QUINTILE_LOCKS):
@@ -681,6 +856,15 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         cap = (fig_dir / f"{stem}.caption.txt").read_text(encoding="utf-8")
         assert all(t in cap for t in req) and "bound" not in cap.lower()
         assert "pre-registered" not in cap and "PR-B" not in cap
+    a2b = (fig_dir / "panel_A2b_matched_dt_fast_slow.caption.txt").read_text(encoding="utf-8")
+    assert all(
+        t in a2b
+        for t in (
+            'tested only on the component named "urgency"',
+            "p = 0.025, n = 4 participants; 3 of 4 have Fast > Slow",
+            "not a test per bin",
+        )
+    )
     a2e = (fig_dir / "panel_A2e_commitment_level_vs_dt.caption.txt").read_text(encoding="utf-8")
     assert all(t in a2e for t in ("20 ms", "170 ms", "200 ms", "fixed commitment threshold"))
     cell = C.GROUP_STATE_SPACE_CELLS[0]
