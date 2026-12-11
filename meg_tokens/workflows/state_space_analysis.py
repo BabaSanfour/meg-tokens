@@ -306,13 +306,6 @@ def _subject_power(
                         selected, side, groups, len(const.TASK_CONDITIONS)
                     ).astype(np.float32)
                 del selected
-                if lock == "go":
-                    ep, side, group, times["peri_token"] = lateralization.peri_token_epochs(
-                        diff[rows], tr.iloc[rows], dec_times, press_s, groups
-                    )
-                    lat[band, lock, "peri_token"] = lateralization.hemisphere_lateralization(
-                        ep, side, group, len(const.TASK_CONDITIONS)
-                    ).astype(np.float32)
                 if fit_level:
                     values = power[..., level].mean(-1)[meta.index]
                     slopes[band, "region_360", "unflipped", lock] = stats.fit_log_dt_slope(
@@ -522,33 +515,21 @@ def _run_cell(
 
     lat, times = stack("lat"), results[0]["times"]
     seq = np.random.SeedSequence(const.LATERALIZATION_SEED)
-    for name, frame in (
-        (
-            "frame_choice_clusters.tsv",
-            lateralization.frame_cluster_table(
-                {k: v for k, v in lat.items() if k[2] == "choice"},
-                times,
-                "frame",
-                adj_180,
-                stems,
-                seq,
-                workers,
-            ),
-        ),
-        (
-            "planned_roi_summary.tsv",
-            lateralization.roi_summary_table(
-                lat,
-                times,
-                rois,
-                np.array([r["dt_s"] for r in results]),
-                seq,
-                workers,
-            ),
-        ),
-        ("planned_roi_curves.tsv", lateralization.roi_curve_table(lat, times, rois)),
-    ):
-        emit("lateralization", name, frame)
+    choice_lat = {k: v for k, v in lat.items() if k[2] == "choice"}
+    dt_arr = np.array([r["dt_s"] for r in results])
+    emit(
+        "lateralization",
+        "frame_choice_clusters.tsv",
+        lateralization.frame_cluster_table(choice_lat, times, adj_180, stems, seq, workers),
+    )
+    emit(
+        "lateralization",
+        "planned_roi_summary.tsv",
+        lateralization.roi_summary_table(lat, times, rois, dt_arr, seq, workers),
+    )
+    emit(
+        "lateralization", "planned_roi_curves.tsv", lateralization.roi_curve_table(lat, times, rois)
+    )
 
     if not shift_s:
 
@@ -594,47 +575,43 @@ def _run_cell(
         targets = results[0]["targets"]
         r2 = pd.concat([r["fit"]["r2"] for r in results], ignore_index=True)
         evidence_cv = evidence.single_regressor_table(r2, cell, replicated)
-        for name, frame in (
-            ("single_regressor_cv_r2.tsv", evidence_cv),
-            (
-                "single_regressor_decile_profiles.tsv",
-                evidence.decile_table([r["fit"]["deciles"] for r in results], targets),
+        emit("evidence_regressors", "single_regressor_cv_r2.tsv", evidence_cv)
+        emit(
+            "evidence_regressors",
+            "single_regressor_decile_profiles.tsv",
+            evidence.decile_table([r["fit"]["deciles"] for r in results], targets),
+        )
+        emit(
+            "evidence_regressors", "cv_r2_comparison.tsv", evidence.comparison_table(r2, replicated)
+        )
+        emit(
+            "evidence_regressors",
+            "regional_180pair_clusters.tsv",
+            evidence.regional_cluster_table(
+                [r["fit"]["delta"] for r in results],
+                targets,
+                times["evidence"],
+                adj_180,
+                stems,
+                const.EVIDENCE_SEED,
+                workers,
             ),
-            ("cv_r2_comparison.tsv", evidence.comparison_table(r2, replicated)),
-            (
-                "regional_180pair_clusters.tsv",
-                evidence.regional_cluster_table(
-                    [r["fit"]["delta"] for r in results],
-                    targets,
-                    times["evidence"],
-                    adj_180,
-                    stems,
-                    const.EVIDENCE_SEED,
-                    workers,
-                ),
-            ),
-            (
-                "collinearity_vif.tsv",
-                evidence.vif_table([row for r in results for row in r["fit"]["vif"]]),
-            ),
-        ):
-            emit("evidence_regressors", name, frame)
+        )
+        emit(
+            "evidence_regressors",
+            "collinearity_vif.tsv",
+            evidence.vif_table([row for r in results for row in r["fit"]["vif"]]),
+        )
 
     if not shift_s:
         frame, band, roi = const.ALIGNMENT_ROIS[0]
-        gate = alignment.loc[
-            alignment["frame"].eq(frame)
-            & alignment["roi_band"].eq(band)
-            & alignment["roi_group"].eq(roi)
-        ]
+        gate = alignment.query("frame == @frame and roi_band == @band and roi_group == @roi")
+        ref_path = layout.table("components", "naming_criteria.tsv")
         reference_naming = (
             None
             if full
             else load_table(
-                require_file(
-                    layout.table("components", "naming_criteria.tsv"),
-                    purpose=f"{const.DEFAULT_STATE_SPACE_CELL} naming criteria",
-                )
+                require_file(ref_path, purpose=f"{const.DEFAULT_STATE_SPACE_CELL} naming")
             )
         )
         naming_df = stats.build_naming_criteria(
@@ -669,17 +646,10 @@ def _run_cell(
             decision_clusters = clusters
 
     primary = naming_df.loc[naming_df["gate_status"].eq("primary")]
-    named = {
-        label: {
-            band: primary.loc[
-                primary["band"].eq(band) & primary["candidate_label"].eq(label), "component"
-            ]
-            .astype(int)
-            .tolist()
-            for band in bands
-        }
-        for label in ("urgency", "choice")
-    }
+    by_lbl = primary.groupby(["candidate_label", "band"])["component"].apply(
+        lambda s: list(map(int, s))
+    )
+    named = {lbl: {b: by_lbl.get((lbl, b), []) for b in bands} for lbl in ("urgency", "choice")}
     urgency_named = named["urgency"] if cell in const.FAST_SLOW_CELLS else {}
     choice_named = named["choice"] if full else {}
     trials = pd.DataFrame()
@@ -701,20 +671,23 @@ def _run_cell(
         reg_df, slopes_df = stats.compute_commitment_dt_regression(
             cell, urgency_trials, time_shift_s=shift_s
         )
-        for name, frame in (
-            (
-                "shared_quintile_fast_vs_slow.tsv",
-                stats.compute_shared_quintile_fast_vs_slow(urgency_trials),
-            ),
-            (
-                "shared_quintile_fast_vs_slow_checks.tsv",
-                stats.compute_fast_slow_checks(urgency_trials, first_condition),
-            ),
-            ("shared_quintile_fast_vs_slow_bins.tsv", stats.compute_fast_slow_bins(urgency_trials)),
-            ("commit_level_vs_dt.tsv", reg_df),
-            ("commit_level_vs_dt_slopes.tsv", slopes_df),
-        ):
-            emit("timecourses", name, frame)
+        emit(
+            "timecourses",
+            "shared_quintile_fast_vs_slow.tsv",
+            stats.compute_shared_quintile_fast_vs_slow(urgency_trials),
+        )
+        emit(
+            "timecourses",
+            "shared_quintile_fast_vs_slow_checks.tsv",
+            stats.compute_fast_slow_checks(urgency_trials, first_condition),
+        )
+        emit(
+            "timecourses",
+            "shared_quintile_fast_vs_slow_bins.tsv",
+            stats.compute_fast_slow_bins(urgency_trials),
+        )
+        emit("timecourses", "commit_level_vs_dt.tsv", reg_df)
+        emit("timecourses", "commit_level_vs_dt_slopes.tsv", slopes_df)
     if any(choice_named.values()):
         choice_trials = trials.loc[trials["choice"]]
         reg, slopes = stats.compute_commitment_dt_regression(
@@ -726,13 +699,14 @@ def _run_cell(
             signs,
             time_shift_s=shift_s,
         )
-        for name, frame in (
-            ("toward_chosen_errors.tsv", errors),
-            ("toward_chosen_commit_vs_dt.tsv", reg),
-            ("toward_chosen_commit_vs_dt_slopes.tsv", slopes),
-            ("toward_chosen_commit_dt_fifths.tsv", stats.toward_chosen_fifths(choice_trials)),
-        ):
-            emit("timecourses", name, frame)
+        emit("timecourses", "toward_chosen_errors.tsv", errors)
+        emit("timecourses", "toward_chosen_commit_vs_dt.tsv", reg)
+        emit("timecourses", "toward_chosen_commit_vs_dt_slopes.tsv", slopes)
+        emit(
+            "timecourses",
+            "toward_chosen_commit_dt_fifths.tsv",
+            stats.toward_chosen_fifths(choice_trials),
+        )
         path = layout.table("timecourses", "toward_chosen_error_curves.h5", cell, shift_s=shift_s)
         outputs.append(_write_h5(path, curves, {"cell": cell, "time_shift_s": shift_s}))
     emit(

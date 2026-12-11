@@ -207,8 +207,7 @@ def test_evidence_cv_r2_and_lateralization_exact():
     tables, rec = analysis_tables(), records()[0]
     tr = rec["decision_trials"]
     x, y = rec["ev_x"][None, :, None, None], (2.0 * rec["ev_x"] + 1.0)[:, None, None]
-    strata = tr["trial_class_name"].to_numpy()
-    r2_e = ev.nested_cv_r2(y, x, strata, C.EVIDENCE_SEED, np.ones(1, bool))
+    r2_e = ev.cv_r2_by_speed(y, {"e": x}, tr, C.EVIDENCE_SEED)["e"]
     assert r2_e["nested"] == pytest.approx(1.0, abs=1e-12)
     cv = tables["evidence_regressors/single_regressor_cv_r2"].query("lag_mode == 'nested'")
     pc3_e = cv.query("component == 3 and regressor == 'e_filt_spatial'").iloc[0]

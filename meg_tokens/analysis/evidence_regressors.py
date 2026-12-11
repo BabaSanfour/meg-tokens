@@ -10,11 +10,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from coco_pipe.dim_reduction import cluster_p_adjust, grouped_p_adjust
+from coco_pipe.dim_reduction import cluster_p_adjust, grouped_p_adjust, nested_cv_ols_r2
 import numpy as np
 import pandas as pd
 from scipy import stats
-from sklearn.model_selection import StratifiedKFold
 
 from meg_tokens.analysis.lateralization import SPATIAL_RENAME, cluster_rows
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
@@ -59,57 +58,6 @@ def lagged_samples(
     return np.where(ok, reg[rows, np.where(ok, idx, 0).astype(int)], np.nan)
 
 
-def _fit_predict(
-    x: np.ndarray, y: np.ndarray, m: np.ndarray, train: np.ndarray, test: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Per-sample OLS on ``train``; squared test residuals and squared deviations from train mean.
-
-    ``x`` is ``(n, T, p)``, ``y`` ``(n, T, q)`` with zeros where ``m`` (``(n, T)``) is False.
-    """
-    xd = np.concatenate([np.ones(x.shape[:2] + (1,)), np.nan_to_num(x)], axis=2)
-    mt = m[train][..., None]
-    xt = xd[train] * mt
-    beta = np.linalg.pinv(np.einsum("ntp,ntr->tpr", xt, xt)) @ np.einsum(
-        "ntp,ntq->tpq", xt, y[train]
-    )
-    y_bar = (y[train] * mt).sum(0) / np.maximum(mt.sum(0), 1)
-    resid = (y[test] - np.einsum("ntp,tpq->ntq", xd[test], beta)) * m[test][..., None]
-    dev = (y[test] - y_bar) * m[test][..., None]
-    return (resid**2).sum(0), (dev**2).sum(0)
-
-
-def nested_cv_r2(
-    y: np.ndarray, x: np.ndarray, strata: np.ndarray, seed: int, valid: np.ndarray
-) -> dict[str, np.ndarray]:
-    """Pooled out-of-fold R2 with an inner-CV lag choice per outer fold and target.
-
-    ``x`` is ``(n_lags, n, T, p)``; ``y`` ``(n, T, q)``; ``valid`` marks the ``T`` samples used to
-    rank lags. Returns ``nested`` ``(T, q)``, ``fixed`` ``(n_lags, T, q)`` and ``lag_idx``.
-    """
-    n_lag = x.shape[0]
-    masks = np.isfinite(x).all(axis=3) & np.isfinite(y).all(axis=2)[None]
-    y0 = np.nan_to_num(y)
-    outer = StratifiedKFold(const.EVIDENCE_OUTER_FOLDS, shuffle=True, random_state=seed)
-    ss = np.zeros((2, n_lag + 1) + y.shape[1:])
-    lag_idx = []
-    for train, test in outer.split(y, strata):
-        inner = StratifiedKFold(const.EVIDENCE_INNER_FOLDS, shuffle=True, random_state=seed)
-        inner_ss = np.zeros((2, n_lag) + y.shape[1:])
-        for i_tr, i_te in inner.split(train, strata[train]):
-            for lg in range(n_lag):
-                fit = _fit_predict(x[lg], y0, masks[lg], train[i_tr], train[i_te])
-                inner_ss[:, lg] += np.stack(fit)
-        inner_r2 = 1.0 - inner_ss[0] / inner_ss[1]
-        score = np.nanmean(np.where(valid[:, None], inner_r2, np.nan), axis=1)
-        best = np.argmax(np.nan_to_num(score, nan=-np.inf), axis=0)
-        lag_idx.append(best)
-        fold = np.stack([_fit_predict(x[lg], y0, masks[lg], train, test) for lg in range(n_lag)])
-        ss[:, :n_lag] += fold.transpose(1, 0, 2, 3)
-        ss[:, n_lag] += np.take_along_axis(fold, best[None, None, None, :], axis=0)[0]
-    r2 = 1.0 - ss[0] / ss[1]
-    return {"nested": r2[n_lag], "fixed": r2[:n_lag], "lag_idx": np.asarray(lag_idx)}
-
-
 def collinearity_rows(
     x: np.ndarray, trials: pd.DataFrame, lags_ms: Sequence[int]
 ) -> list[dict[str, Any]]:
@@ -124,20 +72,14 @@ def collinearity_rows(
             pts = x[lg, pos].reshape(-1, 2)
             pts = pts[np.isfinite(pts).all(axis=1)]
             r = np.corrcoef(pts.T)[0, 1] if len(pts) > 2 else np.nan
-            rows.append(
-                {
-                    "condition": cond,
-                    "trial_class": cls,
-                    "lag_ms": lag,
-                    "r": r,
-                    "vif": 1.0 / (1.0 - r**2),
-                }
-            )
+            with np.errstate(divide="ignore", invalid="ignore"):
+                vif = 1.0 / (1.0 - r**2)
+            rows.append({"condition": cond, "trial_class": cls, "lag_ms": lag, "r": r, "vif": vif})
     return rows
 
 
 def decile_profile(reg: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Mean regressor and mean ``y`` per regressor decile: ``(10, 1 + q)`` from ``(n, T)``, ``(n, T, q)``."""
+    """Mean regressor and mean ``y`` per decile: ``(10, 1 + q)`` from ``(n, T)``, ``(n, T, q)``."""
     ok = np.isfinite(reg) & np.isfinite(y).all(axis=2)
     vals, ys = reg[ok], y[ok]
     if vals.size < const.DECILE_COUNT:
@@ -145,13 +87,6 @@ def decile_profile(reg: np.ndarray, y: np.ndarray) -> np.ndarray:
     dec = pd.qcut(pd.Series(vals).rank(method="first"), const.DECILE_COUNT, labels=False)
     frame = pd.DataFrame(np.column_stack([vals, ys])).groupby(dec.to_numpy()).mean()
     return frame.to_numpy()
-
-
-def _speed_groups(trials: pd.DataFrame, pooled: bool) -> list[np.ndarray]:
-    if pooled:
-        return [np.arange(len(trials))]
-    speeds = trials["condition"].to_numpy()
-    return [np.flatnonzero(speeds == cond) for cond in const.TASK_CONDITIONS]
 
 
 def cv_r2_by_speed(
@@ -172,13 +107,27 @@ def cv_r2_by_speed(
     usable = np.isfinite(y).all(axis=2)
     for x in models.values():
         usable &= np.isfinite(x[0]).all(axis=2)
+    speeds = trials["condition"].to_numpy()
+    groups = (
+        [np.arange(len(trials))]
+        if pooled
+        else [np.flatnonzero(speeds == cond) for cond in const.TASK_CONDITIONS]
+    )
     out: dict[str, dict[str, list[np.ndarray]]] = {n: {"nested": [], "fixed": []} for n in models}
-    for rows in _speed_groups(trials, pooled):
+    for rows in groups:
         valid = usable[rows].sum(0) >= const.EVIDENCE_MIN_TRIALS
         if not valid.any():
             continue
         for name, x in models.items():
-            fit = nested_cv_r2(y[rows], x[:, rows], strata[rows], seed, valid)
+            fit = nested_cv_ols_r2(
+                x[:, rows],
+                y[rows],
+                strata=strata[rows],
+                n_outer_splits=const.EVIDENCE_OUTER_FOLDS,
+                n_inner_splits=const.EVIDENCE_INNER_FOLDS,
+                selection_mask=valid,
+                random_state=seed,
+            )
             out[name]["nested"].append(np.where(valid[:, None], fit["nested"], np.nan))
             out[name]["fixed"].append(np.where(valid[None, :, None], fit["fixed"], np.nan))
     return {
@@ -221,49 +170,30 @@ def subject_evidence_fit(
         "spd_pooled": regs["spd"][..., None],
     }
     r2_pooled = cv_r2_by_speed(y, unit_gain, trials, seed, pooled=True)
+    pcs = targets["target_type"].eq("component").to_numpy()
+    pc_targets = targets.loc[pcs]
     frames = []
     with np.errstate(invalid="ignore"):
         for name, fit in {**r2, **r2_commit, **r2_pooled}.items():
             frames.append(
                 targets.assign(model=name, lag_ms=np.nan, r2=np.nanmean(fit["nested"], 0))
             )
-            if name in r2:
+            if name in const.EVIDENCE_GATE_MODELS and name in r2:
                 for lg, lag in enumerate(const.EVIDENCE_LAGS_MS):
-                    vals = np.nanmean(fit["fixed"][lg], 0)
-                    frames.append(targets.assign(model=name, lag_ms=float(lag), r2=vals))
+                    vals = np.nanmean(fit["fixed"][lg, :, pcs], 0)
+                    frames.append(pc_targets.assign(model=name, lag_ms=float(lag), r2=vals))
     pairs = targets["target_type"].eq("pair").to_numpy()
     joint = np.stack([regs["e_filt"], regs["spd"]], axis=3)
-    pcs = targets["target_type"].eq("component").to_numpy()
     return {
         "r2": pd.concat(frames, ignore_index=True),
         "delta": {
             f"{a}_vs_{b}": r2[a]["nested"][:, pairs] - r2[b]["nested"][:, pairs]
             for a, b in const.EVIDENCE_CONTRASTS
-            if a in r2 and b in r2
-        },
+        }
+        if r2
+        else {},
         "vif": collinearity_rows(joint, trials, const.EVIDENCE_LAGS_MS),
         "deciles": {r: decile_profile(regs[r][0], y[..., pcs]) for r in const.EVIDENCE_GATE_MODELS},
-    }
-
-
-def _one_sided_row(vals: np.ndarray) -> dict[str, Any]:
-    """Mean CV R2, its 95% CI, and one-sided t and Wilcoxon signed-rank p values for R2 > 0."""
-    vals = vals[np.isfinite(vals)]
-    st = one_sample_statistics(vals)
-    wilcoxon = (
-        stats.wilcoxon(vals, alternative="greater").pvalue
-        if len(vals) >= 2 and vals.any()
-        else np.nan
-    )
-    return {
-        "n_subjects": st["n_subjects"],
-        "mean_cv_r2": st["mean"],
-        "ci95_low": st["ci95_low"],
-        "ci95_high": st["ci95_high"],
-        "t": st["t"],
-        "p_gt0": float(stats.t.sf(st["t"], st["n_subjects"] - 1)),
-        "p_wilcoxon_gt0": float(wilcoxon),
-        "cohens_dz": st["cohens_dz"],
     }
 
 
@@ -282,6 +212,14 @@ def single_regressor_table(
     for (band, comp, model, lag), grp in pcs.loc[keep].groupby(
         ["band", "target", "model", "lag_ms"], dropna=False, sort=True
     ):
+        vals = grp["r2"].to_numpy(dtype=float)
+        vals = vals[np.isfinite(vals)]
+        st = one_sample_statistics(vals)
+        wilcoxon = (
+            stats.wilcoxon(vals, alternative="greater").pvalue
+            if len(vals) >= 2 and vals.any()
+            else np.nan
+        )
         rows.append(
             {
                 "cell": cell,
@@ -292,7 +230,14 @@ def single_regressor_table(
                 "regressor": f"{model}_spatial",
                 "lag_mode": "nested" if np.isnan(lag) else "fixed",
                 "lag_ms": lag,
-                **_one_sided_row(grp["r2"].to_numpy(dtype=float)),
+                "n_subjects": st["n_subjects"],
+                "mean_cv_r2": st["mean"],
+                "ci95_low": st["ci95_low"],
+                "ci95_high": st["ci95_high"],
+                "t": st["t"],
+                "p_gt0": float(stats.t.sf(st["t"], st["n_subjects"] - 1)),
+                "p_wilcoxon_gt0": float(wilcoxon),
+                "cohens_dz": st["cohens_dz"],
             }
         )
     columns = (
@@ -309,9 +254,9 @@ def single_regressor_table(
 
 
 def comparison_table(r2: pd.DataFrame, replicated: Mapping[str, Sequence[int]]) -> pd.DataFrame:
-    """Paired CV R2 contrasts on replicated components and planned regions (nested lags).
+    """Paired CV R2 contrasts on replicated components and cortical regions (nested lags).
 
-    BH families: components over replicated x the three model contrasts; each planned region
+    BH families: components over replicated x the three model contrasts; each cortical region
     over bands x those contrasts; the commitment-window and unit-gain contrasts apart.
     """
     sets = {
@@ -346,11 +291,9 @@ def comparison_table(r2: pd.DataFrame, replicated: Mapping[str, Sequence[int]]) 
                         "band": band,
                         "target": f"PC{int(target)}" if ttype == "component" else target,
                         "target_type": ttype,
-                        "roi_group": "" if ttype == "component" else target,
                         "lock": "decision",
                         "model_a": a,
                         "model_b": b,
-                        "lag_ms": np.nan,
                         "mean_r2_a": float(np.nanmean(grp[a])),
                         "mean_r2_b": float(np.nanmean(grp[b])),
                         "family": f"{kind}:{'' if ttype == 'component' else target}",
@@ -419,12 +362,7 @@ def regional_cluster_table(
     for contrast in deltas[0]:
         for band in dict.fromkeys(pair_bands):
             data = np.stack([d[contrast][:, pair_bands == band] for d in deltas])
-            prefix = {
-                "band": band,
-                "lock": "decision",
-                "model_contrast": contrast,
-                "lag_ms": np.nan,
-            }
+            prefix = {"band": band, "lock": "decision", "model_contrast": contrast}
             rows += cluster_rows(
                 data, times, prefix, seed_seq, n_jobs, adjacency=adj_180, space_labels=stems
             )
@@ -440,7 +378,6 @@ __all__ = [
     "decile_profile",
     "decile_table",
     "lagged_samples",
-    "nested_cv_r2",
     "regional_cluster_table",
     "single_regressor_table",
     "spatial_regressors",

@@ -155,20 +155,18 @@ def separation_figure(layout: Layout, steps: Steps, naming: DF, out: Path, press
                 scores = sign * grp["class12_scores"][:, :, :, comp - 1]
             ax = next(panels)
             ax.axvspan(0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0)
-            curves = [
-                (
-                    scores[:, [idx[f"{sp}-{cls}-{sd}"] for sp in const.TASK_CONDITION_KEYS]].mean(
-                        1
-                    ),
-                    {
+            curves = []
+            for cls in const.TRIAL_CLASSES:
+                for sd in const.SIDE_LABELS:
+                    m = scores[
+                        :, [idx[f"{sp}-{cls}-{sd}"] for sp in const.TASK_CONDITION_KEYS]
+                    ].mean(1)
+                    kw = {
                         "color": CLASS[cls],
                         "ls": style.SIDE_LINESTYLES[sd],
                         "label": f"{cls.capitalize()} · {sd.capitalize()}",
-                    },
-                )
-                for cls in const.TRIAL_CLASSES
-                for sd in const.SIDE_LABELS
-            ]
+                    }
+                    curves.append((m, kw))
             _condition_curves(ax, times, curves)
             ax.set(title=title, xlabel="Time (s)", ylabel="Score (a.u.)")
             ax.legend(ncols=2, fontsize=5)
@@ -211,36 +209,30 @@ def class_paths_figure(
                 fig = plt.figure(figsize=(4.7, 4.2))
                 ax = fig.add_axes((0.02, 0.16, 0.92, 0.80), projection="3d", computed_zorder=False)
                 limits = [np.zeros((1, 3))]
-                for name, path, first, press, clipped in zip(
+                z = zip(
                     grp["class_names"].asstr()[:],
                     paths,
                     grp["t_first_token_s"][:],
                     grp["t_press_s"][:],
                     grp["first_token_clipped"][:],
                     strict=True,
-                ):
+                )
+                for name, path, first, press, clipped in z:
                     if not np.isfinite(path).any() or not np.isfinite(first + press):
                         continue
                     cls, side = name.split("-")
                     lo = 0 if clipped else np.argmin(np.abs(times - first))
                     hi = np.argmin(np.abs(times - press))
                     t = times[lo : hi + 1]
-                    scores = pd.DataFrame(path[lo : hi + 1].T)
-                    xy = apply_pca_score_baseline(t, scores, n_points=1).to_numpy().T
+                    xy = apply_pca_score_baseline(t, pd.DataFrame(path[lo : hi + 1].T), n_points=1)
+                    xy = xy.to_numpy().T
                     limits.append(xy)
                     rgb = to_rgb(CLASS[cls])
                     segments = np.stack([xy[:-1], xy[1:]], axis=1)
                     alpha = np.linspace(0.25, 1, len(segments)) ** 1.2
-                    keep = np.ones(len(segments), dtype=bool)
-                    if side == "left":
-                        keep = ((t[:-1] - t[0]) // 0.04) % 2 == 0
-                    ax.add_collection3d(
-                        Line3DCollection(
-                            segments[keep],
-                            colors=[(*rgb, a) for a in alpha[keep]],
-                            lw=1.2,
-                        )
-                    )
+                    keep = ((t[:-1] - t[0]) // 0.04) % 2 == 0 if side == "left" else slice(None)
+                    cols = [(*rgb, a) for a in alpha[keep]]
+                    ax.add_collection3d(Line3DCollection(segments[keep], colors=cols, lw=1.2))
                     marks = [(xy[-1], "D")]
                     if t[0] <= 0 <= t[-1]:
                         marks.append((xy[np.argmin(np.abs(t))], "o"))
@@ -259,17 +251,17 @@ def class_paths_figure(
                 for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
                     axis.set_pane_color((1, 1, 1, 0))
                     axis.set_major_locator(MaxNLocator(nbins=3))
-                classes = [({"color": co}, c.capitalize()) for c, co in CLASS.items()]
-                sides = [
+                cls_k = [({"color": co}, c.capitalize()) for c, co in CLASS.items()]
+                sd_k = [
                     ({"ls": ls, "color": style.INK}, s.title())
                     for s, ls in style.SIDE_LINESTYLES.items()
                 ]
-                events = [
-                    ({"lw": 0, "marker": m, "color": style.INK}, name)
-                    for m, name in (("s", "Origin"), ("o", "Commitment"), ("D", "Press"))
+                ev_k = [
+                    ({"lw": 0, "marker": m, "color": style.INK}, n)
+                    for m, n in (("s", "Origin"), ("o", "Commitment"), ("D", "Press"))
                 ]
-                legend_row(fig, [("Class", classes), ("Choice", sides)], y=0.08)
-                legend_row(fig, [("", events)], y=0.04)
+                legend_row(fig, [("Class", cls_k), ("Choice", sd_k)], y=0.08)
+                legend_row(fig, [("", ev_k)], y=0.04)
                 stem = "class_paths_3d" + (f"_{row.band}" if len(axes) > 1 else "")
                 written.extend(style.save_panel(fig, out, stem))
     return written
@@ -357,12 +349,8 @@ def roi_lateralization_figure(
             _forest(ax, d, labels, "mean_r", d["q_fdr"].lt(const.FDR_ALPHA))
             ax.set(xlim=(-1, 1), xlabel="Correlation with component (r)")
         key = [
-            Line2D([], [], color=color, lw=3.5, solid_capstyle="butt", label=label)
-            for color, label in zip(
-                bar_colors.values(),
-                ("Lateralization vs zero", "Fast − Slow"),
-                strict=True,
-            )
+            Line2D([], [], color=c, lw=3.5, solid_capstyle="butt", label=lb)
+            for c, lb in zip(bar_colors.values(), ("Lateralization vs zero", "Fast − Slow"))
         ]
         fig.legend(handles=key, loc="outside upper center", ncols=2)
         return style.save_panel(fig, out, stem)
@@ -378,23 +366,22 @@ def motor_beta_by_dt_figure(layout: Layout, out: Path):
     with style.apply_paper_panel_style():
         fig, axes = style.figure_grid(1, 3, panel_height_in=3.2)
         for ax, roi in zip(axes[0], const.MOTOR_BETA_ROIS):
-            for (measure, lock), rows in _where(bins, roi_group=roi).groupby(
+            for (m, lk), rows in _where(bins, roi_group=roi).groupby(
                 ["hemisphere_measure", "lock"]
             ):
-                rows = rows.sort_values("quintile")
-                ax.errorbar(
-                    rows["mean_dt_s"],
-                    rows["mean_value"],
-                    yerr=rows["within_ci95_half"],
-                    color=colors[measure],
-                    ls="-" if lock == "decision" else "--",
-                    label=f"{HEMISPHERE_LABELS[measure]} · {LOCK_LABELS[lock]}",
-                )
+                r = rows.sort_values("quintile")
+                kw = {
+                    "yerr": r["within_ci95_half"],
+                    "color": colors[m],
+                    "ls": "-" if lk == "decision" else "--",
+                    "label": f"{HEMISPHERE_LABELS[m]} · {LOCK_LABELS[lk]}",
+                }
+                ax.errorbar(r["mean_dt_s"], r["mean_value"], **kw)
             ax.set(title=ROI_LABELS[roi], xlabel="Decision time (s)", ylabel="Beta power (dB)")
         axes[0, 0].legend(fontsize=5)
         labels = [
-            f"{ROI_LABELS[r.roi_group]} · {HEMISPHERE_LABELS[r.hemisphere_measure]} · "
-            f"{LOCK_LABELS[r.lock]}"
+            f"{ROI_LABELS[r.roi_group]} · {HEMISPHERE_LABELS[r.hemisphere_measure]}"
+            f" · {LOCK_LABELS[r.lock]}"
             for r in rois.itertuples()
         ]
         _forest(axes[0, 2], rois, labels, "mean_slope", rois["q_fdr"].lt(const.FDR_ALPHA))
@@ -492,18 +479,19 @@ def visual_check_figure(layout: Layout, steps: Steps, naming: DF, out: Path, sur
                     view[1].plot(
                         t[keep], vals[keep], color=CLASS[cls], ls=style.SIDE_LINESTYLES[side]
                     )
-                for lock, key, names, color, ls, label in (
+                specs = (
                     ("enter", "fit_scores", handle["fit_groups"], style.INK, "-", "Press"),
                     ("decision", "fit_scores", handle["fit_groups"], style.INK, "--", "Commitment"),
                     ("enter", "err_ch_scores", enter["err_ch_names"], GREY, "-", "Errors · press"),
-                ):
+                )
+                for lock, key, names, color, ls, label in specs:
                     grp = handle[f"projections/{lock}"]
                     scores = sign * grp[key][:, :, :, comp - 1]
-                    side_mask = [
-                        [name.endswith(side) for name in names.asstr()[:]]
-                        for side in const.SIDE_LABELS
-                    ]
-                    right, left = (np.nanmean(scores[:, mask], axis=1) for mask in side_mask)
+                    lbls = names.asstr()[:]
+                    right, left = (
+                        np.nanmean(scores[:, [n.endswith(s) for n in lbls]], 1)
+                        for s in const.SIDE_LABELS
+                    )
                     diff = right - left
                     lo, hi = np.array([t_confidence_interval(col) for col in diff.T]).T
                     times = grp["times"][:]
@@ -525,9 +513,8 @@ def visual_check_figure(layout: Layout, steps: Steps, naming: DF, out: Path, sur
         result = style.save_panel(fig, out, "visual_check_sheet")
     sheet = out / "visual_check_sheet.tsv"
     if not sheet.is_file():
-        pd.DataFrame(pairs, columns=["band", "component"]).assign(
-            visual_check_status="", visual_check_note=""
-        ).to_csv(sheet, sep="\t", index=False)
+        df = pd.DataFrame(pairs, columns=["band", "component"])
+        df.assign(visual_check_status="", visual_check_note="").to_csv(sheet, sep="\t", index=False)
     return (*result, sheet)
 
 
@@ -550,13 +537,8 @@ def toward_chosen_errors_figure(layout: Layout, naming: DF, out: Path, press_s: 
                 ax_b = fig.add_axes((0.73, 0.28, 0.25, 0.65))
                 ax_a.axvspan(0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0)
                 ax_a.axhline(0, color=LIGHT, lw=0.6)
-                ax_a.plot(
-                    const.LEVEL_WINDOW_S,
-                    [0.98, 0.98],
-                    color=LIGHT,
-                    lw=2,
-                    transform=blended_transform_factory(ax_a.transData, ax_a.transAxes),
-                )
+                trans = blended_transform_factory(ax_a.transData, ax_a.transAxes)
+                ax_a.plot(const.LEVEL_WINDOW_S, [0.98, 0.98], color=LIGHT, lw=2, transform=trans)
                 curves = [
                     (grp[f"curve_{name}"][:], {"color": col, "ls": ls})
                     for name, col, ls in zip(sets, colors, ("-", "-", "--"), strict=True)
@@ -571,17 +553,12 @@ def toward_chosen_errors_figure(layout: Layout, naming: DF, out: Path, press_s: 
                 rng = np.random.default_rng(0)
                 ax_b.axhline(0, color=LIGHT, lw=0.6)
                 for x, name in enumerate(sets[:2]):
-                    vals, row = grp[f"window_{name}"][:], tests.loc[name]
+                    vals, r = grp[f"window_{name}"][:], tests.loc[name]
                     ax_b.scatter(
                         x - 0.1 + rng.uniform(-0.08, 0.08, len(vals)), vals, s=5, color=GREY
                     )
                     _mean_ci_point(
-                        ax_b,
-                        x + 0.14,
-                        row["mean"],
-                        row["ci95_low"],
-                        row["ci95_high"],
-                        row["p_holm"],
+                        ax_b, x + 0.14, r["mean"], r["ci95_low"], r["ci95_high"], r["p_holm"]
                     )
                 contrast = tests.loc[f"{sets[0]}_minus_{sets[1]}", "p_holm"]
                 top = ax_b.get_ylim()[1]
@@ -610,11 +587,9 @@ def evidence_lag_figure(layout: Layout, naming: DF, out: Path):
     )
     vif = load_table(layout.table("evidence_regressors", "collinearity_vif.tsv"))
     pcs = _replicated_pairs(naming)
-    palette = plt.get_cmap("tab20").colors
-    styles = ("-", "--", ":", "-.")
+    pal, lss = plt.get_cmap("tab20").colors, ("-", "--", ":", "-.")
     pc_kw = {
-        key: {"color": palette[i % len(palette)], "ls": styles[i // len(palette) % len(styles)]}
-        for i, key in enumerate(pcs)
+        k: {"color": pal[i % len(pal)], "ls": lss[i // len(pal) % 4]} for i, k in enumerate(pcs)
     }
     with style.apply_paper_panel_style():
         fig, axs = style.figure_grid(1, 3, panel_height_in=2.65)
@@ -629,12 +604,13 @@ def evidence_lag_figure(layout: Layout, naming: DF, out: Path):
         ax = axs[0, 2]
         ls = dict(zip(const.TRIAL_CLASSES, ("-", "--", ":"), strict=True))
         for (speed, cls), d in vif.groupby(["condition", "trial_class"]):
+            lbl = f"{speed} · {cls.capitalize()}"
             ax.plot(
                 d["lag_ms"],
                 d["mean_vif_efilt"],
                 color=style.SPEED_COLORS[speed],
                 ls=ls[cls],
-                label=f"{speed} · {cls.capitalize()}",
+                label=lbl,
             )
         ax.set(title="Regressor overlap", xlabel="Lag (ms)", ylabel="Variance inflation factor")
         ax.legend(fontsize=5)

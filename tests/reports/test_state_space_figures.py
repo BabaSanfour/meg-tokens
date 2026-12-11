@@ -90,7 +90,8 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
             [("beta", "enter", "balanced_vs_zero", 0.01, 0.01, "4", -1.5)],
         ),
         "lateralization/commit_power_vs_dt_quintiles": (
-            "band roi_group hemisphere_measure lock speed quintile mean_dt_s mean_value within_ci95_half",
+            "band roi_group hemisphere_measure lock speed quintile mean_dt_s mean_value "
+            "within_ci95_half",
             [
                 ("beta", *k, "pooled", q, d, -1.0, 0.1)
                 for k, (q, d) in product(m_grid, ((1, 0.7), (2, 1.1)))
@@ -117,10 +118,11 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
 
     expected = (
         "components loading_maps timecourses fifths_go fifths_press urgency_fast_slow "
-        "urgency_checks separation_vs_level class_paths_3d filtered_evidence_vs_success_probability "
-        "motor_choice_lateralization motor_beta_commit_vs_dt choice_commit_vs_dt secondary_passers "
-        "visual_check_sheet toward_chosen_errors evidence_lag_profiles "
-        "visual_stimulus_lateralization chosen_hand_lateralization_maps commit_power_vs_dt_maps"
+        "urgency_checks separation_vs_level class_paths_3d "
+        "filtered_evidence_vs_success_probability motor_choice_lateralization "
+        "motor_beta_commit_vs_dt choice_commit_vs_dt secondary_passers visual_check_sheet "
+        "toward_chosen_errors evidence_lag_profiles visual_stimulus_lateralization "
+        "chosen_hand_lateralization_maps commit_power_vs_dt_maps"
     )
     assert {p.stem for p in written if p.suffix == ".pdf"} == set(expected.split())
     assert any(p.name == "visual_check_sheet.tsv" for p in written)

@@ -194,7 +194,7 @@ FIGURE_FORMATS: Final[tuple[str, ...]] = (".pdf", ".png")
 # Robust dispersion scaling (Gaussian-consistent MAD factor)
 MAD_TO_SD: Final[float] = 1.4826
 
-# State-space analysis cells, stages, and Glasser (2016) 22-section cortical partition
+# State-space analysis cells and Glasser (2016) 22-section cortical partition
 DEFAULT_STATE_SPACE_CELL: Final[str] = "dss_sloreta"
 FULL_STATE_SPACE_CELLS: Final[tuple[str, ...]] = (
     DEFAULT_STATE_SPACE_CELL,
@@ -326,13 +326,13 @@ SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_only": (-1.25, 0.0),
 }
 
-# Lateralization: planned regions (HCP-MMP1 stems) reported inside the parcel maps.
+# Lateralization: cortical regions (HCP-MMP1 stems) reported inside the parcel maps.
 LATERALIZATION_SEED: Final[int] = 20261909
 LATERALIZATION_DECIMATE_FACTOR: Final[int] = 6
 # Seed of the slopes of power at commitment on log decision time.
 LATERALIZATION_DT_SEED: Final[int] = 20261959
 PLANNED_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
-    "M1_S1": ("4", "3a", "3b", "1", "2"),
+    "M1_S1": GLASSER_SECTIONS["Somatosensory and Motor Cortex"],
     "PMd": ("6d", "6a", "6mp", "6ma", "6v", "6r"),
     "pre_SMA": ("SCEF", "8BM"),
     "mid_cingulate": ("24dv", "p24pr", "a24pr"),
@@ -343,7 +343,7 @@ PLANNED_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
     ),
 }
 MOTOR_BETA_ROIS: Final[tuple[str, ...]] = ("M1_S1", "PMd")
-# (frame, band, planned region) curves correlated with every replicated component; the first
+# (frame, band, cortical region) curves correlated with every replicated component; the first
 # decides the lateralization term of the "choice" naming test, the others are descriptive.
 ALIGNMENT_ROIS: Final[tuple[tuple[str, str, str], ...]] = (
     ("choice", "beta", "M1_S1"),
@@ -351,8 +351,6 @@ ALIGNMENT_ROIS: Final[tuple[tuple[str, str, str], ...]] = (
     ("evidence_window", "alpha", "visual"),
     ("token_by_token", "alpha", "visual"),
 )
-PERI_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-0.1, 0.5)
-PERI_TOKEN_MIN_BEFORE_PRESS_S: Final[float] = 0.15
 
 # "Evidence" naming test: cross-validated fit of single-trial scores by evidence-signal
 # regressors over a window before estimated commitment, at model-to-MEG lags.
@@ -368,7 +366,6 @@ EVIDENCE_MODELS: Final[dict[str, tuple[str, ...]]] = {
     "e_logodds": ("e_logodds",),
     "e_filt+u": ("e_filt", "u"),
     "e_filt+u+dv": ("e_filt", "u", "dv"),
-    "e_filt+spd": ("e_filt", "spd"),
 }
 EVIDENCE_GATE_MODELS: Final[tuple[str, ...]] = ("spd", "e_filt")
 EVIDENCE_CONTRASTS: Final[tuple[tuple[str, str], ...]] = (

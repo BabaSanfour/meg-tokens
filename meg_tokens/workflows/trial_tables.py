@@ -166,4 +166,4 @@ def build_trial_tables(
     return WorkflowResult(stage="trial_tables", outputs=tuple(outputs), settings=config.to_dict())
 
 
-__all__ = ["build_trial_tables"]
+__all__ = ["build_trial_tables", "read_ssm_fits"]
