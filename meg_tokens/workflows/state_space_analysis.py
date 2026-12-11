@@ -320,6 +320,11 @@ def _run_pr_a_cell(
     for row in naming_df.loc[naming_df["gate_status"] == "primary"].itertuples(index=False):
         k, lbl = (str(row.band), int(row.component)), str(row.assigned_quoted_label)
         labels[k] = f"{labels[k]}+{lbl}" if k in labels else lbl
+    is_urg = (naming_df["candidate_label"] == "urgency") & (naming_df["gate_status"] == "primary")
+    urgency_named = {
+        b: naming_df.loc[is_urg & (naming_df["band"] == b), "component"].astype(int).tolist()
+        for b in bands
+    }
 
     scalar_frames: list[pd.DataFrame] = []
     for lock_pos, lock in ((i, lk) for i, lk in enumerate(locks) if lk in projs):
@@ -406,7 +411,7 @@ def _run_pr_a_cell(
                 stats.compute_shared_quintile_fast_vs_slow(
                     lk,
                     _iter_single_trial_lock(steps, subjects, lk, ss.top_k),
-                    replicated,
+                    urgency_named,
                     labels,
                     display_signs=signs,
                     time_shift_s=shift_s if lk == "decision" else 0.0,
@@ -426,7 +431,6 @@ def _run_pr_a_cell(
         emit("timecourses", "commit_level_vs_dt.tsv", reg_df)
         emit("timecourses", "commit_level_dt_quintiles.tsv", q_df)
 
-    is_urg = (naming_df["candidate_label"] == "urgency") & (naming_df["gate_status"] == "primary")
     return outputs, {
         "include_single_trials": include_st,
         "n_replicated": sum(len(v) for v in replicated.values()),

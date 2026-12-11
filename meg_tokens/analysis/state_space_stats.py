@@ -17,6 +17,7 @@ import pandas as pd
 from scipy import signal, stats
 from scipy.ndimage import gaussian_filter1d
 import statsmodels.api as sm
+from statsmodels.stats.multitest import multipletests
 
 from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
@@ -983,10 +984,50 @@ def compute_quintile_slopes(
     return grouped_bh_fdr(df, ("speed", "window"), p_col="p", q_col="q_fdr", alpha=const.FDR_ALPHA)
 
 
+def _fast_slow_bins(
+    trials: pd.DataFrame, query: str, n_bins: int
+) -> tuple[pd.DataFrame, np.ndarray, int] | None:
+    """Trials of ``query`` in the decision-time range shared by Fast and Slow, and their bins.
+
+    The trial index is the trial's position in the single-trial scores. None without overlap.
+    """
+    sel = trials.reset_index(drop=True).query(query).dropna(subset=["dt_ms"])
+    sel = sel.loc[sel["condition"].isin(const.TASK_CONDITIONS)]
+    is_fast = sel["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=bool)
+    binned = _dt_overlap_bins(sel["dt_ms"].to_numpy(dtype=float), is_fast, n_bins)
+    if binned is None:
+        return None
+    bins, n_found = binned
+    return sel.loc[bins >= 0], bins[bins >= 0], n_found
+
+
+def _bin_differences(
+    vals: np.ndarray, ok: np.ndarray, bins: np.ndarray, n_found: int, is_fast: np.ndarray
+) -> list[tuple[float, int, int]]:
+    """Fast mean minus Slow mean of ``vals`` in each bin holding both, with the two counts."""
+    out = []
+    for b_id in range(n_found):
+        f_m = (bins == b_id) & ok & is_fast
+        s_m = (bins == b_id) & ok & ~is_fast
+        if f_m.any() and s_m.any():
+            out.append((float(vals[f_m].mean() - vals[s_m].mean()), int(f_m.sum()), int(s_m.sum())))
+    return out
+
+
+def _holm(p_values: pd.Series) -> np.ndarray:
+    """Holm-adjusted p values; non-finite p values stay NaN."""
+    p = p_values.to_numpy(dtype=float)
+    out = np.full(p.size, np.nan)
+    finite = np.isfinite(p)
+    if finite.any():
+        out[finite] = multipletests(p[finite], method="holm")[1]
+    return out
+
+
 def compute_shared_quintile_fast_vs_slow(
     lock: str,
     subject_records: Iterable[Mapping[str, Any]],
-    replicated_components: Mapping[str, Sequence[int]],
+    named_components: Mapping[str, Sequence[int]],
     assigned_labels: Mapping[tuple[str, int], str],
     *,
     windows_s: Mapping[str, tuple[float, float]] | None = None,
@@ -994,32 +1035,39 @@ def compute_shared_quintile_fast_vs_slow(
     time_shift_s: float = 0.0,
     n_bins: int = const.QUINTILE_COUNT,
 ) -> pd.DataFrame:
-    """Compute M-1 matched-DT shared-quintile Fast minus Slow streaming one subject at a time."""
+    """Fast minus Slow at matched decision time on the components named "urgency" only.
+
+    Per participant, the shared Fast/Slow decision-time range is cut into ``n_bins``
+    equal-count bins; Fast minus Slow of the window-mean score is averaged over the bins.
+    Participants without both speeds in every bin are left out. Two-sided one-sample t-test;
+    ``p_holm`` is Holm-adjusted across the named components within each window.
+    """
     win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
     accum: dict[tuple[str, int, str], list[float]] = defaultdict(list)
     bin_counts: dict[tuple[str, int, str], list[int]] = defaultdict(list)
     n_total = 0
+
+    def _row(band: str, comp: int, w_name: str, diffs: Sequence[float]) -> dict[str, Any]:
+        key = (band, comp, w_name)
+        return {
+            **_comp_prefix(band, comp, assigned_labels, lock, window=w_name),
+            **subject_summary_row(diffs, include_q_fdr=False, include_n_positive=True),
+            "mean_n_common_bins": sum(bin_counts[key]) / n_total if n_total else np.nan,
+            "n_subjects_excluded": n_total - len(diffs),
+        }
+
+    columns = [*_row("", 0, "", []), "p_holm"]
+    comp_keys = _comp_keys(named_components)
+    if not comp_keys:
+        return pd.DataFrame(columns=columns)
     for rec in subject_records:
         n_total += 1
-        elig = rec["trials"].reset_index(drop=True).query(const.ELIGIBLE_QUERY)
-        elig = elig.dropna(subset=["dt_ms"])
-        elig = elig.loc[elig["condition"].isin(const.TASK_CONDITIONS)]
-        fast_dt = elig.loc[elig["condition"] == const.FAST_CONDITION, "dt_ms"].to_numpy(float)
-        slow_dt = elig.loc[elig["condition"] == const.SLOW_CONDITION, "dt_ms"].to_numpy(float)
-        if fast_dt.size == 0 or slow_dt.size == 0:
+        binned = _fast_slow_bins(rec["trials"], const.ELIGIBLE_QUERY, n_bins)
+        if binned is None:
             continue
-        lo = max(float(np.min(fast_dt)), float(np.min(slow_dt)))
-        hi = min(float(np.max(fast_dt)), float(np.max(slow_dt)))
-        if not (np.isfinite(lo) and np.isfinite(hi) and hi > lo):
-            continue
-        ov = elig.loc[(elig["dt_ms"] >= lo) & (elig["dt_ms"] <= hi)]
-        ov_dt = ov["dt_ms"].to_numpy(float)
-        edges = np.unique(np.quantile(ov_dt, np.linspace(0.0, 1.0, n_bins + 1)))
-        if edges.size < 2:
-            continue
-        bins = pd.cut(ov_dt, bins=edges, include_lowest=True, labels=False)
+        ov, bins, n_found = binned
         ov_pos = ov.index.to_numpy(dtype=int)
-        is_fast = (ov["condition"] == const.FAST_CONDITION).to_numpy(dtype=bool)
+        is_fast = ov["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=bool)
         times = np.asarray(rec["times"], dtype=float) - float(time_shift_s)
         scores = np.asarray(rec["scores"], dtype=float)
         band_pos = index_by_name(rec["bands"])
@@ -1027,45 +1075,24 @@ def compute_shared_quintile_fast_vs_slow(
             w_mask = window_mask(times, win, tol=const.WINDOW_TOL_S)
             if not w_mask.any():
                 continue
-            for band, comps in replicated_components.items():
-                if not comps or band not in band_pos:
+            for band, comp in comp_keys:
+                if band not in band_pos:
                     continue
-                b_sc = scores[band_pos[band]][ov_pos][:, w_mask]
-                for comp in comps:
-                    comp_i = int(comp)
-                    c_win = b_sc[:, :, comp_i - 1]
-                    fin_tr = np.all(np.isfinite(c_win), axis=1)
-                    vals = _sign(display_signs, band, comp_i) * c_win.mean(axis=1)
-                    bin_diffs: list[float] = []
-                    for b_id in range(edges.size - 1):
-                        in_bin = (bins == b_id) & fin_tr
-                        f_m = in_bin & is_fast
-                        s_m = in_bin & (~is_fast)
-                        if f_m.any() and s_m.any():
-                            bin_diffs.append(float(vals[f_m].mean() - vals[s_m].mean()))
-                    key = (band, comp_i, w_name)
-                    bin_counts[key].append(len(bin_diffs))
-                    if len(bin_diffs) == n_bins:
-                        accum[key].append(float(np.mean(bin_diffs)))
-    rows: list[dict[str, Any]] = []
-    for band, comp in _comp_keys(replicated_components):
-        for w_name in win_map:
-            key = (band, comp, w_name)
-            diffs = accum[key]
-            n_common = sum(bin_counts[key]) / n_total if n_total else np.nan
-            pre = _comp_prefix(band, comp, assigned_labels, lock, window=w_name)
-            rows.append(
-                {
-                    **pre,
-                    **subject_summary_row(diffs),
-                    "mean_n_common_bins": n_common,
-                    "n_subjects_excluded": n_total - len(diffs),
-                }
-            )
-    df = pd.DataFrame(rows)
-    if df.empty:
-        return df
-    return grouped_bh_fdr(df, ("window",), p_col="p", q_col="q_fdr", alpha=const.FDR_ALPHA)
+                c_win = scores[band_pos[band]][ov_pos][:, w_mask, comp - 1]
+                ok = np.all(np.isfinite(c_win), axis=1)
+                vals = _sign(display_signs, band, comp) * c_win.mean(axis=1)
+                bin_diffs = _bin_differences(vals, ok, bins, n_found, is_fast)
+                bin_counts[(band, comp, w_name)].append(len(bin_diffs))
+                if len(bin_diffs) == n_bins:
+                    accum[(band, comp, w_name)].append(float(np.mean([d for d, *_ in bin_diffs])))
+    rows = [
+        _row(band, comp, w_name, accum[(band, comp, w_name)])
+        for band, comp in comp_keys
+        for w_name in win_map
+    ]
+    df = pd.DataFrame(rows, columns=columns)
+    df["p_holm"] = df.groupby("window")["p"].transform(_holm)
+    return df
 
 
 def compute_error_decoupling(
