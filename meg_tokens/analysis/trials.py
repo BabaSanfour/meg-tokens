@@ -30,6 +30,39 @@ _SSM_PRED_COLUMNS: dict[str, str] = {
 }
 
 
+def _join_ssm_predictions(
+    out: pd.DataFrame, ssm_predictions: pd.DataFrame, scorable: np.ndarray
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    latent_preds = ssm_predictions.loc[
+        ssm_predictions["model"].isin(LATENT_MODELS),
+        ["trial_id", "model", *_SSM_PRED_COLUMNS],
+    ]
+    expected_cols = pd.MultiIndex.from_tuples(
+        [(src, model) for model in LATENT_MODELS for src in _SSM_PRED_COLUMNS]
+    )
+    wide_preds = latent_preds.pivot(
+        index="trial_id",
+        columns="model",
+        values=list(_SSM_PRED_COLUMNS),
+    ).reindex(columns=expected_cols)
+    wide_preds.columns = [
+        f"{model}_{dst}" for model in LATENT_MODELS for dst in _SSM_PRED_COLUMNS.values()
+    ]
+    joined = out.join(wide_preds.astype(float), on="trial_id", how="left", validate="one_to_one")
+    n_matched_ssm: dict[str, int] = {}
+    for model_name in LATENT_MODELS:
+        ev_col = f"{model_name}_filtered_evidence_at_decision"
+        n_matched_ssm[model_name] = int(joined[ev_col].notna().sum())
+        missing_ssm = scorable & joined[ev_col].isna().to_numpy()
+        if missing_ssm.any():
+            examples = joined.loc[missing_ssm, "trial_id"].head(5).tolist()
+            raise ValueError(
+                f"{int(missing_ssm.sum())} scorable MEG trial(s) missing from "
+                f"ssmtrialpredictions for model={model_name!r}: {examples}"
+            )
+    return joined, n_matched_ssm
+
+
 def join_trial_table(
     meg_trials: pd.DataFrame,
     behavior_features: pd.DataFrame,
@@ -74,35 +107,7 @@ def join_trial_table(
     out["error_lead_favoured_unchosen"] = error_lead_favoured_unchosen(is_correct, lead_chosen)
 
     scorable = out["primary_analysis_eligible"].to_numpy(dtype=bool) & scorable_mask(out)
-
-    latent_preds = ssm_predictions.loc[
-        ssm_predictions["model"].isin(LATENT_MODELS),
-        ["trial_id", "model", *_SSM_PRED_COLUMNS],
-    ]
-    expected_cols = pd.MultiIndex.from_tuples(
-        [(src, model) for model in LATENT_MODELS for src in _SSM_PRED_COLUMNS]
-    )
-    wide_preds = latent_preds.pivot(
-        index="trial_id",
-        columns="model",
-        values=list(_SSM_PRED_COLUMNS),
-    ).reindex(columns=expected_cols)
-    wide_preds.columns = [
-        f"{model}_{dst}" for model in LATENT_MODELS for dst in _SSM_PRED_COLUMNS.values()
-    ]
-    out = out.join(wide_preds.astype(float), on="trial_id", how="left", validate="one_to_one")
-
-    n_matched_ssm: dict[str, int] = {}
-    for model_name in LATENT_MODELS:
-        ev_col = f"{model_name}_filtered_evidence_at_decision"
-        n_matched_ssm[model_name] = int(out[ev_col].notna().sum())
-        missing_ssm = scorable & out[ev_col].isna().to_numpy()
-        if missing_ssm.any():
-            examples = out.loc[missing_ssm, "trial_id"].head(5).tolist()
-            raise ValueError(
-                f"{int(missing_ssm.sum())} scorable MEG trial(s) missing from "
-                f"ssmtrialpredictions for model={model_name!r}: {examples}"
-            )
+    out, n_matched_ssm = _join_ssm_predictions(out, ssm_predictions, scorable)
 
     is_error = (~is_correct).fillna(False).to_numpy(dtype=bool)
     audit = {
