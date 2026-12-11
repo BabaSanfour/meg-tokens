@@ -3,10 +3,6 @@
 # for all 32 participants x 2 streams (DSS, ICA) into state_space/sentinels/,
 # verify the 64 output files, and lock the output folder read-only.
 #
-# /nearline is not mounted on fir compute nodes; archive the locked folder
-# afterwards from a login node inside tmux using:
-#   scripts/archive_state_space_sentinels.sh
-#
 # Usage (CONFIG must be a StateSpaceConfig TOML without [analysis] whose
 # [paths].output_root resolves to /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space):
 #   EXPECTED_COMMIT=<meg-sha> CONFIG=config/state_space.toml.template \
@@ -112,5 +108,4 @@ src_size="$(du -sh "${SENTINELS_DIR}" | cut -f1)"
 src_entries="$(find "${SENTINELS_DIR}" | wc -l)"
 src_non_dir="$(find "${SENTINELS_DIR}" -type f | wc -l)"
 log "Locked ${SENTINELS_DIR}: size=${src_size}, entries=${src_entries}, files=${src_non_dir} (dss=${n_dss}, ica=${n_ica})"
-log "Next step (on a fir login node in tmux): EXPECTED_COMMIT=${EXPECTED_COMMIT} bash scripts/archive_state_space_sentinels.sh"
 log "=== DONE exit=0 host=$(hostname) utc=$(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
