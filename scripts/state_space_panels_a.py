@@ -55,6 +55,31 @@ SIGN_NOTE = (
     "are shown rising before the press. Otherwise a qualifying Right − Left difference "
     "is shown positive, or the component's mean pre-press slope is shown nonnegative."
 )
+# Plain caption sentence for each naming test, keyed by the code naming_criteria.tsv stores.
+NAMING_TEST_SENTENCES = {
+    const.ASSIGNING_TESTS["urgency"]: (
+        '{name} was named "urgency" because its score rose over the 1 s before the press in all '
+        "12 trial classes (slope different from zero in each class, Benjamini–Hochberg-adjusted, "
+        "same sign in all 12), and its rise differed by less than half of its mean rise between "
+        "Right and Left choices and between Easy and Misleading trials (largest end of the 90% "
+        "confidence interval of each difference across participants; correct trials matched on "
+        "decision time); these tests are not counted again as evidence for the name."
+    ),
+    const.ASSIGNING_TESTS["choice"]: (
+        '{name} was named "choice" because, over the 0.5 s before the press, its score differed '
+        "between Right and Left choices, differed in the same direction between error trials "
+        "ending in a Right and a Left press, and followed the motor β lateralization (activity "
+        "opposite the chosen hand minus activity on the same side); these tests are not counted "
+        "again as evidence for the name."
+    ),
+    const.ASSIGNING_TESTS["evidence"]: (
+        '{name} was named "evidence" because the success probability or the low-pass filtered '
+        "evidence signal predicted its single-trial score over the 0.8 s before estimated "
+        "commitment on held-out trials (mean cross-validated R² above 0; one-sided t and "
+        "Wilcoxon tests, Benjamini–Hochberg-adjusted); this test is not counted again as "
+        "evidence for the name."
+    ),
+}
 CLUSTER_NOTE = (
     "Bars mark intervals with a cluster permutation p value below 0.05 and a "
     "Benjamini–Hochberg adjusted component p value below 0.05."
@@ -85,12 +110,13 @@ def _where(df: DF, **eq: Any) -> DF:
 
 def _component_meta(naming_df: DF, band: str, comp: int) -> dict[str, Any]:
     sub = _where(naming_df, band=band, component=comp)
+    sym = style.BAND_SYMBOLS.get(band, band)
     label_tests = [
-        (str(lbl), "" if pd.isna(t := getattr(r, "assigning_test", "")) else str(t))
+        (str(lbl), NAMING_TEST_SENTENCES[r.assigning_test].format(name=f"{sym} PC{comp}"))
         for r in _where(sub, gate_status="primary").itertuples(index=False)
         if pd.notna(lbl := getattr(r, "assigned_quoted_label", "")) and str(lbl)
     ]
-    sym, lbls = style.BAND_SYMBOLS.get(band, band), " / ".join(f'"{x}"' for x, _ in label_tests)
+    lbls = " / ".join(f'"{x}"' for x, _ in label_tests)
     meta: dict[str, Any] = dict(
         band=band,
         component=comp,
@@ -148,12 +174,7 @@ def _build_caption(
         m = _component_meta(naming_df, band, comp)
         any_vis, any_ins = any_vis or m["visual_flag"], any_ins or m["insula_flag"]
         any_prov = any_prov or m["provisional"]
-        sym = style.BAND_SYMBOLS.get(band, band)
-        for lbl, tst in m["label_tests"]:
-            parts.append(
-                f'{sym} PC{comp} "{lbl}" was assigned by naming test {tst}, fixed before the '
-                "results were read; that test is not counted again as evidence for the name."
-            )
+        parts.extend(sentence for _, sentence in m["label_tests"])
         if m["visual_check_status"] == "disagree":
             reason = m["visual_check_note"] or "noted in naming_criteria.tsv"
             parts.append(

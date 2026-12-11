@@ -833,15 +833,16 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     assert len(stems) == 11
     assert {"panel_A2h_quintiles_go", "panel_A2h_quintiles_press"} <= stems
     req = (
-        C.ASSIGNING_TESTS["urgency"],
+        'β PC1 was named "urgency" because its score rose over the 1 s before the press',
+        "these tests are not counted again as evidence for the name",
         'pass the "urgency" rise test',
         "Hauk et al. 2011",
         "Visual inspection disagreed with the naming test",
-        "fixed before the results",
     )
     for stem in stems:
         cap = (fig_dir / f"{stem}.caption.txt").read_text(encoding="utf-8")
         assert all(t in cap for t in req) and "bound" not in cap.lower()
+        assert C.ASSIGNING_TESTS["urgency"] not in cap and "fixed before" not in cap
         assert "pre-registered" not in cap and "PR-B" not in cap
     a2b = (fig_dir / "panel_A2b_matched_dt_fast_slow.caption.txt").read_text(encoding="utf-8")
     assert all(
