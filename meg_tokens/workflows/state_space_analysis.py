@@ -48,7 +48,6 @@ from meg_tokens.io import (
     read_ssm_fits,
     read_stage1_behavior,
     read_step2_cell_bundle,
-    read_trial_latents,
     read_trial_table,
     require_file,
     runtime_provenance,
@@ -458,12 +457,12 @@ def _subject_evidence_fit(
 ) -> tuple[dict[str, Any], pd.DataFrame]:
     """Fit single-trial evidence regressors for one participant."""
     fits = read_ssm_fits(inputs.beh, subject)
-    if ctx.shift_s:
-        latents = trial_latent_time_courses(
-            inputs.trials["decision"], fits, extra_samples=round(ctx.shift_s / SOLVER_STEP_S)
-        )
-    else:
-        latents = read_trial_latents(ctx.steps, subject, "decision")
+    # Two extra 10 ms solver steps cover the model non-decision delay (<= 13 ms)
+    # and floor-to-nearest rounding at the lock; model_times stops at shift_s.
+    extra_samples = round(ctx.shift_s / SOLVER_STEP_S) + 2
+    latents = trial_latent_time_courses(
+        inputs.trials["decision"], fits, extra_samples=extra_samples
+    )
     lags = np.asarray(const.EVIDENCE_LAGS_MS, dtype=float) / 1000.0
     zero = decision["model_time_at_lock_zero_s"].to_numpy(dtype=float)
     regressors = {
