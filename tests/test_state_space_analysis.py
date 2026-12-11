@@ -42,7 +42,7 @@ def records(rl_shift: float = 0.0) -> list[dict]:
     PC1 ("choice"): enter Right - Left = 4 + 0.2 s + 2 _C1; decision toward-chosen =
     (1 + 0.1 s)(log(dt) + offset * fast) + 1.5 - (0.8 + 0.02 s) against. PC2 ("urgency"):
     enter rise 2 + 0.02 s + (rl_shift + 0.02 (-1)^s) side + 0.01 (-1)^(s // 2) em;
-    decision (3 + 0.1 s) log(dt) + (0.4 + 0.05 s) fast. PC3 ("evidence"): ev_x + noise.
+    decision (3 + 0.1 s) log(dt) + (0.4 + 0.05 s) fast. PC3 ("evidence"): -ev_x + noise.
     """
     grid = [C.TASK_CONDITIONS, C.TRIAL_CLASSES, (1, 2), np.arange(600.0, 1200.0, 100.0)]
     names = ["condition", "trial_class_name", "choice_side", "dt_ms"]
@@ -70,7 +70,7 @@ def records(rl_shift: float = 0.0) -> list[dict]:
         sc["enter"][0, :, :, 2] = np.outer(0.5 * (-1) ** s + 0.02 * (-1) ** (s // 2) * side, t_e)
         sc["decision"][0, :, :, 0] = (ch * 2.0 * side)[:, None]
         sc["decision"][0, :, :, 1] = ((3.0 + 0.1 * s) * log_dt + off * fast)[:, None]
-        sc["decision"][0, :, :, 2] = (ev_x + (0.2 + 0.05 * s) * ev_n)[:, None]
+        sc["decision"][0, :, :, 2] = (-ev_x + (0.2 + 0.05 * s) * ev_n)[:, None]
         rec = {f"{lk}_{k}": v for lk in TIMES for k, v in (("trials", tr), ("times", TIMES[lk]))}
         rec.update({f"{lk}_scores": v for lk, v in sc.items()}, go_trial_ids=list(tr["trial_id"]))
         out.append(dict(rec, subject=f"H{s + 1:02d}", bands=["beta"], ev_x=ev_x, ev_spd=ev_spd))
@@ -212,6 +212,12 @@ def test_naming_assigns_planted_passers(rl_shift: float, pc2_status: str):
         exp = (abs(diffs.mean()) + half) / (2.0 + 0.02 * S.mean())
         assert urg.loc[label, "ci90_max_abs_over_rise"] == pytest.approx(exp, abs=1e-9)
     assert urg.loc["min_abs_t", "passed"]
+    ev_cl = tables["evidence_regressors/evidence_slope_clusters"].query(
+        "window == @C.EVIDENCE_MAIN_WINDOW and scope == 'all' and component == 3"
+        " and regressor == 'e_filt_spatial' and passed"
+    )
+    assert not ev_cl.empty
+    assert ev_cl["mean_slope"].lt(0).all() and ev_cl["cluster_mass"].lt(0).all()
     naming = tables["components/naming_criteria"]
     for label, expected in (
         ("choice", ["primary", "gate_unmet", "gate_unmet"]),

@@ -495,7 +495,7 @@ def _component_gate_flags(
             f"evidence_{r}_pass": ev_p["regressor"].eq(f"{r}_spatial").any()
             for r in const.EVIDENCE_GATE_MODELS
         }
-        ranks["evidence"] = ev_p["peak_t"].max()
+        ranks["evidence"] = ev_p["cluster_mass"].abs().max()
     return flags, ranks, vis_f, ins_f
 
 

@@ -524,16 +524,19 @@ _SLOPE_CLUSTER_COLUMNS: tuple[str, ...] = (
     "window",
     "scope",
     "regressor",
+    "n_subjects",
+    "cluster_forming_p",
+    "cluster_forming_t",
     "cluster_idx",
     "t_start_s",
     "t_end_s",
-    "duration_s",
-    "n_samples",
-    "cluster_stat",
-    "peak_t",
+    "peak_t_s",
     "mean_slope",
+    "ci95_low",
+    "ci95_high",
+    "cohens_dz",
+    "cluster_mass",
     "p_cluster",
-    "n_subjects",
     "q_fdr",
     "passed",
 )
@@ -565,11 +568,11 @@ def evidence_slope_tables(
     seed: int = const.EVIDENCE_SLOPE_SEED,
     n_jobs: int = 1,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """One-sided sign-flip cluster test and mean/95% CI curves for OLS evidence slopes.
+    """Two-sided sign-flip cluster test and mean/95% CI curves for OLS evidence slopes.
 
-    Slopes are oriented by ``display_signs`` before testing ``slope > 0`` (``tail=1``).
-    BH adjustment runs across replicated components x the two evidence signals within each
-    ``(window, scope)`` family.
+    Slopes are oriented by ``display_signs`` and tested two-sided (``tail=0``), preserving
+    the sign of each cluster in ``mean_slope`` and ``cluster_mass``. BH adjustment runs across
+    replicated components x the two evidence signals within each ``(window, scope)`` family.
     """
     pcs = targets.loc[targets["target_type"].eq("component")].reset_index(drop=True)
     col_by_key = {(str(r.band), int(r.target)): idx for idx, r in enumerate(pcs.itertuples())}
@@ -595,15 +598,17 @@ def evidence_slope_tables(
                             "scope": scope,
                             "regressor": f"{reg}_spatial",
                         }
-                        cl_rows += cluster_rows(arr, times_w, prefix, seed_seq, n_jobs, tail=1)
+                        cl_rows += cluster_rows(arr, times_w, prefix, seed_seq, n_jobs, tail=0)
                         curve_frames.append(curve_table(arr, times_w, prefix, "mean_slope"))
     if cl_rows:
         clusters = pd.DataFrame(cl_rows).rename(columns={"mean_diff": "mean_slope"})
         clusters = cluster_p_adjust(
             clusters, ["band", "component", "regressor"], ["window", "scope"]
         )
-        clusters["passed"] = clusters["p_cluster"].lt(const.FDR_ALPHA) & clusters["q_fdr"].lt(
-            const.FDR_ALPHA
+        clusters["passed"] = (
+            clusters["cluster_idx"].gt(0)
+            & clusters["p_cluster"].lt(const.FDR_ALPHA)
+            & clusters["q_fdr"].lt(const.FDR_ALPHA)
         )
     else:
         clusters = pd.DataFrame(columns=list(_SLOPE_CLUSTER_COLUMNS))
