@@ -112,7 +112,7 @@ def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
             n: np.broadcast_to(r[k][None, :, None, None], (2, len(tr), 2, 1)) for n, k in ev_keys
         }
         for m, res in ev.cv_r2_by_speed(y, mods, tr, C.EVIDENCE_SEED).items():
-            b = tgts.assign(subject=r["subject"], model=m)
+            b = tgts.assign(subject=r["subject"], model=m, window=C.EVIDENCE_MAIN_WINDOW)
             r2_rows.append(b.assign(lag_ms=np.nan, r2=res["nested"].mean(0)))
             r2_rows += [b.assign(lag_ms=lg * 50.0, r2=res["fixed"][lg].mean(0)) for lg in (0, 1)]
     ev_cv = ev.single_regressor_table(pd.concat(r2_rows, ignore_index=True), CELL, REPLICATED)

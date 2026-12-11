@@ -356,6 +356,9 @@ ALIGNMENT_ROIS: Final[tuple[tuple[str, str, str], ...]] = (
 # regressors over a window before estimated commitment, at model-to-MEG lags.
 EVIDENCE_SEED: Final[int] = 20261709
 EVIDENCE_WINDOW_S: Final[tuple[float, float]] = (-0.8, 0.0)
+# Table labels of the windows the evidence-signal R2 is averaged over: the planned one and 0.5 s.
+EVIDENCE_MAIN_WINDOW: Final[str] = "{:+.1f},{:+.1f}".format(*EVIDENCE_WINDOW_S)
+EVIDENCE_LEVEL_WINDOW: Final[str] = "{:+.1f},{:+.1f}".format(*LEVEL_WINDOW_S)
 EVIDENCE_LAGS_MS: Final[tuple[int, ...]] = tuple(range(0, 501, 50))
 EVIDENCE_MIN_TRIALS: Final[int] = 30
 EVIDENCE_OUTER_FOLDS: Final[int] = 5

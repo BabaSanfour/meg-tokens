@@ -81,17 +81,26 @@ CONTRAST_LABELS = {
     ("e_filt", "e_logodds"): "Low-pass filtered evidence − log-odds evidence",
     ("e_filt+u+dv", "e_filt+u"): "Filtered evidence + urgency + decision variable − additive",
 }
-MAIN_WINDOW = "Main ({:g} to {:g} s)".format(*const.EVIDENCE_WINDOW_S).replace("-", "−")
-COMMIT_WINDOW = "Commitment window ({:g} to {:g} s)".format(*const.LEVEL_WINDOW_S).replace("-", "−")
+MAIN, LEVEL = const.EVIDENCE_MAIN_WINDOW, const.EVIDENCE_LEVEL_WINDOW
+MAIN_TEXT = "Over {:g} to {:g} s".format(*const.EVIDENCE_WINDOW_S).replace("-", "−")
+LEVEL_TEXT = "Over {:g} to {:g} s".format(*const.LEVEL_WINDOW_S).replace("-", "−")
+COMMIT_TEXT = "Commitment window ({:g} to {:g} s)".format(*const.LEVEL_WINDOW_S).replace("-", "−")
+# (model a, model b, averaging window, legend text, colour, marker) per check panel.
 EVIDENCE_CHECKS = (
     (
-        ("e_filt", "spd", MAIN_WINDOW, style.INK),
-        ("e_filt_at_commit", "spd_at_commit", COMMIT_WINDOW, style.INK_SECONDARY),
-        ("e_filt_unit_gain", "spd_pooled", "Unit gain, pooled", style.INK_MUTED),
+        ("e_filt", "spd", MAIN, MAIN_TEXT, style.INK, "o"),
+        ("e_filt", "spd", LEVEL, LEVEL_TEXT, style.INK_SECONDARY, "D"),
+        ("e_filt_at_commit", "spd_at_commit", LEVEL, COMMIT_TEXT, style.INK_MUTED, "o"),
+        ("e_filt_unit_gain", "spd_pooled", MAIN, "Unit gain, pooled", style.INK_MUTED, "s"),
     ),
     (
-        ("e_filt", "e_logodds", MAIN_WINDOW, style.INK),
-        ("e_filt_at_commit", "e_logodds_at_commit", COMMIT_WINDOW, style.INK_SECONDARY),
+        ("e_filt", "e_logodds", MAIN, MAIN_TEXT, style.INK, "o"),
+        ("e_filt", "e_logodds", LEVEL, LEVEL_TEXT, style.INK_SECONDARY, "D"),
+        ("e_filt_at_commit", "e_logodds_at_commit", LEVEL, COMMIT_TEXT, style.INK_MUTED, "o"),
+    ),
+    (
+        ("e_filt+u+dv", "e_filt+u", MAIN, MAIN_TEXT, style.INK, "o"),
+        ("e_filt+u+dv", "e_filt+u", LEVEL, LEVEL_TEXT, style.INK_SECONDARY, "D"),
     ),
 )
 
@@ -289,6 +298,7 @@ def evidence_comparison_figure(layout: Layout, naming: DF, out: Path, surfaces, 
     cv = _where(
         load_table(layout.table("evidence_regressors", "single_regressor_cv_r2.tsv")),
         lag_mode="nested",
+        window=MAIN,
     )
     comp = load_table(layout.table("evidence_regressors", "cv_r2_comparison.tsv"))
     reg_df = load_table(layout.table("evidence_regressors", "regional_180pair_clusters.tsv"))
@@ -327,7 +337,7 @@ def evidence_comparison_figure(layout: Layout, naming: DF, out: Path, surfaces, 
         for sub, (a, b) in zip(subs[1:-1], const.EVIDENCE_CONTRASTS, strict=True):
             gs = sub.add_gridspec(len(const.BAND_NAMES), 1 + nv, width_ratios=(3.2, 1, 1, 1, 1))
             ax = sub.add_subplot(gs[:, 0])
-            c_df = _where(comp, model_a=a, model_b=b).set_index(idx).reindex(keys)
+            c_df = _where(comp, model_a=a, model_b=b, window=MAIN).set_index(idx).reindex(keys)
             c_df = c_df.dropna(subset=["model_a"])
             if not c_df.empty:
                 lbls = [_lbl(*k) for k in c_df.index]
@@ -347,18 +357,19 @@ def evidence_comparison_figure(layout: Layout, naming: DF, out: Path, surfaces, 
             ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
             for y_sep in splits:
                 ax.axhline(y_sep, color=style.INK_MUTED, ls=":", lw=0.5)
-            for j, (a, b, _, color) in enumerate(specs):
-                d = _where(comp, model_a=a, model_b=b).set_index(idx).reindex(keys)
-                y = y_base + 0.24 * (j - (len(specs) - 1) / 2)
+            for j, (a, b, w, _, color, mk) in enumerate(specs):
+                d = _where(comp, model_a=a, model_b=b, window=w).set_index(idx).reindex(keys)
+                y = y_base + 0.2 * (j - (len(specs) - 1) / 2)
                 ax.hlines(y, d["ci95_low"], d["ci95_high"], color=color, lw=0.9)
                 face = np.where(d["q_fdr"].lt(const.FDR_ALPHA), color, style.SURFACE)
-                ax.scatter(d["mean_delta_r2"], y, facecolor=face, edgecolor=color, s=11, zorder=3)
+                kw = {"facecolor": face, "edgecolor": color, "marker": mk, "s": 11, "zorder": 3}
+                ax.scatter(d["mean_delta_r2"], y, **kw)
             ax.set(title=CONTRAST_LABELS[specs[0][:2]], xlabel=dr2, yticks=y_base)
             ax.set(yticklabels=key_labels, ylim=(n_tgt - 0.5, -0.5))
-        chk_axs[1].tick_params(axis="y", labelleft=False)
+            ax.tick_params(axis="y", labelleft=ax is chk_axs[0])
         chk_key = [
-            Line2D([], [], color=c, marker="o", ms=3.5, lw=0.9, label=lb)
-            for _, _, lb, c in EVIDENCE_CHECKS[0]
+            Line2D([], [], color=c, marker=mk, ms=3.5, lw=0.9, label=lb)
+            for _, _, _, lb, c, mk in EVIDENCE_CHECKS[0]
         ]
         subs[-1].legend(handles=chk_key, loc="outside upper center", ncols=len(chk_key))
         return style.save_panel(fig, out, "filtered_evidence_vs_success_probability")
@@ -511,6 +522,7 @@ def visual_check_figure(layout: Layout, steps: Steps, naming: DF, out: Path, sur
     cv = _where(
         load_table(layout.table("evidence_regressors", "single_regressor_cv_r2.tsv")),
         lag_mode="nested",
+        window=MAIN,
     )
     sources = parcels["source"].drop_duplicates().tolist()
     with style.apply_paper_panel_style():

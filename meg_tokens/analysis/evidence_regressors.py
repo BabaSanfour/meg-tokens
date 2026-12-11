@@ -142,7 +142,8 @@ def subject_evidence_fit(
     targets: pd.DataFrame,
     regs: Mapping[str, np.ndarray],
     trials: pd.DataFrame,
-    commit: tuple[np.ndarray, Mapping[str, np.ndarray]],
+    level: np.ndarray,
+    scalars: Mapping[str, np.ndarray],
     drift_scale: np.ndarray,
     seed: int,
 ) -> dict[str, Any]:
@@ -150,17 +151,17 @@ def subject_evidence_fit(
 
     ``y`` is ``(n, T, q)`` with one column per row of ``targets`` (``band, target_type, target``;
     target types ``component``, ``pair`` and ``roi``); ``regs`` maps regressor names to
-    ``(n_lags, n, T)``; ``commit`` is the commitment-window mean ``(n, q)`` and the trial-table
-    scalars; ``drift_scale`` ``(n,)`` is each trial's fitted Fast or Slow ``drift_scale``.
+    ``(n_lags, n, T)``; ``level`` marks the samples of the 0.5 s window; ``scalars`` are the
+    trial-table values at commitment; ``drift_scale`` ``(n,)`` is each trial's fitted Fast or Slow
+    ``drift_scale``. R2 is averaged over the planned window and over the 0.5 s window.
     """
     models = {
         name: np.stack([regs[p] for p in preds], axis=3)
         for name, preds in const.EVIDENCE_MODELS.items()
     }
     r2 = cv_r2_by_speed(y, models, trials, seed)
-    y_commit, scalars = commit
     r2_commit = cv_r2_by_speed(
-        y_commit[:, None],
+        y[:, level].mean(1)[:, None],
         {f"{k}_at_commit": v[None, :, None, None] for k, v in scalars.items()},
         trials,
         seed,
@@ -173,15 +174,30 @@ def subject_evidence_fit(
     pcs = targets["target_type"].eq("component").to_numpy()
     pc_targets = targets.loc[pcs]
     frames = []
+    windows = {const.EVIDENCE_MAIN_WINDOW: slice(None), const.EVIDENCE_LEVEL_WINDOW: level}
     with np.errstate(invalid="ignore"):
-        for name, fit in {**r2, **r2_commit, **r2_pooled}.items():
-            frames.append(
-                targets.assign(model=name, lag_ms=np.nan, r2=np.nanmean(fit["nested"], 0))
-            )
+        for name, fit in {**r2, **r2_pooled}.items():
+            for label, sel in windows.items():
+                r2_w = np.nanmean(fit["nested"][sel], 0)
+                frames.append(targets.assign(model=name, window=label, lag_ms=np.nan, r2=r2_w))
             if name in const.EVIDENCE_GATE_MODELS and name in r2:
                 for lg, lag in enumerate(const.EVIDENCE_LAGS_MS):
                     vals = np.nanmean(fit["fixed"][lg, :, pcs], 0)
-                    frames.append(pc_targets.assign(model=name, lag_ms=float(lag), r2=vals))
+                    frames.append(
+                        pc_targets.assign(
+                            model=name,
+                            window=const.EVIDENCE_MAIN_WINDOW,
+                            lag_ms=float(lag),
+                            r2=vals,
+                        )
+                    )
+        for name, fit in r2_commit.items():
+            r2_c = np.nanmean(fit["nested"], 0)
+            frames.append(
+                targets.assign(
+                    model=name, window=const.EVIDENCE_LEVEL_WINDOW, lag_ms=np.nan, r2=r2_c
+                )
+            )
     pairs = targets["target_type"].eq("pair").to_numpy()
     joint = np.stack([regs["e_filt"], regs["spd"]], axis=3)
     return {
@@ -203,14 +219,15 @@ def single_regressor_table(
     """ "Evidence" naming-test rows: one-sided CV R2 > 0 for ``spd`` alone and ``e_filt`` alone.
 
     ``r2`` holds every participant's ``subject_evidence_fit`` rows. BH runs over replicated
-    components x 2 regressors, nested rows as one family and each fixed lag as its own. A row
-    passes when the mean is positive and both the t and the Wilcoxon q are below ``FDR_ALPHA``.
+    components x 2 regressors, nested rows of each window as one family and each fixed lag as its
+    own. A row passes when the mean is positive and both the t and the Wilcoxon q are below
+    ``FDR_ALPHA``.
     """
     pcs = r2.loc[r2["target_type"].eq("component") & r2["model"].isin(const.EVIDENCE_GATE_MODELS)]
     keep = [int(t) in replicated.get(b, ()) for b, t in zip(pcs["band"], pcs["target"])]
     rows = []
-    for (band, comp, model, lag), grp in pcs.loc[keep].groupby(
-        ["band", "target", "model", "lag_ms"], dropna=False, sort=True
+    for (band, comp, model, window, lag), grp in pcs.loc[keep].groupby(
+        ["band", "target", "model", "window", "lag_ms"], dropna=False, sort=True
     ):
         vals = grp["r2"].to_numpy(dtype=float)
         vals = vals[np.isfinite(vals)]
@@ -226,7 +243,7 @@ def single_regressor_table(
                 "band": band,
                 "component": int(comp),
                 "lock": "decision",
-                "window": "{:+.1f},{:+.1f}".format(*const.EVIDENCE_WINDOW_S),
+                "window": window,
                 "regressor": f"{model}_spatial",
                 "lag_mode": "nested" if np.isnan(lag) else "fixed",
                 "lag_ms": lag,
@@ -245,7 +262,7 @@ def single_regressor_table(
         "ci95_low ci95_high t p_gt0 p_wilcoxon_gt0 cohens_dz"
     ).split()
     out = pd.DataFrame(rows, columns=columns)
-    out["family"] = out["lag_mode"] + out["lag_ms"].astype(str)
+    out["family"] = out["lag_mode"] + out["lag_ms"].astype(str) + out["window"]
     out = grouped_p_adjust(out, ["family"], p_col="p_gt0", q_col="q_fdr_t")
     out = grouped_p_adjust(out, ["family"], p_col="p_wilcoxon_gt0", q_col="q_fdr_wilcoxon")
     passed = out["mean_cv_r2"].gt(0) & out["q_fdr_t"].lt(const.FDR_ALPHA)
@@ -257,7 +274,8 @@ def comparison_table(r2: pd.DataFrame, replicated: Mapping[str, Sequence[int]]) 
     """Paired CV R2 contrasts on replicated components and cortical regions (nested lags).
 
     BH families: components over replicated x the three model contrasts; each cortical region
-    over bands x those contrasts; the commitment-window and unit-gain contrasts apart.
+    over bands x those contrasts; the commitment-window and unit-gain contrasts apart; each
+    averaging window apart.
     """
     sets = {
         "model": const.EVIDENCE_CONTRASTS,
@@ -274,12 +292,14 @@ def comparison_table(r2: pd.DataFrame, replicated: Mapping[str, Sequence[int]]) 
         for b, tt, t in zip(nested["band"], nested["target_type"], nested["target"])
     ]
     wide = nested.loc[is_rep].pivot_table(
-        index=["band", "target_type", "target", "subject"], columns="model", values="r2"
+        index=["band", "target_type", "target", "window", "subject"], columns="model", values="r2"
     )
     rows = []
-    for (band, ttype, target), grp in wide.groupby(level=[0, 1, 2]):
+    for (band, ttype, target, window), grp in wide.groupby(level=[0, 1, 2, 3]):
         for kind, pairs in sets.items():
             for a, b in pairs:
+                if grp[[a, b]].isna().all().any():
+                    continue
                 row = subject_summary_row(
                     grp[a].to_numpy(),
                     grp[b].to_numpy(),
@@ -292,11 +312,12 @@ def comparison_table(r2: pd.DataFrame, replicated: Mapping[str, Sequence[int]]) 
                         "target": f"PC{int(target)}" if ttype == "component" else target,
                         "target_type": ttype,
                         "lock": "decision",
+                        "window": window,
                         "model_a": a,
                         "model_b": b,
                         "mean_r2_a": float(np.nanmean(grp[a])),
                         "mean_r2_b": float(np.nanmean(grp[b])),
-                        "family": f"{kind}:{'' if ttype == 'component' else target}",
+                        "family": f"{kind}:{window}:{'' if ttype == 'component' else target}",
                         **row,
                     }
                 )

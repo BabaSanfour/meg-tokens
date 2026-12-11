@@ -382,7 +382,8 @@ def _subject_power(
             target_table,
             regressors,
             decision.reset_index(drop=True),
-            (y[:, level].mean(1), evidence.commit_scalars(decision)),
+            level,
+            evidence.commit_scalars(decision),
             drift,
             const.EVIDENCE_SEED,
         )

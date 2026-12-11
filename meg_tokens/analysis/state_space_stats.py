@@ -415,7 +415,9 @@ def build_naming_criteria(
         choice = choice_df.set_index(["band", "component"])
         aligned = alignment.set_index(["pc_band", "component"])["q_fdr"].lt(const.FDR_ALPHA)
         if evidence is not None:
-            fitted = evidence.query("lag_mode == 'nested'").set_index(["band", "component"])
+            main = evidence["window"].eq(const.EVIDENCE_MAIN_WINDOW)
+            fitted = evidence.loc[main & evidence["lag_mode"].eq("nested")]
+            fitted = fitted.set_index(["band", "component"])
         else:
             ref = reference_naming.query(
                 "candidate_label == 'evidence' and gate_status == 'primary'"

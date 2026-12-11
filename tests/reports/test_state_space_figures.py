@@ -74,11 +74,13 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
             [("beta", c, r, d - 1.0, d) for c, r, d in product((1, 2, 3), regs, (0.0, 1.0))],
         ),
         "evidence_regressors/cv_r2_comparison": (
-            "band target target_type model_a model_b mean_delta_r2 ci95_low ci95_high q_fdr",
+            "band target target_type window model_a model_b mean_delta_r2 ci95_low ci95_high q_fdr",
             [
-                ("beta", tgt, tt, a, b, 0.5, 0.3, 0.7, 0.01)
-                for (tgt, tt), (a, b) in product(
-                    (("PC3", "component"), ("visual", "roi")), (*C.EVIDENCE_CONTRASTS, *ev_checks)
+                ("beta", tgt, tt, w, a, b, 0.5, 0.3, 0.7, 0.01)
+                for (tgt, tt), w, (a, b) in product(
+                    (("PC3", "component"), ("visual", "roi")),
+                    (C.EVIDENCE_MAIN_WINDOW, C.EVIDENCE_LEVEL_WINDOW),
+                    (*C.EVIDENCE_CONTRASTS, *ev_checks),
                 )
             ],
         ),
