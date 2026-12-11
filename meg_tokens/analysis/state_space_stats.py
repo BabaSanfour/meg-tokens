@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from coco_pipe.dim_reduction import (
+    cluster_p_adjust,
     grouped_p_adjust,
     match_components,
     permutation_cluster_1samp_table,
@@ -516,12 +517,7 @@ def compute_lock_timecourse_clusters(
     df = pd.DataFrame(rows)
     if df.empty:
         return df
-    keys = ["lock", "contrast", "band", "component"]
-    no_cluster = df["cluster_idx"].eq(0) & df["cluster_forming_t"].notna()
-    per_comp = df[keys].assign(p=df["p_cluster"].mask(no_cluster, 1.0))
-    per_comp = per_comp.groupby(keys, as_index=False)["p"].min()
-    per_comp = grouped_p_adjust(per_comp, ["lock", "contrast"], q_col="q_fdr")
-    return df.merge(per_comp[[*keys, "q_fdr"]], on=keys, validate="many_to_one")
+    return cluster_p_adjust(df, ["band", "component"], ["lock", "contrast"])
 
 
 def _speed_bins(trials: pd.DataFrame, query: str) -> np.ndarray:
