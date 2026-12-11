@@ -849,6 +849,7 @@ def render_figures(
 ) -> list[Path]:
     """Draw every figure of the requested cells and return the files written."""
     import state_space_dynamics as dyn
+    import state_space_regional as reg
 
     layout, base = Layout(analysis_root), const.DEFAULT_STATE_SPACE_CELL
     pool = (
@@ -898,6 +899,7 @@ def render_figures(
         written += dyn.chosen_hand_lateralization_maps_figure(layout, out, base_surfaces, sources)
         written += dyn.motor_beta_by_dt_figure(layout, out)
         written += dyn.commit_power_vs_dt_maps_figure(layout, out, base_surfaces, sources)
+        written += reg.render_regional_figures(layout, steps, naming, out, base_surfaces, sources)
     for cell in (c for c in pool if c != base):
         out = layout.cell_dir(cell) / "figures"
         if cell in const.FULL_STATE_SPACE_CELLS:
