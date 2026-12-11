@@ -1,4 +1,4 @@
-"""Render the ten standalone PR-B state-space panels (main cell) from saved tables only."""
+"""Render the standalone PR-B state-space panels (main cell) from saved tables only."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from state_space_panels_a import (
     component_meta,
     draw_cluster_bars,
     finish_panel,
+    focus_urgency,
     forest_ci_ax,
     render_pr_a_panels,
     replicated_pairs,
@@ -193,6 +194,102 @@ def panel_a1e_visual_check_sheet(
             "R². Hamza records agree or disagree per row; the naming test decides the name."
         )
         return finish_panel(fig, out_dir, "panel_A1e_visual_check_sheet", lead, naming_df, pairs)
+
+
+def panel_a2c_separation_vs_level(layout: Layout, steps: Steps, naming_df: DF, out_dir: Path):
+    """Panel A2c: "urgency" class curves and the slopes of separation on level (k_cells)."""
+    k_df = load_table(layout.table("timecourses", "k_cells_scaling.tsv"))
+    named = load_table(layout.table("timecourses", "k_cells_named_pair.tsv"))
+    named = named.loc[named["gate_status"] != "gate_unmet"]
+    focus, pairs = focus_urgency(naming_df), replicated_pairs(naming_df)
+    titles = {f"{b}_pc{c}": component_meta(naming_df, b, c)["title"] for b, c in pairs}
+    tags = [t for t in titles if t in set(k_df["urgency_component"])]
+    wide = k_df.pivot(index="urgency_component", columns="choice_component")
+    slopes = wide["mean_slope"].reindex(index=tags, columns=tags).to_numpy(float)
+    q_vals = wide["q_fdr"].reindex(index=tags, columns=tags).to_numpy(float)
+    sig_rows, sig_cols = np.nonzero(q_vals < const.FDR_ALPHA)
+    lim = float(np.nanpercentile(np.abs(slopes), 98)) or 1.0
+    win = const.COMMITMENT_WINDOW_S
+    parts = []
+    with style.apply_paper_panel_style():
+        n_cols = 1 + (focus is not None) + (not named.empty)
+        fig, axes = style.figure_grid(1, n_cols, width="double", panel_height_in=2.4)
+        axes = list(axes[0])
+        if focus is not None:
+            classes = axes.pop(0)
+            band, comp = focus
+            meta = component_meta(naming_df, band, comp)
+            pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
+            with h5py.File(pca_path, "r") as handle:
+                grp = handle["projections/enter"]
+                times, c_idx = grp["times"][:], index_by_name(grp["class12_names"])
+                sc = meta["display_sign"] * grp["class12_scores"][:, :, :, comp - 1]
+            for t_cls in const.TRIAL_CLASSES:
+                for side in const.SIDE_LABELS:
+                    curve = 0.5 * (
+                        sc[:, c_idx[f"fast-{t_cls}-{side}"]] + sc[:, c_idx[f"slow-{t_cls}-{side}"]]
+                    )
+                    with np.errstate(all="ignore"):
+                        mean_c = np.nanmean(curve, axis=0)
+                    classes.plot(
+                        times,
+                        mean_c,
+                        color=style.CLASS_COLORS[t_cls],
+                        ls=style.SIDE_LINESTYLES[side],
+                    )
+            classes.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
+            classes.set(title=meta["title"], xlabel="Time (s)", ylabel="Score (a.u.)")
+            parts.append(
+                'Scores of the "urgency" component for each trial class and side, averaged over '
+                "Fast and Slow, time 0 at the button press. Easy is green, Ambiguous is blue and "
+                "Misleading is orange; Right is solid and Left is dashed."
+            )
+        mat = axes.pop(0)
+        im = mat.imshow(slopes, cmap="RdBu_r", vmin=-lim, vmax=lim)
+        mat.scatter(sig_cols, sig_rows, s=3, color=style.INK, lw=0)
+        names = [titles[t] for t in tags]
+        mat.set(
+            xticks=range(len(tags)),
+            yticks=range(len(tags)),
+            xlabel="Separation (Right − Left)",
+            ylabel="Level (mean of Right and Left)",
+            title="Replicated pairs",
+        )
+        mat.set_xticklabels(names, rotation=90)
+        mat.set_yticklabels(names)
+        fig.colorbar(im, ax=mat, label="Slope of separation on level", shrink=0.55, extend="both")
+        parts.append(
+            "For each pair of replicated components, the slope of one component's separation "
+            "(Right − Left score; columns) on the other component's level (mean of the Right and "
+            "Left scores; rows) across the six speed × trial-class cells, each score averaged "
+            f"from {win[0]:.1f} to {win[1]:.1f} s relative to estimated commitment; slopes are "
+            "fitted per participant and averaged across participants. Dots mark pairs whose "
+            "Benjamini–Hochberg adjusted p value (adjusted across all pairs) is below 0.05. The "
+            f"colour scale is symmetric around zero and ends at ±{lim:.2g}, the 98th percentile "
+            "of the absolute mean slopes; larger slopes take the end colours."
+        )
+        if not named.empty:
+            lbls = [
+                f"{titles[r.urgency_component]} → {titles[r.choice_component]}"
+                for r in named.itertuples(index=False)
+            ]
+            forest_ci_ax(
+                axes.pop(0),
+                named,
+                lbls,
+                "mean_slope",
+                title="“Choice” separation on “urgency” level",
+                xlabel="Slope (95% CI)",
+            )
+            parts.append(
+                'The same slope for the components named "urgency" (level) and "choice" '
+                f"(separation), with its 95% confidence interval across participants. {MARKER_NOTE}"
+            )
+        prefixes = {1: ("",), 2: ("Left: ", "Right: "), 3: ("Left: ", "Middle: ", "Right: ")}
+        lead = " ".join(w + p for w, p in zip(prefixes[len(parts)], parts, strict=True))
+        if named.empty:
+            lead += ' No named pair is drawn: "urgency" or "choice" has no component.'
+        return finish_panel(fig, out_dir, "panel_A2c_separation_vs_level", lead, naming_df, pairs)
 
 
 def panel_a5a_efilt_vs_spd(layout: Layout, naming_df: DF, out_dir: Path, surfaces, sources):
@@ -455,6 +552,7 @@ def render_pr_b_panels(
     results = [
         panel_a1d_secondary_passers(naming, out),
         panel_a1e_visual_check_sheet(layout, steps, naming, out, surfaces),
+        panel_a2c_separation_vs_level(layout, steps, naming, out),
         panel_a5a_efilt_vs_spd(layout, naming, out, surfaces, sources),
         panel_a5b_lag_profiles_and_vif(layout, naming, out),
         panel_a7a_motor_choice(layout, naming, out),

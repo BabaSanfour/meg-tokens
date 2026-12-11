@@ -217,6 +217,38 @@ def test_final_naming_g1_ranking_and_tags_exact() -> None:
     assert group.loc[("evidence", 2), "gate_status"] == "matched_from_main_group_only"
 
 
+def test_k_cells_scaling_exact() -> None:
+    scores, c_map = np.zeros((8, 12, 3, 2)), {n: i for i, n in enumerate(C.TWELVE_CONDITIONS)}
+    cells = [(s, c) for s in C.TASK_CONDITION_KEYS for c in C.TRIAL_CLASSES]
+    for idx, (sp, cls) in enumerate(cells, start=1):
+        u_val, sep = float(idx), 1.5 * float(idx) + 0.4
+        r_i, l_i = c_map[f"{sp}-{cls}-right"], c_map[f"{sp}-{cls}-left"]
+        scores[:, [r_i, l_i], :, 0] = u_val
+        scores[:, r_i, :, 1], scores[:, l_i, :, 1] = 0.5 * sep, -0.5 * sep
+    cols = "band component replicated candidate_label gate_status display_sign".split()
+    naming = pd.DataFrame(
+        [("beta", 1, True, "urgency", "primary", 1.0), ("beta", 2, True, "choice", "primary", 1.0)],
+        columns=cols,
+    )
+    counts = np.full((8, 12), 5)
+    counts[0, 0] = 0
+    c12 = {
+        "times": np.linspace(-0.2, 0.0, 3),
+        "scores": scores,
+        "counts": counts,
+        "names": C.TWELVE_CONDITIONS,
+    }
+    k_df, named = ss.compute_k_cells_scaling({"beta": c12}, naming)
+    assert len(k_df) == 4
+    assert list(k_df.columns) == PR_B_TABLES["k_cells_scaling.tsv"]
+    assert named["mean_slope"].to_numpy() == pytest.approx([1.5], abs=1e-12)
+    assert named["n_subjects"].tolist() == [7]
+    naming["gate_status"] = "gate_unmet"
+    all_pairs, named = ss.compute_k_cells_scaling({"beta": c12}, naming)
+    pd.testing.assert_frame_equal(all_pairs, k_df)
+    assert named["gate_status"].tolist() == ["gate_unmet"]
+
+
 def test_config_toml_round_trip_cli_stage_and_table_schemas(tmp_path: Path) -> None:
     txt = (
         '[paths]\nbids_root = "bids"\nbehavior_root = "bids"\noutput_root = "steps"\n'

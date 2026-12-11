@@ -222,6 +222,13 @@ def replicated_pairs(naming_df: DF) -> list[Pair]:
     )
 
 
+def focus_urgency(naming_df: DF) -> Pair | None:
+    urg = where_rows(naming_df, candidate_label="urgency", gate_status="primary")
+    if not urg.empty:
+        return str(urg.iloc[0]["band"]), int(urg.iloc[0]["component"])
+    return None
+
+
 def _resolve_cell_comp(
     rep_df: DF,
     band: str,

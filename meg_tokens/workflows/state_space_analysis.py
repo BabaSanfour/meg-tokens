@@ -544,6 +544,10 @@ def run_pr_a(config: StateSpaceAnalysisConfig, *, n_jobs: int = 1) -> WorkflowRe
 _CL = "n_subjects cluster_forming_p cluster_forming_t cluster_idx"
 _PAIR = f"{_CL} n_pairs peak_pair roi_tags pairs t_start_s t_end_s"
 _EFFECT = "ci95_low ci95_high cohens_dz cluster_mass p_cluster q_fdr"
+_K_CELLS = (
+    "gate_status urgency_component choice_component lock window n_subjects mean_slope "
+    "ci95_low ci95_high t p q_fdr cohens_dz"
+)
 PR_B_TABLES: dict[str, list[str]] = {
     name: cols.split()
     for name, cols in {
@@ -584,6 +588,8 @@ PR_B_TABLES: dict[str, list[str]] = {
         f"{_CL} n_units peak_unit roi_tags units mean_slope {_EFFECT}",
         "commit_power_vs_dt_maps.tsv": "cell band map_space hemisphere_measure lock shift_s "
         "unit_name mean_slope t p q_fdr cluster_p",
+        "k_cells_scaling.tsv": _K_CELLS,
+        "k_cells_named_pair.tsv": _K_CELLS,
     }.items()
 }
 
@@ -1073,8 +1079,8 @@ def _run_pr_b_cell(
     pairs, named_pairs = stats.compute_k_cells_scaling(
         _split_view(projs["decision"], bands, "class12"), naming, time_shift_s=shift
     )
-    for name, frame in (("k_cells_scaling.tsv", pairs), ("k_cells_named_pair.tsv", named_pairs)):
-        outputs.append(save_table(layout.table("timecourses", name, cell, shift_s=shift), frame))
+    emit("timecourses", "k_cells_scaling.tsv", pairs)
+    emit("timecourses", "k_cells_named_pair.tsv", named_pairs)
     primary = naming.loc[naming["gate_status"].eq("primary"), "candidate_label"]
     return outputs, {
         "n_subjects": len(subjects),

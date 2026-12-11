@@ -1038,6 +1038,74 @@ def compute_shared_quintile_fast_vs_slow(
     return df
 
 
+def compute_k_cells_scaling(
+    decision_class12_by_band: Mapping[str, Mapping[str, Any]],
+    naming_df: pd.DataFrame,
+    *,
+    window_s: tuple[float, float] = const.COMMITMENT_WINDOW_S,
+    time_shift_s: float = 0.0,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return candidate-pair scaling tests and a separate named-pair table."""
+    win_tag = f"{window_s[0] + time_shift_s:.2f}_{window_s[1] + time_shift_s:.2f}s"
+
+    def _k_row(
+        status: str, u_lbl: str, c_lbl: str, vals: Sequence[float] | np.ndarray = ()
+    ) -> dict[str, Any]:
+        pre = {
+            "gate_status": status,
+            "urgency_component": u_lbl,
+            "choice_component": c_lbl,
+            "lock": "decision",
+            "window": win_tag,
+        }
+        return {**pre, **subject_summary_row(vals, mean_key="mean_slope")}
+
+    scoped = naming_df.loc[naming_df["band"].isin(decision_class12_by_band)]
+    sign_map, rep_map = _naming_maps(scoped)
+    cells = [(sp, cls) for sp in const.TASK_CONDITION_KEYS for cls in const.TRIAL_CLASSES]
+    levels, separations = {}, {}
+    for (band, comp), replicated in rep_map.items():
+        if not replicated:
+            continue
+        dat = decision_class12_by_band[band]
+        times_s = np.asarray(dat["times"], dtype=float) - float(time_shift_s)
+        win = window_mask(times_s, window_s, tol=const.WINDOW_TOL_S)
+        sc = np.asarray(dat["scores"], dtype=float)[:, :, win, comp - 1].mean(axis=2)
+        cnt = np.asarray(dat["counts"], dtype=int)
+        idx = index_by_name(dat["names"])
+        sign = _sign(sign_map, band, comp)
+        right = [idx[f"{speed}-{cls}-right"] for speed, cls in cells]
+        left = [idx[f"{speed}-{cls}-left"] for speed, cls in cells]
+        valid = (cnt[:, right] >= 1) & (cnt[:, left] >= 1)
+        tag = f"{band}_pc{comp}"
+        levels[tag] = np.where(valid, 0.5 * sign * (sc[:, right] + sc[:, left]), np.nan)
+        separations[tag] = np.where(valid, sign * (sc[:, right] - sc[:, left]), np.nan)
+
+    rows = [
+        _k_row("candidate", u, c, ols_slopes(level, sep, min_n=len(cells)))
+        for u, level in levels.items()
+        for c, sep in separations.items()
+    ]
+    candidates = pd.DataFrame(rows, columns=list(_k_row("candidate", "", "")))
+    candidates = grouped_bh_fdr(candidates, p_col="p", alpha=const.FDR_ALPHA)
+    indexed = candidates.set_index(["urgency_component", "choice_component"], drop=False)
+    primary = scoped.loc[scoped["gate_status"] == "primary"]
+    named = {
+        label: [f"{row.band}_pc{row.component}" for row in grp.itertuples(index=False)]
+        for label, grp in primary.groupby("candidate_label")
+    }
+    named_rows = []
+    for u in named.get("urgency", [""]):
+        for c in named.get("choice", [""]):
+            if (u, c) in indexed.index:
+                row = indexed.loc[(u, c), :].to_dict()
+                row["gate_status"] = "same_component_dual_pass" if u == c else "primary_pair"
+            else:
+                row = _k_row("gate_unmet", u, c)
+            named_rows.append(row)
+    return candidates, pd.DataFrame(named_rows)
+
+
 def compute_fast_slow_bins(
     lock: str,
     subject_records: Iterable[Mapping[str, Any]],
@@ -1562,6 +1630,7 @@ __all__ = [
     "compute_display_signs",
     "compute_fast_slow_bins",
     "compute_fast_slow_checks",
+    "compute_k_cells_scaling",
     "compute_lock_scalar_windows",
     "compute_lock_timecourse_clusters",
     "compute_shared_quintile_fast_vs_slow",
