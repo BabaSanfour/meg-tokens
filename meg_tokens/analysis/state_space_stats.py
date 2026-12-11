@@ -21,6 +21,7 @@ from meg_tokens.behavior.math.inference import (
     one_sample_statistics,
     subject_summary_row,
     t_confidence_interval,
+    within_participant_ci95,
 )
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
@@ -889,6 +890,31 @@ def compute_commitment_dt_regression(
     return reg, slopes
 
 
+def dt_quintile_rows(per_subject: np.ndarray) -> list[dict[str, Any]]:
+    """Group rows of decision-time quintiles from ``(n_subjects, n_quintiles, 2)`` arrays.
+
+    The last axis holds each participant's mean decision time (s) and mean value per quintile.
+    Each row has the mean decision time, the mean value with its Student-t 95% CI, and the
+    half-width of its within-participant 95% CI.
+    """
+    within = within_participant_ci95(per_subject[:, :, 1])
+    rows = []
+    for q in range(per_subject.shape[1]):
+        st = one_sample_statistics(per_subject[:, q, 1])
+        rows.append(
+            {
+                "quintile": q + 1,
+                "n_subjects": st["n_subjects"],
+                "mean_dt_s": float(np.nanmean(per_subject[:, q, 0])),
+                "mean_value": st["mean"],
+                "ci95_low": st["ci95_low"],
+                "ci95_high": st["ci95_high"],
+                "within_ci95_half": float(within[q]),
+            }
+        )
+    return rows
+
+
 def summarize_projected_variance(
     variance_by_cell: Mapping[str, Mapping[str, Mapping[str, Any]]],
     *,
@@ -930,6 +956,7 @@ __all__ = [
     "compute_fast_slow_checks",
     "compute_lock_timecourse_clusters",
     "compute_shared_quintile_fast_vs_slow",
+    "dt_quintile_rows",
     "evaluate_urgency_gate",
     "summarize_projected_variance",
     "summarize_replication",

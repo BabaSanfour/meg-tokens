@@ -308,3 +308,67 @@ SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_post200": (-1.0, 0.2),
     "pre_only": (-1.25, 0.0),
 }
+
+# Lateralization: planned regions (HCP-MMP1 stems) reported inside the parcel maps.
+LATERALIZATION_SEED: Final[int] = 20261909
+# Seed of the slopes of power at commitment on log decision time.
+LATERALIZATION_DT_SEED: Final[int] = 20261959
+PLANNED_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
+    "M1_S1": ("4", "3a", "3b", "1", "2"),
+    "PMd": ("6d", "6a", "6mp", "6ma", "6v", "6r"),
+    "pre_SMA": ("SCEF", "8BM"),
+    "mid_cingulate": ("24dv", "p24pr", "a24pr"),
+    "ACC": ("a24", "p32", "d32", "a32pr", "p32pr"),
+    "anterior_insula": ANTERIOR_INSULA_STEMS,
+    "visual": (
+        "V1", "V2", "V3", "V4", "V3A", "V3B", "V3CD", "V4t", "MT", "MST", "LO1", "LO2", "LO3",
+    ),
+}
+MOTOR_BETA_ROIS: Final[tuple[str, ...]] = ("M1_S1", "PMd")
+# (frame, band, planned region) curves correlated with every replicated component; the first
+# decides the lateralization term of the "choice" naming test, the others are descriptive.
+ALIGNMENT_ROIS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("choice", "beta", "M1_S1"),
+    ("choice", "beta", "PMd"),
+    ("evidence_window", "alpha", "visual"),
+    ("token_by_token", "alpha", "visual"),
+)
+STIMULUS_MODES: Final[tuple[str, ...]] = (
+    "evidence_window",
+    "leading_timevarying",
+    "token_by_token",
+    "peri_token",
+)
+HEMISPHERE_MEASURES: Final[tuple[str, ...]] = ("contra", "ipsi", "contra_minus_ipsi", "bilateral")
+PERI_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-0.1, 0.5)
+PERI_TOKEN_MIN_BEFORE_PRESS_S: Final[float] = 0.15
+
+# "Evidence" naming test: cross-validated fit of single-trial scores by evidence-signal
+# regressors over a window before estimated commitment, at model-to-MEG lags.
+EVIDENCE_SEED: Final[int] = 20261709
+EVIDENCE_WINDOW_S: Final[tuple[float, float]] = (-0.8, 0.0)
+EVIDENCE_LAGS_MS: Final[tuple[int, ...]] = tuple(range(0, 501, 50))
+EVIDENCE_MIN_TRIALS: Final[int] = 30
+EVIDENCE_OUTER_FOLDS: Final[int] = 5
+EVIDENCE_INNER_FOLDS: Final[int] = 4
+EVIDENCE_MODELS: Final[dict[str, tuple[str, ...]]] = {
+    "spd": ("spd",),
+    "e_filt": ("e_filt",),
+    "e_logodds": ("e_logodds",),
+    "e_filt+u": ("e_filt", "u"),
+    "e_filt+u+dv": ("e_filt", "u", "dv"),
+    "e_filt+spd": ("e_filt", "spd"),
+}
+EVIDENCE_GATE_MODELS: Final[tuple[str, ...]] = ("spd", "e_filt")
+EVIDENCE_CONTRASTS: Final[tuple[tuple[str, str], ...]] = (
+    ("e_filt", "spd"),
+    ("e_filt", "e_logodds"),
+    ("e_filt+u+dv", "e_filt+u"),
+)
+# Trial-table values at estimated commitment for the commitment-window fit.
+COMMIT_SCALARS: Final[dict[str, str]] = {
+    "e_filt": "urgency_filtered_evidence_at_decision",
+    "e_logodds": "urgency_logodds_filtered_evidence_at_decision",
+    "spd": "spd",
+}
+DECILE_COUNT: Final[int] = 10
