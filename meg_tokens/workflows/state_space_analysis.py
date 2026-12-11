@@ -299,17 +299,15 @@ def _prepare_lock_context(
         )
         s_fb = read_sentinel_signals(inputs.sent_path, "feedback", tr["trial_id"].astype(str))
         fb_prep = regional.subject_feedback_prep(tr, dec_times, s_fb, spd, shift_s=ctx.shift_s)
-        acc["times"]["feedback_curve"] = fb_prep["t_cv"]
+        acc["times"]["feedback_curve"] = fb_prep["times"]
         acc["feedback_sentinels"] = fb_prep["sentinels"]
     if lock == "enter" and not ctx.shift_s:
         w_dt = window_mask(dec_times, const.PREPRESS_DT_WINDOW_S, tol=const.WINDOW_TOL_S)
         acc["times"]["prepress_dt"] = dec_times[w_dt]
         s_en = read_sentinel_signals(inputs.sent_path, "enter", tr["trial_id"].astype(str))
         dec_prep = regional.subject_decisive_prep(tr, dec_times, s_en, inputs.beh_by_run)
-        acc["times"]["decisive"] = dec_prep["t_dec"]
-        acc["decisive_meta"] = {
-            k: dec_prep[k] for k in ("usable", "n_err", "n_cor", "settled_excluded")
-        }
+        acc["times"]["decisive"] = dec_prep["times"]
+        acc["decisive_counts"] = dec_prep["counts"]
     meta = tr.query(const.SLOPE_TRIAL_QUERY) if fit_level else None
     return {
         "tr": tr,
@@ -378,10 +376,13 @@ def _subject_band_power(
             power, lk["fb_prep"], ctx.rois_fb, bas
         )
     if lock == "enter" and not ctx.shift_s:
-        acc["prepress_dt"][band] = regional.subject_prepress_dt_band(power, dec_times, lk["meta"])
-        acc["decisive"][band] = regional.subject_decisive_band(
-            power, dec_times, lk["dec_prep"], lk["rois_enter"]
+        acc["prepress_dt"][band] = regional.subject_prepress_dt_band(
+            power, dec_times, lk["meta"], lk["rois_enter"]
         )
+        if lk["dec_prep"]["counts"]["usable"]:
+            acc["decisive"][band] = regional.subject_decisive_band(
+                power, lk["dec_prep"], lk["rois_enter"]
+            )
     if not lk["in_locks"]:
         return
     diff = lateralization.pair_difference(power)
@@ -503,7 +504,7 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "feedback_sentinels": {},
         "prepress_dt": {},
         "decisive": {},
-        "decisive_meta": {},
+        "decisive_counts": {},
         "dropped_trials": [],
         "targets": [],
         "evidence_scores": [],
@@ -530,7 +531,7 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "feedback_sentinels": acc["feedback_sentinels"],
         "prepress_dt": acc["prepress_dt"],
         "decisive": acc["decisive"],
-        "decisive_meta": acc["decisive_meta"],
+        "decisive_counts": acc["decisive_counts"],
         "dropped_trials": acc["dropped_trials"],
     }
 
@@ -948,7 +949,7 @@ def _cell_geometry_and_regional(
     results: list[dict[str, Any]],
     emitter: _TableEmitter,
 ) -> None:
-    """Emit geometry, familywise AUC, tonic baseline, feedback, pre-press DT, and decisive tables."""
+    """Emit geometry, familywise AUC, tonic baseline and feedback tables."""
     times = results[0]["times"]
     if not ctx.shift_s:
         motor_ms = {s: r["motor_baseline_ms"] for s, r in zip(ctx.subjects, results)}
@@ -981,42 +982,57 @@ def _cell_geometry_and_regional(
     fb_tables = regional.feedback_tables(
         by_band=_stack_results(results, "feedback"),
         sentinels=_stack_results(results, "feedback_sentinels"),
-        t_cv=times["feedback_curve"],
+        times=times["feedback_curve"],
         sources=spatial.sources,
         replicated=replicated,
         display_signs=signs,
         adj_360=spatial.adj_360,
         stream=ctx.ss.stream,
         n_jobs=ctx.workers,
-        shift_s=ctx.shift_s,
     )
     for name, df in fb_tables.items():
         emitter.emit("feedback", f"{name}.tsv", df)
 
-    if not ctx.shift_s:
-        dt_tables = regional.prepress_dt_tables(
-            by_band=_stack_results(results, "prepress_dt"),
-            times=times["prepress_dt"],
-            sources=spatial.sources,
-            adj_360=spatial.adj_360,
-            n_jobs=ctx.workers,
-        )
-        for key, df in dt_tables.items():
-            emitter.emit("prepress_dt", f"regional_logdt_{key}.tsv", df)
 
-        decisive_counts = pd.DataFrame(
-            [{"subject": sub, **res["decisive_meta"]} for sub, res in zip(ctx.subjects, results)]
-        )
-        dec_tables = regional.decisive_token_tables(
-            by_band=_stack_results(results, "decisive"),
-            counts=decisive_counts,
-            t_dec=times["decisive"],
-            sources=spatial.sources,
-            adj_360=spatial.adj_360,
-            n_jobs=ctx.workers,
-        )
-        for key, df in dec_tables.items():
-            emitter.emit("prepress_dt", f"decisive_token_slow_errors_{key}.tsv", df)
+def _cell_prepress_and_decisive(
+    ctx: _CellContext, spatial: _SpatialSetup, results: list[dict[str, Any]], emitter: _TableEmitter
+) -> None:
+    """Emit the pre-press slope on log decision time and the decisive-token Slow-error tables."""
+    times = results[0]["times"]
+    regional_effect = partial(
+        regional.regional_effect_tables,
+        sources=spatial.sources,
+        rois=list(regional.rois_360(spatial.sources)),
+        adj_360=spatial.adj_360,
+        n_jobs=ctx.workers,
+    )
+    slope_tables = regional_effect(
+        _stack_results(results, "prepress_dt"),
+        region_times=times["prepress_dt"],
+        roi_times=times["prepress_dt"],
+        window_s=const.LEVEL_WINDOW_S,
+        prefix={},
+        mean_col="mean_beta_logdt",
+        seed_seq=np.random.SeedSequence(const.PREPRESS_DT_SEED),
+    )
+    for key, df in slope_tables.items():
+        emitter.emit("prepress_dt", f"regional_logdt_{key}.tsv", df)
+    counts = [{"subject": sub, **res["decisive_counts"]} for sub, res in zip(ctx.subjects, results)]
+    emitter.emit("prepress_dt", "decisive_token_trial_counts.tsv", pd.DataFrame(counts))
+    usable = [res for res in results if res["decisive"]]
+    if not usable:
+        return
+    error_tables = regional_effect(
+        _stack_results(usable, "decisive"),
+        region_times=times["decisive"],
+        roi_times=times["decisive"],
+        window_s=const.DECISIVE_TOKEN_SCALAR_WINDOW_S,
+        prefix={"contrast": "error_minus_correct"},
+        mean_col="mean_diff_db",
+        seed_seq=np.random.SeedSequence(const.DECISIVE_TOKEN_SEED),
+    )
+    for key, df in error_tables.items():
+        emitter.emit("prepress_dt", f"decisive_token_slow_errors_{key}.tsv", df)
 
 
 def _emit_dropped_trials(results: list[dict[str, Any]], emitter: _TableEmitter) -> dict[str, Any]:
@@ -1090,6 +1106,8 @@ def _run_cell(
         results,
         emitter,
     )
+    if not ctx.shift_s:
+        _cell_prepress_and_decisive(ctx, spatial, results, emitter)
     return emitter.outputs, {
         "n_replicated": sum(len(v) for v in gates["replicated"].values()),
         "n_primary_by_label": primary["candidate_label"].value_counts().to_dict(),

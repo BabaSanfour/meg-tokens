@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
+from coco_pipe.dim_reduction import cluster_passes
 from matplotlib.axes import Axes
 from matplotlib.ticker import FormatStrFormatter, MaxNLocator, MultipleLocator
 import numpy as np
@@ -12,9 +14,8 @@ import pandas as pd
 
 from meg_tokens.behavior.math.inference import within_participant_ci95
 from meg_tokens.core import constants as const
+from meg_tokens.io import load_table
 from meg_tokens.reports import style
-
-SLOPE_LABEL = "Slope on log\ndecision time (a.u.)"
 
 
 def filter_rows(df: pd.DataFrame, **eq: Any) -> pd.DataFrame:
@@ -25,6 +26,22 @@ def filter_rows(df: pd.DataFrame, **eq: Any) -> pd.DataFrame:
     for col, val in eq.items():
         mask &= df[col].eq(val)
     return df.loc[mask]
+
+
+def load_rows(path: Path, **eq: Any) -> pd.DataFrame:
+    """Matching rows of a saved table; empty when the analysis had nothing to write."""
+    return filter_rows(load_table(path), **eq) if path.is_file() else pd.DataFrame()
+
+
+def cluster_map_rows(
+    maps: pd.DataFrame, name_col: str, value: str, groups: Mapping[str, Mapping[str, Any]]
+) -> list[tuple[str, pd.Series]]:
+    """Parcel values inside the clusters that pass, for each labelled group of map rows."""
+    passed = maps.loc[cluster_passes(maps, p_col="cluster_p", q_col="cluster_q_fdr")]
+    return [
+        (label, filter_rows(passed, **eq).set_index(name_col)[value])
+        for label, eq in groups.items()
+    ]
 
 
 def component_label(naming_df: pd.DataFrame, band: str, comp: int) -> tuple[str, float]:
@@ -52,6 +69,14 @@ def replicated_pairs(naming_df: pd.DataFrame) -> list[tuple[str, int]]:
     )
 
 
+def plot_mean_ci(
+    ax: Axes, x: np.ndarray, mean: np.ndarray, low: np.ndarray, high: np.ndarray, **line: Any
+) -> None:
+    """Group mean line with its 95% CI band; ``line`` holds the line's colour, style and label."""
+    ax.plot(x, mean, **line)
+    ax.fill_between(x, low, high, color=line["color"], alpha=style.CI_BAND_ALPHA, lw=0)
+
+
 def plot_condition_curves(
     ax: Axes, times: np.ndarray, curves: Sequence[tuple[np.ndarray, dict]]
 ) -> None:
@@ -61,19 +86,14 @@ def plot_condition_curves(
     with np.errstate(all="ignore"):
         means = np.nanmean(stack, axis=0)
     for mean, hw, (_, kw) in zip(means, half, curves, strict=True):
-        ax.plot(times, mean, **kw)
-        ax.fill_between(times, mean - hw, mean + hw, color=kw["color"], alpha=0.14, lw=0)
+        plot_mean_ci(ax, times, mean, mean - hw, mean + hw, **kw)
 
 
 def draw_cluster_bars(ax: Axes, clusters_df: pd.DataFrame, colors: dict[str, str]) -> None:
     """Draw horizontal significance bars along the axes bottom for FDR-passing clusters."""
     if clusters_df.empty:
         return
-    sig = clusters_df.loc[
-        clusters_df["q_fdr"].lt(const.FDR_ALPHA) & clusters_df["p_cluster"].lt(const.FDR_ALPHA)
-    ]
-    if sig.empty:
-        return
+    sig = clusters_df.loc[cluster_passes(clusters_df)]
     ymin, ymax = ax.get_ylim()
     span = ymax - ymin if ymax > ymin else 1.0
     for row_i, (contrast, col) in enumerate(colors.items()):
@@ -166,22 +186,20 @@ def plot_paired_slopes(ax: Axes, slopes: pd.DataFrame, tests: pd.DataFrame) -> N
         xlim=(-0.6, 1.6),
         xticks=[0, 1],
         xticklabels=[style.LOCK_LABELS["decision"], style.LOCK_LABELS["enter"]],
-        ylabel=SLOPE_LABEL,
+        ylabel="Slope on log\ndecision time (a.u.)",
     )
     ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
 
 
-def plot_forest(
-    ax: Axes, table: pd.DataFrame, labels: Sequence[str], value: str, passed: pd.Series
-) -> None:
-    """Draw horizontal Student-t 95% CI forest plot with filled markers for passers."""
+def plot_forest(ax: Axes, table: pd.DataFrame, labels: Sequence[str], value: str) -> None:
+    """Means with their Student-t 95% CIs, one row each; filled markers where q < 0.05."""
     y = np.arange(len(table))
     ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
     ax.hlines(y, table["ci95_low"], table["ci95_high"], color=style.INK)
     ax.scatter(
         table[value],
         y,
-        facecolor=np.where(passed, style.INK, style.SURFACE),
+        facecolor=np.where(table["q_fdr"].lt(const.FDR_ALPHA), style.INK, style.SURFACE),
         edgecolor=style.INK,
         s=14,
         zorder=3,
@@ -190,13 +208,15 @@ def plot_forest(
 
 
 __all__ = [
-    "SLOPE_LABEL",
+    "cluster_map_rows",
     "component_label",
     "draw_cluster_bars",
     "filter_rows",
+    "load_rows",
     "plot_condition_curves",
     "plot_forest",
     "plot_matched_bin_lines",
+    "plot_mean_ci",
     "plot_mean_ci_point",
     "plot_paired_slopes",
     "replicated_pairs",

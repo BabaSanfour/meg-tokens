@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from coco_pipe.dim_reduction import apply_pca_score_baseline, window_mask
+from coco_pipe.dim_reduction import apply_pca_score_baseline, cluster_passes, window_mask
 from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
@@ -57,9 +57,7 @@ EVIDENCE_CHECKS = (
 
 def _cluster_values(table: pd.DataFrame, value: str) -> pd.Series:
     """Values for member pairs of clusters meeting both significance criteria."""
-    pairs = table.loc[
-        table["p_cluster"].lt(const.FDR_ALPHA) & table["q_fdr"].lt(const.FDR_ALPHA)
-    ].sort_values("p_cluster")
+    pairs = table.loc[cluster_passes(table)].sort_values("p_cluster")
     pairs = pairs.assign(pairs=pairs["pairs"].astype("string").str.split(";")).explode("pairs")
     return pairs.drop_duplicates("pairs").set_index("pairs")[value]
 
@@ -133,7 +131,7 @@ def separation_figure(
         ax = next(panels)
         finite = np.abs(slopes[np.isfinite(slopes)])
         lim = (np.percentile(finite, 98) if finite.size else 0.0) or 1.0
-        im = ax.imshow(slopes, cmap=surface.LOADING_CMAP, vmin=-lim, vmax=lim)
+        im = ax.imshow(slopes, cmap=style.LOADING_CMAP, vmin=-lim, vmax=lim)
         row_i, col_i = np.nonzero(qs < const.FDR_ALPHA)
         ax.scatter(col_i, row_i, s=4, color=style.INK, lw=0)
         ax.set(xlabel="Separation (Right − Left)", ylabel="Level (mean of Right and Left)")
@@ -147,9 +145,7 @@ def separation_figure(
                 f" → {ss_plot.component_label(naming, d, e)[0]}"
                 for b, c, d, e in named[[*levels, *gaps]].itertuples(index=False, name=None)
             ]
-            ss_plot.plot_forest(
-                ax, named, pair_labels, "mean_slope", named["q_fdr"].lt(const.FDR_ALPHA)
-            )
+            ss_plot.plot_forest(ax, named, pair_labels, "mean_slope")
             ax.set_xlabel("Slope (95% CI)")
         return style.save_panel(fig, out, "separation_vs_level")
 
@@ -296,9 +292,14 @@ def evidence_slopes_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> l
                     curves, band=band, component=comp, regressor=reg
                 ).sort_values("time_s")
                 if not d.empty:
-                    ax.plot(d["time_s"], d["mean_slope"], color=color, lw=1.0)
-                    ax.fill_between(
-                        d["time_s"], d["ci95_low"], d["ci95_high"], color=color, alpha=0.15, lw=0
+                    ss_plot.plot_mean_ci(
+                        ax,
+                        d["time_s"],
+                        d["mean_slope"],
+                        d["ci95_low"],
+                        d["ci95_high"],
+                        color=color,
+                        lw=1.0,
                     )
                 sig = ss_plot.filter_rows(clusters, band=band, component=comp, regressor=reg)
                 sig = sig.loc[sig["passed"].astype(bool)] if not sig.empty else sig
@@ -350,9 +351,7 @@ def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path, 
             c_df = c_df.dropna(subset=["model_a"])
             if not c_df.empty:
                 lbls = [_evidence_target_label(naming, *k) for k in c_df.index]
-                ss_plot.plot_forest(
-                    ax, c_df, lbls, "mean_delta_r2", c_df["q_fdr"].lt(const.FDR_ALPHA)
-                )
+                ss_plot.plot_forest(ax, c_df, lbls, "mean_delta_r2")
             ax.set(title=style.EVIDENCE_CONTRAST_LABELS[a, b], xlabel=dr2)
             r_sub = ss_plot.filter_rows(reg_df, model_contrast=f"{a}_vs_{b}")
             s_rows = [
@@ -390,9 +389,13 @@ def roi_lateralization_figure(
                 if lock == "decision":
                     ax.axvspan(0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0)
                 ax.axvline(0, color=style.INK_MUTED, ls=":", lw=0.7)
-                ax.plot(d["time_s"], d["mean_diff_db"], color=style.INK)
-                ax.fill_between(
-                    d["time_s"], d["ci95_low"], d["ci95_high"], color=style.INK, alpha=0.15
+                ss_plot.plot_mean_ci(
+                    ax,
+                    d["time_s"],
+                    d["mean_diff_db"],
+                    d["ci95_low"],
+                    d["ci95_high"],
+                    color=style.INK,
                 )
                 ss_plot.draw_cluster_bars(ax, ss_plot.filter_rows(summary, **terms), bar_colors)
                 title = style.ROI_LABELS[roi] if motor else style.FRAME_LABELS[frame]
@@ -409,7 +412,7 @@ def roi_lateralization_figure(
             labels = [
                 ss_plot.component_label(naming, r.pc_band, r.component)[0] for r in d.itertuples()
             ]
-            ss_plot.plot_forest(ax, d, labels, "mean_r", d["q_fdr"].lt(const.FDR_ALPHA))
+            ss_plot.plot_forest(ax, d, labels, "mean_r")
             ax.set(xlim=(-1, 1), xlabel="Correlation with component (r)")
         key = [
             Line2D([], [], color=c, lw=3.5, solid_capstyle="butt", label=lb)
@@ -448,9 +451,7 @@ def motor_beta_by_dt_figure(layout: Layout, out: Path):
             f" · {style.LOCK_LABELS[r.lock]}"
             for r in rois.itertuples()
         ]
-        ss_plot.plot_forest(
-            axes[0, 2], rois, labels, "mean_slope", rois["q_fdr"].lt(const.FDR_ALPHA)
-        )
+        ss_plot.plot_forest(axes[0, 2], rois, labels, "mean_slope")
         axes[0, 2].set_xlabel("Slope on log decision time (dB)")
         return style.save_panel(fig, out, "motor_beta_commit_vs_dt")
 
@@ -557,8 +558,8 @@ def _draw_visual_check_row(
         diff = right - left
         lo, hi = np.array([t_confidence_interval(col) for col in diff.T]).T
         times = grp["times"]
-        view[2].plot(times, np.nanmean(diff, axis=0), color=color, ls=ls, label=label)
-        view[2].fill_between(times, lo, hi, color=color, alpha=0.13, lw=0)
+        mean = np.nanmean(diff, axis=0)
+        ss_plot.plot_mean_ci(view[2], times, mean, lo, hi, color=color, ls=ls, label=label)
     for reg, label in style.REGRESSOR_LABELS.items():
         color = style.REGRESSOR_COLORS[reg]
         for side in const.SIDE_LABELS:
@@ -704,10 +705,14 @@ def evidence_lag_figure(layout: Layout, naming: pd.DataFrame, out: Path):
         fig, axs = style.figure_grid(1, 3, panel_height_in=2.65)
         for ax, (reg, name) in zip(axs[0], style.REGRESSOR_LABELS.items()):
             for key, d in ss_plot.filter_rows(cv, regressor=reg).groupby(["band", "component"]):
-                kw = pc_kw[key]
-                ax.plot(d["lag_ms"], d["mean_cv_r2"], lw=0.7, **kw)
-                ax.fill_between(
-                    d["lag_ms"], d["ci95_low"], d["ci95_high"], color=kw["color"], alpha=0.1, lw=0
+                ss_plot.plot_mean_ci(
+                    ax,
+                    d["lag_ms"],
+                    d["mean_cv_r2"],
+                    d["ci95_low"],
+                    d["ci95_high"],
+                    lw=0.7,
+                    **pc_kw[key],
                 )
             ax.set(title=name, xlabel="Lag (ms)", ylabel="Cross-validated R²")
         ax = axs[0, 2]
@@ -801,20 +806,17 @@ def half_peak_latency_figure(layout: Layout, out: Path):
 
 def commit_power_vs_dt_maps_figure(layout: Layout, out: Path, surfaces, sources):
     maps = load_table(layout.table("lateralization", "commit_power_vs_dt_maps.tsv"))
-    maps = maps.loc[
-        maps["cluster_p"].lt(const.FDR_ALPHA) & maps["cluster_q_fdr"].lt(const.FDR_ALPHA)
-    ]
-    rows = [
-        (
-            f"{style.LOCK_LABELS[lk]} · {style.BAND_SYMBOLS[b]}\n{style.HEMISPHERE_LABELS[m]}",
-            ss_plot.filter_rows(maps, lock=lk, band=b, hemisphere_measure=m).set_index("unit_name")[
-                "mean_slope"
-            ],
-        )
+    groups = {
+        f"{style.LOCK_LABELS[lk]} · {style.BAND_SYMBOLS[b]}\n{style.HEMISPHERE_LABELS[m]}": {
+            "lock": lk,
+            "band": b,
+            "hemisphere_measure": m,
+        }
         for lk in ("decision", "enter")
         for b in const.BAND_NAMES
         for m in ("unflipped", "contra", "ipsi", "contra_minus_ipsi")
-    ]
+    }
+    rows = ss_plot.cluster_map_rows(maps, "unit_name", "mean_slope", groups)
     return surface.save_surface_map(
         out, "commit_power_vs_dt_maps", rows, surfaces, sources, "Slope on log decision time (dB)"
     )

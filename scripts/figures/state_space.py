@@ -346,7 +346,7 @@ def loading_maps_figure(
             )
         surfaces = surface.load_fsaverage_surfaces(subjects_dir, sources)
     # Left column one row longer than the right; the colour bar takes the right's free row.
-    n_rows, n_views = len(pairs) // 2 + 1, len(surface.VIEWS)
+    n_rows, n_views = len(pairs) // 2 + 1, len(style.CORTICAL_VIEWS)
     with style.apply_paper_panel_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 0.55 * n_rows + 0.3))
         # One grid, so every brain has the same size; the middle column holds the right labels.
@@ -357,7 +357,7 @@ def loading_maps_figure(
             ax.set_axis_off()
         columns = ((grid[:, :n_views], pairs[:n_rows]), (grid[:, n_views + 1 :], pairs[n_rows:]))
         for axes, chunk in columns:
-            for ax, (hemi, medial) in zip(axes[0], surface.VIEWS, strict=True):
+            for ax, (hemi, medial) in zip(axes[0], style.CORTICAL_VIEWS, strict=True):
                 side = "Left" if hemi == "lh" else "Right"
                 ax.set_title(
                     f"{side} {'medial' if medial else 'lateral'}",
@@ -387,7 +387,7 @@ def loading_maps_figure(
         free = columns[1][0][len(columns[1][1]), 1]
         cax = free.inset_axes((0.0, 0.45, 2.0, 0.15))
         cax.set_in_layout(False)
-        sm = plt.cm.ScalarMappable(norm=Normalize(-1.0, 1.0), cmap=surface.LOADING_CMAP)
+        sm = plt.cm.ScalarMappable(norm=Normalize(-1.0, 1.0), cmap=style.LOADING_CMAP)
         cbar = fig.colorbar(sm, cax=cax, orientation="horizontal", label="Scaled loading")
         cbar.set_ticks((-1.0, 0.0, 1.0))
         return list(style.save_panel(fig, out_dir, "loading_maps"))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -390,9 +391,7 @@ def _geometry_fixture_tables(subs: list[str]) -> dict[str, Any]:
         "condition_metrics": {k: cm for k in ("top4", "pc1", "pc2", "pc3")},
         "pair_metrics": {k: pm for k in ("top4", "pc1", "pc2", "pc3")},
     }
-    g0 = ss.compute_geometry_stats(
-        {"beta": g_b}, REPLICATED, motor_ms, naming, n_permutations=40
-    )
+    g0 = ss.compute_geometry_stats({"beta": g_b}, REPLICATED, motor_ms, naming, n_permutations=40)
     out: dict[str, Any] = {f"geometry_stats/{k}": v for k, v in g0.items()}
     ent = single_lock(records(), "enter")
     out["geometry_stats/familywise_separation_auc"] = ss.compute_familywise_separation_auc(
@@ -408,7 +407,7 @@ def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
         sparse.eye(4, format="csr"),
     )
     first = {sub: ("fast" if i < 3 else "slow") for i, sub in enumerate(subs)}
-    rows, sub_a, cond_a, ngo = [], [], [], []
+    rows, sub_a, cond_a = [], [], []
     for i, sub in enumerate(subs):
         diff_s = 0.40 + 0.80 * (0.5 if i < 3 else -0.5)
         for c_i, cond in enumerate(C.TASK_CONDITIONS):
@@ -417,12 +416,10 @@ def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
                 rows.append(np.full((1, 4), 10.0**val))
                 sub_a.append(sub)
                 cond_a.append(cond)
-                ngo.append(5 if (i == 0 and c_i == 0 and r_i == 1) else 20)
     rb = {
         "b_run_linear": np.stack(rows),
         "subject": np.array(sub_a),
         "condition": np.array(cond_a),
-        "n_go_trials": np.array(ngo),
         "bands": np.array(["beta"]),
         "sources": np.array(srcs),
     }
@@ -430,16 +427,23 @@ def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
     t_in = (rb, comp, {"beta": srcs}, {"beta": [1]}, {("beta", 1): -1.0}, first, adj)
     out.update({f"tonic/{k}": v for k, v in reg.tonic_baseline_tables(*t_in).items()})
     t_fb, t_dt = np.round(np.linspace(-0.5, 1.5, 21), 4), np.round(np.linspace(-1.0, 0.0, 11), 4)
-    w_cl = (t_fb >= 0.0) & (t_fb <= 1.0)
+    n_cluster = int(((t_fb >= 0.0) & (t_fb <= 1.0)).sum())
     n_rf, n_re = len(reg.rois_360(srcs, frontal_theta=True)), len(reg.rois_360(srcs))
+
+    def planted(level: float, n_times: int, n_roi_times: int, n_rois: int) -> dict[str, Any]:
+        """Participant effects at ``level`` plus 0.1 per participant index."""
+        spread = level + 0.1 * S
+        return {
+            "regions": np.broadcast_to(spread[:, None, None], (N_SUB, n_times, 4)),
+            "rois": np.broadcast_to(spread[:, None, None], (N_SUB, n_roi_times, n_rois)),
+            "region_window": np.broadcast_to(spread[:, None], (N_SUB, 4)),
+            "roi_window": np.broadcast_to(spread[:, None], (N_SUB, n_rois)),
+        }
+
     b_fb = {
-        "x6_adj": np.full((N_SUB, int(w_cl.sum()), 4), 1.5) + 0.1 * S[:, None, None],
-        "x2_adj": np.full((N_SUB, int(w_cl.sum()), 4), 0.8) + 0.1 * S[:, None, None],
-        "roi_x6_unadj": np.full((N_SUB, t_fb.size, n_rf), 1.5) + 0.1 * S[:, None, None],
-        "roi_x6_adj": np.full((N_SUB, t_fb.size, n_rf), 1.5) + 0.1 * S[:, None, None],
-        "roi_x2_unadj": np.full((N_SUB, t_fb.size, n_rf), 0.8) + 0.1 * S[:, None, None],
-        "roi_x2_adj": np.full((N_SUB, t_fb.size, n_rf), 0.8) + 0.1 * S[:, None, None],
-        "pc_ec": np.stack([np.ones((N_SUB, t_fb.size, 3)), np.zeros((N_SUB, t_fb.size, 3))], 1),
+        "error_minus_correct": planted(1.5, n_cluster, t_fb.size, n_rf),
+        "beta_spd": planted(0.8, n_cluster, t_fb.size, n_rf),
+        "pc_scores": np.stack([np.ones((N_SUB, t_fb.size, 3)), np.zeros((N_SUB, t_fb.size, 3))], 1),
     }
     fb_s = {
         k: np.full((N_SUB, 4), 0.1) + 0.02 * S[:, None] for k in ("error_minus_correct", "beta_spd")
@@ -447,23 +451,32 @@ def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
     signs = {("beta", c): 1.0 for c in (1, 2, 3)}
     fb_t = reg.feedback_tables({"beta": b_fb}, fb_s, t_fb, srcs, REPLICATED, signs, adj, "dss")
     out.update({f"feedback/{k}": v for k, v in fb_t.items()})
-    dt_a = np.full((N_SUB, t_dt.size, 4), 1.2) + 0.1 * S[:, None, None]
-    dt_t = reg.prepress_dt_tables({"beta": dt_a}, t_dt, srcs, adj)
-    out.update({f"prepress_dt/regional_logdt_{k}": v for k, v in dt_t.items()})
-    b_dc = {
-        "adj_3d": np.full((N_SUB, t_dt.size, 4), 2.0) + 0.1 * S[:, None, None],
-        "adj_map": np.full((N_SUB, 4), 2.0) + 0.1 * S[:, None],
-        "roi_curves": {
-            k: np.full((N_SUB, t_dt.size, n_re), 2.0) for k in reg.DECISIVE_CONTRAST_KEYS
-        },
-        "roi_scalars": {
-            k: np.full((N_SUB, n_re), 2.0) + 0.1 * S[:, None] for k in reg.DECISIVE_CONTRAST_KEYS
-        },
-    }
-    cnt = pd.DataFrame(
-        {"subject": subs, "usable": True, "n_err": 12, "n_cor": 20, "settled_excluded": 2}
+    effect = partial(
+        reg.regional_effect_tables,
+        sources=srcs,
+        rois=list(reg.rois_360(srcs)),
+        adj_360=adj,
+        n_jobs=1,
     )
-    dec_t = reg.decisive_token_tables({"beta": b_dc}, cnt, t_dt, srcs, adj)
+    dt_t = effect(
+        {"beta": planted(1.2, t_dt.size, t_dt.size, n_re)},
+        t_dt,
+        t_dt,
+        C.LEVEL_WINDOW_S,
+        {},
+        "mean_beta_logdt",
+        seed_seq=np.random.SeedSequence(C.PREPRESS_DT_SEED),
+    )
+    out.update({f"prepress_dt/regional_logdt_{k}": v for k, v in dt_t.items()})
+    dec_t = effect(
+        {"beta": planted(2.0, t_dt.size, t_dt.size, n_re)},
+        t_dt,
+        t_dt,
+        C.DECISIVE_TOKEN_SCALAR_WINDOW_S,
+        {"contrast": "error_minus_correct"},
+        "mean_diff_db",
+        seed_seq=np.random.SeedSequence(C.DECISIVE_TOKEN_SEED),
+    )
     out.update({f"prepress_dt/decisive_token_slow_errors_{k}": v for k, v in dec_t.items()})
     return out
 
@@ -489,16 +502,11 @@ def test_geometry_and_tonic_tables_exact():
     assert (
         set(fw["contrast"]) == {"fast_vs_slow", "right_vs_left"} and (fw["n_replicated"] == 3).all()
     )
-    r_op = (
-        tbls["tonic/rois"]
-        .query("filter_mode == 'all_runs' and roi_group == 'operculum_control'")
-        .iloc[0]
-    )
+    r_op = tbls["tonic/rois"].query("roi_group == 'operculum_control'").iloc[0]
     assert r_op["mean_diff_log10"] == pytest.approx(0.30, abs=1e-9)
     assert r_op["order_adj_mean"] == pytest.approx(0.40, abs=1e-9)
-    pc = tbls["tonic/pcs"].query("filter_mode == 'all_runs' and component == 1").iloc[0]
+    pc = tbls["tonic/pcs"].query("component == 1").iloc[0]
     assert pc["order_adj_mean"] == pytest.approx(-8.0, abs=1e-6)
-    assert set(tbls["tonic/subjects"]["target_type"]) == {"roi", "pc"}
     assert decisive_token_index([1] * 8 + [2] * 7) == 8
 
 
@@ -519,14 +527,15 @@ def test_feedback_prepress_decisive_and_sentinels_exact(tmp_path: Path):
     pwr = np.broadcast_to(y_fb[:, None, None], (len(tr), 4, t_fb.size))
     prep = reg.subject_feedback_prep(tr, t_fb, sents, spd)
     fb = reg.subject_feedback_band(pwr, prep, rois_fb, (np.eye(4)[:1], np.zeros(4), [0, 1, 2, 3]))
-    assert np.nanmean(fb["x6_adj"]) == pytest.approx(1.5 + 0.8 * spd[is_err == 1].mean(), abs=0.15)
-    assert np.nanmean(fb["x2_adj"]) == pytest.approx(0.8, abs=1e-4)
+    assert np.nanmean(fb["error_minus_correct"]["regions"]) == pytest.approx(
+        1.5 + 0.8 * spd[is_err == 1].mean(), abs=0.15
+    )
+    assert np.nanmean(fb["beta_spd"]["regions"]) == pytest.approx(0.8, abs=1e-4)
     t_en = np.round(np.linspace(-1.0, 1.0, 201), 4)
     y_dt = 1.2 * np.log(tr["dt_ms"].to_numpy(float) / 1e3) + 0.5 * tr["condition"].eq("Fast")
     p_en = np.broadcast_to(y_dt.to_numpy()[:, None, None], (len(tr), 4, t_en.size))
-    assert reg.subject_prepress_dt_band(
-        p_en, t_en, tr.query(C.SLOPE_TRIAL_QUERY)
-    ) == pytest.approx(1.2, abs=1e-4)
+    dt_band = reg.subject_prepress_dt_band(p_en, t_en, tr.query(C.SLOPE_TRIAL_QUERY), rois_en)
+    assert dt_band["regions"] == pytest.approx(1.2, abs=1e-4)
     tt = [[200.0 * k for k in range(1, 16)] for _ in range(len(tr))]
     sbeh = {
         (C.SLOW_CONDITION, 1): pd.DataFrame(
@@ -535,10 +544,10 @@ def test_feedback_prepress_decisive_and_sentinels_exact(tmp_path: Path):
     }
     s_en = {k: np.zeros((len(tr), t_en.size)) for k in C.SENTINEL_NAMES}
     dprep = reg.subject_decisive_prep(tr, t_en, s_en, sbeh)
-    assert dprep["usable"] and dprep["settled_excluded"] == 0
+    assert dprep["counts"]["usable"] and dprep["counts"]["settled_excluded"] == 0
     p_d = np.broadcast_to((2.0 * is_err)[:, None, None], (len(tr), 4, t_en.size))
-    db = reg.subject_decisive_band(p_d, t_en, dprep, rois_en)
-    assert np.nanmean(db["adj_map"]) == pytest.approx(2.0, abs=1e-4)
+    db = reg.subject_decisive_band(p_d, dprep, rois_en)
+    assert np.nanmean(db["region_window"]) == pytest.approx(2.0, abs=1e-4)
     s_path, z2 = tmp_path / "sent.h5", np.ones((2, 3))
     s_d = {"trial_id": np.array(["a", "b"], "S"), **{k: z2 for k in C.SENTINEL_NAMES}}
     write_h5(s_path, {"feedback": s_d}, {})
@@ -606,7 +615,7 @@ def test_tonic_missing_run_and_one_sample_array_exact():
     t_subs = [f"H{s + 1:02d}" for s in S]
     t_srcs = ["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"]
     t_first = {sub: ("fast" if i < 4 else "slow") for i, sub in enumerate(t_subs)}
-    t_rows, t_sub_a, t_cond_a, t_ngo = [], [], [], []
+    t_rows, t_sub_a, t_cond_a = [], [], []
     for i, sub in enumerate(t_subs):
         sign_i = 0.10 * (1.0 if i % 2 == 0 else -1.0)
         for cond in C.TASK_CONDITIONS:
@@ -620,12 +629,10 @@ def test_tonic_missing_run_and_one_sample_array_exact():
                 t_rows.append(np.power(10.0, row_vals)[None, :])
                 t_sub_a.append(sub)
                 t_cond_a.append(cond)
-                t_ngo.append(20)
     rb_nan = {
         "b_run_linear": np.stack(t_rows),
         "subject": np.array(t_sub_a),
         "condition": np.array(t_cond_a),
-        "n_go_trials": np.array(t_ngo),
         "bands": np.array(["beta"]),
         "sources": np.array(t_srcs),
     }
@@ -638,7 +645,7 @@ def test_tonic_missing_run_and_one_sample_array_exact():
         first_condition=t_first,
         adj_360=sparse.eye(4, format="csr"),
     )["regions"]
-    null_row = nan_tbl.query("filter_mode == 'all_runs' and target == 'L_4_ROI-lh'").iloc[0]
+    null_row = nan_tbl.query("region_name == 'L_4_ROI-lh'").iloc[0]
     assert int(null_row["n_subjects"]) == N_SUB - 1
     assert float(null_row["p_run_perm"]) > 0.1
 

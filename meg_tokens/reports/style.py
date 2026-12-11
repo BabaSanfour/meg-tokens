@@ -9,6 +9,7 @@ from typing import Final, Iterator, Literal, Mapping, Sequence
 
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
@@ -67,6 +68,17 @@ INK_LIGHT: Final[str] = "#bdbcb6"
 ZERO_LINE_COLOR: Final[str] = "#cccccc"
 COMMIT_SPAN_SHADE: Final[str] = "#e6e5e1"
 SURFACE: Final[str] = "#ffffff"
+CI_BAND_ALPHA: Final[float] = 0.15
+LOADING_CMAP: Final = LinearSegmentedColormap.from_list(
+    "loading_div", ["#2a78d6", "#f0efec", "#e34948"]
+)
+# (hemisphere, medial) of each cortical view, in drawing order.
+CORTICAL_VIEWS: Final[tuple[tuple[Literal["lh", "rh"], bool], ...]] = (
+    ("lh", False),
+    ("rh", False),
+    ("lh", True),
+    ("rh", True),
+)
 
 WIDTH_SINGLE_IN: Final[float] = 3.42  # 87 mm, single column
 WIDTH_DOUBLE_IN: Final[float] = 7.09  # 180 mm, double column

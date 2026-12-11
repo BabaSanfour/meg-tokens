@@ -10,13 +10,23 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from coco_pipe.dim_reduction import cluster_p_adjust, grouped_p_adjust, nested_cv_ols_r2
+from coco_pipe.dim_reduction import (
+    cluster_p_adjust,
+    cluster_passes,
+    grouped_p_adjust,
+    nested_cv_ols_r2,
+)
 import numpy as np
 import pandas as pd
 from scipy import stats
 
-from meg_tokens.analysis.lateralization import SPATIAL_RENAME, cluster_rows, curve_table
-from meg_tokens.analysis.trials import spd_at_shift
+from meg_tokens.analysis.lateralization import (
+    SPATIAL_RENAME,
+    cluster_rows,
+    curve_table,
+    roi_means,
+)
+from meg_tokens.analysis.trials import nearest_samples, spd_at_shift
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
 from meg_tokens.behavior.math.inference import (
     finite_mean,
@@ -86,28 +96,21 @@ def commit_scalars(
     return {name: sign[name] * (vals - offset.get(name, 0.0)) for name, vals in raw.items()}
 
 
-def lagged_samples(
-    reg: np.ndarray, lock_zero_s: np.ndarray, meg_times: np.ndarray, lags_s: np.ndarray
-) -> np.ndarray:
-    """Sample ``reg`` at ``t_model = lock_zero + t_meg - lag``: ``(n_lags, n_trials, n_times)``."""
-    t_model = lock_zero_s[None, :, None] + meg_times[None, None, :] - lags_s[:, None, None]
-    idx = np.rint(t_model / SOLVER_STEP_S)
-    ok = np.isfinite(idx) & (idx >= 0) & (idx < reg.shape[1])
-    rows = np.arange(reg.shape[0])[None, :, None]
-    return np.where(ok, reg[rows, np.where(ok, idx, 0).astype(int)], np.nan)
-
-
 def subject_regressors(
     trials: pd.DataFrame,
     rows: np.ndarray,
     latents: Mapping[str, np.ndarray],
     meg_times: np.ndarray,
 ) -> dict[str, np.ndarray]:
-    """Evidence-signal regressors of the trials at ``rows``, sampled at every lag."""
+    """Evidence-signal regressors of the trials at ``rows``: lags x trials x ``meg_times``.
+
+    At lag L, the sample at MEG time t is the model signal at ``lock zero + t - L``.
+    """
     lags_s = np.asarray(const.EVIDENCE_LAGS_MS, dtype=float) / 1000.0
     zero = trials["model_time_at_lock_zero_s"].to_numpy(dtype=float)[rows]
+    model_times = zero[None, :, None] + meg_times[None, None, :] - lags_s[:, None, None]
     return {
-        name: lagged_samples(reg[rows], zero, meg_times, lags_s)
+        name: nearest_samples(reg[rows], 0.0, SOLVER_STEP_S, model_times)
         for name, reg in spatial_regressors(trials, latents).items()
     }
 
@@ -320,8 +323,7 @@ def evidence_target_slice(
     """Extract component, 180-pair, and ROI target arrays and labels for one band."""
     pair = diff[meta_index][:, window]
     pc_y = pc_band[meta_index][:, window]
-    # All pairs are missing together on dropped trials, so plain mean avoids empty-slice warnings.
-    roi_y = np.stack([pair[..., cols].mean(axis=-1) for cols in rois.values()], -1)
+    roi_y = roi_means(pair, rois)
     targets: list[tuple[str, str, Any]] = [
         *((band, "component", k + 1) for k in range(pc_y.shape[-1])),
         *((band, "pair", name) for name in stems),
@@ -572,11 +574,7 @@ def evidence_slope_tables(
         return pd.DataFrame(), pd.DataFrame()
     clusters = pd.DataFrame(cl_rows).rename(columns={"mean_diff": "mean_slope"})
     clusters = cluster_p_adjust(clusters, ["band", "component", "regressor"], ["window", "scope"])
-    clusters["passed"] = (
-        clusters["cluster_idx"].gt(0)
-        & clusters["p_cluster"].lt(const.FDR_ALPHA)
-        & clusters["q_fdr"].lt(const.FDR_ALPHA)
-    )
+    clusters["passed"] = cluster_passes(clusters)
     return clusters, pd.concat(curve_frames, ignore_index=True)
 
 
@@ -655,7 +653,6 @@ __all__ = [
     "evidence_target_slice",
     "fold_group_sizes",
     "fold_group_summary",
-    "lagged_samples",
     "regional_cluster_table",
     "single_regressor_table",
     "spatial_regressors",

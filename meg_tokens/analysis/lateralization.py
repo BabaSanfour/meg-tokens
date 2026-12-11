@@ -22,6 +22,7 @@ from scipy import stats
 from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
     finite_mean,
+    ols_beta,
     one_sample_array_statistics,
     one_sample_statistics,
     subject_summary_row,
@@ -36,12 +37,19 @@ from meg_tokens.meg.band_power import decimate_complete
 SPATIAL_RENAME = {"n_regions": "n_pairs", "peak_region": "peak_pair", "regions": "pairs"}
 
 
-def roi_columns(stems: Sequence[str]) -> dict[str, np.ndarray]:
-    """Pair positions of every cortical region."""
-    return {
-        roi: np.flatnonzero(np.isin(stems, members))
-        for roi, members in const.PLANNED_ROI_STEMS.items()
-    }
+def roi_columns(
+    stems: Sequence[str], groups: Mapping[str, Sequence[str]] = const.PLANNED_ROI_STEMS
+) -> dict[str, np.ndarray]:
+    """Positions in ``stems`` of the parcels of every cortical region in ``groups``."""
+    return {roi: np.flatnonzero(np.isin(stems, members)) for roi, members in groups.items()}
+
+
+def roi_means(values: np.ndarray, rois: Mapping[str, np.ndarray], *, axis: int = -1) -> np.ndarray:
+    """Mean over the parcels of each cortical region along ``axis``; regions on the last axis.
+
+    A plain mean: the parcels of a participant are missing together.
+    """
+    return np.stack([np.take(values, cols, axis).mean(axis) for cols in rois.values()], axis=-1)
 
 
 def cluster_rows(
@@ -213,9 +221,9 @@ def roi_summary_table(
     for (band, lock, frame), arr in lat.items():
         t = times[lock]
         pre = t <= const.WINDOW_TOL_S
-        for roi, cols in rois.items():
-            # All regions are missing together whenever a token-side frame has no trial.
-            curves = arr[..., cols].mean(axis=-1)
+        roi_curves = roi_means(arr, rois)
+        for roi_i, roi in enumerate(rois):
+            curves = roi_curves[..., roi_i]
             balanced = 0.5 * (curves[:, 0] + curves[:, 1])
             # Token-side frames have no data before the first token or after the press;
             # average only over pre-lock samples where at least one participant has data.
@@ -261,26 +269,18 @@ def one_sample_table(
     prefix: Mapping[str, Any],
     mean_col: str,
     name_col: str,
-    *,
-    include_ci: bool = True,
-    apply_fdr: bool = False,
 ) -> pd.DataFrame:
     """Column-wise one-sample Student-t table across columns of ``values``."""
     st = one_sample_array_statistics(values)
-    data: dict[str, Any] = {**prefix, name_col: list(names)}
-    if include_ci:
-        data["n_subjects"] = st["n_subjects"]
-        data[mean_col] = st["mean"]
-        data["ci95_low"] = st["ci95_low"]
-        data["ci95_high"] = st["ci95_high"]
-    else:
-        data[mean_col] = st["mean"]
-    data["t"] = st["t"]
-    data["p"] = st["p"]
-    if include_ci:
-        data["cohens_dz"] = st["cohens_dz"]
-    df = pd.DataFrame(data)
-    return grouped_p_adjust(df, (), p_col="p", q_col="q_fdr") if apply_fdr else df
+    return pd.DataFrame(
+        {
+            **prefix,
+            name_col: list(names),
+            "n_subjects": st["n_subjects"],
+            mean_col: st["mean"],
+            **{key: st[key] for key in ("ci95_low", "ci95_high", "t", "p", "cohens_dz")},
+        }
+    )
 
 
 def curve_table(
@@ -309,11 +309,10 @@ def roi_curve_table(
     frames = []
     for (band, lock, frame), arr in lat.items():
         t = times[lock]
-        for roi, cols in rois.items():
-            # All regions are missing together whenever a token-side frame has no trial.
-            roi_c = arr[..., cols].mean(axis=-1)
+        roi_curves = roi_means(0.5 * (arr[:, 0] + arr[:, 1]), rois)
+        for roi_i, roi in enumerate(rois):
             prefix = {"band": band, "frame": frame, "roi_group": roi, "lock": lock}
-            frames.append(curve_table(0.5 * (roi_c[:, 0] + roi_c[:, 1]), t, prefix, "mean_diff_db"))
+            frames.append(curve_table(roi_curves[..., roi_i], t, prefix, "mean_diff_db"))
     return pd.concat(frames, ignore_index=True)
 
 
@@ -444,8 +443,6 @@ def commit_dt_tables(
                 unit_base,
                 "mean_slope",
                 "unit_name",
-                include_ci=False,
-                apply_fdr=True,
             )
         )
         cl_rows += cluster_rows(
@@ -466,7 +463,8 @@ def commit_dt_tables(
         pd.DataFrame(cl_rows), ["band"], ["map_space", "hemisphere_measure", "lock"]
     )
     keys = ["band", "map_space", "hemisphere_measure", "lock"]
-    maps_df = attach_cluster_p(pd.concat(maps, ignore_index=True), clusters, "unit_name", keys)
+    maps_df = grouped_p_adjust(pd.concat(maps, ignore_index=True), keys, q_col="q_fdr")
+    maps_df = attach_cluster_p(maps_df, clusters, "unit_name", keys)
     return {"rois": rois, "quintiles": _commit_dt_quintiles(quintiles), "maps": maps_df}
 
 
@@ -477,27 +475,18 @@ def fit_log_dt_slope(
 
     Trials with a missing value in any column are left out.
     """
-    keep = np.isfinite(y).reshape(len(y), -1).all(axis=1)
-    y, meta = y[keep], meta.loc[keep]
+    columns = y.reshape(len(y), -1)
+    keep = np.isfinite(columns).all(axis=1)
+    meta = meta.loc[keep]
     cols = {"log_dt": np.log(meta["dt_ms"].to_numpy(dtype=float) / 1000.0)}
     if include_speed:
         cols["is_fast"] = meta["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=float)
     if include_side:
         cols["is_left"] = meta["choice_side"].eq(const.SIDE_CODE_BY_LABEL["left"]).to_numpy(float)
-    cls_dummies = pd.get_dummies(
-        pd.Categorical(meta["trial_class_name"], categories=const.TRIAL_CLASSES),
-        drop_first=True,
-        dtype=float,
-    )
-    predictors = np.column_stack([*cols.values(), cls_dummies.to_numpy()])
-    missing = np.full(y.shape[1:], np.nan)
-    if len(y) <= predictors.shape[1] + 2:
-        return missing if missing.ndim else float(missing)
-    design = np.column_stack([np.ones(len(predictors)), predictors])
-    if np.linalg.matrix_rank(design) == np.linalg.matrix_rank(np.delete(design, 1, axis=1)):
-        return missing if missing.ndim else float(missing)
-    slope = np.linalg.lstsq(design, y, rcond=None)[0][1]
-    return slope if missing.ndim else float(slope)
+    trial_class = pd.Categorical(meta["trial_class_name"], categories=const.TRIAL_CLASSES)
+    class_dummies = pd.get_dummies(trial_class, drop_first=True, dtype=float)
+    slope = ols_beta(columns[keep], np.column_stack([*cols.values(), class_dummies.to_numpy()]))
+    return slope if y.ndim > 1 else float(slope[0])
 
 
 def subject_commit_dt_effects(
@@ -522,8 +511,7 @@ def subject_commit_dt_effects(
     for measure, vals in hemisphere_measures(values, meta["choice_side"].to_numpy()).items():
         slopes[band, "pair_180", measure, lock] = fit_log_dt_slope(vals, meta, include_speed=True)
         roi_vals = pd.DataFrame(
-            {name: vals[:, cols].mean(axis=-1) for name, cols in motor_rois.items()},
-            index=meta.index,
+            roi_means(vals, motor_rois), index=meta.index, columns=list(motor_rois)
         )
         slopes[band, "roi", measure, lock] = fit_log_dt_slope(
             roi_vals.to_numpy(), meta, include_speed=True
@@ -560,7 +548,7 @@ def alignment_curves(
     """Build concatenated multi-lock ROI lateralization and PC curves for alignment tests."""
     roi_curves = {
         (frame, band, roi): _concat_locks(
-            [lat[band, lock, frame][..., rois[roi]].mean(axis=-1) for lock in locks]
+            [roi_means(lat[band, lock, frame], {roi: rois[roi]})[..., 0] for lock in locks]
         )
         for frame, band, roi in const.ALIGNMENT_ROIS
         if band in bands and (full or frame == "choice")
@@ -603,6 +591,7 @@ __all__ = [
     "pair_difference",
     "pc_alignment_table",
     "roi_columns",
+    "roi_means",
     "roi_curve_table",
     "roi_summary_table",
     "subject_commit_dt_effects",

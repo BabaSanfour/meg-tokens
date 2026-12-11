@@ -169,6 +169,23 @@ def trial_latent_time_courses(
     return out
 
 
+def nearest_samples(
+    values: np.ndarray, start_s: float, step_s: float, wanted_s: np.ndarray, *, edge: float = 0.5
+) -> np.ndarray:
+    """Each trial's samples nearest to its own ``wanted_s`` times; ``NaN`` outside the recording.
+
+    ``values`` is trials x samples (x more axes), sampled every ``step_s`` from ``start_s``.
+    ``wanted_s`` ends in trials x times; a ``NaN`` time gives ``NaN``. ``edge`` is the accepted
+    distance beyond the first and last sample, in samples.
+    """
+    last = values.shape[1] - 1
+    position = (wanted_s - start_s) / step_s
+    inside = (position >= -edge) & (position <= last + edge)
+    index = np.clip(np.rint(np.where(inside, position, 0.0)), 0, last).astype(int)
+    sampled = values[np.arange(len(values))[:, None], index]
+    return np.where(inside.reshape(inside.shape + (1,) * (values.ndim - 2)), sampled, np.nan)
+
+
 def join_stage1_token_times(
     trials: pd.DataFrame,
     behavior_by_run: Mapping[tuple[str, int], pd.DataFrame],
@@ -253,6 +270,7 @@ def spd_at_shift(
 __all__ = [
     "join_stage1_token_times",
     "join_trial_table",
+    "nearest_samples",
     "spd_at_shift",
     "trial_latent_time_courses",
 ]

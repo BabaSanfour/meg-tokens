@@ -9,6 +9,7 @@ from typing import Any
 
 from coco_pipe.dim_reduction import (
     cluster_p_adjust,
+    cluster_passes,
     grouped_p_adjust,
     match_components,
     permutation_cluster_1samp_table,
@@ -1265,11 +1266,8 @@ def build_class_paths_3d(
         other = sorted(set(rep["component"]) - {urg, ch})
         if not other:
             continue
-        q = (
-            "band == @band and q_fdr < @const.FDR_ALPHA and p_cluster < @const.FDR_ALPHA "
-            "and contrast in ('fast_minus_slow', 'right_minus_left')"
-        )
-        sig = clusters.query(q).sort_values("t_start_s")
+        q = "band == @band and contrast in ('fast_minus_slow', 'right_minus_left')"
+        sig = clusters.loc[cluster_passes(clusters)].query(q).sort_values("t_start_s")
         durs = {}
         for comp in other:
             sub = sig.loc[sig["component"].eq(comp), ["t_start_s", "t_end_s"]]
@@ -1366,12 +1364,6 @@ def _at_window_boundary(
     return (at_low | at_high).any(axis=1)
 
 
-def _finite_mean(values: np.ndarray) -> float:
-    """Mean of finite entries in ``values``, or NaN if none are finite."""
-    finite = values[np.isfinite(values)]
-    return float(finite.mean()) if finite.size else np.nan
-
-
 def _turn_comparison_row(
     head: Mapping[str, Any],
     window: tuple[float, float],
@@ -1388,8 +1380,8 @@ def _turn_comparison_row(
     return {
         **head,
         **_paired_row(turn_a, turn_b, unit="_s"),
-        "mean_r2": _finite_mean(mean_r2[ok]),
-        "frac_boundary": _finite_mean(at_edge[ok].astype(float)),
+        "mean_r2": finite_mean(mean_r2[ok]),
+        "frac_boundary": finite_mean(at_edge[ok].astype(float)),
     }
 
 
@@ -1441,15 +1433,15 @@ def _geometry_turn_rows(
             {
                 **head,
                 "n_subjects": delta["n_subjects"],
-                "mean_turn_s": _finite_mean(turn[ok]),
-                "mean_commit_rel_press_s": _finite_mean(commit[ok]),
+                "mean_turn_s": finite_mean(turn[ok]),
+                "mean_commit_rel_press_s": finite_mean(commit[ok]),
                 "mean_delta_s": delta["mean"],
                 "ci95_low_s": delta["ci95_low"],
                 "ci95_high_s": delta["ci95_high"],
                 **{key: delta[key] for key in ("t", "p", "cohens_dz")},
                 **_ols_turn_vs_commitment(commit[ok], turn[ok]),
-                "mean_r2": _finite_mean(mean_r2[ok]),
-                "frac_boundary": _finite_mean(at_edge[ok].astype(float)),
+                "mean_r2": finite_mean(mean_r2[ok]),
+                "frac_boundary": finite_mean(at_edge[ok].astype(float)),
             }
         )
         values = {
