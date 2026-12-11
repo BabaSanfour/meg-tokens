@@ -265,23 +265,10 @@ def test_inference_and_io_shared_helpers() -> None:
     assert np.all(np.isnan(inf.bca_confidence_interval([2.0], statistic=np.mean, rng=rng1)))
     a, b = 2.0 * diffs + 1.0, diffs + 1.0
     row = inf.subject_summary_row(
-        a,
-        b,
-        sem_key="sem",
-        include_wilcoxon=True,
-        include_n_positive=True,
-        include_equivalence=True,
+        a, b, sem_key="sem", include_wilcoxon=True, include_n_positive=True
     )
-    dz = np.sqrt(3.5)
-    exp = (
-        3.5,
-        np.sqrt(3.5 / 6.0),
-        np.sqrt(21.0),
-        dz,
-        2.0 / 64.0,
-        dz + float(stats.t.ppf(0.95, 5)) / np.sqrt(6.0),
-    )
-    keys = ("mean_diff", "sem", "t", "cohens_dz", "p_wilcoxon", "equivalence_bound_dz")
+    exp = (3.5, np.sqrt(3.5 / 6.0), np.sqrt(21.0), np.sqrt(3.5), 2.0 / 64.0)
+    keys = ("mean_diff", "sem", "t", "cohens_dz", "p_wilcoxon")
     assert row["n_subjects"] == 6 and row["n_positive"] == 6
     assert tuple(row[k] for k in keys) == pytest.approx(exp, abs=1e-12)
 

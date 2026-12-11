@@ -128,7 +128,6 @@ def _load_step2_cell_bundle(
                 splits = ("class12", "err_ev", "err_ch")
                 if lock in const.QUINTILE_LOCKS:
                     splits += ("quintile",)
-                    entry["quintile_dt_ms"] = grp["quintile_dt_ms"][:]
                 for pfx in splits:
                     entry[f"{pfx}_scores"] = grp[f"{pfx}_scores"][:]
                     entry[f"{pfx}_counts"] = grp[f"{pfx}_counts"][:]
@@ -352,17 +351,6 @@ def _run_pr_a_cell(
         if not sc_df.empty:
             scalar_frames.append(sc_df)
     emit("timecourses", "lock_scalar_windows.tsv", scalar_frames)
-    if shift_s == 0.0:
-        emit(
-            "timecourses",
-            "quintile_slopes.tsv",
-            [
-                stats.compute_quintile_slopes(lk, qd, replicated, labels, display_signs=signs)
-                for lk in const.QUINTILE_LOCKS
-                if lk in projs
-                and (qd := _split_view(projs[lk], bands, "quintile", extra=("dt_ms",)))
-            ],
-        )
     error_frames: list[pd.DataFrame] = []
     error_samples: dict[str, Any] = {}
     for idx_e, lk in enumerate(dec_enter):

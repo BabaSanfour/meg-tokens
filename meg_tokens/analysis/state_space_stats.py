@@ -23,7 +23,6 @@ from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERV
 from meg_tokens.behavior.math.inference import (
     bca_confidence_interval,
     confidence_interval,
-    departure_from_linearity,
     morey_within_sem,
     ols_slopes,
     one_sample_statistics,
@@ -912,76 +911,6 @@ def compute_lock_scalar_windows(
     return grouped_bh_fdr(
         df, ("window", "contrast"), p_col="p", q_col="q_fdr", alpha=const.FDR_ALPHA
     )
-
-
-def compute_quintile_slopes(
-    lock: str,
-    quintiles_by_band: Mapping[str, Mapping[str, Any]],
-    replicated_components: Mapping[str, Sequence[int]],
-    assigned_labels: Mapping[tuple[str, int], str],
-    *,
-    windows_s: Mapping[str, tuple[float, float]] | None = None,
-    display_signs: Mapping[tuple[str, int], float] | None = None,
-) -> pd.DataFrame:
-    """Regress quintile-mean PC scores on quintile_dt_ms (s) and test nonlinearity."""
-    win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
-    rows: list[dict[str, Any]] = []
-    for band, comps in replicated_components.items():
-        if not comps:
-            continue
-        qdat = quintiles_by_band[band]
-        times = np.asarray(qdat["times"], dtype=float)
-        scores = np.asarray(qdat["scores"], dtype=float)
-        dt_s = np.asarray(qdat["dt_ms"], dtype=float) / 1000.0
-        qidx = index_by_name(qdat["names"])
-        f_idx = [qidx[f"fast-q{q}"] for q in range(1, const.QUINTILE_COUNT + 1)]
-        s_idx = [qidx[f"slow-q{q}"] for q in range(1, const.QUINTILE_COUNT + 1)]
-        sf = scores[:, f_idx]
-        ss = scores[:, s_idx]
-        df_dt = dt_s[:, f_idx]
-        ds_dt = dt_s[:, s_idx]
-        speed_specs = (
-            ("fast", sf, df_dt),
-            ("slow", ss, ds_dt),
-            ("pooled", 0.5 * (sf + ss), 0.5 * (df_dt + ds_dt)),
-        )
-        for sp_name, sp_scores, sp_dt in speed_specs:
-            for w_name, win in win_map.items():
-                w_mask = window_mask(times, win, tol=const.WINDOW_TOL_S)
-                if not w_mask.any():
-                    continue
-                win_mean = sp_scores[:, :, w_mask].mean(axis=2)
-                for comp in comps:
-                    comp_i = int(comp)
-                    prof = _sign(display_signs, band, comp_i) * win_mean[:, :, comp_i - 1]
-                    slopes = ols_slopes(sp_dt, prof, min_n=const.QUINTILE_COUNT)
-                    complete = np.all(np.isfinite(prof) & np.isfinite(sp_dt), axis=1)
-                    lin_f = float("nan")
-                    lin_p = float("nan")
-                    if int(complete.sum()) >= 4:
-                        positions = sp_dt[complete].mean(axis=0)
-                        if np.ptp(positions) > 0.0:
-                            try:
-                                om = departure_from_linearity(prof[complete], positions)["omnibus"]
-                                lin_f = float(om["F"])
-                                lin_p = float(om["p"])
-                            except np.linalg.LinAlgError:
-                                pass
-                    pre = _comp_prefix(
-                        band, comp_i, assigned_labels, lock, speed=sp_name, window=w_name
-                    )
-                    lin_sfx = {"linearity_F": lin_f, "linearity_p": lin_p}
-                    rows.append(
-                        {
-                            **pre,
-                            **subject_summary_row(slopes, mean_key="mean_slope_per_s"),
-                            **lin_sfx,
-                        }
-                    )
-    df = pd.DataFrame(rows)
-    if df.empty:
-        return df
-    return grouped_bh_fdr(df, ("speed", "window"), p_col="p", q_col="q_fdr", alpha=const.FDR_ALPHA)
 
 
 def _fast_slow_bins(
@@ -1894,7 +1823,6 @@ __all__ = [
     "compute_fast_slow_checks",
     "compute_lock_scalar_windows",
     "compute_lock_timecourse_clusters",
-    "compute_quintile_slopes",
     "compute_shared_quintile_fast_vs_slow",
     "evaluate_choice_gate_terms",
     "evaluate_urgency_gate",

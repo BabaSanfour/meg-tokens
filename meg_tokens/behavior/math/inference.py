@@ -412,7 +412,6 @@ def subject_summary_row(
     include_q_fdr: bool = True,
     include_wilcoxon: bool = False,
     include_n_positive: bool = False,
-    include_equivalence: bool = False,
     bca_rng: np.random.Generator | None = None,
     bca_n_resamples: int = 10_000,
     bca_statistic: Callable[..., Any] = np.mean,
@@ -460,9 +459,6 @@ def subject_summary_row(
     row[f"cohens_dz{suffix}"] = float(st["cohens_dz"])
     if include_n_positive:
         row[f"n_positive{suffix}"] = int(np.sum(diffs > 0.0))
-    if include_equivalence:
-        row[f"equivalence_bound{suffix}"] = float(st.get("equivalence_bound", np.nan))
-        row[f"equivalence_bound_dz{suffix}"] = float(st.get("equivalence_bound_dz", np.nan))
     return row
 
 
