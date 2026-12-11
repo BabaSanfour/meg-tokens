@@ -462,7 +462,7 @@ def _retime(arr_nt: Arr, dec_t: Arr, delta_t: Arr, t_dec: Arr) -> Arr:
 def subject_decisive_prep(
     trials: DF, dec_times: Arr, sentinels: Mapping[str, Arr], slow_beh_by_run: Mapping[int, DF]
 ) -> dict[str, Any]:
-    """Join Stage 1 slow ``tTime``/``tEnterTarget`` and build decisive-token unsettled-Slow designs."""
+    """Join per-run slow behaviour ``tTime``/``tEnterTarget`` and build decisive-token designs."""
     t0, t1 = const.DECISIVE_TOKEN_WINDOW_S
     t_dec = np.round(np.arange(t0, t1 + 1e-9, 0.01), 6)
     w_post = window_mask(t_dec, const.DECISIVE_TOKEN_SCALAR_WINDOW_S, tol=_TOL)

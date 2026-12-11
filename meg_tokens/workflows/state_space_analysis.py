@@ -141,6 +141,10 @@ def _load_step2_cell_bundle(
     return bundle
 
 
+def _h5_tree(node: h5py.Group | h5py.Dataset) -> Any:
+    return {k: _h5_tree(v) for k, v in node.items()} if isinstance(node, h5py.Group) else node[:]
+
+
 def _load_geometry_bundle(steps: StateSpaceLayout, bands: Sequence[str]) -> dict[str, Any]:
     """Load Step 3 per-band geometry metrics HDF5 files."""
     attrs = ("smooth_sigmas_ms", "turn_window_s", "turn_wide_window_s", "turn_margin_s")
@@ -150,15 +154,11 @@ def _load_geometry_bundle(steps: StateSpaceLayout, bands: Sequence[str]) -> dict
         with h5py.File(path, "r") as h:
             out[band] = {
                 **{k: _read_strs(h[k]) for k in ("subjects", "groups")},
-                **{k: h[k][:] for k in ("times", "speed_times")},
+                **{
+                    k: _h5_tree(h[k])
+                    for k in ("times", "speed_times", "condition_metrics", "pair_metrics")
+                },
                 **{k: h.attrs[k] for k in attrs if k in h.attrs},
-                "condition_metrics": {
-                    s: {k: g[k][:] for k in g} for s, g in h["condition_metrics"].items()
-                },
-                "pair_metrics": {
-                    s: {p: {k: pg[k][:] for k in pg} for p, pg in g.items()}
-                    for s, g in h["pair_metrics"].items()
-                },
             }
     return out
 
@@ -333,8 +333,9 @@ def _subject_power(
                 s_en = load_sentinel_signals(sent_path, "enter", tr["trial_id"].astype(str))
                 dec_prep = regional.subject_decisive_prep(tr, dec_times, s_en, slow_beh)
                 times["decisive"] = dec_prep["t_dec"]
-                ks = ("usable", "n_err", "n_cor", "settled_excluded")
-                dec_meta = {k: dec_prep[k] for k in ks}
+                dec_meta = {
+                    k: dec_prep[k] for k in ("usable", "n_err", "n_cor", "settled_excluded")
+                }
             if lock != "feedback":
                 sides["evidence_window"] = (
                     tr.loc[eligible, "evidence_side_at_decision"]
@@ -582,14 +583,8 @@ def _run_cell(
     rois_fb, src_pos = regional.rois_360(sources, frontal_theta=True), index_by_name(sources)
     fb_basis = None
     if not shift_s:
-        fb_basis = {
-            b: (
-                bundle["components"][b],
-                bundle["mean"][b],
-                [src_pos[s] for s in bundle["sources"][b]],
-            )
-            for b in bands
-        }
+        idx_b = {b: [src_pos[s] for s in bundle["sources"][b]] for b in bands}
+        fb_basis = {b: (bundle["components"][b], bundle["mean"][b], idx_b[b]) for b in bands}
     results = run_task_batch(
         subjects,
         partial(

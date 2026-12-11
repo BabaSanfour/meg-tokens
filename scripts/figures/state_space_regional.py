@@ -65,16 +65,24 @@ def _rlbl(df: DF, col: str) -> list[str]:
     return [f"{SYM[r.band]} {ROIS.get(getattr(r, col), getattr(r, col))}" for r in df.itertuples()]
 
 
+def _tbl(layout: Layout, sub: str, name: str, **flt) -> DF:
+    return _where(load_table(layout.table(sub, name)), **flt)
+
+
 def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Path, Path]:
     """Press-locked top-4 trajectory speed time courses and scalar speed contrasts."""
-    cl = _where(
-        load_table(layout.table("geometry_stats", "speed_clusters.tsv")),
+    cl = _tbl(
+        layout,
+        "geometry_stats",
+        "speed_clusters.tsv",
         space="top4",
         metric_source="condition_mean",
         sigma_ms=25.0,
     )
-    sc = _where(
-        load_table(layout.table("geometry_stats", "speed_scalars.tsv")),
+    sc = _tbl(
+        layout,
+        "geometry_stats",
+        "speed_scalars.tsv",
         space="top4",
         sigma_ms=25.0,
         scalar_metric="auc",
@@ -111,9 +119,11 @@ def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Pa
 
 def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Path, Path]:
     """Cross-validated squared separation time courses, scalar contrasts, and familywise AUC."""
-    cl = _where(load_table(layout.table("geometry_stats", "separation_clusters.tsv")), space="top4")
-    sc = _where(
-        load_table(layout.table("geometry_stats", "separation_scalars.tsv")),
+    cl = _tbl(layout, "geometry_stats", "separation_clusters.tsv", space="top4")
+    sc = _tbl(
+        layout,
+        "geometry_stats",
+        "separation_scalars.tsv",
         space="top4",
         scalar_metric="cv_separation_sq_auc",
     )
@@ -167,13 +177,9 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
 def trajectory_turn_times_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
     """Hinge turn time against estimated commitment and turn-time contrasts."""
     flt = {"space": "top4", "window_tag": "narrow", "sigma_ms": 25.0, "shift_s": 0.0}
-    vc = _where(load_table(layout.table("geometry_stats", "turn_time_vs_commitment.tsv")), **flt)
-    sub_df = _where(load_table(layout.table("geometry_stats", "turn_time_subjects.tsv")), **flt)
-    tt = _where(
-        load_table(layout.table("geometry_stats", "turn_time_tests.tsv")),
-        window_tag="narrow",
-        sigma_ms=25.0,
-    )
+    vc = _tbl(layout, "geometry_stats", "turn_time_vs_commitment.tsv", **flt)
+    sub_df = _tbl(layout, "geometry_stats", "turn_time_subjects.tsv", **flt)
+    tt = _tbl(layout, "geometry_stats", "turn_time_tests.tsv", window_tag="narrow", sigma_ms=25.0)
     tt = tt.loc[tt["n_subjects"].gt(0)]
     bands = [b for b in BANDS if b in set(vc["band"])]
     with style.apply_paper_panel_style():
@@ -214,30 +220,25 @@ def trajectory_turn_times_figure(layout: Layout, out: Path) -> tuple[Path, Path]
 
 def tonic_baseline_figures(layout: Layout, out: Path, surfaces, sources) -> list[Path]:
     """Tonic Fast - Slow cortical maps and ROI/PC/spread summary."""
-    reg = _where(load_table(layout.table("tonic", "regions.tsv")), filter_mode="all_runs")
+    reg = _tbl(layout, "tonic", "regions.tsv", filter_mode="all_runs")
     rows = _sig_rows(reg, "target", "mean_diff_log10", [(SYM[b], {"band": b}) for b in BANDS])
     lbl = "Tonic Fast − Slow (log10)"
     written = list(_save_surface_map(out, "tonic_baseline_maps", rows, surfaces, sources, lbl))
-    rois = _where(load_table(layout.table("tonic", "rois.tsv")), filter_mode="all_runs")
-    pcs = _where(load_table(layout.table("tonic", "pcs.tsv")), filter_mode="all_runs")
-    subs = _where(
-        load_table(layout.table("tonic", "subjects.tsv")), filter_mode="all_runs", target_type="pc"
-    )
+    rois = _tbl(layout, "tonic", "rois.tsv", filter_mode="all_runs")
+    pcs = _tbl(layout, "tonic", "pcs.tsv", filter_mode="all_runs")
+    subs = _tbl(layout, "tonic", "subjects.tsv", filter_mode="all_runs", target_type="pc")
     with style.apply_paper_panel_style():
         fig, axes = plt.subplots(1, 3, figsize=(7.2, 3.6), gridspec_kw={"wspace": 0.55})
         r_sig = rois["q_fdr"].lt(const.FDR_ALPHA)
         _forest(axes[0], rois, _rlbl(rois, "roi_group"), "mean_diff_log10", r_sig)
-        axes[0].scatter(
-            rois["order_adj_mean"], np.arange(len(rois)), marker="D", s=10, color="#b2182b"
-        )
+        kw_d = {"marker": "D", "s": 10, "color": "#b2182b"}
+        axes[0].scatter(rois["order_adj_mean"], np.arange(len(rois)), **kw_d)
         axes[0].set(xlabel="Fast − Slow (log10)", title="Planned regions")
         letter(axes[0], "a")
         if not pcs.empty:
             p_lbl = [f"{SYM[r.band]} PC{int(r.component)}" for r in pcs.itertuples()]
             _forest(axes[1], pcs, p_lbl, "mean_diff_db", pcs["q_fdr"].lt(const.FDR_ALPHA))
-            axes[1].scatter(
-                pcs["order_adj_mean"], np.arange(len(pcs)), marker="D", s=10, color="#b2182b"
-            )
+            axes[1].scatter(pcs["order_adj_mean"], np.arange(len(pcs)), **kw_d)
         axes[1].set(xlabel="Fast − Slow (dB)", title="Replicated PCs")
         letter(axes[1], "b")
         if not subs.empty:
@@ -245,9 +246,7 @@ def tonic_baseline_figures(layout: Layout, out: Path, surfaces, sources) -> list
             axes[2].scatter(x, y, s=8, color=style.INK, alpha=0.6)
             hi = max(np.nanmax(x), np.nanmax(y), 0.1)
             axes[2].plot([0, hi], [0, hi], color=GREY, ls="--", lw=0.7)
-        axes[2].set(
-            xlabel="Within-speed |diff|", ylabel="Fast − Slow |diff|", title="Between vs within"
-        )
+        axes[2].set(xlabel="Within |diff|", ylabel="Fast − Slow |diff|", title="Between vs within")
         letter(axes[2], "c")
         written += list(style.save_panel(fig, out, "tonic_baseline_summary"))
     return written
@@ -288,9 +287,7 @@ def feedback_figures(layout: Layout, naming: DF, out: Path, surfaces, sources) -
         letter(ax_al, "b")
         written += list(style.save_panel(fig, out, "feedback_components"))
 
-    fmap = _where(
-        load_table(layout.table("feedback", "regional_feedback_maps.tsv")), eog_adjusted=True
-    )
+    fmap = _tbl(layout, "feedback", "regional_feedback_maps.tsv", eog_adjusted=True)
     tn_lbl = {"error_minus_correct": "Err−Cor", "beta_spd": "β(spd)"}
     m_grps = [
         (f"{SYM[b]}\n{tn_lbl[t]}", {"band": b, "test_name": t}) for b in BANDS for t in tn_lbl
@@ -299,29 +296,31 @@ def feedback_figures(layout: Layout, naming: DF, out: Path, surfaces, sources) -
     flbl = "Feedback effect (dB)"
     written += list(_save_surface_map(out, "feedback_regional_maps", rows, surfaces, sources, flbl))
 
-    rc = load_table(layout.table("feedback", "planned_roi_feedback_curves.tsv"))
-    rs = load_table(layout.table("feedback", "planned_roi_feedback_summary.tsv"))
-    r_ec = _where(rs, eog_adjusted=True, test_name="error_minus_correct")
-    sent = load_table(layout.table("feedback", "sentinel_feedback_summary.tsv"))
-    show = [
+    rc = _tbl(
+        layout, "feedback", "planned_roi_feedback_curves.tsv", test_name="error_minus_correct"
+    )
+    r_ec = _tbl(
+        layout,
+        "feedback",
+        "planned_roi_feedback_summary.tsv",
+        eog_adjusted=True,
+        test_name="error_minus_correct",
+    )
+    sent = _tbl(layout, "feedback", "sentinel_feedback_summary.tsv")
+    show = (
         ("theta", "frontal_theta"),
         ("theta", "ACC"),
         ("theta", "anterior_insula"),
         ("alpha", "visual"),
-    ]
+    )
     with style.apply_paper_panel_style():
         fig = plt.figure(figsize=(7.2, 4.0))
         gs = fig.add_gridspec(2, len(show), height_ratios=[1.0, 1.15], hspace=0.55, wspace=0.35)
         for i, (band, roi) in enumerate(show):
             ax = fig.add_subplot(gs[0, i])
             for ea, ls in ((False, "--"), (True, "-")):
-                flt = {
-                    "band": band,
-                    "test_name": "error_minus_correct",
-                    "roi_group": roi,
-                    "eog_adjusted": ea,
-                }
-                _ci_curve(ax, _where(rc, **flt), "mean_val", color="#b2182b", ls=ls, lw=1.0)
+                sub = _where(rc, band=band, roi_group=roi, eog_adjusted=ea)
+                _ci_curve(ax, sub, "mean_val", color="#b2182b", ls=ls, lw=1.0)
             ax.axhline(0.0, color=GREY, ls=":", lw=0.6)
             ax.axvline(0.0, color=GREY, ls="--", lw=0.7)
             ax.set(title=f"{SYM[band]} {ROIS[roi]}", xlabel="Feedback (s)")
@@ -404,16 +403,12 @@ def prepress_and_decisive_figures(layout: Layout, out: Path, surfaces, sources) 
         "labels": dt_lbl,
     }
     out_p = list(_surface_forest_curves(out, "prepress_dt_regional", dt_cfg, surfaces, sources))
-    d_map = load_table(layout.table("prepress_dt", "decisive_token_slow_errors_maps.tsv"))
+    d_map = _tbl(layout, "prepress_dt", "decisive_token_slow_errors_maps.tsv")
     adj = {"contrast": "error_minus_correct_adjusted"}
-    d_roi = _where(
-        load_table(layout.table("prepress_dt", "decisive_token_slow_errors_rois.tsv")),
-        eog_adjusted=True,
-        **adj,
+    d_roi = _tbl(
+        layout, "prepress_dt", "decisive_token_slow_errors_rois.tsv", eog_adjusted=True, **adj
     )
-    d_cv = _where(
-        load_table(layout.table("prepress_dt", "decisive_token_slow_errors_roi_curves.tsv")), **adj
-    )
+    d_cv = _tbl(layout, "prepress_dt", "decisive_token_slow_errors_roi_curves.tsv", **adj)
     d_lbl = (
         "Slow Error − Correct (dB)",
         "Error − Correct (dB)",
