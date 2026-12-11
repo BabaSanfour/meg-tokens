@@ -1,0 +1,204 @@
+"""Shared public plotting helpers for state-space figures."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from matplotlib.axes import Axes
+from matplotlib.ticker import FormatStrFormatter, MaxNLocator, MultipleLocator
+import numpy as np
+import pandas as pd
+
+from meg_tokens.behavior.math.inference import within_participant_ci95
+from meg_tokens.core import constants as const
+from meg_tokens.reports import style
+
+SLOPE_LABEL = "Slope on log\ndecision time (a.u.)"
+
+
+def filter_rows(df: pd.DataFrame, **eq: Any) -> pd.DataFrame:
+    """Filter ``df`` to rows matching every ``column=value`` equality."""
+    if df.empty:
+        return df
+    mask = pd.Series(True, index=df.index)
+    for col, val in eq.items():
+        mask &= df[col].eq(val)
+    return df.loc[mask]
+
+
+def component_label(naming_df: pd.DataFrame, band: str, comp: int) -> tuple[str, float]:
+    """Return formatted title (e.g. ``'β PC1 "urgency"'``) and display sign."""
+    sub = filter_rows(naming_df, band=band, component=comp)
+    labels = [
+        f'"{lbl}"'
+        for lbl in filter_rows(sub, gate_status="primary")["assigned_quoted_label"]
+        .dropna()
+        .astype(str)
+        if lbl
+    ]
+    title = " ".join([f"{style.BAND_SYMBOLS.get(band, band)} PC{comp}", " / ".join(labels)])
+    sign = float(sub["display_sign"].iloc[0]) if not sub.empty else 1.0
+    return title.strip(), sign
+
+
+def replicated_pairs(naming_df: pd.DataFrame) -> list[tuple[str, int]]:
+    """Return band-ordered ``(band, component)`` pairs with ``replicated=True``."""
+    sub = filter_rows(naming_df, replicated=True).drop_duplicates(["band", "component"])
+    order = {b: i for i, b in enumerate(const.BAND_NAMES)}
+    return sorted(
+        [(str(r.band), int(r.component)) for r in sub.itertuples(index=False)],
+        key=lambda item: (order.get(item[0], 99), item[1]),
+    )
+
+
+def plot_condition_curves(
+    ax: Axes, times: np.ndarray, curves: Sequence[tuple[np.ndarray, dict]]
+) -> None:
+    """Mean curves with within-participant 95% CI bands (Cousineau-Morey) across ``curves``."""
+    stack = np.stack([vals for vals, _ in curves], axis=1)
+    half = within_participant_ci95(stack)
+    with np.errstate(all="ignore"):
+        means = np.nanmean(stack, axis=0)
+    for mean, hw, (_, kw) in zip(means, half, curves, strict=True):
+        ax.plot(times, mean, **kw)
+        ax.fill_between(times, mean - hw, mean + hw, color=kw["color"], alpha=0.14, lw=0)
+
+
+def draw_cluster_bars(ax: Axes, clusters_df: pd.DataFrame, colors: dict[str, str]) -> None:
+    """Draw horizontal significance bars along the axes bottom for FDR-passing clusters."""
+    if clusters_df.empty:
+        return
+    sig = clusters_df.loc[
+        clusters_df["q_fdr"].lt(const.FDR_ALPHA) & clusters_df["p_cluster"].lt(const.FDR_ALPHA)
+    ]
+    if sig.empty:
+        return
+    ymin, ymax = ax.get_ylim()
+    span = ymax - ymin if ymax > ymin else 1.0
+    for row_i, (contrast, col) in enumerate(colors.items()):
+        y_bar = ymin + (0.04 + 0.035 * row_i) * span
+        for row in sig.loc[sig["contrast"] == contrast].itertuples(index=False):
+            ax.plot([row.t_start_s, row.t_end_s], [y_bar, y_bar], color=col, lw=1.8)
+
+
+def plot_matched_bin_lines(
+    ax: Axes, bins_df: pd.DataFrame, *, by_speed: bool = False
+) -> np.ndarray:
+    """Fast and Slow means per matched DT bin with within-participant 95% CI error bars."""
+    scores = bins_df.pivot(index="subject", columns=["speed", "bin"], values="mean_score").dropna()
+    if scores.empty or not set(const.TASK_CONDITIONS).issubset(scores.columns.get_level_values(0)):
+        return np.empty((0, len(const.TASK_CONDITIONS), 0))
+    stack = np.stack([scores[sp].to_numpy() for sp in const.TASK_CONDITIONS], axis=1)
+    half = within_participant_ci95(stack.reshape(len(scores), -1)).reshape(stack.shape[1:])
+    in_stack = bins_df["subject"].isin(scores.index)
+    keys = ["speed", "bin"] if by_speed else ["bin"]
+    bin_dt = bins_df.loc[in_stack].groupby(keys)["mean_dt_s"].mean()
+    for sp_i, (speed, offset) in enumerate(zip(const.TASK_CONDITIONS, (-0.012, 0.012))):
+        ax.errorbar(
+            (bin_dt[speed] if by_speed else bin_dt).to_numpy() + offset,
+            stack[:, sp_i].mean(axis=0),
+            yerr=half[sp_i],
+            color=style.SPEED_COLORS[speed],
+            marker="o",
+            ms=3.5,
+            lw=1.2,
+            elinewidth=0.85,
+            capsize=0,
+        )
+    ax.set(xlabel="Decision time (s)")
+    ax.xaxis.set_major_locator(MultipleLocator(0.5))
+    ax.xaxis.set_major_formatter(FormatStrFormatter("%.1f"))
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+    return stack
+
+
+def plot_mean_ci_point(ax: Axes, x: float, mean: float, low: float, high: float, p: float) -> None:
+    """Group mean with its 95% CI and significance marker above it."""
+    ax.errorbar(
+        [x],
+        [mean],
+        yerr=[[mean - low], [high - mean]],
+        color="black",
+        marker="o",
+        ms=3.5,
+        elinewidth=0.9,
+        capsize=0,
+    )
+    ax.annotate(
+        style.significance_marker(p),
+        (x, high),
+        xytext=(0, 2),
+        textcoords="offset points",
+        ha="center",
+        va="bottom",
+    )
+
+
+def speed_legend_entries() -> list[tuple[dict[str, Any], str]]:
+    """Legend sample-label pairs for Fast and Slow speeds."""
+    return [({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS]
+
+
+def plot_paired_slopes(ax: Axes, slopes: pd.DataFrame, tests: pd.DataFrame) -> None:
+    """Participant slopes at commitment and press with their paired comparison."""
+    levels = ["commit_level", "press_level"]
+    wide = slopes.reindex(columns=levels).to_numpy(dtype=float)
+    ax.plot([0, 1], wide.T, color=style.INK_GREY, lw=0.4, alpha=0.6, marker="o", ms=2.2, mew=0)
+    for x, level in zip((-0.3, 1.3), levels, strict=True):
+        row = tests.loc[level]
+        plot_mean_ci_point(
+            ax, x, row["mean_beta_log_dt"], row["ci95_low"], row["ci95_high"], row["p_holm"]
+        )
+    y_lo, y_hi = ax.get_ylim()
+    span = y_hi - y_lo
+    top = y_hi + 0.08 * span
+    ax.plot([0, 0, 1, 1], [top - 0.03 * span, top, top, top - 0.03 * span], color="black", lw=0.6)
+    ax.text(
+        0.5,
+        top,
+        style.significance_marker(tests.loc["commit_minus_press", "p_holm"]),
+        ha="center",
+        va="bottom",
+    )
+    ax.set(
+        ylim=(y_lo, top + 0.15 * span),
+        xlim=(-0.6, 1.6),
+        xticks=[0, 1],
+        xticklabels=[style.LOCK_LABELS["decision"], style.LOCK_LABELS["enter"]],
+        ylabel=SLOPE_LABEL,
+    )
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+
+
+def plot_forest(
+    ax: Axes, table: pd.DataFrame, labels: Sequence[str], value: str, passed: pd.Series
+) -> None:
+    """Draw horizontal Student-t 95% CI forest plot with filled markers for passers."""
+    y = np.arange(len(table))
+    ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
+    ax.hlines(y, table["ci95_low"], table["ci95_high"], color=style.INK)
+    ax.scatter(
+        table[value],
+        y,
+        facecolor=np.where(passed, style.INK, style.SURFACE),
+        edgecolor=style.INK,
+        s=14,
+        zorder=3,
+    )
+    ax.set(yticks=y, yticklabels=labels, ylim=(len(table) - 0.5, -0.5))
+
+
+__all__ = [
+    "SLOPE_LABEL",
+    "component_label",
+    "draw_cluster_bars",
+    "filter_rows",
+    "plot_condition_curves",
+    "plot_forest",
+    "plot_matched_bin_lines",
+    "plot_mean_ci_point",
+    "plot_paired_slopes",
+    "replicated_pairs",
+    "speed_legend_entries",
+]

@@ -9,7 +9,11 @@ from typing import Literal
 from matplotlib.axes import Axes
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import LinearSegmentedColormap, Normalize
+import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
+
+from meg_tokens.reports import style
 
 # Vertex coordinates, triangles, parcel index of each vertex (-1: none), sulcal depth.
 SurfaceMesh = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
@@ -128,6 +132,47 @@ def render_loading_views(
     ]
 
 
+def render_surface_rows(
+    fig,
+    axes,
+    rows: Sequence[tuple[str, pd.Series]],
+    surfaces: CorticalSurfaces,
+    sources: Sequence[str],
+    label: str,
+) -> None:
+    """Render four cortical views per row with a common symmetric colour scale."""
+    stems = pd.Index(sources).str.extract(r"^[LR]_(.+)_ROI-[lr]h$", expand=False)
+    values = [
+        vals.reindex(sources).fillna(pd.Series(vals.reindex(stems).to_numpy(), index=sources))
+        for _, vals in rows
+    ]
+    colors = np.asarray(values, dtype=float)
+    lim = np.max(np.abs(colors), where=np.isfinite(colors), initial=0.0) or 1.0
+    scale = plt.cm.ScalarMappable(norm=Normalize(-lim, lim), cmap=LOADING_CMAP)
+    for view_axes, (title, _), vals in zip(axes, rows, colors, strict=True):
+        rgb = scale.to_rgba(vals)[..., :3]
+        rgb[~np.isfinite(vals)] = np.nan
+        for ax, (hemi, medial) in zip(view_axes, VIEWS, strict=True):
+            side_view(ax, surfaces, rgb, hemi, medial=medial)
+        view_axes[0].text(0, 0.5, title, ha="right", va="center", transform=view_axes[0].transAxes)
+    fig.colorbar(scale, ax=axes.ravel().tolist(), label=label, shrink=0.65)
+
+
+def save_surface_map(
+    out: Path,
+    stem: str,
+    rows: Sequence[tuple[str, pd.Series]],
+    surfaces: CorticalSurfaces,
+    sources: Sequence[str],
+    label: str,
+) -> tuple[Path, Path]:
+    """Create a multi-row cortical map figure and save as PDF and PNG."""
+    with style.apply_paper_panel_style():
+        fig, axes = style.figure_grid(len(rows), len(VIEWS), panel_height_in=0.62)
+        render_surface_rows(fig, axes, rows, surfaces, sources, label)
+        return style.save_panel(fig, out, stem)
+
+
 __all__ = [
     "CorticalSurfaces",
     "LOADING_CMAP",
@@ -135,6 +180,8 @@ __all__ = [
     "VIEWS",
     "load_fsaverage_surfaces",
     "render_loading_views",
+    "render_surface_rows",
+    "save_surface_map",
     "side_view",
     "top_signed",
 ]

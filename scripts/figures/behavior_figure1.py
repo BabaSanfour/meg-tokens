@@ -11,19 +11,14 @@ behaviour (d-f), the commitment rule (g-i).
 
 from __future__ import annotations
 
-import math
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
+from matplotlib.patches import Circle
 import numpy as np
 import pandas as pd
-from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
-from matplotlib.patches import Circle
 
 from meg_tokens.behavior.analyses.sequential_sampling.models import (
     ADDITIVE_BOUND_FLOOR,
@@ -38,26 +33,27 @@ from meg_tokens.core.constants import URGENCY_MODEL, WINDOW_TOL_S
 from meg_tokens.core.entities import condition_key
 from meg_tokens.io import DerivativeLayout
 from meg_tokens.reports import style
+from meg_tokens.reports.style import (
+    COND_COLORS as COND,
+    INK,
+    INK_GREY as GREY,
+    INK_LIGHT as LIGHT,
+    NATURE_MAX_HEIGHT_IN,
+    NATURE_WIDTH_IN,
+    SSM_RULE_COLORS as RULE_COLOR,
+    TASK_FEEDBACK_COLORS as FEEDBACK,
+    TRIAL_CLASS_COLORS as CLASS,
+    harmonize_text,
+    legend_row,
+    letter,
+    paper_style,
+    significance_marker,
+)
 
 # --- style & model names --------------------------------------------------------
 
-INK = style.INK
-GREY = "#6b6a66"
-LIGHT = "#bdbcb6"
-CLASS = {"easy": "#1baf7a", "ambiguous": "#2a78d6", "misleading": "#eb6834"}
 CLASS_NAME = {"easy": "Easy", "ambiguous": "Ambiguous", "misleading": "Misleading"}
-COND = {"fast": "#e34948", "slow": "#4a3aa7"}
 COND_NAME = {"fast": "Fast", "slow": "Slow"}
-# One colour per rule, clear of the class and condition colours (a log-odds
-# model takes its rule's colour).
-RULE_COLOR = {
-    "urgency": "#00666e",
-    "urgency_free_tau": "#2f9ca4",
-    "additive_urgency": "#7cc4c9",
-    "collapsing": "#8c5a2b",
-    "filtered_fixed": "#c99a06",
-    "ddm": "#6b6a66",
-}
 LOGODDS_SUFFIX = "_logodds"
 RULES = ("urgency", "urgency_free_tau", "additive_urgency", "collapsing", "filtered_fixed", "ddm")
 RULE_NAME = {
@@ -91,94 +87,12 @@ def model_name(model: str) -> str:
     return f"{RULE_NAME[rule]}, {'log odds' if model != rule else 'token lead'}"
 
 
-NATURE_WIDTH_IN = 183 / 25.4
-NATURE_MAX_HEIGHT_IN = 170 / 25.4
-
-_RC = {
-    **style.PUBLICATION_RC,
-    "figure.constrained_layout.use": False,
-    "savefig.bbox": "standard",
-    "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
-    "font.size": 6.5,
-    "axes.labelsize": 7,
-    "axes.titlesize": 7,
-    "axes.titlelocation": "left",
-    "axes.titlecolor": GREY,
-    "axes.titleweight": "normal",
-    "axes.titlepad": 5,
-    "xtick.labelsize": 7,
-    "ytick.labelsize": 7,
-    "legend.fontsize": 6.5,
-    "axes.linewidth": 0.6,
-    "lines.linewidth": 1.1,
-    "lines.markersize": 3,
-}
-
-
-@contextmanager
-def paper_style():
-    with plt.rc_context(_RC):
-        yield
-
-
-# One text scale for Figure 1 and the supplementary figures (Nature: 5-7 pt).
-AXIS_PT = 7.0  # axis labels, tick labels, panel letters, legend text
-MARK_PT = 7.0  # significance stars, "n.s.", Δ values
-LABEL_PT = 6.0  # short labels and titles inside panels; heatmap labels and cell values
-
-
-def _is_mark(label: str) -> bool:
-    return label in ("n.s.", "n.s") or set(label) <= {"*"} or label.startswith("Δ")
-
-
-def harmonize_text(fig: Figure) -> None:
-    """Apply the one text scale to every axes of ``fig``."""
-    for ax in fig.axes:
-        heatmap = bool(ax.images)
-        ax.tick_params(labelsize=LABEL_PT if heatmap else AXIS_PT)
-        ax.xaxis.label.set_fontsize(AXIS_PT)
-        ax.yaxis.label.set_fontsize(AXIS_PT)
-        for title in (ax.title, ax._left_title, ax._right_title):
-            title.set_fontsize(LABEL_PT)
-        for text in ax.texts:
-            text.set_fontsize(MARK_PT if _is_mark(text.get_text().strip()) else LABEL_PT)
-
-
 def save(fig: Figure, out: Path, name: str) -> None:
     """Save inside the paper style so tick labels render in the paper font."""
     harmonize_text(fig)
     with paper_style():
         fig.savefig(out / f"{name}.pdf")
         fig.savefig(out / f"{name}.png", dpi=220)
-
-
-def letter(ax, text: str, top_ax=None) -> None:
-    """Nature panel letter: 7 pt bold lowercase, outside the top-left corner."""
-    anchor = top_ax if top_ax is not None else ax
-    x0 = ax.get_position().x0
-    y1 = anchor.get_position().y1
-    ax.figure.text(
-        x0 - 0.06, y1 + 0.022, text.lower(), fontsize=7, fontweight="bold", va="bottom", ha="left"
-    )
-
-
-def legend_row(fig: Figure, blocks, y: float = 0.012, x: float = 0.09) -> float:
-    """The colour key on one line at the foot of the figure."""
-    renderer = FigureCanvasAgg(fig).get_renderer()
-    width_px = fig.get_figwidth() * fig.dpi
-    first_sample = None
-    for heading, entries in blocks:
-        if heading:
-            text = fig.text(x, y, " ".join(heading.upper()), fontsize=6, color=GREY, va="center")
-            x += text.get_window_extent(renderer).width / width_px + 0.02
-        first_sample = x if first_sample is None else first_sample
-        for sample, label in entries:
-            xs = [x + 0.011] if sample.get("lw", 1) == 0 else [x, x + 0.025]
-            fig.add_artist(Line2D(xs, [y, y], transform=fig.transFigure, **sample))
-            text = fig.text(x + 0.031, y, label, fontsize=7, va="center")
-            x += 0.031 + text.get_window_extent(renderer).width / width_px + 0.016
-        x += 0.02
-    return first_sample
 
 
 # --- derivative access & display statistics -------------------------------------
@@ -219,19 +133,6 @@ class BehaviorTableSet:
         )
 
 
-def significance_marker(p: float | None) -> str:
-    """'***' p < .001 | '**' p < .01 | '*' p < .05 | 'n.s.' otherwise | '' when non-finite."""
-    if p is None or not math.isfinite(p):
-        return ""
-    if p < 0.001:
-        return "***"
-    if p < 0.01:
-        return "**"
-    if p < 0.05:
-        return "*"
-    return "n.s."
-
-
 # --- Figure 1 -------------------------------------------------------------------
 
 # Illustrative sequence, 1 = token to the left target (the correct one here).
@@ -247,7 +148,6 @@ CLASS_EXAMPLES = {
     "ambiguous": [+1, -1, -1, +1, -1, +1, +1, +1, +1, +1, +1, +1],
     "misleading": [-1, -1, +1, -1, -1, +1, +1, +1, +1, +1, +1, +1],
 }
-FEEDBACK = {"correct": "#3a9a3a", "incorrect": "#c62828"}
 STATE_CONTRASTS = {0.387: "ambiguous_vs_misleading", 0.613: "ambiguous_vs_easy"}
 GRID_RULES = (
     ("ddm", "urgency"),
@@ -346,7 +246,7 @@ def example_profile_panel(ax) -> None:
         return success_probability(left, k - left, TOTAL_TOKENS - k)
 
     commit = PRESS_S - SIMPLE_RT_S
-    ax.axvspan(commit, PRESS_S, color="#e6e5e1", lw=0, zorder=0)
+    ax.axvspan(commit, PRESS_S, color=style.COMMIT_SPAN_SHADE, lw=0, zorder=0)
     times = [TOKEN_INTERVAL_S * k for k in range(PRESS_TOKENS + 1)] + [PRESS_S]
     values = [chance(k) for k in range(PRESS_TOKENS + 1)] + [chance(PRESS_TOKENS)]
     ax.step(times, values, where="post", color=INK, lw=1.3)
