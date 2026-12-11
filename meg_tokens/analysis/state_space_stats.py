@@ -197,13 +197,9 @@ def _matched_group_slopes(
     return np.mean(slopes_a, axis=0), np.mean(slopes_b, axis=0), n_matched
 
 
-_SAME_RISE_CONTRASTS: tuple[tuple[str, str], ...] = (
-    ("rl", "right_minus_left"),
-    ("em", "easy_minus_misleading"),
-)
+_SAME_RISE_CONTRASTS: tuple[str, ...] = ("right_minus_left", "easy_minus_misleading")
 
 
-# naming_criteria.tsv column suffix and the urgency_gate_slopes.tsv field it copies.
 def evaluate_urgency_gate(
     cell: str,
     enter_class12_by_band: Mapping[str, Mapping[str, Any]],
@@ -269,7 +265,7 @@ def evaluate_urgency_gate(
 
     # One set of draws per participant, speed and contrast, shared by all components.
     rngs = {
-        label: np.random.default_rng(const.URGENCY_MATCH_SEED) for _, label in _SAME_RISE_CONTRASTS
+        label: np.random.default_rng(const.URGENCY_MATCH_SEED) for label in _SAME_RISE_CONTRASTS
     }
     side_query = f"{const.CORRECT_QUERY} and choice_side in {list(const.SIDE_NAMES)}"
     right_code = const.SIDE_CODE_BY_LABEL["right"]
@@ -318,7 +314,7 @@ def evaluate_urgency_gate(
         for tag, stat_val in (("min_abs_t", min_t), ("mean_abs_t", mean_t)):
             extra_rows.append(_urg_row(band, comp, "rise_summary", tag, t=stat_val, **kw))
         rise = abs(mean_slope)
-        for _, label in _SAME_RISE_CONTRASTS:
+        for label in _SAME_RISE_CONTRASTS:
             diffs = np.array([a[j] - b[j] for a, b in group_slopes[label]], dtype=float)
             st = one_sample_statistics(diffs)
             lo, hi = t_confidence_interval(diffs, coverage=const.URGENCY_SAME_RISE_COVERAGE)
@@ -354,7 +350,7 @@ def evaluate_choice_gate_terms(
     for band, comps in replicated.items():
         proj = enter[band]
         win = window_mask(proj["times"], const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
-        rl = _fit_contrasts(proj["fit_scores"], proj["fit_names"])["right_minus_left"]
+        rl = fit_contrasts(proj["fit_scores"], proj["fit_names"])["right_minus_left"]
         idx = index_by_name(proj["err_ch_names"])
         r_i = [idx[f"{sp}-err-ch_right"] for sp in const.TASK_CONDITION_KEYS]
         l_i = [idx[f"{sp}-err-ch_left"] for sp in const.TASK_CONDITION_KEYS]
@@ -493,17 +489,32 @@ def build_naming_criteria(
     return df.drop(columns=["evr", "rank_t"])
 
 
-def _fit_contrasts(scores: np.ndarray, names: Sequence[str]) -> dict[str, np.ndarray]:
+_FIT_CONTRAST_GROUPS: tuple[tuple[str, tuple[str, str], tuple[str, str]], ...] = (
+    ("fast_minus_slow", ("fast-right", "fast-left"), ("slow-right", "slow-left")),
+    ("right_minus_left", ("fast-right", "slow-right"), ("fast-left", "slow-left")),
+)
+
+
+def _fit_contrast_arms(names: Sequence[str]) -> dict[str, tuple[list[int], list[int]]]:
     idx = index_by_name(names)
-    fr = scores[:, idx["fast-right"]]
-    fl = scores[:, idx["fast-left"]]
-    sr = scores[:, idx["slow-right"]]
-    sl = scores[:, idx["slow-left"]]
     return {
-        "fast_minus_slow": 0.5 * (fr + fl) - 0.5 * (sr + sl),
-        "right_minus_left": 0.5 * (fr + sr) - 0.5 * (fl + sl),
-        "speed_x_side": (fr - fl) - (sr - sl),
+        name: ([idx[g] for g in grp_a], [idx[g] for g in grp_b])
+        for name, grp_a, grp_b in _FIT_CONTRAST_GROUPS
     }
+
+
+def fit_contrasts(scores: np.ndarray, names: Sequence[str]) -> dict[str, np.ndarray]:
+    """Compute Fast - Slow, Right - Left, and speed x side contrasts from 4-group scores."""
+    idx = index_by_name(names)
+    arms = _fit_contrast_arms(names)
+    out = {
+        name: scores[:, cols_a].mean(axis=1) - scores[:, cols_b].mean(axis=1)
+        for name, (cols_a, cols_b) in arms.items()
+    }
+    fr, fl = scores[:, idx["fast-right"]], scores[:, idx["fast-left"]]
+    sr, sl = scores[:, idx["slow-right"]], scores[:, idx["slow-left"]]
+    out["speed_x_side"] = (fr - fl) - (sr - sl)
+    return out
 
 
 def compute_lock_timecourse_clusters(
@@ -536,7 +547,7 @@ def compute_lock_timecourse_clusters(
             else np.ones(times.size, dtype=bool)
         )
         t_use = times[t_mask]
-        fit_map = _fit_contrasts(
+        fit_map = fit_contrasts(
             np.asarray(proj["fit_scores"], dtype=float)[:, :, t_mask], proj["fit_names"]
         )
         contrasts: dict[str, tuple[np.ndarray, np.ndarray]] = {
@@ -1395,19 +1406,11 @@ def compute_geometry_stats(
         cond_metrics_by_space = band_geom["condition_metrics"]
         commit = -np.array([motor_baseline_ms[sub] for sub in subjects], dtype=float) / 1000.0
 
-        group_idx = index_by_name(band_geom["groups"])
-        idx_fr = group_idx["fast-right"]
-        idx_fl = group_idx["fast-left"]
-        idx_sr = group_idx["slow-right"]
-        idx_sl = group_idx["slow-left"]
-        fast_cols = [idx_fr, idx_fl]
-        slow_cols = [idx_sr, idx_sl]
+        arms_map = _fit_contrast_arms(band_geom["groups"])
+        fast_cols, slow_cols = arms_map["fast_minus_slow"]
         times = band_geom["times"]
         speed_times = band_geom["speed_times"]
-        arms = (
-            ("fast_minus_slow", fast_cols, slow_cols),
-            ("right_minus_left", [idx_fr, idx_sr], [idx_fl, idx_sl]),
-        )
+        arms = [(name, cols_a, cols_b) for name, (cols_a, cols_b) in arms_map.items()]
         spaces = [space for space in cond_metrics_by_space if space.startswith("top")]
         spaces += [f"pc{comp}" for comp in reps if f"pc{comp}" in cond_metrics_by_space]
 
@@ -1451,10 +1454,11 @@ def compute_geometry_stats(
                 )
 
             speed_main = cm[f"speed_timecourse_{sigma_main_tag}"]
-            speed_jobs: list[tuple[str, str, np.ndarray]] = []
-            for contrast_name, cols_a, cols_b in arms:
-                diff = speed_main[:, cols_a].mean(axis=1) - speed_main[:, cols_b].mean(axis=1)
-                speed_jobs.append(("condition_mean", contrast_name, diff))
+            speed_contrasts = fit_contrasts(speed_main, band_geom["groups"])
+            speed_jobs: list[tuple[str, str, np.ndarray]] = [
+                ("condition_mean", contrast_name, speed_contrasts[contrast_name])
+                for contrast_name in arms_map
+            ]
             pair_to_contrast = (
                 ("fast_vs_slow", "fast_minus_slow"),
                 ("right_vs_left", "right_minus_left"),
@@ -1735,6 +1739,7 @@ __all__ = [
     "dt_quintile_bins",
     "evaluate_choice_gate_terms",
     "evaluate_urgency_gate",
+    "fit_contrasts",
     "fit_log_dt_slope",
     "summarize_projected_variance",
     "summarize_replication",
