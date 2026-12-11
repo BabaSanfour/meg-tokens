@@ -129,6 +129,54 @@ def one_sample_statistics(values: Sequence[float]) -> dict[str, float]:
     }
 
 
+def one_sample_array_statistics(
+    values: np.ndarray, *, coverage: float = 0.95
+) -> dict[str, np.ndarray]:
+    """Column-wise one-sample Student-t statistics across axis 0 of ``(n_subjects, n_units)``.
+
+    Each column uses its own finite participants and applies the same spread rule as
+    :func:`one_sample_statistics`: columns with ``n < 2`` have ``NaN`` for CI, ``t``,
+    ``p``, ``df``, and ``cohens_dz``; constant or near-constant columns with ``n >= 2``
+    have ``ci95_low == ci95_high == mean`` and ``NaN`` for ``t``, ``p``, and ``cohens_dz``.
+    """
+    arr = np.asarray(values, dtype=float)
+    finite = np.isfinite(arr)
+    clean = np.where(finite, arr, np.nan)
+    n = finite.sum(axis=0).astype(int)
+    has_any = n > 0
+    has_two = n > 1
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.nansum(clean, axis=0) / np.where(has_any, n, np.nan)
+        centered = np.where(finite, clean - mean[None, :], 0.0)
+        deviation = np.max(np.abs(centered), axis=0)
+        near_const = (deviation == 0.0) | (deviation < 10.0 * np.finfo(float).eps * np.abs(mean))
+        df = np.where(has_two, n - 1.0, np.nan)
+        raw_sd = np.sqrt(np.sum(centered * centered, axis=0) / df)
+        sd = np.where(has_two, np.where(near_const, 0.0, raw_sd), np.nan)
+        se = sd / np.sqrt(np.where(has_two, n, np.nan))
+        half = stats.t.ppf(0.5 + coverage / 2.0, df) * se
+        ci_low = np.where(has_two, mean - half, np.nan)
+        ci_high = np.where(has_two, mean + half, np.nan)
+        positive_sd = sd > 0.0
+        cohens_dz = np.where(positive_sd, mean / sd, np.nan)
+    t_stat = np.full(arr.shape[1], np.nan, dtype=float)
+    p_val = np.full(arr.shape[1], np.nan, dtype=float)
+    if positive_sd.any():
+        result = stats.ttest_1samp(clean[:, positive_sd], 0.0, axis=0, nan_policy="omit")
+        t_stat[positive_sd] = np.asarray(result.statistic, dtype=float)
+        p_val[positive_sd] = np.asarray(result.pvalue, dtype=float)
+    return {
+        "n_subjects": n,
+        "mean": mean,
+        "ci95_low": ci_low,
+        "ci95_high": ci_high,
+        "t": t_stat,
+        "p": p_val,
+        "df": df,
+        "cohens_dz": cohens_dz,
+    }
+
+
 def equivalence_bound(values, coverage: float = 0.90) -> dict[str, float]:
     """Smallest symmetric TOST bound excluded at ``alpha = (1 - coverage) / 2``."""
     array = np.asarray(list(values), dtype=float)
@@ -350,6 +398,7 @@ def subject_summary_row(
 __all__ = [
     "departure_from_linearity",
     "equivalence_bound",
+    "one_sample_array_statistics",
     "one_sample_statistics",
     "paired_subject_statistics",
     "repeated_measures_anova",

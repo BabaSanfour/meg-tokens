@@ -18,6 +18,7 @@ from meg_tokens.analysis import (
     trials as tr_mod,
 )
 from meg_tokens.behavior.features import design_spd_at_decision
+from meg_tokens.behavior.math.inference import one_sample_array_statistics, one_sample_statistics
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
@@ -563,3 +564,24 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     null_row = nan_tbl.query("filter_mode == 'all_runs' and target == 'L_4_ROI-lh'").iloc[0]
     assert int(null_row["n_subjects"]) == N_SUB - 1
     assert float(null_row["p_run_perm"]) > 0.1
+
+    # Column-wise one_sample_array_statistics matches scalar one_sample_statistics across edge cases.
+    mat = np.array(
+        [
+            [1.0, np.nan, 2.0, np.nan, 3.0],
+            [2.0, 4.0, np.nan, np.nan, 3.0],
+            [4.0, 6.0, np.nan, np.nan, 3.0],
+            [5.0, 8.0, np.nan, np.nan, 3.0],
+        ],
+        dtype=float,
+    )
+    arr_st = one_sample_array_statistics(mat)
+    for col_idx in range(mat.shape[1]):
+        scalar_st = one_sample_statistics(mat[:, col_idx])
+        assert int(arr_st["n_subjects"][col_idx]) == scalar_st["n_subjects"]
+        for key in ("mean", "ci95_low", "ci95_high", "t", "p", "df", "cohens_dz"):
+            v_arr, v_sc = float(arr_st[key][col_idx]), float(scalar_st[key])
+            if np.isnan(v_sc):
+                assert np.isnan(v_arr)
+            else:
+                assert v_arr == pytest.approx(v_sc, rel=1e-12, abs=1e-12)

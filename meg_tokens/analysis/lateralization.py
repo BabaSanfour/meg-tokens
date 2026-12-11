@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from coco_pipe.dim_reduction import (
+    attach_cluster_p,
     cluster_p_adjust,
     grouped_p_adjust,
     permutation_cluster_1samp_table,
@@ -20,6 +21,7 @@ from scipy import stats
 
 from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
+    one_sample_array_statistics,
     one_sample_statistics,
     subject_summary_row,
     within_participant_ci95,
@@ -245,7 +247,7 @@ def roi_curve_table(
         for roi, cols in rois.items():
             roi_c = np.nanmean(arr[..., cols], axis=-1)
             curves = 0.5 * (roi_c[:, 0] + roi_c[:, 1])
-            ci = pd.DataFrame([one_sample_statistics(c) for c in curves.T])
+            ci = one_sample_array_statistics(curves)
             frames.append(
                 pd.DataFrame(
                     {
@@ -276,15 +278,14 @@ def pc_alignment_table(
         for band, comps in replicated.items():
             for comp in comps:
                 pc = display_signs[(band, comp)] * pc_curves[(frame, band)][..., comp - 1]
-                z = np.array(
-                    [
-                        np.arctanh(stats.pearsonr(a[ok], b[ok]).statistic)
-                        if (ok := np.isfinite(a) & np.isfinite(b)).sum() >= 3
-                        else np.nan
-                        for a, b in zip(pc, roi_c)
-                    ]
-                )
-                st = one_sample_statistics(z)
+                z_vals = []
+                for a, b in zip(pc, roi_c):
+                    ok = np.isfinite(a) & np.isfinite(b)
+                    if ok.sum() >= 3:
+                        z_vals.append(np.arctanh(stats.pearsonr(a[ok], b[ok]).statistic))
+                    else:
+                        z_vals.append(np.nan)
+                st = one_sample_statistics(np.asarray(z_vals, dtype=float))
                 rows.append(
                     {
                         "roi_band": roi_band,
@@ -302,10 +303,21 @@ def pc_alignment_table(
                         "cohens_dz": st["cohens_dz"],
                     }
                 )
-    columns = (
-        "roi_band roi_group frame pc_band component lock n_subjects mean_r ci95_low ci95_high "
-        "t p cohens_dz"
-    ).split()
+    columns = [
+        "roi_band",
+        "roi_group",
+        "frame",
+        "pc_band",
+        "component",
+        "lock",
+        "n_subjects",
+        "mean_r",
+        "ci95_low",
+        "ci95_high",
+        "t",
+        "p",
+        "cohens_dz",
+    ]
     table = pd.DataFrame(rows, columns=columns)
     return grouped_p_adjust(table, ["roi_band", "roi_group", "frame"], q_col="q_fdr")
 
@@ -338,15 +350,14 @@ def commit_dt_tables(
         if measure == "bilateral":
             continue
         unit_base = {**base, "map_space": space}
-        with np.errstate(invalid="ignore"):
-            res = stats.ttest_1samp(arr, 0.0, axis=0, nan_policy="omit")
+        st = one_sample_array_statistics(arr)
         unit_frame = pd.DataFrame(
             {
                 **unit_base,
                 "unit_name": list(labels[space]),
-                "mean_slope": np.nanmean(arr, axis=0),
-                "t": np.asarray(res.statistic, dtype=float),
-                "p": np.asarray(res.pvalue, dtype=float),
+                "mean_slope": st["mean"],
+                "t": st["t"],
+                "p": st["p"],
             }
         )
         maps.append(grouped_p_adjust(unit_frame, q_col="q_fdr"))
@@ -379,11 +390,7 @@ def commit_dt_tables(
     )
     maps_df = pd.concat(maps, ignore_index=True)
     keys = ["band", "map_space", "hemisphere_measure", "lock"]
-    hit = clusters.loc[clusters["cluster_idx"] > 0, [*keys, "regions", "p_cluster", "q_fdr"]].copy()
-    hit["unit_name"] = hit.pop("regions").str.split(";")
-    hit = hit.explode("unit_name").sort_values("p_cluster").drop_duplicates([*keys, "unit_name"])
-    merged = maps_df[[*keys, "unit_name"]].merge(hit, on=[*keys, "unit_name"], how="left")
-    maps_df[["cluster_p", "cluster_q_fdr"]] = merged[["p_cluster", "q_fdr"]].to_numpy()
+    maps_df = attach_cluster_p(maps_df, clusters, "unit_name", keys)
     quint_rows = []
     for (band, roi, measure, lock, speed), arr in quintiles.items():
         within = within_participant_ci95(arr[:, :, 1])

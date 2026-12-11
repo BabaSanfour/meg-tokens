@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from coco_pipe.dim_reduction import cluster_p_adjust, grouped_p_adjust, project_basis, window_mask
+from coco_pipe.dim_reduction import (
+    attach_cluster_p,
+    cluster_p_adjust,
+    grouped_p_adjust,
+    project_basis,
+    window_mask,
+)
 import numpy as np
 import pandas as pd
 from scipy import stats
@@ -13,7 +19,7 @@ from scipy import stats
 from meg_tokens.analysis.lateralization import cluster_rows, pc_alignment_table, roi_columns
 from meg_tokens.analysis.state_space_stats import block_order_adjusted_summary, fit_log_dt_slope
 from meg_tokens.analysis.trials import join_stage1_token_times
-from meg_tokens.behavior.math.inference import within_participant_ci95
+from meg_tokens.behavior.math.inference import one_sample_array_statistics, within_participant_ci95
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
@@ -70,20 +76,6 @@ def _nanmean(values: np.ndarray, axis: int) -> np.ndarray:
     return np.nansum(values, axis=axis) / denom
 
 
-def _vectorized_ci95(
-    values: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Column-wise count, mean, 95% Student-t CI bounds, and SD across axis 0."""
-    n = np.isfinite(values).sum(axis=0)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        mean = _nanmean(values, axis=0)
-        sd = np.nanstd(values, axis=0, ddof=1)
-        df = np.where(n > 1, n - 1, np.nan)
-        t_crit = stats.t.ppf(0.975, df)
-        half = t_crit * sd / np.sqrt(np.where(n > 1, n, np.nan))
-    return n.astype(int), mean, mean - half, mean + half, sd
-
-
 def _solve_ols_slope(
     design: np.ndarray,
     predictors: np.ndarray,
@@ -132,23 +124,6 @@ def _ols_beta(y: np.ndarray, x: np.ndarray, *, min_grp: int = 0) -> np.ndarray:
     return out[0] if is_2d else out
 
 
-def _attach_cluster_p(
-    table: pd.DataFrame, clusters: pd.DataFrame, keys: list[str], region_col: str
-) -> pd.DataFrame:
-    """Attach the smallest significant cluster ``p`` and ``q_fdr`` per region."""
-    out = table.assign(cluster_p=np.nan, cluster_q_fdr=np.nan)
-    if clusters.empty or not clusters["cluster_idx"].gt(0).any():
-        return out
-    keep_cols = [*keys, "regions", "p_cluster", "q_fdr"]
-    hits = clusters.loc[clusters["cluster_idx"] > 0, keep_cols].copy()
-    hits[region_col] = hits.pop("regions").str.split(";")
-    hits = hits.explode(region_col).sort_values("p_cluster")
-    hits = hits.drop_duplicates([*keys, region_col])
-    merged = out[[*keys, region_col]].merge(hits, on=[*keys, region_col], how="left")
-    out[["cluster_p", "cluster_q_fdr"]] = merged[["p_cluster", "q_fdr"]].to_numpy()
-    return out
-
-
 def _one_sample_table(
     values: np.ndarray,
     names: Sequence[Any],
@@ -159,23 +134,20 @@ def _one_sample_table(
     include_ci: bool = True,
     apply_fdr: bool = False,
 ) -> pd.DataFrame:
-    """Vectorized one-sample t-test table across columns of ``values``."""
-    n_sub, mean, ci_lo, ci_hi, sd = _vectorized_ci95(values)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        ttest = stats.ttest_1samp(values, 0.0, axis=0, nan_policy="omit")
-        cohens_dz = np.where(sd > 0, mean / sd, np.nan)
+    """Column-wise one-sample t-test table across columns of ``values``."""
+    st = one_sample_array_statistics(values)
     data: dict[str, Any] = {**prefix, name_col: list(names)}
     if include_ci:
-        data["n_subjects"] = n_sub
-        data[mean_col] = mean
-        data["ci95_low"] = ci_lo
-        data["ci95_high"] = ci_hi
+        data["n_subjects"] = st["n_subjects"]
+        data[mean_col] = st["mean"]
+        data["ci95_low"] = st["ci95_low"]
+        data["ci95_high"] = st["ci95_high"]
     else:
-        data[mean_col] = mean
-    data["t"] = np.asarray(ttest.statistic, dtype=float)
-    data["p"] = np.asarray(ttest.pvalue, dtype=float)
+        data[mean_col] = st["mean"]
+    data["t"] = st["t"]
+    data["p"] = st["p"]
     if include_ci:
-        data["cohens_dz"] = cohens_dz
+        data["cohens_dz"] = st["cohens_dz"]
     df = pd.DataFrame(data)
     if apply_fdr:
         return grouped_p_adjust(df, (), p_col="p", q_col="q_fdr")
@@ -186,15 +158,15 @@ def _curve_table(
     values: np.ndarray, times: np.ndarray, prefix: dict[str, Any], mean_col: str
 ) -> pd.DataFrame:
     """Group mean and 95% Student-t CI curve over ``times``."""
-    n_sub, mean, ci_lo, ci_hi, _ = _vectorized_ci95(values)
+    st = one_sample_array_statistics(values)
     return pd.DataFrame(
         {
             **prefix,
             "time_s": times,
-            "n_subjects": n_sub,
-            mean_col: mean,
-            "ci95_low": ci_lo,
-            "ci95_high": ci_hi,
+            "n_subjects": st["n_subjects"],
+            mean_col: st["mean"],
+            "ci95_low": st["ci95_low"],
+            "ci95_high": st["ci95_high"],
         }
     )
 
@@ -459,11 +431,11 @@ def tonic_baseline_tables(
     clusters_df = pd.DataFrame(cluster_rows_all).rename(columns={"mean_diff": "mean_diff_log10"})
     if not clusters_df.empty:
         clusters_df = cluster_p_adjust(clusters_df, ["band"], ["filter_mode"])
-    regions_df = _attach_cluster_p(
+    regions_df = attach_cluster_p(
         _adjust_tonic_frames(region_frames, ["band", "filter_mode"]),
         clusters_df,
-        ["band", "filter_mode"],
         "target",
+        ["band", "filter_mode"],
     )
     subjects_df = pd.concat(subject_frames, ignore_index=True) if subject_frames else pd.DataFrame()
     rois_df = _adjust_tonic_frames(roi_frames, ["band", "filter_mode"])
@@ -632,7 +604,7 @@ def feedback_tables(
                 include_ci=False,
                 apply_fdr=True,
             )
-            map_frames.append(_attach_cluster_p(map_df, cl_df, ["band"], "region_name"))
+            map_frames.append(attach_cluster_p(map_df, cl_df, "region_name", ["band"]))
             for eog_adjusted, suffix in ((False, "unadj"), (True, "adj")):
                 arr = data[f"roi_{key}_{suffix}"]
                 prefix = {"band": band, "test_name": test_name, "eog_adjusted": eog_adjusted}
@@ -761,7 +733,7 @@ def prepress_dt_tables(
             apply_fdr=True,
         )
         reg_df = reg_df.assign(roi_group=roi_groups_by_source)
-        region_frames.append(_attach_cluster_p(reg_df, clusters_df, ["band"], "target"))
+        region_frames.append(attach_cluster_p(reg_df, clusters_df, "target", ["band"]))
 
         roi_scalar = np.column_stack([_nanmean(scalar[:, cols], axis=1) for cols in rois.values()])
         roi_prefix = {"band": band, "target_type": "roi", "window_s": window_label}
@@ -995,7 +967,7 @@ def decisive_token_tables(
             include_ci=False,
             apply_fdr=True,
         )
-        map_frames.append(_attach_cluster_p(map_df, clusters_df, ["band"], "region_name"))
+        map_frames.append(attach_cluster_p(map_df, clusters_df, "region_name", ["band"]))
         for (eog_adjusted, contrast), scalars in data["roi_scalars"].items():
             prefix = {"band": band, "eog_adjusted": eog_adjusted, "contrast": contrast}
             roi_prefix = {**prefix, "window_s": window_label, **meta_counts}
