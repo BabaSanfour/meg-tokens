@@ -6,10 +6,11 @@ import pytest
 from scipy import stats
 
 from meg_tokens.behavior.math.inference import (
-    confidence_interval,
     one_sample_statistics,
     paired_subject_statistics,
     repeated_measures_anova,
+    t_confidence_interval,
+    within_participant_ci95,
 )
 
 
@@ -27,20 +28,16 @@ def test_paired_statistics_match_scipy_describe_both_conditions_and_run_a_minus_
     assert result["df"] == 2.0
     assert result["mean_a"] == pytest.approx(7 / 3)
     assert result["mean_b"] == pytest.approx(14 / 3)
-    assert result["sem_a"] == pytest.approx(np.std(first, ddof=1) / np.sqrt(3))
     assert result["t"] == pytest.approx(float(expected.statistic))
     assert result["p"] == pytest.approx(float(expected.pvalue))
 
     differences = np.array(first) - np.array(second)
     assert result["cohens_dz"] == pytest.approx(differences.mean() / differences.std(ddof=1))
     assert result["t"] == pytest.approx(result["cohens_dz"] * np.sqrt(3))
-    ci_low, ci_high = confidence_interval(
-        float(differences.mean()),
-        float(differences.std(ddof=1) / np.sqrt(3)),
-        2.0,
-    )
-    assert result["ci95_low"] == ci_low
-    assert result["ci95_high"] == ci_high
+    half_width = float(stats.t.ppf(0.975, 2)) * differences.std(ddof=1) / np.sqrt(3)
+    assert result["ci95_low"] == pytest.approx(differences.mean() - half_width)
+    assert result["ci95_high"] == pytest.approx(differences.mean() + half_width)
+    assert not any(key.startswith("sem") for key in result)
 
     forward = paired_subject_statistics([5.0, 7.0, 9.0], [1.0, 2.0, 6.0])
     assert forward["mean_difference"] == pytest.approx(4.0)
@@ -59,13 +56,11 @@ def test_one_sample_statistics_match_scipy_and_degrade_explicitly():
     assert result["n_subjects"] == 5
     assert result["df"] == 4.0
     assert result["mean"] == pytest.approx(2.5)
-    assert result["sem"] == pytest.approx(np.std(values, ddof=1) / np.sqrt(5))
     assert result["t"] == pytest.approx(float(expected.statistic))
     assert result["p"] == pytest.approx(float(expected.pvalue))
     assert result["cohens_dz"] == pytest.approx(2.5 / np.std(values, ddof=1))
-    ci_low, ci_high = confidence_interval(result["mean"], result["sem"], result["df"])
-    assert result["ci95_low"] == ci_low
-    assert result["ci95_high"] == ci_high
+    assert (result["ci95_low"], result["ci95_high"]) == t_confidence_interval(values)
+    assert not any(key.startswith("sem") for key in result)
 
     dropped = one_sample_statistics([1.0, float("nan"), 3.0, float("inf")])
     assert dropped["n_subjects"] == 2
@@ -73,35 +68,47 @@ def test_one_sample_statistics_match_scipy_and_degrade_explicitly():
 
     empty = one_sample_statistics([])
     assert empty["n_subjects"] == 0
-    assert all(np.isnan(empty[field]) for field in ("mean", "sem", "t", "p", "df", "cohens_dz"))
+    assert all(
+        np.isnan(empty[field]) for field in ("mean", "ci95_low", "t", "p", "df", "cohens_dz")
+    )
 
     single = one_sample_statistics([2.0])
     assert single["n_subjects"] == 1
     assert single["mean"] == pytest.approx(2.0)
-    assert all(np.isnan(single[field]) for field in ("sem", "t", "p", "cohens_dz"))
+    assert all(np.isnan(single[field]) for field in ("ci95_high", "t", "p", "cohens_dz"))
 
     # Identical values (including floating-point residue like [0.1] * 3) have no test.
     for flat_values in ([2.0, 2.0, 2.0], [0.1, 0.1, 0.1]):
         flat = one_sample_statistics(flat_values)
         assert flat["mean"] == pytest.approx(flat_values[0])
-        assert flat["sem"] == 0.0
+        assert flat["ci95_low"] == flat["ci95_high"] == pytest.approx(flat_values[0])
         assert all(np.isnan(flat[field]) for field in ("t", "p", "cohens_dz"))
     assert np.isfinite(one_sample_statistics([1.0, 1.0, 1.000001])["p"])
 
 
-def test_confidence_interval_matches_t_quantiles_and_rejects_invalid_df():
-    low95, high95 = confidence_interval(10.0, 2.0, 9.0, coverage=0.95)
-    hw95 = float(stats.t.ppf(0.975, 9.0)) * 2.0
-    assert low95 == 10.0 - hw95
-    assert high95 == 10.0 + hw95
+def test_t_confidence_interval_matches_t_quantiles_and_needs_two_values():
+    # Mean 2, sample SD 1 over three values: half-width t(0.975 or 0.95, 2) / sqrt(3).
+    values = [1.0, 2.0, 3.0, float("nan")]
+    for coverage, quantile in ((0.95, 0.975), (0.90, 0.95)):
+        half_width = float(stats.t.ppf(quantile, 2)) / np.sqrt(3)
+        low, high = t_confidence_interval(values, coverage=coverage)
+        assert low == pytest.approx(2.0 - half_width)
+        assert high == pytest.approx(2.0 + half_width)
+    assert all(np.isnan(t_confidence_interval([1.0])))
 
-    low90, high90 = confidence_interval(10.0, 2.0, 9.0, coverage=0.90)
-    hw90 = float(stats.t.ppf(0.95, 9.0)) * 2.0
-    assert low90 == 10.0 - hw90
-    assert high90 == 10.0 + hw90
 
-    assert all(np.isnan(confidence_interval(1.0, 0.5, 0.0)))
-    assert all(np.isnan(confidence_interval(float("nan"), 0.5, 5.0)))
+def test_within_participant_ci95_removes_participant_offsets_exact():
+    # Participants differ only by an offset: every centred value is the condition mean, so the
+    # interval has zero width. The NaN participant is left out.
+    offsets = np.array([[0.0], [10.0], [-5.0], [np.nan]])
+    assert np.allclose(within_participant_ci95(offsets + [1.0, 2.0, 4.0]), 0.0)
+    # Two participants, two conditions: centred values 1.5 and 2.5 in each condition, sample SD
+    # sqrt(0.5), Morey factor sqrt(2), so the half-width is t(0.975, 1) * 1 / sqrt(2).
+    two = np.array([[1.0, 2.0], [3.0, 2.0]])
+    expected = float(stats.t.ppf(0.975, 1)) / np.sqrt(2)
+    assert within_participant_ci95(two) == pytest.approx([expected, expected])
+    # Participants × conditions × time gives conditions × time.
+    assert within_participant_ci95(np.stack([two, two], axis=2)).shape == (2, 2)
 
 
 # --- repeated-measures ANOVA & Greenhouse-Geisser sphericity ------------------

@@ -10,9 +10,9 @@ import pandas as pd
 from scipy import stats
 
 from meg_tokens.behavior.math.inference import (
-    confidence_interval,
     one_sample_statistics,
     paired_subject_statistics,
+    t_confidence_interval,
 )
 from meg_tokens.behavior.trials import (
     classified_trials,
@@ -164,6 +164,7 @@ def spd_cumulative_distributions(
                 if values.size
             ]
             array = np.asarray(proportions, dtype=float)
+            ci95_low, ci95_high = t_confidence_interval(array)
             rows.append(
                 {
                     "analysis": "spd_cumulative_distribution",
@@ -178,11 +179,8 @@ def spd_cumulative_distributions(
                     "mean_subject_proportion": (
                         float(np.mean(array)) if array.size else float("nan")
                     ),
-                    "sem_subject_proportion": (
-                        float(np.std(array, ddof=1) / np.sqrt(array.size))
-                        if array.size > 1
-                        else float("nan")
-                    ),
+                    "ci95_low": ci95_low,
+                    "ci95_high": ci95_high,
                 }
             )
     return pd.DataFrame(rows)
@@ -306,10 +304,9 @@ def decision_time_geometry_statistics(
         }
 
         def _add(term: str, values, *, coverage: float = 0.95, null: float = 0.0):
-            statistics = one_sample_statistics(np.asarray(values, dtype=float) - null)
-            low, high = confidence_interval(
-                statistics["mean"], statistics["sem"], statistics["df"], coverage=coverage
-            )
+            centred = np.asarray(values, dtype=float) - null
+            statistics = one_sample_statistics(centred)
+            low, high = t_confidence_interval(centred, coverage=coverage)
             rows.append(
                 {
                     **common,

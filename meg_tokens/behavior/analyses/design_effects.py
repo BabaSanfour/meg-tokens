@@ -11,10 +11,10 @@ from scipy import stats
 from scipy.stats import median_abs_deviation
 
 from meg_tokens.behavior.math.inference import (
-    confidence_interval,
     one_sample_statistics,
     paired_subject_statistics,
     repeated_measures_anova,
+    t_confidence_interval,
 )
 from meg_tokens.behavior.schema import validate_boolean_values
 from meg_tokens.behavior.trials import (
@@ -42,7 +42,6 @@ from meg_tokens.core.constants import (
     TRIAL_CLASSES,
 )
 from meg_tokens.core.entities import condition_key
-
 
 # Scaled MAD cutoff for flagging extreme decision times (reported, not dropped).
 DEFAULT_MAD_THRESHOLD: Final[float] = 5.0
@@ -244,9 +243,7 @@ def _contrast_row(
 ) -> dict:
     """Run one-sample test and interval, mapping estimate and bounds via ``report``."""
     statistics = one_sample_statistics(values)
-    low, high = confidence_interval(
-        statistics["mean"], statistics["sem"], statistics["df"], coverage=coverage
-    )
+    low, high = t_confidence_interval(values, coverage=coverage)
     return {
         "analysis": "condition_class_contrasts",
         "term": term,
@@ -511,12 +508,9 @@ def condition_order_statistics(order_table: pd.DataFrame) -> pd.DataFrame:
                 np.var(values_a, ddof=1) / values_a.size + np.var(values_b, ddof=1) / values_b.size
             )
         )
-        low, high = confidence_interval(
-            difference,
-            standard_error,
-            float(getattr(result, "df", np.nan)),
-            coverage=0.90,
-        )
+        half_width = float(stats.t.ppf(0.95, float(getattr(result, "df", np.nan))))
+        half_width *= abs(standard_error)
+        low, high = difference - half_width, difference + half_width
         rows.append(
             {
                 "analysis": "condition_order",
@@ -535,9 +529,7 @@ def condition_order_statistics(order_table: pd.DataFrame) -> pd.DataFrame:
         )
         for label, values in ((label_a, values_a), (label_b, values_b)):
             statistics = one_sample_statistics(values)
-            low, high = confidence_interval(
-                statistics["mean"], statistics["sem"], statistics["df"], coverage=0.95
-            )
+            low, high = t_confidence_interval(values)
             rows.append(
                 {
                     "analysis": "condition_order",

@@ -61,7 +61,7 @@ def test_the_kernel_weights_only_tokens_the_subject_had_actually_seen():
 
 def test_reverse_correlation_statistics_bonferroni_summary_and_fast_slow_contrast():
     """Tests per-jump significance, all_jumps_vs_zero Bonferroni count/max-p,
-    and paired Fast-minus-Slow contrast with SEM, CI, and equivalence bound."""
+    and paired Fast-minus-Slow contrast with CI and equivalence bound."""
     rng = np.random.default_rng(7)
     rows = []
     for index in range(12):

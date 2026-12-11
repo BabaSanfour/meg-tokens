@@ -8,9 +8,8 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.behavior.math.inference import (
-    confidence_interval,
-    one_sample_statistics,
     paired_subject_statistics,
+    t_confidence_interval,
 )
 from meg_tokens.behavior.schema import validate_boolean_values
 from meg_tokens.behavior.trials import (
@@ -203,10 +202,7 @@ def behavior_group_statistics(summary: pd.DataFrame) -> pd.DataFrame:
         values_b = pd.to_numeric(summary[contrast["column_b"]], errors="coerce")
         result = paired_subject_statistics(values_a, values_b)
         differences = (values_a - values_b).replace([np.inf, -np.inf], np.nan).dropna()
-        statistics = one_sample_statistics(differences)
-        low, high = confidence_interval(
-            statistics["mean"], statistics["sem"], statistics["df"], coverage=0.90
-        )
+        low, high = t_confidence_interval(differences, coverage=0.90)
         rows.append(
             {
                 **contrast,

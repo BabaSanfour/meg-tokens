@@ -20,12 +20,12 @@ from statsmodels.tools.sm_exceptions import (
 
 from meg_tokens.behavior.math.evidence import FIRST_ORDER_TOKEN_LOG_LR
 from meg_tokens.behavior.math.inference import (
-    confidence_interval,
     departure_from_linearity,
     equivalence_bound,
     one_sample_statistics,
     paired_subject_statistics,
     repeated_measures_anova,
+    t_confidence_interval,
 )
 from meg_tokens.behavior.math.regression import firth_logistic
 from meg_tokens.behavior.schema import (
@@ -37,7 +37,6 @@ from meg_tokens.behavior.trials import (
     task_trials,
 )
 from meg_tokens.core.constants import TASK_CONDITION_KEYS, TRIAL_CLASSES
-
 
 DEFAULT_KERNEL_JUMPS: Final[int] = 8
 DEFAULT_ACCURACY_BINS: Final[int] = 5
@@ -74,10 +73,9 @@ def _distinct_levels(values, decimals: int = 12) -> int:
 
 def _one_sample_summary(values, *, null: float = 0.0, coverage: float = 0.95) -> dict:
     """Mean, t-interval on the measured scale, and one-sample test against ``null``."""
-    statistics = one_sample_statistics(np.asarray(values, dtype=float) - null)
-    low, high = confidence_interval(
-        statistics["mean"], statistics["sem"], statistics["df"], coverage=coverage
-    )
+    centred = np.asarray(values, dtype=float) - null
+    statistics = one_sample_statistics(centred)
+    low, high = t_confidence_interval(centred, coverage=coverage)
     return {
         "estimate": statistics["mean"] + null,
         "ci_low": low + null,
