@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from coco_pipe.dim_reduction import window_mask
 import h5py
 import matplotlib
 from matplotlib.axes import Axes
@@ -59,6 +60,8 @@ INSULA_CAVEAT = (
     "amplitude of occipital sources (Hauk et al. 2011), so insular weights cannot be separated "
     "cleanly from adjacent frontal operculum."
 )
+# First token, about 214 ms after the go cue (docs/behavior.md).
+FIRST_TOKEN_S = 0.214
 
 
 def _where(df: DF, **eq: Any) -> DF:
@@ -283,16 +286,21 @@ def _commit_to_press_s(steps: Steps) -> float:
     return float(np.mean(per_subject)) / 1000.0
 
 
-def _render_commitment_grid(
+def _render_component_grid(
     naming_df: DF,
     out_dir: Path,
     stem: str,
     lead: str,
     draw: Any,
     key: Sequence[Any],
-    press_s: float,
+    *,
+    xticks: Sequence[float],
+    press_s: float | None = None,
 ) -> PanelOut:
-    """One small plot per replicated component, 5 per row, time 0 at estimated commitment."""
+    """One small plot per replicated component, 5 per row, dotted line at time 0.
+
+    press_s, when given, shades commitment to press (time 0 at estimated commitment).
+    """
     pairs = _replicated_pairs(naming_df)
     n_cols = 5
     n_rows = max(-(-len(pairs) // n_cols), 1)
@@ -304,21 +312,24 @@ def _render_commitment_grid(
         for ax in axes.ravel()[len(pairs) :]:
             ax.set_axis_off()
         for ax, (band, comp) in zip(axes.ravel(), pairs):
-            ax.axvspan(0.0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0, zorder=0)
+            if press_s is not None:
+                ax.axvspan(0.0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0, zorder=0)
             ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
             draw(ax, band, comp, _component_meta(naming_df, band, comp))
             ax.set_title(_component_meta(naming_df, band, comp)["title"], loc="left")
-            ax.set_xticks((-1.0, 0.0, 1.0, 2.0))
+            ax.set_xticks(xticks)
             # Whole-number y ticks in steps of 1, 2, 5 or 10, three to five per panel.
             ax.yaxis.set_major_locator(
                 MaxNLocator(nbins=5, steps=(1, 2, 5, 10), integer=True, min_n_ticks=3)
             )
         fig.supxlabel("Time (s)", fontsize=plt.rcParams["axes.labelsize"])
         fig.supylabel("Score (a.u.)", fontsize=plt.rcParams["axes.labelsize"])
-        shade = Patch(color=style.INK_MUTED, alpha=0.15, lw=0, label="Commitment to press")
-        fig.legend(
-            handles=[*key, shade], loc="outside upper center", ncol=len(key) + 1, frameon=False
-        )
+        handles = list(key)
+        if press_s is not None:
+            handles.append(
+                Patch(color=style.INK_MUTED, alpha=0.15, lw=0, label="Commitment to press")
+            )
+        fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), frameon=False)
         return _finish(fig, out_dir, stem, lead, naming_df, pairs)
 
 
@@ -728,7 +739,7 @@ def panel_a2a_named_timecourses(
             label="Right − Left",
         ),
     ]
-    return _render_commitment_grid(
+    return _render_component_grid(
         naming_df,
         out_dir,
         "panel_A2a_named_timecourses",
@@ -742,18 +753,19 @@ def panel_a2a_named_timecourses(
         ),
         _draw,
         key,
-        press_s,
+        xticks=(-1.0, 0.0, 1.0, 2.0),
+        press_s=press_s,
     )
 
 
-def panel_a2b_quintiles_and_matched_dt(layout: Layout, naming_df: DF, out_dir: Path) -> PanelOut:
-    """Panel A2b: Matched-DT Fast-Slow (M-1) and go/enter quintile slopes."""
+def panel_a2b_matched_dt_fast_slow(layout: Layout, naming_df: DF, out_dir: Path) -> PanelOut:
+    """Panel A2b: Fast minus Slow at matched decision time, before estimated commitment."""
     m1_df = load_table(layout.table("timecourses", "shared_quintile_fast_vs_slow.tsv"))
-    qs_df = load_table(layout.table("timecourses", "quintile_slopes.tsv"))
     pairs = _replicated_pairs(naming_df)
     with style.apply_paper_panel_style():
-        fig_h = max(2.4, 0.25 * len(pairs))
-        fig, axes = style.figure_grid(1, 2, width="double", panel_height_in=fig_h)
+        fig, axes = style.figure_grid(
+            1, 1, width="single", panel_height_in=max(2.4, 0.25 * len(pairs))
+        )
         sub = _where(m1_df, lock="decision", window="pre_500ms")
         _forest_ci_ax(
             axes[0, 0],
@@ -761,35 +773,106 @@ def panel_a2b_quintiles_and_matched_dt(layout: Layout, naming_df: DF, out_dir: P
             _df_titles(naming_df, sub),
             "mean_diff",
             color=style.SPEED_COLORS["Fast"],
-            title="Matched-DT Fast − Slow (M-1)",
+            title="Fast − Slow at matched decision time",
             xlabel="Score difference (Fast − Slow)",
-        )
-        sub_q = _where(qs_df, speed="pooled", window="pre_500ms").sort_values(
-            ["band", "component", "lock"]
-        )
-        _forest_ci_ax(
-            axes[0, 1],
-            sub_q,
-            _df_titles(
-                naming_df, sub_q.replace({"lock": {"go": "go cue", "enter": "press"}}), "lock"
-            ),
-            "mean_slope_per_s",
-            title="Decision-time quintile slopes by lock",
-            xlabel="Slope (score / s)",
         )
         return _finish(
             fig,
             out_dir,
-            "panel_A2b_quintiles_and_matched_dt",
+            "panel_A2b_matched_dt_fast_slow",
             (
-                "Fast minus Slow after matching decision-time quintiles, from 0.5 s before "
-                "estimated commitment to estimated commitment (left). Slopes across decision-time "
-                "quintiles in the 0.5 s before the go cue and before the press (right). "
-                "Bars show 95% confidence intervals across participants."
+                "Fast minus Slow mean score from 0.5 s before estimated commitment to estimated "
+                "commitment, at matched decision time (go cue to button press): within each "
+                "participant, trials with a decision time in the range shared by the Fast and "
+                "Slow blocks are split into five equal-count decision-time bins, Fast minus Slow "
+                "is taken in each bin and averaged over the five bins; participants without "
+                "both blocks in every bin are left out. Bars: 95% confidence intervals across "
+                "participants; filled markers: Benjamini–Hochberg adjusted p below 0.05."
             ),
             naming_df,
             pairs,
         )
+
+
+def panel_a2h_quintile_timecourses(
+    layout: Layout, steps: Steps, naming_df: DF, out_dir: Path, lock: str
+) -> PanelOut:
+    """Panel A2h: mean scores per fifth of decision time, on the go cue or the press."""
+    clusters = load_table(layout.table("timecourses", f"lock-{lock}_clusters.tsv"))
+    bar_colors = {"q5_minus_q1_pooled": style.INK}
+    stem, window, xticks, zero = {
+        "go": (
+            "panel_A2h_quintiles_go",
+            const.WINDOWS["go"],
+            (-0.5, 0.0, 0.5, 1.0),
+            "time 0 at the go cue (thin vertical line: first token, "
+            f"{1000 * FIRST_TOKEN_S:.0f} ms after the go cue)",
+        ),
+        "enter": (
+            "panel_A2h_quintiles_press",
+            (const.WINDOWS["enter"][0], 0.5),
+            (-1.0, -0.5, 0.0, 0.5),
+            "time 0 at the button press (aligned on the press; to be replaced by estimated "
+            f"commitment). Clusters were tested up to {const.WINDOWS['enter'][1]:.1f} s after "
+            "the press; the plot ends at 0.5 s",
+        ),
+    }[lock]
+    fifths = range(1, const.QUINTILE_COUNT + 1)
+    colors = matplotlib.colormaps["Blues"](np.linspace(0.35, 1.0, const.QUINTILE_COUNT))
+    # Decision time per fifth is the same in every band file.
+    pca_path = require_file(steps.pca_band(band=const.BAND_NAMES[0]), purpose="Step 2 pca.h5")
+    with h5py.File(pca_path, "r") as handle:
+        grp = handle[f"projections/{lock}"]
+        q_idx, dt_ms = index_by_name(grp["quintile_names"]), grp["quintile_dt_ms"][:]
+    dt_s = [
+        np.nanmean(0.5 * (dt_ms[:, q_idx[f"fast-q{k}"]] + dt_ms[:, q_idx[f"slow-q{k}"]])) / 1000
+        for k in fifths
+    ]
+
+    def _draw(ax: Axes, band: str, comp: int, meta: Any) -> None:
+        pca_path = require_file(steps.pca_band(band=band), purpose="Step 2 pca.h5")
+        with h5py.File(pca_path, "r") as handle:
+            grp = handle[f"projections/{lock}"]
+            q_idx, times = index_by_name(grp["quintile_names"]), grp["times"][:]
+            sc = meta["display_sign"] * grp["quintile_scores"][:, :, :, comp - 1]
+        keep = window_mask(times, window, tol=const.WINDOW_TOL_S)
+        for k, color in zip(fifths, colors, strict=True):
+            pooled = 0.5 * (sc[:, q_idx[f"fast-q{k}"], keep] + sc[:, q_idx[f"slow-q{k}"], keep])
+            ax.plot(times[keep], np.nanmean(pooled, axis=0), color=color)
+        if lock == "go":
+            ax.axvline(FIRST_TOKEN_S, color=style.INK_MUTED, lw=0.5)
+        _draw_cluster_bars(ax, _where(clusters, band=band, component=comp), bar_colors)
+        ax.set_xlim(window)
+
+    key = [
+        Line2D([], [], color=color, label=f"Fifth {k}: {dt:.2f} s")
+        for k, color, dt in zip(fifths, colors, dt_s, strict=True)
+    ] + [
+        Line2D(
+            [],
+            [],
+            color=bar_colors["q5_minus_q1_pooled"],
+            lw=3.5,
+            solid_capstyle="butt",
+            label="Slowest − fastest fifth",
+        )
+    ]
+    return _render_component_grid(
+        naming_df,
+        out_dir,
+        stem,
+        (
+            f"Mean scores of the replicated components of the main analysis, {zero}. Trials "
+            "are split into fifths of decision time (go cue to button press) within each block "
+            "(Fast, Slow) and the two blocks averaged. Curves run from the fastest fifth (light) "
+            "to the slowest fifth (dark); the key gives each fifth's mean decision time across "
+            "participants. Bars below the curves: slowest minus fastest fifth. "
+            f"{CLUSTER_NOTE}"
+        ),
+        _draw,
+        key,
+        xticks=xticks,
+    )
 
 
 def panel_a2c_class12_kcells(
@@ -924,7 +1007,7 @@ def panel_a2d_pc_error_decoupling(
     ]
     path = layout.table("timecourses", "error_decoupling_curves.h5", cell)
     with h5py.File(path, "r") as handle:
-        return _render_commitment_grid(
+        return _render_component_grid(
             naming_df,
             out_dir,
             "panel_A2d_pc_error_decoupling",
@@ -937,7 +1020,8 @@ def panel_a2d_pc_error_decoupling(
             ),
             _draw,
             key,
-            press_s,
+            xticks=(-1.0, 0.0, 1.0, 2.0),
+            press_s=press_s,
         )
 
 
@@ -1386,7 +1470,11 @@ def render_pr_a_panels(
                 (
                     panel_a1_components(layout, steps_root, c_nam, c_out, pool),
                     panel_a2a_named_timecourses(layout, steps, c_nam, c_out, press_s),
-                    panel_a2b_quintiles_and_matched_dt(layout, c_nam, c_out),
+                    panel_a2b_matched_dt_fast_slow(layout, c_nam, c_out),
+                    *(
+                        panel_a2h_quintile_timecourses(layout, steps, c_nam, c_out, lock)
+                        for lock in const.QUINTILE_LOCKS
+                    ),
                     panel_a2c_class12_kcells(layout, steps, c_nam, c_out),
                     panel_a2e_commitment_level_vs_dt(layout, c_nam, c_out, pool),
                     panel_a3_projected_variance_by_lock(layout, c_nam, c_out, pool),
