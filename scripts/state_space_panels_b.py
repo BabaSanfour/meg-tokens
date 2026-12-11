@@ -565,6 +565,8 @@ def panel_a2i_toward_chosen_errors(
     """
     cell = const.DEFAULT_STATE_SPACE_CELL
     table = load_table(layout.table("timecourses", "toward_chosen_errors.tsv", cell))
+    # A component with no participant in both trial sets has no curves to draw.
+    table = table.loc[table["n_subjects"].gt(0)]
     if table.empty:
         return []
     against, correct, for_choice = (name for name, _, _ in TOWARD_SPECS)
@@ -663,7 +665,8 @@ def panel_a2i_toward_chosen_errors(
             n, n_out = int(a["n_subjects"]), int(a["n_subjects_excluded"])
 
             slower = (
-                "; errors with evidence against the choice are slower than correct trials"
+                "; errors with evidence against the choice have a longer median decision time than "
+                "correct trials"
                 if dts[against] > dts[correct]
                 else ""
             )
