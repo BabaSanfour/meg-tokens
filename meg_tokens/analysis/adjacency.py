@@ -16,7 +16,7 @@ def build_hcpmmp1_adjacency(
     """Return ``adj_360`` in ``sources`` order, ``adj_180`` over left/right pairs, pair stems.
 
     ``sources`` lists the 180 left parcels then the 180 right parcels in the same stem order
-    (``L_<stem>_ROI-lh`` at ``i``, ``R_<stem>_ROI-rh`` at ``i + 180``), as in the Step 2 files.
+    (``L_<stem>_ROI-lh`` at ``i``, ``R_<stem>_ROI-rh`` at ``i + 180``).
     """
     kw = {"subjects_dir": subjects_dir, "verbose": False}
     labels = {lb.name: lb for lb in mne.read_labels_from_annot("fsaverage", "HCPMMP1", **kw)}

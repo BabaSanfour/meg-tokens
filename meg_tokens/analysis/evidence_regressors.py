@@ -274,7 +274,13 @@ def subject_evidence_fit(
 
 def _one_sided_row(vals: np.ndarray) -> dict[str, Any]:
     """Mean CV R2, its 95% CI, and one-sided t and Wilcoxon signed-rank p values for R2 > 0."""
+    vals = vals[np.isfinite(vals)]
     st = one_sample_statistics(vals)
+    wilcoxon = (
+        stats.wilcoxon(vals, alternative="greater").pvalue
+        if len(vals) >= 2 and vals.any()
+        else np.nan
+    )
     return {
         "n_subjects": st["n_subjects"],
         "mean_cv_r2": st["mean"],
@@ -282,9 +288,7 @@ def _one_sided_row(vals: np.ndarray) -> dict[str, Any]:
         "ci95_high": st["ci95_high"],
         "t": st["t"],
         "p_gt0": float(stats.t.sf(st["t"], st["n_subjects"] - 1)),
-        "p_wilcoxon_gt0": float(
-            stats.wilcoxon(vals[np.isfinite(vals)], alternative="greater").pvalue
-        ),
+        "p_wilcoxon_gt0": float(wilcoxon),
         "cohens_dz": st["cohens_dz"],
     }
 
@@ -317,7 +321,12 @@ def single_regressor_table(
                 **_one_sided_row(grp["r2"].to_numpy(dtype=float)),
             }
         )
-    out = pd.DataFrame(rows).assign(family=lambda d: d["lag_mode"] + d["lag_ms"].astype(str))
+    columns = (
+        "cell band component lock window regressor lag_mode lag_ms n_subjects mean_cv_r2 "
+        "ci95_low ci95_high t p_gt0 p_wilcoxon_gt0 cohens_dz"
+    ).split()
+    out = pd.DataFrame(rows, columns=columns)
+    out["family"] = out["lag_mode"] + out["lag_ms"].astype(str)
     out = grouped_p_adjust(out, ["family"], p_col="p_gt0", q_col="q_fdr_t")
     out = grouped_p_adjust(out, ["family"], p_col="p_wilcoxon_gt0", q_col="q_fdr_wilcoxon")
     passed = out["mean_cv_r2"].gt(0) & out["q_fdr_t"].lt(const.FDR_ALPHA)
@@ -402,7 +411,11 @@ def decile_table(
                         "n_subjects": st["n_subjects"],
                     }
                 )
-    return pd.DataFrame(rows)
+    columns = (
+        "band component regressor decile_idx mean_regressor_val mean_score ci95_low ci95_high "
+        "n_subjects"
+    ).split()
+    return pd.DataFrame(rows, columns=columns)
 
 
 def vif_table(rows: Sequence[Mapping[str, Any]]) -> pd.DataFrame:

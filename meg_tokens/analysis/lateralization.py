@@ -371,7 +371,12 @@ def pc_alignment_table(
                         **alignment_row(z),
                     }
                 )
-    return grouped_p_adjust(pd.DataFrame(rows), ["roi_band", "roi_group", "frame"], q_col="q_fdr")
+    columns = (
+        "roi_band roi_group frame pc_band component lock n_subjects mean_r ci95_low ci95_high "
+        "t p cohens_dz"
+    ).split()
+    table = pd.DataFrame(rows, columns=columns)
+    return grouped_p_adjust(table, ["roi_band", "roi_group", "frame"], q_col="q_fdr")
 
 
 def commit_dt_tables(
