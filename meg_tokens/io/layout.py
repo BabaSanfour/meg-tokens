@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from meg_tokens.core import condition_key, normalize_subject_id, parse_run_label
-from meg_tokens.core.constants import DEFAULT_APERIODIC_MODE, DEFAULT_TASK, PARCELLATION
+from meg_tokens.core.constants import (
+    DEFAULT_APERIODIC_MODE,
+    DEFAULT_STATE_SPACE_CELL,
+    DEFAULT_TASK,
+    PARCELLATION,
+)
 
 from .contract import derivative_path
 
@@ -569,3 +574,37 @@ class StateSpaceLayout:
 
     def geometry_summary(self) -> Path:
         return self.output_root / "geometry" / "summary.tsv"
+
+
+@dataclass(frozen=True)
+class StateSpaceAnalysisLayout:
+    """Output paths under ``BIDS/derivatives/state_space_analysis/``."""
+
+    output_root: Path
+
+    def __init__(self, output_root: str | Path) -> None:
+        object.__setattr__(self, "output_root", Path(output_root))
+
+    def cell_dir(self, cell: str = DEFAULT_STATE_SPACE_CELL, *, shift_s: float = 0.0) -> Path:
+        """Outputs of one cell: the root for the main cell, ``robustness/[<shift>/]<cell>`` else."""
+        ms = round(shift_s * 1000)
+        if not ms:
+            base = self.output_root
+            return base if cell == DEFAULT_STATE_SPACE_CELL else base / "robustness" / cell
+        base = self.output_root / "robustness" / f"shift_{'plus' if ms > 0 else 'minus'}{abs(ms)}ms"
+        return base if cell == DEFAULT_STATE_SPACE_CELL else base / cell
+
+    def steps_layout(self, cell: str, *, base_steps_root: str | Path) -> StateSpaceLayout:
+        if cell == DEFAULT_STATE_SPACE_CELL:
+            return StateSpaceLayout(base_steps_root)
+        return StateSpaceLayout(self.cell_dir(cell) / "steps")
+
+    def table(
+        self,
+        subdir: str,
+        filename: str,
+        cell: str = DEFAULT_STATE_SPACE_CELL,
+        *,
+        shift_s: float = 0.0,
+    ) -> Path:
+        return self.cell_dir(cell, shift_s=shift_s) / "tables" / subdir / filename

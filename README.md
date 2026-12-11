@@ -38,7 +38,7 @@ Module map, in pipeline order. Stage numbers live only under
 | **Behavioral Log Parsing** | [`classification.py`](meg_tokens/behavior/classification.py), [`schema.py`](meg_tokens/behavior/schema.py), [`behavior_ingest.py`](meg_tokens/workflows/behavior_ingest.py) | Reads the staged raw behavior, infers trial classes, validates the Stage 1 contract, and writes behavior derivatives. |
 | **Behavioral Metrics Extraction** | [`features.py`](meg_tokens/behavior/features.py) and [`performance.py`](meg_tokens/behavior/analyses/performance.py) | Computes choice RTs, accuracy, difficulty levels, and behavioral summaries. |
 | **Behavioral Characterization Analyses** | [`behavior_characterization.py`](meg_tokens/workflows/behavior_characterization.py) and [`behavior/analyses/`](meg_tokens/behavior/analyses) | Runs the full analysis battery described in `docs/behavior.md` over the trial-feature table: distributions, design/session effects, evidence, criterion scale, individual differences, and more. |
-| **Behavioral Reporting** | [`behavior_figure1.py`](scripts/behavior_figure1.py) and [`behavior_figures.py`](scripts/behavior_figures.py) | Builds Figure 1, Supplementary Figures S1–S2, and Supplementary Table 1 from the group derivatives. |
+| **Behavioral Reporting** | [`behavior_figure1.py`](scripts/figures/behavior_figure1.py) and [`behavior_figures.py`](scripts/figures/behavior_figures.py) | Builds Figure 1, Supplementary Figures S1–S2, and Supplementary Table 1 from the group derivatives. |
 | **MEG Preprocessing** | [`preprocessing.py`](meg_tokens/meg/preprocessing.py) | One shared trunk per recording (compensation, ZapLine, band-pass, bad channels and segments), then two cleaners -- DSS and ICA -- each persisted with its artifact estimate. |
 | **Epoch Extraction & Event Alignment** | [`epoching.py`](meg_tokens/meg/epoching.py) | Pairs go cues with behavioral trials and cuts padded epochs around four locks. |
 | **Neural Source Localization** | [`sources.py`](meg_tokens/meg/sources.py) | Computes noise covariance, BEM models, sets up source spaces, and applies minimum-norm inverses. |
@@ -82,8 +82,8 @@ python -m venv .venv
 ./.venv/bin/pip install -e '.[modeling,dev]'
 ```
 
-Python 3.12 is the floor (`coco-pipe` requires >=3.12; `coco-pipe`, pinned at
-`3eb7ee1`, also requires `mne-bids>=0.21`) and 3.13 is what the desktop and
+Python 3.12 is the floor (`coco-pipe` requires >=3.12; `coco-pipe`, pinned in
+`pyproject.toml`, also requires `mne-bids>=0.21`) and 3.13 is what the desktop and
 `fir` run.
 
 **`pyddm` lives in the `modeling` extra.** A bare `pip install -e .` yields an
@@ -104,7 +104,7 @@ carries its own untracked `logs/`, and losing those costs a re-derivation.
 ### Where each stage runs
 
 - **Figure regeneration is local**, from the copied group derivatives:
-  `python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>`.
+  `python scripts/figures/behavior_figures.py <data_root> <predictive_dir> <out_dir>`.
 - **Characterization and model fitting run on the cluster**, against the full
   data, **through Slurm on a compute node — never on a login node**.
 - Cluster command pattern: `./.venv/bin/meg-tokens --config tokens.toml <command>`
@@ -220,11 +220,11 @@ meg-tokens --config tokens.toml meg epoch --subjects H01 H02
 
 ### Stage 5: Behavioral Figures
 Generates model-predicted behavioral checks (`scripts/ssm_predictive_checks.py`) and builds
-Figure 1 (via `scripts/behavior_figure1.py`), Supplementary Figures S1–S2, and Supplementary
+Figure 1 (via `scripts/figures/behavior_figure1.py`), Supplementary Figures S1–S2, and Supplementary
 Table 1 from the group derivatives:
 ```bash
 python scripts/ssm_predictive_checks.py <trialfeatures.tsv> <ssmcomparison.tsv> <predictive_dir>
-python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>
+python scripts/figures/behavior_figures.py <data_root> <predictive_dir> <out_dir>
 ```
 
 ### Stages 6 onward: checks, band choice, and state-space analyses
@@ -255,8 +255,8 @@ participant lacks band power.
 
 Fit, 12-class, and error groups are defined as MNE-style metadata query strings
 in `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4 speed ×
-choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
-`ERROR_EVIDENCE_SIDE_QUERIES`, and `ERROR_CHOSEN_SIDE_QUERIES`, each including
+choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
+`ERROR_CHOSEN_SIDE_QUERIES`, each including
 `primary_analysis_eligible == True` and using `Fast`/`Slow` condition labels).
 Steps 2–3 evaluate them with `trials.query` or `DataContainer.select`, and build
 decision-time quintiles with `build_quintile_groups` (`pd.qcut`). Step 2
@@ -264,8 +264,7 @@ decision-time quintiles with `build_quintile_groups` (`pd.qcut`). Step 2
 participant with `DataContainer.aggregate` by `(condition, run)`, reads each
 band once into a `DataContainer`, aggregates split means directly in xarray
 (`float64`), stores projected split scores (`*_scores`) in `float64` while
-keeping `single_trials` in `float32`, and checks leave-one-participant-out and
-split-half stability on the leading `top_k` (default `4`) components. Step 3
+keeping `single_trials` in `float32`, and checks split-half stability on the leading `top_k` (default `4`) components. Step 3
 (`state-space geometry`) reads condition means directly from Step 2's
 `projections/<lock>/fit_scores`, smooths with
 `smooth_sigmas_ms = (25.0, 10.0, 50.0)` (first value primary), and writes

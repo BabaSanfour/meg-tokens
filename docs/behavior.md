@@ -153,10 +153,10 @@ with the horizon-dependent exact posterior.
 Publication figures and the cohort summary table are generated from the group
 derivatives by three scripts in `scripts/`:
 
-- `scripts/behavior_figure1.py` — main Figure 1 (task schematic,
+- `scripts/figures/behavior_figure1.py` — main Figure 1 (task schematic,
   behaviour, commitment rule, and held-out model comparison) and shared panel
   builders.
-- `scripts/behavior_figures.py` — main Figure 1, Supplementary
+- `scripts/figures/behavior_figures.py` — main Figure 1, Supplementary
   Figure S1 (condition order, response side, block and within-block decision
   time, decision-time percentiles, conditional accuracy by class and pooled),
   Supplementary Figure S2 (multiplicative urgency vs. filtered fixed
@@ -180,11 +180,16 @@ derivatives by three scripts in `scripts/`:
 - **Trial selection and case normalisation.** Trial-level layers select
   `primary_analysis_eligible == True` and finite `dt_ms`, normalize condition
   labels to lowercase at joins, and exclude `RT` rows.
-- **95% confidence intervals throughout.** Across-participant Student-t 95%
-  confidence intervals (`df = n − 1`) are used throughout (including Figure 1e,
-  1f, 1i and Supplementary Figure S1g); Cousineau–Morey within-participant 95%
-  confidence intervals are drawn only on the bands in S1e, S1f, S1h, and S1i
-  and the group-mean error bars in S2e.
+- **95% confidence intervals throughout, of two kinds.** Points or curves
+  compared across conditions within participants carry Cousineau–Morey
+  within-participant 95% confidence intervals, normalised over the conditions
+  the panel compares: Figure 1e (the six condition × class cells), 1f (all
+  class × level points drawn), 1i (Fast and Slow at each time), Supplementary
+  Figure S1g (Fast and Slow at each percentile), the bands in S1e, S1f, S1h
+  and S1i (the points of each curve) and the group-mean error bars in S2e (the
+  two scales). Single per-participant quantities carry Student-t 95%
+  confidence intervals across participants (`df = n − 1`): Figure 1d, S1a–d,
+  S2c, S2d and S2f. No table or figure reports a standard error of the mean.
 - **Downstream tables without paper figures.** `posterror`, `posterrorstats`,
   `choicehistory`, `choicehistorystats`, `individualprofile`,
   `individualcorrelations`, and `ssmtrialpredictions` are computed and
@@ -758,11 +763,14 @@ the quantity tested.
 - Mean SPD per class (`summary`, `mean_<class>_spd`;
   `groupstats[analysis=spd]`):
 
-| Class | Mean SPD | SEM |
+| Class | Mean SPD | 95% CI |
 | :--- | ---: | ---: |
-| Easy | 0.792 | 0.011 |
-| Ambiguous | 0.664 | 0.013 |
-| Misleading | 0.647 | 0.006 |
+| Easy | 0.792 | RERUN to RERUN |
+| Ambiguous | 0.664 | RERUN to RERUN |
+| Misleading | 0.647 | RERUN to RERUN |
+
+95% CI: Student-t interval of the mean across participants (`df = n − 1`). Each `RERUN`
+is the bound printed by `scripts/verify/verify_act2_doc.py` on the rerun derivatives.
 
 | Contrast | Δ | t(31) | p | dz |
 | :--- | ---: | ---: | ---: | ---: |
@@ -1702,8 +1710,8 @@ JSON sidecars): `ssmcomparison`, `ssmcomparisonstats`, `ssmtimecourse`,
 `ssmrobustness`, `ssmrobustnessstats`, `ssmparameterrecovery`,
 `ssmparameterrecoverystats`, `ssmmodelrecovery`, and `ssmmodelrecoverystats`.
 Figure 1 and Supplementary Figure S2 are built from these derivatives and
-`scripts/ssm_predictive_checks.py` by `scripts/behavior_figure1.py` and
-`scripts/behavior_figures.py`.
+`scripts/ssm_predictive_checks.py` by `scripts/figures/behavior_figure1.py` and
+`scripts/figures/behavior_figures.py`.
 
 ## References
 

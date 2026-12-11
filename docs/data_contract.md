@@ -314,14 +314,14 @@ excluded by `ignore_datatypes`. Steps 1–3 stop with a missing-file error if a
 discovered participant lacks band power. Each step copies the TOML file to
 `config.toml` and writes `<step>_provenance.json` (`trial_tables`, `pca`,
 `geometry`) recording git and package provenance (including `coco-pipe`, pinned
-at `3eb7ee1`, and `mne-bids>=0.21`, required by `coco-pipe`) through
+in `pyproject.toml`, and `mne-bids>=0.21`, required by `coco-pipe`) through
 `meg_tokens/io/provenance.py` (`coco_pipe.utils.get_environment_info`),
 timings, resolved settings, and run-health counts.
 
 Fit, 12-class, and error groups are defined as MNE-style query strings in
 `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4 speed ×
-choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
-`ERROR_EVIDENCE_SIDE_QUERIES`, and `ERROR_CHOSEN_SIDE_QUERIES`), each including
+choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
+`ERROR_CHOSEN_SIDE_QUERIES`), each including
 `primary_analysis_eligible == True` and using the trial-table condition spelling
 (`Fast`/`Slow`). Steps 2–3 select groups with `trials.query` or
 `DataContainer.select`; decision-time quintiles are built by
@@ -372,15 +372,18 @@ choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
   holds `components` (20 × regions), `mean`, `explained_variance_ratio`,
   `explained_variance`, `participation_ratio`, `fit_counts`, `subjects`,
   `fit_groups`, `sources`, `dropped_sources`, `fit_times`, and
-  `projections/<lock>/` (`fit_scores`, `class12_scores`, `err_ev_scores`,
-  `err_ch_scores`, `quintile_scores` on `go` and `enter`, stored in `float64`,
+  `projections/<lock>/` (`fit_scores`, `class12_scores`, `err_ch_scores`,
+  `quintile_scores` on `go` and `enter`, stored in `float64`,
   plus group counts and per-component `projected_variance_ratio`).
   `band-<band>_replication.h5` (root attribute `band` only; stability settings
-  are recorded in `pca_provenance.json`) holds leave-one-participant-out (`loo`)
-  and reference-matched split-half (`split_half`, `split_half_n >= 1`, default
-  200; refits keep 20 components) stability outputs evaluated on the leading
-  `top_k` (default 4) components via `coco-pipe` `match_components`, so row `i`
-  refers to the same full-fit component in both stability analyses.
+  are recorded in `pca_provenance.json`) holds reference-matched split-half
+  stability outputs (`split_half`, `split_half_n >= 1`, default 200; refits keep
+  20 components) evaluated on the leading `top_k` (default 4) components via
+  `coco-pipe` `match_components`, so column `i` refers to full-fit component
+  `i` in every split. `pca/summary.tsv` marks a component as replicated
+  (`split_half_pass`, copied to `named`) when the median absolute cosine over
+  splits is at least `split_half_median_min` (0.80) and the 5th percentile is at
+  least `split_half_q05_min` (0.60).
   `single_trials/*_scores.h5` stores centred 20-component
   single-trial scores in `float32` (`bands × trials × times × 20`).
 - **Step 3 (`state-space geometry`).** Computes per-participant trajectory

@@ -237,7 +237,7 @@ filters), and slices validated epoch windows.
 (`meg_tokens/workflows/{trial_tables,state_space,geometry}.py`, configured
 through `config/state_space.toml.template` with default
 `output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`) runs
-through `coco-pipe` (pinned at `3eb7ee1` in `pyproject.toml`, which requires
+through `coco-pipe` (pinned in `pyproject.toml`, which requires
 `mne-bids>=0.21`), while this repository handles MEG preprocessing, source
 inversion, band power, and storage. When `subjects` is omitted from the TOML
 file, Steps 1–3 discover participants with staged MEG via
@@ -247,8 +247,8 @@ file, Steps 1–3 discover participants with staged MEG via
 on `fir`), and stop with a missing-file error if any discovered participant
 lacks band power. Fit, 12-class, and error groups are defined as MNE-style
 query strings in `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4
-speed × choice-side fit groups, `TWELVE_CONDITION_QUERIES`,
-`ERROR_EVIDENCE_SIDE_QUERIES`, and `ERROR_CHOSEN_SIDE_QUERIES`), each including
+speed × choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
+`ERROR_CHOSEN_SIDE_QUERIES`), each including
 `primary_analysis_eligible == True` and using the trial-table condition spelling
 (`Fast`/`Slow`), and evaluated via `trials.query` or `DataContainer.select`;
 decision-time quintiles are formed by `build_quintile_groups` using `pd.qcut`.
@@ -274,8 +274,8 @@ decision-time quintiles are formed by `build_quintile_groups` using `pd.qcut`.
   against Step 1's trial table. Split means are aggregated directly in xarray in
   `float64`, and one grand-average PCA per band (`n_components = 20`,
   `covariance_eigh` solver) is fitted on the 4 groups in `FIT_GROUP_QUERIES`
-  over `fit_window_s` (−1.25 to +1.2 s). Leave-one-participant-out and
-  reference-matched split-half stability (`split_half_n >= 1`, default 200;
+  over `fit_window_s` (−1.25 to +1.2 s). Reference-matched split-half
+  stability (`split_half_n >= 1`, default 200;
   refits keep 20 components) match each refit to the full-fit components with
   `coco-pipe` `match_components` and evaluate the leading `top_k` (default 4)
   components. Projected split scores (`*_scores`) are stored in `float64` while
@@ -720,7 +720,7 @@ over 1 s does.
 **Unmarked artifacts in the kept epochs.** Every kept epoch of the cohort,
 both streams, four locks, analysis window, 270 magnetometers: an epoch counts
 as an outlier when any sensor's log peak-to-peak lies more than 5 robust SDs
-above that sensor's cohort median (rule fixed beforehand). 1.6–2.0% of kept
+above that sensor's cohort median. 1.6–2.0% of kept
 epochs are outliers, and at the median subject none (measured before the
 head-movement regression; the post-regression figures are in the table above).
 
@@ -1028,8 +1028,7 @@ are from the two rounds on the cortex-only operator and were not measured again;
 their resolution and visual comparisons used the measures as the rounds took
 them. The method and λ² rows were measured again across all 508 Fast and Slow
 recordings and streams with a kept epoch, each subject's runs averaged, on an
-earlier set of operators before the `4cbbecd` source rebuild, using an
-inverse-check script no longer in the repository. In that run, the PSF
+earlier set of operators before the `4cbbecd` source rebuild. In that run, the PSF
 and CTF are the magnitude of each estimate's three components to cortical
 sources along their normals through the cleaning map `M`, and the visual measure
 does not separate the minimum-norm methods (10–11% of the strongest sources in

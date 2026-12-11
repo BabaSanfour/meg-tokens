@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from itertools import combinations
-from typing import Sequence
+from typing import Any
+import warnings
 
 import numpy as np
 from scipy import stats
@@ -18,18 +20,39 @@ def _spread(values: np.ndarray) -> float:
     return float(np.std(values, ddof=1))
 
 
-def confidence_interval(
-    estimate: float,
-    standard_error: float,
-    df: float,
-    coverage: float = 0.95,
-) -> tuple[float, float]:
-    """Two-sided t interval from an estimate, its standard error, and df."""
-    if not all(np.isfinite([estimate, standard_error, df])) or df <= 0:
+def t_confidence_interval(values, coverage: float = 0.95) -> tuple[float, float]:
+    """Student-t interval of the mean of ``values`` across participants.
+
+    Non-finite values are dropped; NaN bounds with fewer than two values.
+    """
+    array = np.asarray(values, dtype=float)
+    array = array[np.isfinite(array)]
+    if array.size < 2:
         return float("nan"), float("nan")
-    half_width = float(stats.t.ppf(0.5 + coverage / 2, df)) * abs(float(standard_error))
-    center = float(estimate)
+    standard_error = _spread(array) / np.sqrt(array.size)
+    half_width = float(stats.t.ppf(0.5 + coverage / 2, array.size - 1)) * abs(float(standard_error))
+    center = float(np.mean(array))
     return center - half_width, center + half_width
+
+
+def within_participant_ci95(values) -> np.ndarray:
+    """Half-width of the within-participant 95% confidence interval of each condition.
+
+    Cousineau (2005) normalisation with the Morey (2008) correction. ``values`` has shape
+    participants × conditions [× time]; the result has shape conditions [× time]. NaN cells are
+    left out: each participant is centred on the mean of its finite conditions, and each
+    condition counts its own participants.
+    """
+    array = np.asarray(values, dtype=float)
+    n_conditions = array.shape[1]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        grand_mean = np.nanmean(array, axis=(0, 1), keepdims=True)
+        normalized = array - np.nanmean(array, axis=1, keepdims=True) + grand_mean
+        n_subjects = np.sum(~np.isnan(normalized), axis=0)
+        sd = np.nanstd(normalized, axis=0, ddof=1) * np.sqrt(n_conditions / (n_conditions - 1))
+        standard_error = sd / np.sqrt(n_subjects)
+        return stats.t.ppf(0.975, n_subjects - 1) * standard_error
 
 
 def paired_subject_statistics(
@@ -47,18 +70,9 @@ def paired_subject_statistics(
     values_a = values_a[finite]
     values_b = values_b[finite]
     n_subjects = len(values_a)
-
-    def mean_sem(values: np.ndarray) -> tuple[float, float]:
-        if not len(values):
-            return np.nan, np.nan
-        mean = float(np.mean(values))
-        sem = float(np.std(values, ddof=1) / np.sqrt(len(values))) if len(values) > 1 else np.nan
-        return mean, sem
-
-    mean_a, sem_a = mean_sem(values_a)
-    mean_b, sem_b = mean_sem(values_b)
+    mean_a = float(np.mean(values_a)) if n_subjects else np.nan
+    mean_b = float(np.mean(values_b)) if n_subjects else np.nan
     t_stat = p_value = effect_size = np.nan
-    sem_difference = np.nan
     ci95_low = ci95_high = np.nan
     bound = bound_dz = np.nan
     if n_subjects > 1:
@@ -69,10 +83,7 @@ def paired_subject_statistics(
             t_stat = float(result.statistic)
             p_value = float(result.pvalue)
             effect_size = float(np.mean(differences) / difference_sd)
-        sem_difference = difference_sd / np.sqrt(n_subjects)
-        ci95_low, ci95_high = confidence_interval(
-            float(np.mean(differences)), sem_difference, n_subjects - 1
-        )
+        ci95_low, ci95_high = t_confidence_interval(differences)
         equivalence = equivalence_bound(differences)
         bound = float(equivalence.get("equivalence_bound", np.nan))
         bound_dz = float(equivalence.get("equivalence_bound_dz", np.nan))
@@ -80,11 +91,8 @@ def paired_subject_statistics(
     return {
         "n_subjects": n_subjects,
         "mean_a": mean_a,
-        "sem_a": sem_a,
         "mean_b": mean_b,
-        "sem_b": sem_b,
         "mean_difference": mean_a - mean_b,
-        "sem_difference": sem_difference,
         "ci95_low": ci95_low,
         "ci95_high": ci95_high,
         "equivalence_bound": bound,
@@ -102,44 +110,21 @@ def one_sample_statistics(values: Sequence[float]) -> dict[str, float]:
     array = np.asarray(list(values), dtype=float)
     array = array[np.isfinite(array)]
     n_subjects = int(array.size)
-    if n_subjects == 0:
-        return {
-            "n_subjects": 0,
-            "mean": float("nan"),
-            "sem": float("nan"),
-            "t": float("nan"),
-            "p": float("nan"),
-            "df": float("nan"),
-            "cohens_dz": float("nan"),
-        }
-    mean = float(np.mean(array))
-    if n_subjects == 1:
-        return {
-            "n_subjects": 1,
-            "mean": mean,
-            "sem": float("nan"),
-            "t": float("nan"),
-            "p": float("nan"),
-            "df": float("nan"),
-            "cohens_dz": float("nan"),
-        }
-    standard_deviation = _spread(array)
+    mean = float(np.mean(array)) if n_subjects else float("nan")
+    standard_deviation = _spread(array) if n_subjects > 1 else float("nan")
+    t_stat = p_value = float("nan")
     if standard_deviation > 0:
         result = stats.ttest_1samp(array, 0.0)
         t_stat, p_value = float(result.statistic), float(result.pvalue)
-    else:
-        t_stat = p_value = float("nan")
-    standard_error = standard_deviation / np.sqrt(n_subjects)
-    ci95_low, ci95_high = confidence_interval(mean, standard_error, n_subjects - 1)
+    ci95_low, ci95_high = t_confidence_interval(array)
     return {
         "n_subjects": n_subjects,
         "mean": mean,
-        "sem": standard_error,
         "ci95_low": ci95_low,
         "ci95_high": ci95_high,
         "t": t_stat,
         "p": p_value,
-        "df": float(n_subjects - 1),
+        "df": float(n_subjects - 1) if n_subjects > 1 else float("nan"),
         "cohens_dz": (mean / standard_deviation if standard_deviation > 0 else float("nan")),
     }
 
@@ -150,10 +135,7 @@ def equivalence_bound(values, coverage: float = 0.90) -> dict[str, float]:
     array = array[np.isfinite(array)]
     if array.size < 2:
         return {}
-    statistics = one_sample_statistics(array)
-    low, high = confidence_interval(
-        statistics["mean"], statistics["sem"], statistics["df"], coverage=coverage
-    )
+    low, high = t_confidence_interval(array, coverage=coverage)
     bound = max(abs(low), abs(high))
     deviation = _spread(array)
     return {
@@ -326,3 +308,52 @@ def departure_from_linearity(
             p=float(stats.f.sf(f_value, df_effect, df_error)),
         )
     return {"omnibus": omnibus, "curvature": one_sample_statistics(curvature)}
+
+
+def subject_summary_row(
+    values: Sequence[float] | np.ndarray,
+    values_b: Sequence[float] | np.ndarray | None = None,
+    *,
+    mean_key: str = "mean_diff",
+    include_q_fdr: bool = True,
+    include_n_positive: bool = False,
+    after_n: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a flat subject-level summary row for one-sample or paired statistics."""
+    a = np.asarray(values, dtype=float)
+    if values_b is None:
+        st = one_sample_statistics(a)
+        mean_v = float(st["mean"])
+        diffs = a[np.isfinite(a)]
+    else:
+        b = np.asarray(values_b, dtype=float)
+        st = paired_subject_statistics(a, b)
+        mean_v = float(st["mean_difference"])
+        finite = np.isfinite(a) & np.isfinite(b)
+        diffs = a[finite] - b[finite]
+
+    row: dict[str, Any] = {"n_subjects": int(st["n_subjects"])}
+    if after_n:
+        row.update(after_n)
+    row[mean_key] = mean_v
+    row["ci95_low"] = float(st["ci95_low"])
+    row["ci95_high"] = float(st["ci95_high"])
+    row["t"] = float(st["t"])
+    row["p"] = float(st["p"])
+    if include_q_fdr:
+        row["q_fdr"] = float("nan")
+    if include_n_positive:
+        row["n_positive"] = int(np.sum(diffs > 0.0))
+    return row
+
+
+__all__ = [
+    "departure_from_linearity",
+    "equivalence_bound",
+    "one_sample_statistics",
+    "paired_subject_statistics",
+    "repeated_measures_anova",
+    "subject_summary_row",
+    "t_confidence_interval",
+    "within_participant_ci95",
+]

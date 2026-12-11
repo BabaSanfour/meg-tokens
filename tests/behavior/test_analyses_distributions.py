@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 from meg_tokens.behavior.analyses.distributions import (
     decision_time_distributions,
@@ -168,9 +169,12 @@ def test_spd_cumulative_separates_pooled_and_equal_subject_weights_by_class():
     assert easy.loc[0.7, "n_subjects"] == 2
     # Trial-weighted: 2 of 12 finite trials <= 0.7.
     assert easy.loc[0.7, "pooled_proportion"] == pytest.approx(2.0 / 12.0)
-    # Subject-weighted: mean of (0.0, 1.0) = 0.5 with SEM = sd([0, 1]) / sqrt(2) = 0.5.
+    # Subject-weighted: mean of (0.0, 1.0) = 0.5; Student-t 95% CI 0.5 ± t(0.975, 1) * 0.5.
     assert easy.loc[0.7, "mean_subject_proportion"] == pytest.approx(0.5)
-    assert easy.loc[0.7, "sem_subject_proportion"] == pytest.approx(0.5)
+    half_width = 0.5 * stats.t.ppf(0.975, 1)
+    assert easy.loc[0.7, "ci95_low"] == pytest.approx(0.5 - half_width)
+    assert easy.loc[0.7, "ci95_high"] == pytest.approx(0.5 + half_width)
+    assert "sem_subject_proportion" not in cdf
     # Cumulative probabilities span [0, 1] monotonically.
     assert easy.loc[0.5, "pooled_proportion"] == 0.0
     assert easy.loc[1.0, "pooled_proportion"] == 1.0

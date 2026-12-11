@@ -102,6 +102,7 @@ SIDE_LABELS: Final[tuple[str, ...]] = tuple(SIDE_NAMES.values())
 SIDE_CODE_BY_LABEL: Final[dict[str, int]] = {label: code for code, label in SIDE_NAMES.items()}
 
 ELIGIBLE_QUERY: Final[str] = "primary_analysis_eligible == True"
+CORRECT_QUERY: Final[str] = f"{ELIGIBLE_QUERY} and isCorrect == True"
 
 TWELVE_CONDITIONS: Final[tuple[str, ...]] = tuple(
     f"{CONDITION_KEYS[speed]}-{trial_class}-{side}"
@@ -123,15 +124,6 @@ TWELVE_CONDITION_QUERIES: Final[dict[str, str]] = {
 FIT_GROUP_QUERIES: Final[dict[str, str]] = {
     f"{CONDITION_KEYS[sp]}-{sd}": (
         f"{ELIGIBLE_QUERY} and condition == '{sp}' and choice_side == {SIDE_CODE_BY_LABEL[sd]}"
-    )
-    for sp in TASK_CONDITIONS
-    for sd in SIDE_LABELS
-}
-
-ERROR_EVIDENCE_SIDE_QUERIES: Final[dict[str, str]] = {
-    f"{CONDITION_KEYS[sp]}-err-ev_{sd}": (
-        f"{ELIGIBLE_QUERY} and condition == '{sp}' "
-        f"and isCorrect == False and evidence_side_at_decision == '{sd}'"
     )
     for sp in TASK_CONDITIONS
     for sd in SIDE_LABELS
@@ -168,8 +160,6 @@ PCA_N_COMPONENTS: Final[int] = 20
 SINGLE_TRIAL_COMPONENTS: Final[int] = 20
 TOP_K_COMPONENTS: Final[int] = 4
 
-LOO_MEDIAN_MIN: Final[float] = 0.90
-LOO_MIN_MIN: Final[float] = 0.80
 SPLIT_HALF_N: Final[int] = 200
 SPLIT_HALF_SEED: Final[int] = 0
 SPLIT_HALF_MEDIAN_MIN: Final[float] = 0.80
@@ -203,3 +193,118 @@ FIGURE_FORMATS: Final[tuple[str, ...]] = (".pdf", ".png")
 
 # Robust dispersion scaling (Gaussian-consistent MAD factor)
 MAD_TO_SD: Final[float] = 1.4826
+
+# State-space analysis cells, stages, and Glasser (2016) 22-section cortical partition
+DEFAULT_STATE_SPACE_CELL: Final[str] = "dss_sloreta"
+FULL_STATE_SPACE_CELLS: Final[tuple[str, ...]] = (
+    DEFAULT_STATE_SPACE_CELL,
+    "ica_sloreta",
+    "dss_lcmv",
+    "ica_lcmv",
+)
+GROUP_STATE_SPACE_CELLS: Final[tuple[str, ...]] = ("dss_induced", "dss_sloreta_log10")
+ROBUSTNESS_CELLS: Final[tuple[str, ...]] = (
+    "ica_sloreta",
+    "dss_lcmv",
+    "ica_lcmv",
+    *GROUP_STATE_SPACE_CELLS,
+)
+STATE_SPACE_CELLS: Final[tuple[str, ...]] = (DEFAULT_STATE_SPACE_CELL, *ROBUSTNESS_CELLS)
+# Cells with Fast - Slow at matched decision time, its checks, its per-bin table, the slopes on
+# log decision time before estimated commitment and before the press, and the figure of the
+# component named "urgency" by speed.
+FAST_SLOW_CELLS: Final[tuple[str, ...]] = (*FULL_STATE_SPACE_CELLS, "dss_induced")
+
+GLASSER_SECTIONS: Final[dict[str, tuple[str, ...]]] = {
+    "Primary Visual Cortex (V1)": ("V1",),
+    "Early Visual Cortex": ("V2", "V3", "V4"),
+    "Dorsal Stream Visual Cortex": ("V3A", "V3B", "V6", "V6A", "V7", "IPS1"),
+    "Ventral Stream Visual Cortex": ("V8", "VVC", "PIT", "FFC", "VMV1", "VMV2", "VMV3"),
+    "MT+ Complex and Neighboring Visual Areas": (
+        "V3CD", "LO1", "LO2", "LO3", "V4t", "FST", "MT", "MST", "PH",
+    ),
+    "Somatosensory and Motor Cortex": ("4", "3a", "3b", "1", "2"),
+    "Paracentral Lobular and Mid Cingulate Cortex": (
+        "24dd", "24dv", "6mp", "6ma", "SCEF", "5m", "5L", "5mv",
+    ),
+    "Premotor Cortex": ("55b", "6d", "6a", "FEF", "6v", "6r", "PEF"),
+    "Posterior Opercular Cortex": ("43", "FOP1", "OP4", "OP1", "OP2-3", "PFcm"),
+    "Early Auditory Cortex": ("A1", "LBelt", "MBelt", "PBelt", "RI"),
+    "Auditory Association Cortex": ("A4", "A5", "STSdp", "STSda", "STSvp", "STSva", "STGa", "TA2"),
+    "Insular and Frontal Opercular Cortex": (
+        "52", "PI", "Ig", "PoI1", "PoI2", "FOP2", "FOP3", "MI", "AVI", "AAIC", "Pir",
+        "FOP4", "FOP5",
+    ),
+    "Medial Temporal Cortex": ("H", "PreS", "EC", "PeEc", "PHA1", "PHA2", "PHA3"),
+    "Lateral Temporal Cortex": ("PHT", "TE1p", "TE1m", "TE1a", "TE2p", "TE2a", "TGv", "TGd", "TF"),
+    "Temporo-Parieto-Occipital Junction": ("TPOJ1", "TPOJ2", "TPOJ3", "STV", "PSL"),
+    "Superior Parietal Cortex": (
+        "LIPv", "LIPd", "VIP", "AIP", "MIP", "7PC", "7AL", "7Am", "7PL", "7Pm",
+    ),
+    "Inferior Parietal Cortex": (
+        "PGp", "PGs", "PGi", "PFm", "PF", "PFt", "PFop", "IP0", "IP1", "IP2",
+    ),
+    "Posterior Cingulate Cortex": (
+        "DVT", "ProS", "POS1", "POS2", "RSC", "v23ab", "d23ab", "31pv", "31pd", "31a",
+        "23d", "23c", "PCV", "7m",
+    ),
+    "Anterior Cingulate and Medial Prefrontal Cortex": (
+        "33pr", "p24pr", "a24pr", "p24", "a24", "p32pr", "a32pr", "d32", "p32", "s32",
+        "8BM", "9m", "10v", "10r", "25",
+    ),
+    "Orbital and Polar Frontal Cortex": (
+        "47s", "47m", "a47r", "11l", "13l", "a10p", "p10p", "10pp", "10d", "OFC", "pOFC",
+    ),
+    "Inferior Frontal Cortex": ("44", "45", "IFJp", "IFJa", "IFSp", "IFSa", "47l", "p47r"),
+    "DorsoLateral Prefrontal Cortex": (
+        "8C", "8Av", "i6-8", "s6-8", "SFL", "8BL", "9p", "9a", "8Ad", "p9-46v", "a9-46v",
+        "46", "9-46d",
+    ),
+}
+GLASSER_SECTION_BY_STEM: Final[dict[str, str]] = {
+    stem: section for section, stems in GLASSER_SECTIONS.items() for stem in stems
+}
+GLASSER_VISUAL_SECTIONS: Final[tuple[str, ...]] = (
+    "Primary Visual Cortex (V1)",
+    "Early Visual Cortex",
+    "Dorsal Stream Visual Cortex",
+    "Ventral Stream Visual Cortex",
+    "MT+ Complex and Neighboring Visual Areas",
+)
+URGENCY_GATE_SECTIONS: Final[tuple[str, ...]] = (
+    "Somatosensory and Motor Cortex",
+    "Paracentral Lobular and Mid Cingulate Cortex",
+    "Premotor Cortex",
+    "Insular and Frontal Opercular Cortex",
+    "Anterior Cingulate and Medial Prefrontal Cortex",
+)
+ANTERIOR_INSULA_STEMS: Final[tuple[str, ...]] = ("AVI", "AAIC", "MI")
+
+# State-space statistical inference, naming gate, and evaluation windows
+CLUSTER_PERMUTATION_SEED: Final[int] = 20261409
+CLUSTER_N_PERMUTATIONS: Final[int] = 10_000
+CLUSTER_FORMING_ALPHA: Final[float] = 0.05
+FDR_ALPHA: Final[float] = 0.05
+
+TOP_ANAT_SECTIONS_K: Final[int] = 3
+# Fractions of the largest parcel weights searched for anterior insula and visual parcels.
+INSULA_TOP_FRACTION: Final[float] = 0.05
+VISUAL_TOP_FRACTION: Final[float] = 0.10
+
+URGENCY_SLOPE_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.0)
+# "Same rise": decision-time-matched Right - Left and Easy - Misleading slope differences on
+# correct trials; passes if the largest absolute end of the 90% interval is below half the rise.
+URGENCY_MATCH_SEED: Final[int] = 20261210
+URGENCY_MATCH_DRAWS: Final[int] = 100
+URGENCY_MATCH_MIN_TRIALS: Final[int] = 10
+URGENCY_SAME_RISE_COVERAGE: Final[float] = 0.90
+URGENCY_SAME_RISE_MAX_RATIO: Final[float] = 0.5
+# Window of the level before estimated commitment and before the press, and its table label.
+LEVEL_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
+LEVEL_WINDOW: Final[str] = "pre_500ms"
+COMMITMENT_SHIFT_S: Final[float] = 0.1
+COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)
+SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
+    "pre_post200": (-1.0, 0.2),
+    "pre_only": (-1.25, 0.0),
+}

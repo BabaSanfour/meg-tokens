@@ -155,3 +155,9 @@ def save_sidecar(path: PathLike, metadata: Mapping[str, Any]) -> Path:
         json.dump(metadata, f, indent=2, sort_keys=True, default=_json_default)
         f.write("\n")
     return out_path
+
+
+def index_by_name(names: Any) -> dict[str, int]:
+    """Map string labels (sequence or HDF5 string dataset) to integer positions."""
+    items = names.asstr()[:].tolist() if hasattr(names, "asstr") else names
+    return {str(name): idx for idx, name in enumerate(items)}

@@ -10,7 +10,7 @@
 
 Usage::
 
-    python scripts/behavior_figures.py <data_root> <predictive_dir> <out_dir>
+    python scripts/figures/behavior_figures.py <data_root> <predictive_dir> <out_dir>
 
 ``data_root`` holds ``derivatives/sub-group/beh`` (the group derivatives).
 """
@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Literal, Mapping, Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -29,7 +29,7 @@ from matplotlib.transforms import offset_copy
 
 from meg_tokens.behavior.analyses.design_effects import session_block_order
 from meg_tokens.behavior.analyses.evidence import DISPLAY_BIN_SUBJECT_FRACTION
-from meg_tokens.behavior.math.inference import confidence_interval
+from meg_tokens.behavior.math.inference import t_confidence_interval, within_participant_ci95
 from meg_tokens.core.constants import (
     BEHAVIOR_ANALYSIS_CONDITIONS,
     TASK_CONDITION_KEYS,
@@ -60,7 +60,6 @@ from behavior_figure1 import (
     build_figure1,
     legend_row,
     letter,
-    mean_ci_half_width,
     model_name,
     paper_style,
     save,
@@ -93,37 +92,10 @@ _PARAMETER_NAMES = {
 # --- Shared panel & contrast helpers --------------------------------------------
 
 
-def within_subject_error(
-    values: np.ndarray, *, kind: Literal["sem", "ci95"] = "ci95"
-) -> np.ndarray:
-    """Cousineau (1994) / Morey (2008) within-subject SEM or 95% CI half-width.
-
-    Display only; never used to derive a reported inferential statistic.
-    ``values`` has shape ``(n_subjects, n_conditions)`` and is NaN-tolerant.
-    """
-    array = np.asarray(values, dtype=float)
-    if array.ndim == 1:
-        array = array[:, None]
-    n_conditions = array.shape[1]
-    array = array[np.any(np.isfinite(array), axis=1)]
-    if array.size == 0:
-        return np.full(n_conditions, np.nan)
-    normalized = array - np.nanmean(array, axis=1, keepdims=True) + np.nanmean(array)
-    correction = np.sqrt(n_conditions / (n_conditions - 1)) if n_conditions > 1 else 1.0
-    n_subjects = np.sum(~np.isnan(normalized), axis=0)
-    sd = np.nanstd(normalized, axis=0, ddof=1) * correction
-    sem = np.divide(sd, np.sqrt(n_subjects), out=np.full_like(sd, np.nan), where=n_subjects > 0)
-    if kind == "sem":
-        return sem
-    return np.array(
-        [confidence_interval(0.0, s, n - 1)[1] for s, n in zip(sem, n_subjects)], dtype=float
-    )
-
-
 def _subject_strip(
     ax, groups: Mapping[str, np.ndarray], colors: Mapping[str, str], ylabel: str
 ) -> None:
-    """Jittered per-subject values per group with group mean and 95% t-CI."""
+    """Jittered per-subject values per group with group mean and Student-t 95% CI."""
     ax.axhline(0.0, color=LIGHT, linewidth=0.6, zorder=0)
     labels = list(groups)
     for position, label in enumerate(labels):
@@ -132,11 +104,12 @@ def _subject_strip(
         if values.size:
             x = position + np.linspace(-0.08, 0.08, values.size)
             ax.scatter(x, values, color=colors.get(label, INK), s=9.0, alpha=0.7, zorder=2)
-            mean, half = mean_ci_half_width(values)
+            mean = float(np.mean(values))
+            low, high = t_confidence_interval(values)
             ax.errorbar(
                 [position],
                 [mean],
-                yerr=[half] if np.isfinite(half) else None,
+                yerr=[[mean - low], [high - mean]] if np.isfinite(low) else None,
                 color=INK,
                 marker="o",
                 markersize=3.5,
@@ -158,7 +131,7 @@ def _group_line(
     mean = np.nanmean(subject_matrix, axis=0)
     ax.plot(x, mean, color=color, linewidth=1.3, linestyle=linestyle, marker="o", markersize=3)
     if subject_matrix.shape[0] > 1:
-        band = within_subject_error(subject_matrix, kind="ci95")
+        band = within_participant_ci95(subject_matrix)
         ax.fill_between(x, mean - band, mean + band, color=color, alpha=0.18, linewidth=0)
 
 
@@ -398,17 +371,21 @@ def _decile_panel(ax, deciles: pd.DataFrame) -> None:
 
 
 def quantile_panel(ax, tables: BehaviorTableSet) -> None:
-    """Fast and Slow decision-time percentiles with paired Fast - Slow tests."""
+    """Fast and Slow decision-time percentiles with paired Fast - Slow tests.
+
+    Error bars: within-participant 95% CIs across Fast and Slow at each percentile.
+    """
     rows = tables.analysis("dtdistribution")
     rows = rows.loc[(rows["stratum_type"] == "condition") & rows["stratum"].isin(list(COND))]
     columns = ["q10", "q25", "q50", "q75", "q90"]
     levels = np.array([0.10, 0.25, 0.50, 0.75, 0.90])
+    wide = rows.pivot(index="subject", columns="stratum", values=columns)
+    # participants × condition × percentile, in s.
+    values = np.stack([wide.xs(c, axis=1, level=1)[columns].to_numpy() for c in COND], 1) / 1000.0
+    halves = within_participant_ci95(values)
     right = np.zeros(levels.size)
-    for condition in COND:
-        values = rows.loc[rows["stratum"] == condition, columns].to_numpy(dtype=float) / 1000.0
-        stats = [mean_ci_half_width(values[:, j]) for j in range(levels.size)]
-        mean = np.array([m for m, _ in stats])
-        half = np.array([h for _, h in stats])
+    for condition, half, cond_values in zip(COND, halves, values.transpose(1, 0, 2)):
+        mean = np.nanmean(cond_values, axis=0)
         right = np.maximum(right, mean + half)
         ax.plot(mean, levels, color=COND[condition], lw=1.1)
         ax.errorbar(
@@ -629,7 +606,7 @@ def residual_panels(ax_correct, ax_error, tables: BehaviorTableSet) -> None:
 
 
 def predictive_profile_panel(ax, profile: pd.DataFrame, scale: str, ylabel: str) -> None:
-    """Observed and model-predicted evidence at commitment over decision time (A1)."""
+    """Observed and model-predicted evidence at commitment over decision time."""
     observed = profile.loc[(profile["source"] == "observed") & (profile["scale"] == scale)]
     n_subjects = observed["subject"].nunique()
     counts = observed.groupby("time_bin_center_s")["subject"].nunique()
@@ -644,9 +621,21 @@ def predictive_profile_panel(ax, profile: pd.DataFrame, scale: str, ylabel: str)
         colour = RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)]
         ax.plot(line.index, line.to_numpy(), color=colour, lw=1.2, ls=dashes)
     data = observed.loc[observed["time_bin_center_s"].isin(keep)]
-    stats = [(c, *mean_ci_half_width(g["criterion"])) for c, g in data.groupby("time_bin_center_s")]
-    x, mean, half = map(np.array, zip(*stats))
-    ax.errorbar(x, mean, yerr=half, fmt="o", color=INK, ms=3, capsize=0, elinewidth=0.8, zorder=5)
+    # Student-t 95% CI across participants per bin.
+    grouped = data.groupby("time_bin_center_s")["criterion"]
+    mean = grouped.mean()
+    low, high = np.array([t_confidence_interval(g) for _, g in grouped]).T
+    ax.errorbar(
+        mean.index,
+        mean,
+        yerr=[mean - low, high - mean],
+        fmt="o",
+        color=INK,
+        ms=3,
+        capsize=0,
+        elinewidth=0.8,
+        zorder=5,
+    )
     ax.set_xticks([1, 2, 3])
     ax.set_xlabel("Decision time (s)")
     ax.set_ylabel(ylabel)
@@ -675,7 +664,7 @@ def criterion_slope_panel(ax, tables: BehaviorTableSet) -> None:
         ax.errorbar(
             [0, 1],
             np.nanmean(stacked, axis=0),
-            yerr=within_subject_error(stacked, kind="ci95"),
+            yerr=within_participant_ci95(stacked),
             color=INK,
             marker="o",
             markersize=3.5,
@@ -718,9 +707,21 @@ def predictive_kernel_panel(ax, kernel: pd.DataFrame) -> None:
         colour = RULE_COLOR[source.removesuffix(LOGODDS_SUFFIX)]
         ax.plot(line.index, line.to_numpy(), color=colour, lw=1.2, ls=dashes)
     observed = rows.loc[rows["source"] == "observed"]
-    stats = [(j, *mean_ci_half_width(g["logistic_weight"])) for j, g in observed.groupby("jump")]
-    x, mean, half = map(np.array, zip(*stats))
-    ax.errorbar(x, mean, yerr=half, fmt="o", color=INK, ms=3, capsize=0, elinewidth=0.8, zorder=5)
+    # Student-t 95% CI across participants per jump.
+    grouped = observed.groupby("jump")["logistic_weight"]
+    mean = grouped.mean()
+    low, high = np.array([t_confidence_interval(g) for _, g in grouped]).T
+    ax.errorbar(
+        mean.index,
+        mean,
+        yerr=[mean - low, high - mean],
+        fmt="o",
+        color=INK,
+        ms=3,
+        capsize=0,
+        elinewidth=0.8,
+        zorder=5,
+    )
     ax.set_xticks(range(1, 9))
     ax.set_ylim(0, None)
     ax.set_xlabel("Token jump")
@@ -729,7 +730,7 @@ def predictive_kernel_panel(ax, kernel: pd.DataFrame) -> None:
 
 
 def kernel_difference_with_models(ax, tables: BehaviorTableSet, kernel: pd.DataFrame) -> None:
-    """Fast - Slow kernel weight per jump with Bonferroni markers and model predictions (A1)."""
+    """Fast - Slow kernel weight per jump with Bonferroni markers and model predictions."""
     stats = tables.analysis("reversecorrelationstats")
     rows = stats.loc[
         (stats["metric"] == "logistic_weight") & (stats["condition"] == "fast_vs_slow")

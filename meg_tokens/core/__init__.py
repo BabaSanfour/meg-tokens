@@ -12,7 +12,6 @@ from .constants import (
     EMPTYROOM_SUBJECT,
     EPOCH_LOCKS,
     ERROR_CHOSEN_SIDE_QUERIES,
-    ERROR_EVIDENCE_SIDE_QUERIES,
     FAST_CONDITION,
     FIT_GROUP_QUERIES,
     GEOMETRY_PAIR_SPECS,
@@ -41,6 +40,7 @@ from .results import WorkflowResult
 from .settings import (
     BandChoiceConfig,
     EpochingConfig,
+    StateSpaceAnalysisConfig,
     StateSpaceConfig,
 )
 
@@ -56,7 +56,6 @@ __all__ = [
     "EMPTYROOM_SUBJECT",
     "EPOCH_LOCKS",
     "ERROR_CHOSEN_SIDE_QUERIES",
-    "ERROR_EVIDENCE_SIDE_QUERIES",
     "EpochingConfig",
     "FAST_CONDITION",
     "FIT_GROUP_QUERIES",
@@ -71,6 +70,7 @@ __all__ = [
     "SINGLE_TRIAL_COMPONENTS",
     "SLOW_CONDITION",
     "STREAMS",
+    "StateSpaceAnalysisConfig",
     "StateSpaceConfig",
     "TASK_CONDITIONS",
     "TASK_CONDITION_KEYS",

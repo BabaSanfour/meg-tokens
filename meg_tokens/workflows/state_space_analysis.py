@@ -1,0 +1,384 @@
+"""Workflow of the state-space statistics: naming, time courses, decision-time slopes, variance."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping
+from datetime import datetime, timezone
+from pathlib import Path
+import time
+from typing import Any
+
+from coco_pipe.utils import resolve_n_jobs
+import h5py
+from mne_bids import make_dataset_description
+import numpy as np
+import pandas as pd
+
+from meg_tokens import __version__
+from meg_tokens.analysis import state_space_stats as stats
+from meg_tokens.core import StateSpaceAnalysisConfig, WorkflowResult, constants as const
+from meg_tokens.io import (
+    STATE_SPACE_PACKAGES,
+    DerivativeLayout,
+    StateSpaceAnalysisLayout,
+    StateSpaceLayout,
+    load_table,
+    require_file,
+    runtime_provenance,
+    save_table,
+    write_step_provenance,
+)
+
+
+def _write_dataset_description(analysis_root: Path) -> Path:
+    analysis_root.mkdir(parents=True, exist_ok=True)
+    make_dataset_description(
+        path=analysis_root,
+        name="MEG Tokens state-space analysis derivatives",
+        dataset_type="derivative",
+        overwrite=True,
+        generated_by=[
+            {
+                "Name": "meg-tokens",
+                "Version": __version__,
+                "Description": "State-space and cortical time-frequency analyses.",
+            }
+        ],
+    )
+    return analysis_root / "dataset_description.json"
+
+
+def _read_strs(ds: h5py.Dataset) -> list[str]:
+    return [str(s) for s in ds.asstr()[:].tolist()]
+
+
+def _read_st_h5(
+    path: Path, top_k: int, *, with_bands: bool = False, with_ids: bool = False
+) -> dict[str, Any]:
+    with h5py.File(path, "r") as h:
+        out: dict[str, Any] = {"times": h["times"][:], "scores": h["scores"][..., :top_k]}
+        if with_bands:
+            out["bands"] = _read_strs(h["bands"])
+        if with_ids:
+            out["trial_ids"] = _read_strs(h["trial_id"])
+    return out
+
+
+def _load_step2_cell_bundle(
+    steps: StateSpaceLayout, bands: list[str], locks: list[str]
+) -> dict[str, Any]:
+    """Load Step 2 PCA bases and lock projections for one cell."""
+    summary_df = load_table(require_file(steps.pca_summary(), purpose="Step 2 pca/summary.tsv"))
+    summary_df = summary_df.loc[summary_df["band"].isin(bands)].reset_index(drop=True)
+    projections: dict[str, dict[str, dict[str, Any]]] = {}
+    bundle: dict[str, Any] = {
+        "summary": summary_df,
+        "components": {},
+        "sources": {},
+        "subjects": [],
+        "projections": projections,
+        "variance": {},
+    }
+    for band in bands:
+        pca_path = require_file(steps.pca_band(band=band), purpose=f"Step 2 {band} pca.h5")
+        with h5py.File(pca_path, "r") as h:
+            bundle["components"][band] = h["components"][:]
+            bundle["sources"][band] = _read_strs(h["sources"])
+            fit_names = _read_strs(h["fit_groups"])
+            band_subjects = _read_strs(h["subjects"])
+            if bundle["subjects"] and band_subjects != bundle["subjects"]:
+                raise ValueError(f"{pca_path}: subjects differ from the other bands")
+            bundle["subjects"] = band_subjects
+            pvr_by_lock: dict[str, np.ndarray] = {}
+            for lock in locks:
+                if f"projections/{lock}" not in h:
+                    raise KeyError(f"{pca_path}: no projections for lock {lock!r}")
+                grp = h[f"projections/{lock}"]
+                entry: dict[str, Any] = {
+                    "times": grp["times"][:],
+                    "fit_scores": grp["fit_scores"][:],
+                    "fit_names": fit_names,
+                }
+                splits = ("class12", "quintile") if lock in const.QUINTILE_LOCKS else ("class12",)
+                for pfx in splits:
+                    entry[f"{pfx}_scores"] = grp[f"{pfx}_scores"][:]
+                    entry[f"{pfx}_counts"] = grp[f"{pfx}_counts"][:]
+                    entry[f"{pfx}_names"] = _read_strs(grp[f"{pfx}_names"])
+                pvr_by_lock[lock] = grp["projected_variance_ratio"][:]
+                projections.setdefault(lock, {})[band] = entry
+            band_sum = summary_df.loc[summary_df["band"] == band].sort_values("component")
+            bundle["variance"][band] = {
+                "fit_evr": h["explained_variance_ratio"][:],
+                "replicated_mask": band_sum["named"].to_numpy(dtype=bool),
+                "projected_variance_ratio": pvr_by_lock,
+            }
+    return bundle
+
+
+def _iter_single_trial_lock(
+    steps: StateSpaceLayout, subjects: list[str], lock: str, top_k: int
+) -> Iterator[dict[str, Any]]:
+    """Yield one subject's trial table and top-K single-trial scores for one lock."""
+    for sub in subjects:
+        tr = require_file(steps.trial_table(subject=sub, lock=lock), purpose="Step 1 trial table")
+        st = require_file(
+            steps.pca_single_trials(subject=sub, lock=lock), purpose="Step 2 single trials"
+        )
+        yield {
+            **_read_st_h5(st, top_k, with_bands=True),
+            "subject": sub,
+            "trials": load_table(tr),
+        }
+
+
+def _iter_commitment_dt_subjects(
+    steps: StateSpaceLayout, subjects: list[str], top_k: int
+) -> Iterator[dict[str, Any]]:
+    """Yield one subject's decision, go and enter single-trial scores."""
+    for sub in subjects:
+        dec_tr = require_file(
+            steps.trial_table(subject=sub, lock="decision"), purpose="Step 1 trial table"
+        )
+        dec_st = require_file(
+            steps.pca_single_trials(subject=sub, lock="decision"), purpose="Step 2 single trials"
+        )
+        go_st = require_file(
+            steps.pca_single_trials(subject=sub, lock="go"), purpose="Step 2 single trials"
+        )
+        go_tr = require_file(
+            steps.trial_table(subject=sub, lock="go"), purpose="Step 1 trial table"
+        )
+        dec = _read_st_h5(dec_st, top_k, with_bands=True)
+        go = _read_st_h5(go_st, top_k, with_ids=True)
+        bands = dec.pop("bands")
+        rec: dict[str, Any] = {
+            "subject": sub,
+            "bands": bands,
+            "decision_trials": load_table(dec_tr),
+            "go_trials": load_table(go_tr),
+            **{f"decision_{k}": v for k, v in dec.items()},
+            **{f"go_{k}": v for k, v in go.items()},
+        }
+        ent_tr = require_file(
+            steps.trial_table(subject=sub, lock="enter"), purpose="Step 1 trial table"
+        )
+        ent_st = require_file(
+            steps.pca_single_trials(subject=sub, lock="enter"), purpose="Step 2 single trials"
+        )
+        rec["enter_trials"] = load_table(ent_tr)
+        rec.update({f"enter_{k}": v for k, v in _read_st_h5(ent_st, top_k).items()})
+        yield rec
+
+
+def _run_cell(
+    config: StateSpaceAnalysisConfig,
+    layout: StateSpaceAnalysisLayout,
+    cell: str,
+    *,
+    ref_components: Mapping[str, np.ndarray] | None,
+    ref_sources: Mapping[str, list[str]] | None,
+    workers: int,
+) -> tuple[list[Path], dict[str, Any]]:
+    ss = config.state_space
+    steps = layout.steps_layout(cell, base_steps_root=ss.output_root)
+    shift_s, bands = config.shift_s, list(ss.bands)
+    locks = (
+        ["decision"] if shift_s != 0.0 else list(dict.fromkeys([*ss.project_locks, ss.fit_lock]))
+    )
+    bundle = _load_step2_cell_bundle(steps, bands, locks)
+    projs = bundle["projections"]
+    subjects = bundle["subjects"]
+    if ss.subjects and list(ss.subjects) != subjects:
+        raise ValueError(f"config subjects {list(ss.subjects)} differ from Step 2 {subjects}")
+    outputs: list[Path] = []
+    unavailable_cluster_tests: dict[str, int] = {}
+
+    def emit(subdir: str, name: str, df: pd.DataFrame | list[pd.DataFrame]) -> None:
+        if isinstance(df, list) and not df:
+            return
+        frame = pd.concat(df, ignore_index=True) if isinstance(df, list) else df
+        if "cluster_idx" in frame:
+            unavailable_cluster_tests[name] = int(frame["n_subjects"].lt(2).sum())
+        outputs.append(save_table(layout.table(subdir, name, cell, shift_s=shift_s), frame))
+
+    if shift_s == 0.0:
+        rep_df = stats.summarize_replication(
+            cell,
+            bundle["summary"],
+            bundle["components"],
+            bundle["sources"],
+            reference_components_by_band=ref_components,
+            reference_sources_by_band=ref_sources,
+        )
+        nm = rep_df.loc[rep_df["named"]]
+        replicated = {b: nm.loc[nm["band"] == b, "component"].astype(int).tolist() for b in bands}
+        urg_df = stats.evaluate_urgency_gate(
+            cell,
+            {
+                band: {
+                    "times": d["times"],
+                    "scores": d["class12_scores"],
+                    "names": d["class12_names"],
+                    "counts": d["class12_counts"],
+                }
+                for band, d in projs["enter"].items()
+            },
+            _iter_single_trial_lock(steps, subjects, "enter", ss.top_k),
+            replicated,
+        )
+        anat_df, parcel_df = stats.compute_anatomical_loadings(
+            cell, bundle["components"], bundle["sources"], replicated
+        )
+        naming_df = stats.build_naming_criteria(cell, rep_df, anat_df, parcel_df, urg_df)
+        for fname, frame in (
+            ("replication_summary.tsv", rep_df),
+            ("anatomical_loadings.tsv", anat_df),
+            ("parcel_loadings.tsv", parcel_df),
+            ("urgency_gate_slopes.tsv", urg_df),
+            ("naming_criteria.tsv", naming_df),
+        ):
+            emit("components", fname, frame)
+        emit(
+            "variance",
+            "projected_variance_by_lock.tsv",
+            stats.summarize_projected_variance({cell: bundle["variance"]}, top_k=ss.top_k),
+        )
+    else:
+        naming_df = load_table(
+            require_file(
+                layout.table("components", "naming_criteria.tsv", cell, shift_s=0.0),
+                purpose=f"{cell} unshifted naming_criteria.tsv; run the analysis at shift_s=0 first",
+            )
+        )
+        naming_df = naming_df.loc[naming_df["band"].isin(bands)].reset_index(drop=True)
+        rr = naming_df.loc[naming_df["replicated"].astype(bool)]
+        replicated = {b: sorted(map(int, rr.loc[rr["band"] == b, "component"])) for b in bands}
+
+    signs = {
+        (str(r.band), int(r.component)): float(r.display_sign)
+        for r in naming_df.itertuples(index=False)
+    }
+    is_urg = naming_df["gate_status"] == "primary"
+    urgency_named = {
+        b: naming_df.loc[is_urg & (naming_df["band"] == b), "component"].astype(int).tolist()
+        for b in bands
+    }
+
+    for lock_pos, lock in ((i, lk) for i, lk in enumerate(locks) if lk in projs):
+        lk_shift = shift_s if lock == "decision" else 0.0
+        eval_wins = const.SCORE_EVAL_WINDOWS_S if (lock == "enter" and shift_s == 0.0) else None
+        emit(
+            "timecourses",
+            f"lock-{lock}_clusters.tsv",
+            stats.compute_lock_timecourse_clusters(
+                lock,
+                projs[lock],
+                replicated,
+                display_signs=signs,
+                time_shift_s=lk_shift,
+                eval_windows_s=eval_wins,
+                seed=const.CLUSTER_PERMUTATION_SEED + lock_pos * 10,
+                n_jobs=workers,
+            ),
+        )
+    if cell in const.FAST_SLOW_CELLS and any(urgency_named.values()):
+        trials = stats.trial_scores(
+            _iter_commitment_dt_subjects(steps, subjects, ss.top_k),
+            urgency_named,
+            signs,
+            time_shift_s=shift_s,
+        )
+        order_path = DerivativeLayout(ss.behavior_root, task=ss.task).behavior_analysis(
+            "conditionorder"
+        )
+        order_df = load_table(require_file(order_path, purpose="behaviour block order"))
+        first_condition = dict(zip(order_df["subject"], order_df["first_condition"]))
+        reg_df, slopes_df = stats.compute_commitment_dt_regression(
+            cell, trials, time_shift_s=shift_s
+        )
+        for name, frame in (
+            (
+                "shared_quintile_fast_vs_slow.tsv",
+                stats.compute_shared_quintile_fast_vs_slow(trials),
+            ),
+            (
+                "shared_quintile_fast_vs_slow_checks.tsv",
+                stats.compute_fast_slow_checks(trials, first_condition),
+            ),
+            ("shared_quintile_fast_vs_slow_bins.tsv", stats.compute_fast_slow_bins(trials)),
+            ("commit_level_vs_dt.tsv", reg_df),
+            ("commit_level_vs_dt_slopes.tsv", slopes_df),
+        ):
+            emit("timecourses", name, frame)
+
+    return outputs, {
+        "n_replicated": sum(len(v) for v in replicated.values()),
+        "n_urgency_primary": int(is_urg.sum()),
+        "untestable_cluster_tests": unavailable_cluster_tests,
+        "n_outputs": len(outputs),
+    }
+
+
+def run_state_space_analysis(
+    config: StateSpaceAnalysisConfig, *, config_path: str | Path | None = None, n_jobs: int = 1
+) -> WorkflowResult:
+    """Write the loading, naming, variance, time-course and decision-time tables of each cell."""
+    t0, started_utc = time.perf_counter(), datetime.now(timezone.utc).isoformat()
+    env_at_start = runtime_provenance(packages=STATE_SPACE_PACKAGES)
+    workers = resolve_n_jobs(n_jobs)
+    layout = StateSpaceAnalysisLayout(config.resolved_analysis_root)
+    ss = config.state_space
+
+    shifted = config.shift_s != 0.0
+    target_cells = [c for c in config.cells if not shifted or c in const.FULL_STATE_SPACE_CELLS]
+
+    default_cell = const.DEFAULT_STATE_SPACE_CELL
+    ref_comp: dict[str, np.ndarray] | None = None
+    ref_src: dict[str, list[str]] | None = None
+    if any(c != default_cell for c in target_cells) and not shifted:
+        ref_steps = StateSpaceLayout(ss.output_root)
+        ref_comp, ref_src = {}, {}
+        for band in ss.bands:
+            ref_path = require_file(
+                ref_steps.pca_band(band=band), purpose=f"Reference {default_cell} {band} pca.h5"
+            )
+            with h5py.File(ref_path, "r") as h:
+                ref_comp[band] = h["components"][:]
+                ref_src[band] = _read_strs(h["sources"])
+
+    outputs: list[Path] = [_write_dataset_description(layout.output_root)]
+    for cell in target_cells:
+        is_ref = cell == default_cell
+        cell_out, health = _run_cell(
+            config,
+            layout,
+            cell,
+            ref_components=None if is_ref else ref_comp,
+            ref_sources=None if is_ref else ref_src,
+            workers=workers,
+        )
+        outputs += cell_out
+        outputs.append(
+            write_step_provenance(
+                StateSpaceLayout(layout.cell_dir(cell, shift_s=config.shift_s)),
+                step="state_space_analysis",
+                config=config,
+                config_path=config_path,
+                elapsed_s=time.perf_counter() - t0,
+                started_utc=started_utc,
+                env_at_start=env_at_start,
+                health={
+                    "cell": cell,
+                    "shift_s": config.shift_s,
+                    "n_jobs": workers,
+                    "seeds": {"clusters": const.CLUSTER_PERMUTATION_SEED},
+                    **health,
+                },
+            )
+        )
+    return WorkflowResult(
+        stage="state_space_analysis", outputs=tuple(outputs), settings=config.to_dict()
+    )
+
+
+__all__ = ["run_state_space_analysis"]

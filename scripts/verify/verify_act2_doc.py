@@ -9,6 +9,7 @@ from meg_tokens.behavior.analyses.evidence import (
     DISPLAY_BIN_SUBJECT_FRACTION,
     TEST_BIN_SUBJECT_FRACTION,
 )
+from meg_tokens.behavior.math.inference import t_confidence_interval
 
 
 root = group_beh()
@@ -20,7 +21,7 @@ def table(name):
 
 
 def check(label, actual, expected, tol):
-    if pd.isna(actual) or abs(float(actual) - expected) > tol:
+    if not abs(float(actual) - expected) <= tol:
         failures.append(f"{label}: derivative {actual} vs doc {expected}")
 
 
@@ -35,14 +36,16 @@ summary = table("summary")
 check("motor baseline min", summary["motor_baseline_ms"].min(), 367, 0.5)
 check("motor baseline max", summary["motor_baseline_ms"].max(), 574, 0.5)
 check("motor baseline mean", summary["motor_baseline_ms"].mean(), 449, 0.5)
-for column, mean, sem in (
-    ("mean_easy_spd", 0.792, 0.011),
-    ("mean_ambiguous_spd", 0.664, 0.013),
-    ("mean_misleading_spd", 0.647, 0.006),
+# 95% CI bounds: NaN until the doc table holds the rerun values; a failure prints them.
+for column, mean, ci95 in (
+    ("mean_easy_spd", 0.792, (np.nan, np.nan)),
+    ("mean_ambiguous_spd", 0.664, (np.nan, np.nan)),
+    ("mean_misleading_spd", 0.647, (np.nan, np.nan)),
 ):
     values = summary[column]
     check(f"{column} mean", values.mean(), mean, 5e-4)
-    check(f"{column} sem", values.std(ddof=1) / np.sqrt(len(values)), sem, 5e-4)
+    for bound, actual, expected in zip(("low", "high"), t_confidence_interval(values), ci95):
+        check(f"{column} ci95 {bound}", actual, expected, 5e-4)
 for contrast, delta, t, p, dz in (
     ("easy_vs_ambiguous", 0.129, 18.39, 3.1e-18, 3.25),
     ("easy_vs_misleading", 0.145, 18.52, 2.5e-18, 3.27),

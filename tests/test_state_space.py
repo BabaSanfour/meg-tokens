@@ -253,7 +253,6 @@ def test_condition_group_queries_select_expected_trials():
                 "trial_class_name": tc,
                 "choice_side": sn,
                 "chosen_side_label": sl,
-                "evidence_side_at_decision": "left" if sl == "right" else "right",
                 "isCorrect": tc != "misleading",
                 "primary_analysis_eligible": True,
             }
@@ -275,12 +274,6 @@ def test_condition_group_queries_select_expected_trials():
     assert select(C.TWELVE_CONDITION_QUERIES) == {
         name: [i] for i, name in enumerate(C.TWELVE_CONDITIONS)
     }
-    assert select(C.ERROR_EVIDENCE_SIDE_QUERIES) == {
-        "fast-err-ev_right": [5],
-        "fast-err-ev_left": [4],
-        "slow-err-ev_right": [11],
-        "slow-err-ev_left": [10],
-    }
     assert select(C.ERROR_CHOSEN_SIDE_QUERIES) == {
         "fast-err-ch_right": [4],
         "fast-err-ch_left": [5],
@@ -298,7 +291,6 @@ def test_queries_and_quintiles_exclude_ineligible_trials():
         choice_side=sides,
         chosen_side_label=["right" if s == 1 else "left" for s in sides],
         isCorrect=[i not in {1, 7, 10, 11, 12} for i in range(13)],
-        evidence_side_at_decision=["right"] * 5 + ["left"] * 5 + ["right", "left", "left"],
         dt_ms=dts + [10.0, 5000.0, 20.0],
         primary_analysis_eligible=[True] * 10 + [False, False, pd.NA],
     )
@@ -306,14 +298,7 @@ def test_queries_and_quintiles_exclude_ineligible_trials():
         selected = {int(i) for q in query_map.values() for i in trials.query(q).index}
         assert selected == set(range(10))
 
-    ev = {k: trials.query(q).index.tolist() for k, q in C.ERROR_EVIDENCE_SIDE_QUERIES.items()}
     ch = {k: trials.query(q).index.tolist() for k, q in C.ERROR_CHOSEN_SIDE_QUERIES.items()}
-    assert ev == {
-        "fast-err-ev_right": [1],
-        "fast-err-ev_left": [],
-        "slow-err-ev_right": [],
-        "slow-err-ev_left": [7],
-    }
     assert ch == {
         "fast-err-ch_right": [],
         "fast-err-ch_left": [1],
@@ -414,6 +399,24 @@ def test_step2_fit_and_project_end_to_end(tmp_path):
     _, health, basis = fit_state_space_basis(cfg, meg, run, subjects, workers=1)
     assert health["n_runs_total"] == 8
     assert health["n_runs_below_min_trials"] == 8
+    pca_summary = pd.read_csv(run.pca_summary(), sep="\t")
+    assert list(pca_summary.columns) == [
+        "band",
+        "component",
+        "n_regions",
+        "n_components_stored",
+        "evr",
+        "participation_ratio",
+        "split_half_median_abs_cos",
+        "split_half_q05_abs_cos",
+        "split_half_min_abs_cos",
+        "split_half_pass",
+        "named",
+    ]
+    assert_array_equal(pca_summary["named"], pca_summary["split_half_pass"])
+    with h5py.File(run.pca_replication(band="alpha"), "r") as h:
+        assert list(h) == ["split_half"]
+        assert h["split_half/abs_cosines"].shape == (2, 2)
     project_state_space_locks(cfg, meg, run, subjects, **basis, workers=1)
     mu = np.array([15.0, 10.0, 0.0, 0.0])
     comp = np.eye(2, 4)
@@ -430,23 +433,21 @@ def test_step2_fit_and_project_end_to_end(tmp_path):
 
 
 def test_pca_replication_applies_pass_thresholds(monkeypatch):
-    loo_cos = {"median_abs_cos": np.array([0.95, 0.85]), "min_abs_cos": np.array([0.85, 0.85])}
-    sh_cos = {"median_abs_cos": np.array([0.85, 0.85]), "q05_abs_cos": np.array([0.65, 0.55])}
-    monkeypatch.setattr(pca_mod, "leave_one_out_stability", lambda *_, **__: dict(loo_cos))
+    sh_cos = {
+        "median_abs_cos": np.array([0.85, 0.85, 0.75]),
+        "q05_abs_cos": np.array([0.65, 0.55, 0.65]),
+    }
     monkeypatch.setattr(pca_mod, "split_half_stability", lambda *_, **__: dict(sh_cos))
-    loo, sh = pca_replication(
+    sh = pca_replication(
         np.zeros((4, 2, 2, 3)),
-        np.eye(2, 3),
-        top_k=2,
-        loo_median_min=0.90,
-        loo_min_min=0.80,
+        np.eye(3),
+        top_k=3,
         n_splits=2,
         seed=0,
         split_half_median_min=0.80,
         split_half_q05_min=0.60,
     )
-    assert_array_equal(loo["passed"], [True, False])
-    assert_array_equal(sh["passed"], [True, False])
+    assert_array_equal(sh["passed"], [True, False, False])
 
 
 def test_state_space_config_validation(tmp_path):
