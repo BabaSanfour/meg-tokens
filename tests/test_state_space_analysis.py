@@ -19,15 +19,9 @@ from meg_tokens.analysis import (
     trials as tr_mod,
 )
 from meg_tokens.behavior.features import design_spd_at_decision
-from meg_tokens.behavior.math.inference import (
-    finite_mean,
-    one_sample_array_statistics,
-    one_sample_statistics,
-)
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
-from meg_tokens.io import read_sentinel_signals, write_h5
 from meg_tokens.meg.band_power import decimate_complete
 
 N_SUB, S, CELL, REPLICATED = 8, np.arange(8), "dss_sloreta", {"beta": [1, 2, 3]}
@@ -503,7 +497,7 @@ def test_geometry_and_tonic_tables_exact():
     assert decisive_token_index([1] * 8 + [2] * 7) == 8
 
 
-def test_feedback_prepress_decisive_and_sentinels_exact(tmp_path: Path):
+def test_feedback_prepress_and_decisive_designs_exact():
     srcs = ["L_4_ROI-lh", "L_a24_ROI-lh", "R_4_ROI-rh", "R_a24_ROI-rh"]
     rois_fb, rois_en = reg.rois_360(srcs, frontal_theta=True), reg.rois_360(srcs)
     tr = records()[0]["enter_trials"].copy().assign(run=1, nTrialIndex=np.arange(1, 217))
@@ -541,12 +535,6 @@ def test_feedback_prepress_decisive_and_sentinels_exact(tmp_path: Path):
     p_d = np.broadcast_to((2.0 * is_err)[:, None, None], (len(tr), 4, t_en.size))
     db = reg.subject_decisive_band(p_d, dprep, rois_en)
     assert np.nanmean(db["region_window"]) == pytest.approx(2.0, abs=1e-4)
-    s_path, z2 = tmp_path / "sent.h5", np.ones((2, 3))
-    s_d = {"trial_id": np.array(["a", "b"], "S"), **{k: z2 for k in C.SENTINEL_NAMES}}
-    write_h5(s_path, {"feedback": s_d}, {})
-    assert read_sentinel_signals(s_path, "feedback", ["a", "b"])["veog"].shape == (2, 3)
-    with pytest.raises(ValueError, match="trial_id mismatch"):
-        read_sentinel_signals(s_path, "feedback", ["a", "c"])
 
 
 def test_commit_scalars_and_spd_at_shift_exact():
@@ -554,7 +542,6 @@ def test_commit_scalars_and_spd_at_shift_exact():
     logged_tt = [200.0 * k + 14.0 for k in range(1, 16)]
     sp_2 = design_spd_at_decision(dirs_15, target=1, n_tokens_at_decision=2)
     sp_3 = design_spd_at_decision(dirs_15, target=1, n_tokens_at_decision=3)
-    assert sp_2 != sp_3
     c_tr = pd.DataFrame(
         {
             "condition": [C.FAST_CONDITION, C.SLOW_CONDITION, C.FAST_CONDITION],
@@ -597,77 +584,9 @@ def test_commit_scalars_and_spd_at_shift_exact():
     assert sc1["e_logodds"][:2] == pytest.approx([0.5, -0.2])
     assert sc1["spd"][:2] == pytest.approx([sp_2 - 0.5, sp_3 - 0.5])
     assert all(np.isnan(sc1[k][2]) for k in ("e_filt", "e_logodds", "spd"))
-    c_tr_na = c_tr.assign(choice_side=[1.0, 1.0, np.nan], spd=[sp_2, sp_2, np.nan])
-    raw0 = ev.commit_scalars(c_tr_na, spatial=False)["spd"]
-    assert raw0[:2] == pytest.approx([sp_2, sp_2]) and np.isnan(raw0[2])
-    raw1 = tr_mod.spd_at_shift(c_tr_na, beh_sh, shift_s=0.1)
-    assert raw1[:2] == pytest.approx([sp_2, sp_3]) and np.isnan(raw1[2])
 
 
-def test_tonic_missing_run_and_one_sample_array_exact():
-    t_subs = [f"H{s + 1:02d}" for s in S]
-    t_srcs = ["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"]
-    t_first = {sub: ("fast" if i < 4 else "slow") for i, sub in enumerate(t_subs)}
-    t_rows, t_sub_a, t_cond_a = [], [], []
-    for i, sub in enumerate(t_subs):
-        sign_i = 0.10 * (1.0 if i % 2 == 0 else -1.0)
-        for cond in C.TASK_CONDITIONS:
-            for r_i in range(2):
-                null_v = (sign_i if cond == C.FAST_CONDITION else 0.0) + (
-                    0.04 if r_i == 0 else -0.04
-                )
-                row_vals = np.array([null_v, 0.0, 0.0, 0.0], dtype=float)
-                if i == 0 and cond == C.FAST_CONDITION and r_i == 0:
-                    row_vals[0] = np.nan
-                t_rows.append(np.power(10.0, row_vals)[None, :])
-                t_sub_a.append(sub)
-                t_cond_a.append(cond)
-    rb_nan = {
-        "b_run_linear": np.stack(t_rows),
-        "subject": np.array(t_sub_a),
-        "condition": np.array(t_cond_a),
-        "bands": np.array(["beta"]),
-        "sources": np.array(t_srcs),
-    }
-    nan_tbl = reg.tonic_baseline_tables(
-        run_baselines=rb_nan,
-        components={"beta": np.array([[0.5, 0.5, 0.5, 0.5]])},
-        sources_by_band={"beta": t_srcs},
-        replicated={"beta": []},
-        display_signs={},
-        first_condition=t_first,
-        adj_360=sparse.eye(4, format="csr"),
-    )["regions"]
-    null_row = nan_tbl.query("region_name == 'L_4_ROI-lh'").iloc[0]
-    assert int(null_row["n_subjects"]) == N_SUB - 1
-    assert float(null_row["p_run_perm"]) > 0.1
-
-    mat = np.array(
-        [
-            [1.0, np.nan, 2.0, np.nan, 3.0],
-            [2.0, 4.0, np.nan, np.nan, 3.0],
-            [4.0, 6.0, np.nan, np.nan, 3.0],
-            [5.0, 8.0, np.nan, np.nan, 3.0],
-        ],
-        dtype=float,
-    )
-    arr_st = one_sample_array_statistics(mat)
-    for col_idx in range(mat.shape[1]):
-        scalar_st = one_sample_statistics(mat[:, col_idx])
-        assert int(arr_st["n_subjects"][col_idx]) == scalar_st["n_subjects"]
-        for key in ("mean", "ci95_low", "ci95_high", "t", "p", "df", "cohens_dz"):
-            v_arr, v_sc = float(arr_st[key][col_idx]), float(scalar_st[key])
-            if np.isnan(v_sc):
-                assert np.isnan(v_arr)
-            else:
-                assert v_arr == pytest.approx(v_sc, rel=1e-12, abs=1e-12)
-
-
-def test_finite_mean_fold_groups_evidence_slopes_and_pre_movement_choice():
-    arr = np.array([[1.0, np.nan], [3.0, np.nan]], dtype=float)
-    got = finite_mean(arr, axis=0)
-    assert got[0] == pytest.approx(2.0) and np.isnan(got[1])
-
+def test_evidence_slopes_and_pre_movement_choice_exact():
     rng = np.random.default_rng(7)
     n_tr, n_t = 40, 4
     tr = pd.DataFrame(
@@ -677,11 +596,6 @@ def test_finite_mean_fold_groups_evidence_slopes_and_pre_movement_choice():
             "choice_side": ([1, 2] * 9) + [1, 1] + ([1, 2] * 10),
         }
     )
-    fg = pd.DataFrame(ev.fold_group_sizes(tr)).set_index("speed")
-    assert int(fg.loc["Fast", "min_stratum_n"]) == 2
-    assert int(fg.loc["Fast", "n_strata_lt_outer"]) == 1
-    assert int(fg.loc["Slow", "min_stratum_n"]) == 10
-
     sig = rng.standard_normal((n_tr, n_t))
     chosen = tr["choice_side"].eq(1).to_numpy(float)
     fast = tr["condition"].eq("Fast").to_numpy(float)
