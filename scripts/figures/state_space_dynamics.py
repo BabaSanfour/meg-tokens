@@ -1,17 +1,16 @@
-"""State-space figures for separation, evidence-signal fits and cortical lateralization."""
+"""State-space figures for separation, trajectories, evidence-signal fits and lateralization."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 from coco_pipe.dim_reduction import apply_pca_score_baseline, window_mask
 import h5py
 from matplotlib.axes import Axes
 from matplotlib.colors import Normalize, to_rgb
 from matplotlib.lines import Line2D
-from matplotlib.ticker import FormatStrFormatter, MaxNLocator, MultipleLocator
+from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import blended_transform_factory
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
@@ -19,7 +18,7 @@ import numpy as np
 import pandas as pd
 from scipy.ndimage import uniform_filter1d
 
-from meg_tokens.behavior.math.inference import t_confidence_interval, within_participant_ci95
+from meg_tokens.behavior.math.inference import t_confidence_interval
 from meg_tokens.core import constants as const
 from meg_tokens.io import (
     StateSpaceAnalysisLayout as Layout,
@@ -38,15 +37,33 @@ from behavior_figure1 import (
     paper_style,
     significance_marker,
 )
+from state_space import (
+    DF,
+    _component,
+    _condition_curves,
+    _draw_cluster_bars,
+    _matched_bin_lines,
+    _mean_ci_point,
+    _paired_slopes,
+    _replicated_pairs,
+    _speed_key,
+    _where,
+)
 
-DF = pd.DataFrame
-Pair = tuple[str, int]
 LOCK_LABELS = {"decision": "Commitment", "enter": "Press", "decision_minus_enter": "Difference"}
 REGRESSORS = {
-    "spd_spatial": ("Success probability", style.SPEED_COLORS["Slow"]),
-    "e_filt_spatial": ("Low-pass filtered evidence", style.SPEED_COLORS["Fast"]),
+    "spd_spatial": ("Success probability", "#8c5a2b"),
+    "e_filt_spatial": ("Low-pass filtered evidence", "#00666e"),
 }
-ROI_LABELS = {"M1_S1": "M1/S1", "PMd": "PMd", "visual": "Visual cortex"}
+ROI_LABELS = {
+    "M1_S1": "M1/S1",
+    "PMd": "PMd",
+    "pre_SMA": "Pre-SMA",
+    "mid_cingulate": "Mid cingulate",
+    "ACC": "ACC",
+    "anterior_insula": "Anterior insula",
+    "visual": "Visual cortex",
+}
 FRAME_LABELS = {
     "evidence_window": "Side leading at commitment",
     "leading_timevarying": "Side leading at each sample",
@@ -59,159 +76,6 @@ HEMISPHERE_LABELS = {
     "contra_minus_ipsi": "Contralateral − ipsilateral",
     "bilateral": "Bilateral",
 }
-SLOPE_LABEL = "Slope on log\ndecision time (a.u.)"
-
-
-def _where(df: DF, **eq: Any) -> DF:
-    if df.empty:
-        return df
-    mask = pd.Series(True, index=df.index)
-    for col, val in eq.items():
-        mask &= df[col].eq(val)
-    return df.loc[mask]
-
-
-def _component(naming_df: DF, band: str, comp: int) -> tuple[str, float]:
-    """Title ("β PC1", with the assigned name in quotes) and display sign of one component."""
-    sub = _where(naming_df, band=band, component=comp)
-    labels = [
-        f'"{lbl}"'
-        for lbl in _where(sub, gate_status="primary")["assigned_quoted_label"].dropna().astype(str)
-        if lbl
-    ]
-    title = " ".join([f"{style.BAND_SYMBOLS.get(band, band)} PC{comp}", " / ".join(labels)])
-    sign = float(sub["display_sign"].iloc[0]) if not sub.empty else 1.0
-    return title.strip(), sign
-
-
-def _replicated_pairs(naming_df: DF) -> list[Pair]:
-    sub = _where(naming_df, replicated=True).drop_duplicates(["band", "component"])
-    order = {b: i for i, b in enumerate(const.BAND_NAMES)}
-    return sorted(
-        [(str(r.band), int(r.component)) for r in sub.itertuples(index=False)],
-        key=lambda item: (order.get(item[0], 99), item[1]),
-    )
-
-
-def _condition_curves(
-    ax: Axes, times: np.ndarray, curves: Sequence[tuple[np.ndarray, dict]]
-) -> None:
-    """Mean curves with within-participant 95% CI bands (Cousineau–Morey) across the curves.
-
-    Each curve is a (participants × time) array with its line keywords (color, ls, label).
-    """
-    stack = np.stack([vals for vals, _ in curves], axis=1)
-    half = within_participant_ci95(stack)
-    with np.errstate(all="ignore"):
-        means = np.nanmean(stack, axis=0)
-    for mean, hw, (_, kw) in zip(means, half, curves, strict=True):
-        ax.plot(times, mean, **kw)
-        ax.fill_between(times, mean - hw, mean + hw, color=kw["color"], alpha=0.14, lw=0)
-
-
-def _draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> None:
-    if clusters_df.empty:
-        return
-    sig = clusters_df.loc[
-        clusters_df["q_fdr"].lt(const.FDR_ALPHA) & clusters_df["p_cluster"].lt(const.FDR_ALPHA)
-    ]
-    ymin, ymax = ax.get_ylim()
-    span = ymax - ymin
-    for row_i, (contrast, col) in enumerate(colors.items()):
-        y_bar = ymin + (0.04 + 0.035 * row_i) * span
-        for row in sig.loc[sig["contrast"] == contrast].itertuples(index=False):
-            ax.plot([row.t_start_s, row.t_end_s], [y_bar, y_bar], color=col, lw=1.8)
-
-
-def _matched_bin_lines(ax: Axes, bins_df: DF, *, by_speed: bool = False) -> np.ndarray:
-    """Fast and Slow means per matched decision-time bin, within-participant 95% CI bars.
-
-    Uses the participants with a value in every bin for both blocks; x is each bin's mean
-    decision time, calculated per block when by_speed is true. Returns (participants, speed, bin).
-    """
-    scores = bins_df.pivot(index="subject", columns=["speed", "bin"], values="mean_score")
-    scores = scores.dropna()
-    if scores.empty or not set(const.TASK_CONDITIONS).issubset(scores.columns.get_level_values(0)):
-        return np.empty((0, len(const.TASK_CONDITIONS), 0))
-    stack = np.stack([scores[sp].to_numpy() for sp in const.TASK_CONDITIONS], axis=1)
-    half = within_participant_ci95(stack.reshape(len(scores), -1)).reshape(stack.shape[1:])
-    in_stack = bins_df["subject"].isin(scores.index)
-    keys = ["speed", "bin"] if by_speed else ["bin"]
-    bin_dt = bins_df.loc[in_stack].groupby(keys)["mean_dt_s"].mean()
-    for sp_i, (speed, offset) in enumerate(zip(const.TASK_CONDITIONS, (-0.012, 0.012))):
-        ax.errorbar(
-            (bin_dt[speed] if by_speed else bin_dt).to_numpy() + offset,
-            stack[:, sp_i].mean(axis=0),
-            yerr=half[sp_i],
-            color=style.SPEED_COLORS[speed],
-            marker="o",
-            ms=3.5,
-            lw=1.2,
-            elinewidth=0.85,
-            capsize=0,
-        )
-    ax.set(xlabel="Decision time (s)")
-    ax.xaxis.set_major_locator(MultipleLocator(0.5))
-    ax.xaxis.set_major_formatter(FormatStrFormatter("%.1f"))
-    ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
-    return stack
-
-
-def _mean_ci_point(ax: Axes, x: float, mean: float, low: float, high: float, p: float) -> None:
-    """Group mean with its 95% CI and the significance marker of ``p`` above it."""
-    ax.errorbar(
-        [x],
-        [mean],
-        yerr=[[mean - low], [high - mean]],
-        color="black",
-        marker="o",
-        ms=3.5,
-        elinewidth=0.9,
-        capsize=0,
-    )
-    ax.annotate(
-        significance_marker(p),
-        (x, high),
-        xytext=(0, 2),
-        textcoords="offset points",
-        ha="center",
-        va="bottom",
-    )
-
-
-def _speed_key() -> list[tuple[dict[str, Any], str]]:
-    return [({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS]
-
-
-def _paired_slopes(ax: Axes, slopes: DF, tests: DF) -> None:
-    """Participant slopes at commitment and press, with their paired comparison."""
-    levels = ["commit_level", "press_level"]
-    wide = slopes.reindex(columns=levels).to_numpy(dtype=float)
-    ax.plot([0, 1], wide.T, color=GREY, lw=0.4, alpha=0.6, marker="o", ms=2.2, mew=0)
-    for x, level in zip((-0.3, 1.3), levels, strict=True):
-        row = tests.loc[level]
-        _mean_ci_point(
-            ax, x, row["mean_beta_log_dt"], row["ci95_low"], row["ci95_high"], row["p_holm"]
-        )
-    y_lo, y_hi = ax.get_ylim()
-    span = y_hi - y_lo
-    top = y_hi + 0.08 * span
-    ax.plot([0, 0, 1, 1], [top - 0.03 * span, top, top, top - 0.03 * span], color="black", lw=0.6)
-    ax.text(
-        0.5,
-        top,
-        significance_marker(tests.loc["commit_minus_press", "p_holm"]),
-        ha="center",
-        va="bottom",
-    )
-    ax.set(
-        ylim=(y_lo, top + 0.15 * span),
-        xlim=(-0.6, 1.6),
-        xticks=[0, 1],
-        xticklabels=["Commitment", "Press"],
-        ylabel=SLOPE_LABEL,
-    )
-    ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
 
 
 def _forest(ax: Axes, table: DF, labels: Sequence[str], value: str, passed: pd.Series) -> None:
@@ -264,7 +128,8 @@ def separation_figure(layout: Layout, steps: Steps, naming: DF, out: Path, press
     if not pairs:
         return []
     titles = [_component(naming, b, c)[0] for b, c in pairs]
-    levels, gaps = ["urgency_band", "urgency_component"], ["choice_band", "choice_component"]
+    levels = ["level_band", "level_component"]
+    gaps = ["separation_band", "separation_component"]
     wide = table.pivot(index=levels, columns=gaps)
     slopes, qs = (
         wide[col].reindex(index=pairs, columns=pairs).to_numpy() for col in ("mean_slope", "q_fdr")
@@ -329,7 +194,7 @@ def separation_figure(layout: Layout, steps: Steps, naming: DF, out: Path, press
 
 
 def class_paths_figure(
-    layout: Layout, out: Path, cell: str, *, smooth_s: float = 0.2
+    layout: Layout, out: Path, cell: str, *, smooth_s: float = const.CLASS_PATH_SMOOTH_S
 ) -> list[Path]:
     axes = load_table(layout.table("trajectories", "class_paths_3d_axes.tsv", cell))
     if axes.empty:
@@ -434,8 +299,10 @@ def evidence_comparison_figure(layout: Layout, naming: DF, out: Path, surfaces, 
             _forest(ax, rows, labels, "mean_cv_r2", rows["passed"])
             ax.set(title=name, xlabel="Cross-validated R²")
         labels = [
-            f"{style.BAND_SYMBOLS[r.band]} {ROI_LABELS.get(r.target, r.target)}"
-            for r in contrasts.itertuples()
+            _component(naming, r.band, int(r.target.removeprefix("PC")))[0]
+            if r.target_type == "component"
+            else f"{style.BAND_SYMBOLS[r.band]} {ROI_LABELS[r.target]}"
+            for r in contrasts.itertuples(index=False)
         ]
         _forest(axs[2], contrasts, labels, "mean_delta_r2", contrasts["q_fdr"].lt(const.FDR_ALPHA))
         axs[2].set(title="Filtered evidence − success probability", xlabel="Difference in R²")
@@ -458,9 +325,9 @@ def roi_lateralization_figure(
         specs = [("beta", "choice", roi) for roi in const.MOTOR_BETA_ROIS]
         stem = "motor_choice_lateralization"
     else:
-        specs = [("alpha", frame, "visual") for frame in const.STIMULUS_MODES[:3]]
+        specs = [("alpha", frame, "visual") for frame in FRAME_LABELS]
         stem = "visual_stimulus_lateralization"
-    bar_colors = {"balanced_vs_zero": style.INK, "fast_minus_slow": style.SPEED_COLORS["Fast"]}
+    bar_colors = {"balanced_vs_zero": style.INK, "fast_minus_slow": style.INK_MUTED}
     with style.apply_paper_panel_style():
         fig, axes = style.figure_grid(len(specs), 3, panel_height_in=1.55)
         for row_i, (band, frame, roi) in enumerate(specs):
@@ -490,7 +357,7 @@ def roi_lateralization_figure(
             _forest(ax, d, labels, "mean_r", d["q_fdr"].lt(const.FDR_ALPHA))
             ax.set(xlim=(-1, 1), xlabel="Correlation with component (r)")
         key = [
-            Line2D([], [], color=color, label=label)
+            Line2D([], [], color=color, lw=3.5, solid_capstyle="butt", label=label)
             for color, label in zip(
                 bar_colors.values(),
                 ("Lateralization vs zero", "Fast − Slow"),
@@ -507,13 +374,14 @@ def motor_beta_by_dt_figure(layout: Layout, out: Path):
     rois = _where(
         load_table(layout.table("lateralization", "commit_power_vs_dt_rois.tsv")), band="beta"
     )
-    colors = {"contra": style.SPEED_COLORS["Fast"], "ipsi": "#2a78d6"}
+    colors = {"contra": "#00666e", "ipsi": GREY}
     with style.apply_paper_panel_style():
         fig, axes = style.figure_grid(1, 3, panel_height_in=3.2)
         for ax, roi in zip(axes[0], const.MOTOR_BETA_ROIS):
             for (measure, lock), rows in _where(bins, roi_group=roi).groupby(
                 ["hemisphere_measure", "lock"]
             ):
+                rows = rows.sort_values("quintile")
                 ax.errorbar(
                     rows["mean_dt_s"],
                     rows["mean_value"],
@@ -617,7 +485,7 @@ def visual_check_figure(layout: Layout, steps: Steps, naming: DF, out: Path, sur
             with h5py.File(steps.pca_band(band=band), "r") as handle:
                 enter = handle["projections/enter"]
                 t = enter["times"][:]
-                keep = window_mask(t, (-1.0, 0.5), tol=const.WINDOW_TOL_S)
+                keep = window_mask(t, const.VISUAL_CHECK_WINDOW_S, tol=const.WINDOW_TOL_S)
                 means = sign * np.nanmean(enter["class12_scores"][:, :, :, comp - 1], axis=0)
                 for name, vals in zip(enter["class12_names"].asstr()[:], means, strict=True):
                     _, cls, side = name.split("-")
@@ -627,14 +495,7 @@ def visual_check_figure(layout: Layout, steps: Steps, naming: DF, out: Path, sur
                 for lock, key, names, color, ls, label in (
                     ("enter", "fit_scores", handle["fit_groups"], style.INK, "-", "Press"),
                     ("decision", "fit_scores", handle["fit_groups"], style.INK, "--", "Commitment"),
-                    (
-                        "enter",
-                        "err_ch_scores",
-                        enter["err_ch_names"],
-                        style.SPEED_COLORS["Fast"],
-                        "-",
-                        "Errors · press",
-                    ),
+                    ("enter", "err_ch_scores", enter["err_ch_names"], GREY, "-", "Errors · press"),
                 ):
                     grp = handle[f"projections/{lock}"]
                     scores = sign * grp[key][:, :, :, comp - 1]
@@ -749,14 +610,20 @@ def evidence_lag_figure(layout: Layout, naming: DF, out: Path):
     )
     vif = load_table(layout.table("evidence_regressors", "collinearity_vif.tsv"))
     pcs = _replicated_pairs(naming)
-    colors = dict(zip(pcs, plt.get_cmap("tab20").colors))
+    palette = plt.get_cmap("tab20").colors
+    styles = ("-", "--", ":", "-.")
+    pc_kw = {
+        key: {"color": palette[i % len(palette)], "ls": styles[i // len(palette) % len(styles)]}
+        for i, key in enumerate(pcs)
+    }
     with style.apply_paper_panel_style():
         fig, axs = style.figure_grid(1, 3, panel_height_in=2.65)
         for ax, (reg, (name, _)) in zip(axs[0], REGRESSORS.items()):
             for key, d in _where(cv, regressor=reg).groupby(["band", "component"]):
-                ax.plot(d["lag_ms"], d["mean_cv_r2"], color=colors[key], lw=0.7)
+                kw = pc_kw[key]
+                ax.plot(d["lag_ms"], d["mean_cv_r2"], lw=0.7, **kw)
                 ax.fill_between(
-                    d["lag_ms"], d["ci95_low"], d["ci95_high"], color=colors[key], alpha=0.1, lw=0
+                    d["lag_ms"], d["ci95_low"], d["ci95_high"], color=kw["color"], alpha=0.1, lw=0
                 )
             ax.set(title=name, xlabel="Lag (ms)", ylabel="Cross-validated R²")
         ax = axs[0, 2]
@@ -772,38 +639,56 @@ def evidence_lag_figure(layout: Layout, naming: DF, out: Path):
         ax.set(title="Regressor overlap", xlabel="Lag (ms)", ylabel="Variance inflation factor")
         ax.legend(fontsize=5)
         key = [
-            Line2D([], [], color=colors[b, c], label=f"{style.BAND_SYMBOLS[b]} PC{c}")
-            for b, c in pcs
+            Line2D([], [], **pc_kw[b, c], label=f"{style.BAND_SYMBOLS[b]} PC{c}") for b, c in pcs
         ]
         fig.legend(handles=key, loc="outside upper center", ncols=5)
         return style.save_panel(fig, out, "evidence_lag_profiles")
 
 
-def lateralization_maps(layout: Layout, out: Path, surfaces, sources, *, slopes: bool):
-    if slopes:
-        maps = load_table(layout.table("lateralization", "commit_power_vs_dt_maps.tsv"))
-        maps = _where(maps.loc[maps["cluster_p"].lt(const.FDR_ALPHA)], lock="decision")
-        rows = [
-            (
-                f"{style.BAND_SYMBOLS[b]}\n{HEMISPHERE_LABELS[m]}",
-                _where(maps, band=b, hemisphere_measure=m).set_index("unit_name")["mean_slope"],
-            )
-            for b in const.BAND_NAMES
-            for m in ("unflipped", "contra", "ipsi", "contra_minus_ipsi")
-        ]
-        stem, label = "commit_power_vs_dt_maps", "Slope on log decision time (dB)"
-    else:
-        clusters = _where(
-            load_table(layout.table("lateralization", "frame_choice_clusters.tsv")),
-            lock="enter",
-            contrast="balanced_vs_zero",
-        )
-        rows = [
-            (style.BAND_SYMBOLS[b], _cluster_values(_where(clusters, band=b), "mean_diff_db"))
-            for b in const.BAND_NAMES
-        ]
-        stem, label = "chosen_hand_lateralization_maps", "Contralateral − ipsilateral (dB)"
+def _save_surface_map(
+    out: Path, stem: str, rows: Sequence[tuple[str, pd.Series]], surfaces, sources, label: str
+) -> tuple[Path, Path]:
     with style.apply_paper_panel_style():
         fig, axes = style.figure_grid(len(rows), len(surface.VIEWS), panel_height_in=0.62)
         _surface_rows(fig, axes, rows, surfaces, sources, label)
         return style.save_panel(fig, out, stem)
+
+
+def chosen_hand_lateralization_maps_figure(layout: Layout, out: Path, surfaces, sources):
+    clusters = _where(
+        load_table(layout.table("lateralization", "frame_choice_clusters.tsv")),
+        lock="enter",
+        contrast="balanced_vs_zero",
+    )
+    rows = [
+        (style.BAND_SYMBOLS[b], _cluster_values(_where(clusters, band=b), "mean_diff_db"))
+        for b in const.BAND_NAMES
+    ]
+    return _save_surface_map(
+        out,
+        "chosen_hand_lateralization_maps",
+        rows,
+        surfaces,
+        sources,
+        "Contralateral − ipsilateral (dB)",
+    )
+
+
+def commit_power_vs_dt_maps_figure(layout: Layout, out: Path, surfaces, sources):
+    maps = _where(
+        load_table(layout.table("lateralization", "commit_power_vs_dt_maps.tsv")), lock="decision"
+    )
+    maps = maps.loc[
+        maps["cluster_p"].lt(const.FDR_ALPHA) & maps["cluster_q_fdr"].lt(const.FDR_ALPHA)
+    ]
+    rows = [
+        (
+            f"{style.BAND_SYMBOLS[b]}\n{HEMISPHERE_LABELS[m]}",
+            _where(maps, band=b, hemisphere_measure=m).set_index("unit_name")["mean_slope"],
+        )
+        for b in const.BAND_NAMES
+        for m in ("unflipped", "contra", "ipsi", "contra_minus_ipsi")
+    ]
+    return _save_surface_map(
+        out, "commit_power_vs_dt_maps", rows, surfaces, sources, "Slope on log decision time (dB)"
+    )
