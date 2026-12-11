@@ -34,6 +34,46 @@ from meg_tokens.io import index_by_name
 SPATIAL_RENAME = {"n_regions": "n_pairs", "peak_region": "peak_pair", "regions": "pairs"}
 
 
+def decimate_complete(
+    data: np.ndarray,
+    factor: int = const.LATERALIZATION_DECIMATE_FACTOR,
+    *,
+    axis: int = -1,
+    item_axes: tuple[int, ...] = (0,),
+) -> tuple[np.ndarray, np.ndarray]:
+    """Downsample along ``axis`` after dropping items with any missing sample.
+
+    Items indexed by ``item_axes`` that contain any non-finite value are dropped before
+    ``scipy.signal.decimate`` (whose zero-phase recursive filter would otherwise spread one
+    gap across the whole epoch) and returned as ``NaN``. Returns ``(decimated, dropped_mask)``.
+    """
+    arr = np.asarray(data, dtype=float)
+    norm_axis = axis % arr.ndim
+    norm_items = tuple(ax % arr.ndim for ax in item_axes)
+    check_axes = tuple(ax for ax in range(arr.ndim) if ax not in norm_items)
+    complete = np.isfinite(arr).all(axis=check_axes)
+    out_shape = list(arr.shape)
+    out_shape[norm_axis] = (arr.shape[norm_axis] + factor - 1) // factor
+    if complete.all():
+        return signal.decimate(arr, factor, axis=norm_axis, zero_phase=True), ~complete
+    out = np.full(out_shape, np.nan, dtype=float)
+    if not complete.any():
+        return out, ~complete
+    other_axes = [ax for ax in range(arr.ndim) if ax not in norm_items]
+    perm = [*norm_items, *other_axes]
+    trans = np.transpose(arr, perm)
+    item_shape = trans.shape[: len(norm_items)]
+    flat = trans.reshape(-1, *trans.shape[len(norm_items) :])
+    valid_idx = np.flatnonzero(complete.ravel())
+    dec_valid = signal.decimate(
+        flat[valid_idx], factor, axis=1 + other_axes.index(norm_axis), zero_phase=True
+    )
+    flat_out = np.full((flat.shape[0], *dec_valid.shape[1:]), np.nan, dtype=float)
+    flat_out[valid_idx] = dec_valid
+    out = np.transpose(flat_out.reshape(*item_shape, *dec_valid.shape[1:]), np.argsort(perm))
+    return out, ~complete
+
+
 def roi_columns(stems: Sequence[str]) -> dict[str, np.ndarray]:
     """Pair positions of every cortical region."""
     return {
@@ -572,7 +612,7 @@ def alignment_curves(
                 ],
                 axis=1,
             )
-            right_left.append(signal.decimate(rl, const.LATERALIZATION_DECIMATE_FACTOR, axis=2))
+            right_left.append(decimate_complete(rl, axis=2, item_axes=(0, 1))[0])
         pc_curves["choice", band] = _concat_locks(right_left)
     if full and pc_lat is not None:
         for frame in ("evidence_window", "token_by_token"):
@@ -589,6 +629,7 @@ __all__ = [
     "cluster_rows",
     "commit_dt_tables",
     "curve_table",
+    "decimate_complete",
     "fit_log_dt_slope",
     "frame_cluster_table",
     "hemisphere_lateralization",

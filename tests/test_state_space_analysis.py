@@ -268,6 +268,13 @@ def test_evidence_cv_r2_and_lateralization_exact():
     assert half_s["subject"].tolist() == dt_r.index.tolist()
     assert half_s["half_peak_s"].to_numpy() == pytest.approx(t_r[1:5])
     assert half_s["mean_dt_s"].to_numpy() == pytest.approx(dt_r.to_numpy())
+    t_hi = np.arange(60, dtype=float)
+    raw_dec = np.stack([np.sin(0.1 * t_hi), np.cos(0.1 * t_hi)], axis=0)[:, None, :]
+    raw_dec[1, 0, 50] = np.nan
+    dec_out, dropped = lat.decimate_complete(raw_dec, factor=6)
+    assert dropped.tolist() == [False, True]
+    assert np.isfinite(dec_out[0]).all() and np.isnan(dec_out[1]).all()
+    assert dec_out[0] == pytest.approx(lat.decimate_complete(raw_dec[:1], factor=6)[0][0])
 
 
 def test_separation_scaling_and_class_paths_3d_exact():

@@ -15,7 +15,6 @@ from coco_pipe.utils import resolve_n_jobs, run_task_batch
 import h5py
 import numpy as np
 import pandas as pd
-from scipy import signal
 
 from meg_tokens.analysis import evidence_regressors as evidence
 from meg_tokens.analysis import lateralization, state_space_regional as regional
@@ -329,6 +328,7 @@ def _prepare_lock_context(
 
 
 def _subject_band_power(
+    subject: str,
     band: str,
     lock: str,
     power_ds: h5py.Dataset,
@@ -341,13 +341,26 @@ def _subject_band_power(
     acc: dict[str, Any],
 ) -> None:
     """Compute one band's decimated power, lateralization, slopes, and regional outputs."""
-    decimate = partial(signal.decimate, q=const.LATERALIZATION_DECIMATE_FACTOR, zero_phase=True)
     ref = inputs.refs[lock][:, inputs.bands.index(band)] if inputs.refs else inputs.centers[band]
     dc, _ = load_band_container(
         power_ds, band_idx, cortex, lk["tr"], measure=ctx.config.measure, baseline_ref=ref
     )
-    power = decimate(dc.data.to_numpy()).astype(np.float32)
-    del dc
+    power_dec, dropped = lateralization.decimate_complete(dc.data.to_numpy())
+    power = power_dec.astype(np.float32)
+    del dc, power_dec
+    score_dropped = (
+        int(lk["pc_dropped"][lk["pc_bands"][band]].sum()) if lk["pc_dropped"] is not None else pd.NA
+    )
+    acc["dropped_trials"].append(
+        {
+            "subject": subject,
+            "lock": lock,
+            "band": band,
+            "n_trials_total": int(dropped.size),
+            "n_trials_dropped": int(dropped.sum()),
+            "n_score_trials_dropped": score_dropped,
+        }
+    )
     if lock == "feedback":
         bas = ctx.feedback_basis.get(band) if ctx.feedback_basis else None
         acc["feedback"][band] = regional.subject_feedback_band(
@@ -400,7 +413,6 @@ def _subject_lock_power(
 ) -> None:
     """Process one lock's cortical power across bands for one participant."""
     q = const.LATERALIZATION_DECIMATE_FACTOR
-    decimate = partial(signal.decimate, q=q, zero_phase=True)
     with h5py.File(band_power_path(inputs.meg, ctx.config, subject, lock), "r") as handle:
         dec_times = handle["times"][:][::q]
         lk = _prepare_lock_context(lock, dec_times, inputs, ctx, acc)
@@ -408,10 +420,12 @@ def _subject_lock_power(
         lk["rois_enter"] = {k: v for k, v in ctx.rois_fb.items() if k != "frontal_theta"}
         band_pos = index_by_name(read_hdf5_strings(handle["bands"]))
         cortex = ~np.isin(read_hdf5_strings(handle["sources"]), VOLUME_LABELS)
-        lk["pc"] = lk["pc_bands"] = lk["window"] = None
+        lk["pc"] = lk["pc_dropped"] = lk["pc_bands"] = lk["window"] = None
         if lk["fit_evidence"] or lk["align_evidence"]:
             scores = inputs.lock_records[lock]
-            lk["pc"] = decimate(scores["scores"], axis=2)
+            lk["pc"], lk["pc_dropped"] = lateralization.decimate_complete(
+                scores["scores"], axis=2, item_axes=(0, 1)
+            )
             lk["pc_bands"] = index_by_name(scores["bands"])
         if lk["fit_evidence"]:
             lk["window"] = window_mask(
@@ -421,7 +435,17 @@ def _subject_lock_power(
             acc["model_times"] = dec_times[lk["window"]]
         for band in ctx.config.bands:
             _subject_band_power(
-                band, lock, handle["power"], band_pos[band], cortex, dec_times, lk, inputs, ctx, acc
+                subject,
+                band,
+                lock,
+                handle["power"],
+                band_pos[band],
+                cortex,
+                dec_times,
+                lk,
+                inputs,
+                ctx,
+                acc,
             )
 
 
@@ -491,6 +515,7 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "prepress_dt": {},
         "decisive": {},
         "decisive_meta": {},
+        "dropped_trials": [],
         "targets": [],
         "evidence_scores": [],
     }
@@ -517,6 +542,7 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "prepress_dt": acc["prepress_dt"],
         "decisive": acc["decisive"],
         "decisive_meta": acc["decisive_meta"],
+        "dropped_trials": acc["dropped_trials"],
     }
 
 
@@ -964,6 +990,27 @@ def _cell_geometry_and_regional(
             emitter.emit("prepress_dt", f"decisive_token_slow_errors_{key}.tsv", df)
 
 
+def _emit_dropped_trials(results: list[dict[str, Any]], emitter: _TableEmitter) -> dict[str, Any]:
+    cols = [
+        "subject",
+        "lock",
+        "band",
+        "n_trials_total",
+        "n_trials_dropped",
+        "n_score_trials_dropped",
+    ]
+    dropped_df = pd.DataFrame(
+        [row for res in results for row in res["dropped_trials"]], columns=cols
+    )
+    emitter.emit("decimation", "dropped_trial_bands.tsv", dropped_df)
+    return {
+        "total_dropped": int(dropped_df["n_trials_dropped"].sum()),
+        "total_pairs": int(dropped_df["n_trials_total"].sum()),
+        "by_lock": dropped_df.groupby("lock")["n_trials_dropped"].sum().astype(int).to_dict(),
+        "by_band": dropped_df.groupby("band")["n_trials_dropped"].sum().astype(int).to_dict(),
+    }
+
+
 def _run_cell(
     config: StateSpaceAnalysisConfig,
     layout: StateSpaceAnalysisLayout,
@@ -1007,6 +1054,7 @@ def _run_cell(
     emitter = _TableEmitter(layout=layout, cell=cell, shift_s=shift_s)
     gates = _cell_component_gates(ctx, emitter)
     spatial, results = _cell_power_batch(ctx)
+    dropped_summary = _emit_dropped_trials(results, emitter)
     alignment = _cell_lateralization(ctx, gates, spatial, results, emitter)
     naming_df = _cell_evidence_and_naming(ctx, gates, alignment, spatial, results, emitter)
     _cell_lock_clusters_and_paths(
@@ -1026,6 +1074,7 @@ def _run_cell(
     return emitter.outputs, {
         "n_replicated": sum(len(v) for v in gates["replicated"].values()),
         "n_primary_by_label": primary["candidate_label"].value_counts().to_dict(),
+        "decimate_dropped_trials": dropped_summary,
         "untestable_cluster_tests": emitter.unavailable_cluster_tests,
         "n_outputs": len(emitter.outputs),
     }
