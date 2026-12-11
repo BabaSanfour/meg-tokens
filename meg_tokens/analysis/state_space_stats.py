@@ -1,4 +1,4 @@
-"""Statistical analyses A1-A3, trajectories, commitment-DT regressions, and loading tables."""
+"""Statistical analyses A1 and A2, commitment-DT regressions, loading and variance tables."""
 
 from __future__ import annotations
 
@@ -14,12 +14,10 @@ from coco_pipe.dim_reduction import (
 )
 import numpy as np
 import pandas as pd
-from scipy import signal, stats
-from scipy.ndimage import gaussian_filter1d
+from scipy import stats
 import statsmodels.api as sm
 from statsmodels.stats.multitest import multipletests
 
-from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
     bca_confidence_interval,
     confidence_interval,
@@ -1227,177 +1225,6 @@ def compute_fast_slow_checks(
     return pd.DataFrame(rows)
 
 
-def build_class_trajectories(
-    cell: str,
-    class12_by_lock_band: Mapping[str, Mapping[str, Mapping[str, Any]]],
-    trials_by_lock: Mapping[str, Sequence[pd.DataFrame]],
-    naming_df: pd.DataFrame,
-    *,
-    locks: Sequence[str] = const.TRAJECTORY_LOCKS,
-    smooth_sigma_ms: float = const.SMOOTH_SIGMAS_MS[0],
-    decimate_factor: int = const.TRAJECTORY_DECIMATE_FACTOR,
-    time_shift_s: float = 0.0,
-) -> tuple[dict[str, dict[str, np.ndarray]], dict[str, Any], pd.DataFrame]:
-    """Build descriptive class12/class6 oriented trajectories, 95% CIs, and landmarks."""
-    top_k = const.TOP_K_COMPONENTS
-    sign_map, rep_map = _naming_maps(naming_df)
-    urgency_bands = set(
-        naming_df.loc[
-            naming_df["candidate_label"].eq("urgency") & naming_df["gate_status"].eq("primary"),
-            "band",
-        ]
-    )
-    bands_present = sorted({b for lk in locks for b in class12_by_lock_band.get(lk, ())})
-    h5_attrs: dict[str, Any] = {
-        "cell": cell,
-        "ci_coverage": 0.95,
-        "smooth_sigma_ms": float(smooth_sigma_ms),
-        "time_shift_s": float(time_shift_s),
-        "locks": list(locks),
-        "bands": bands_present,
-    }
-    h5_datasets: dict[str, dict[str, np.ndarray]] = {}
-    landmark_rows: list[dict[str, Any]] = []
-    lm_names = ("first_token", "commit", "press")
-    stat_keys = ("mean", "sem", "ci95_low", "ci95_high", "n_subjects")
-    c12_pos = index_by_name(const.TWELVE_CONDITIONS)
-    fast6 = [c12_pos[f"fast-{c6}"] for c6 in const.SIX_CONDITIONS]
-    slow6 = [c12_pos[f"slow-{c6}"] for c6 in const.SIX_CONDITIONS]
-
-    def _mean_ci(arr: np.ndarray) -> tuple[np.ndarray, ...]:
-        n_ok = np.sum(np.isfinite(arr), axis=0).astype(np.int32)
-        with np.errstate(all="ignore"):
-            mean = np.nanmean(arr, axis=0)
-            sd = np.nanstd(arr, axis=0, ddof=1)
-        sem = np.where(n_ok >= 2, sd / np.sqrt(np.maximum(n_ok, 1)), np.nan)
-        half = np.where(n_ok >= 2, stats.t.ppf(0.975, np.maximum(n_ok - 1, 1)) * sem, np.nan)
-        return mean, sem, mean - half, mean + half, n_ok
-
-    for lock in locks:
-        lock_bands = class12_by_lock_band[lock]
-        raw_times = np.asarray(next(iter(lock_bands.values()))["times"], dtype=float)
-        dt = float(np.median(np.diff(raw_times))) if raw_times.size > 1 else 1.0 / 600.0
-        sfreq = 1.0 / dt if dt > 0.0 else 600.0
-        use_dec = decimate_factor > 1 and sfreq > 150.0 and raw_times.size >= 60
-        times_out = raw_times[::decimate_factor] if use_dec else raw_times.copy()
-
-        trials_list = trials_by_lock[lock]
-        c12_lm = np.full((3, len(trials_list), len(const.TWELVE_CONDITIONS)), np.nan, dtype=float)
-        for s_i, tr_df in enumerate(trials_list):
-            if missing := {"model_time_at_lock_zero_s", "motor_baseline_ms"} - set(tr_df):
-                raise KeyError(f"{lock} trial table is missing landmark columns {sorted(missing)}")
-            for c_i, cname in enumerate(const.TWELVE_CONDITIONS):
-                sub_tr = tr_df.query(const.TWELVE_CONDITION_QUERIES[cname])
-                if sub_tr.empty:
-                    continue
-                c12_lm[0, s_i, c_i] = float(
-                    np.nanmean(TOKEN_INTERVAL_S - sub_tr["model_time_at_lock_zero_s"])
-                )
-                mb_s = float(np.nanmean(sub_tr["motor_baseline_ms"])) / 1000.0
-                c12_lm[1, s_i, c_i] = float(time_shift_s) if lock == "decision" else -mb_s
-                c12_lm[2, s_i, c_i] = mb_s if lock == "decision" else 0.0
-        c6_lm = 0.5 * (c12_lm[:, :, fast6] + c12_lm[:, :, slow6])
-        with np.errstate(all="ignore"):
-            t12_lm = np.clip(np.nanmean(c12_lm, axis=1), times_out[0], times_out[-1])
-            t6_lm = np.clip(np.nanmean(c6_lm, axis=1), times_out[0], times_out[-1])
-
-        lock_grp: dict[str, np.ndarray] = {"times": times_out}
-        for tag, conds, t_lm in (
-            ("class12", const.TWELVE_CONDITIONS, t12_lm),
-            ("class6", const.SIX_CONDITIONS, t6_lm),
-        ):
-            lock_grp[f"{tag}_names"] = np.array(conds, dtype="S")
-            for lm_i, lm_name in enumerate(lm_names):
-                lock_grp[f"{tag}_t_{lm_name}_s"] = t_lm[lm_i]
-        h5_datasets[lock] = lock_grp
-
-        sigma_samples = (smooth_sigma_ms / 1000.0) * sfreq if smooth_sigma_ms > 0.0 else 0.0
-        for band, b_dat in lock_bands.items():
-            raw_sc = np.asarray(b_dat["scores"], dtype=float)
-            raw_cnt = np.asarray(b_dat["counts"], dtype=int)
-            name_map = index_by_name(b_dat["names"])
-            order = [name_map[name] for name in const.TWELVE_CONDITIONS]
-            k_use = min(top_k, raw_sc.shape[-1])
-            sc = raw_sc[:, order, :, :k_use].copy()
-            sc[raw_cnt[:, order] < 1] = np.nan
-            ks = range(1, k_use + 1)
-            signs = np.array([_sign(sign_map, band, k) for k in ks], dtype=float)
-            reps = np.array([rep_map.get((band, k), False) for k in ks], dtype=bool)
-            omission = ""
-            if reps.sum() < 2:
-                omission = "insufficient_components"
-            elif band not in urgency_bands:
-                omission = "gate_unmet"
-            if not reps.any():
-                landmark_rows.append(
-                    {"cell": cell, "band": band, "lock": lock, "plane_2d_omission": omission}
-                )
-            sc *= signs[None, None, None, :]
-            if sigma_samples > 0.0:
-                fin = np.isfinite(sc)
-                kw: dict[str, Any] = {"sigma": sigma_samples, "axis": 2, "mode": "nearest"}
-                num = gaussian_filter1d(np.where(fin, sc, 0.0), **kw)
-                den = gaussian_filter1d(fin.astype(float), **kw)
-                with np.errstate(all="ignore"):
-                    sc = np.where(fin & (den > 1e-6), num / den, np.nan)
-            if use_dec:
-                sc_t = np.moveaxis(sc, 2, -1)
-                fin_slice = np.all(np.isfinite(sc_t), axis=-1)
-                sc_dec_t = sc_t[..., ::decimate_factor].copy()
-                if fin_slice.any():
-                    sc_dec_t[fin_slice] = signal.decimate(
-                        sc_t[fin_slice], q=decimate_factor, axis=-1, zero_phase=True
-                    )
-                sc = np.moveaxis(sc_dec_t, -1, 2)
-            sc6 = 0.5 * (sc[:, fast6] + sc[:, slow6])
-            band_grp: dict[str, np.ndarray] = {
-                "components": np.arange(1, k_use + 1, dtype=np.int32),
-                "replicated": reps,
-                "display_sign": signs,
-            }
-            for tag, arr in (("class12", sc), ("class6", sc6)):
-                for s_key, val in zip(stat_keys, _mean_ci(arr), strict=True):
-                    band_grp[f"{tag}_{s_key}"] = val
-            h5_datasets[f"{lock}/{band}"] = band_grp
-            m12, lo12, hi12, n12 = (
-                band_grp[f"class12_{s}"] for s in ("mean", "ci95_low", "ci95_high", "n_subjects")
-            )
-            lm_arrs = (("mean", m12), ("ci95_low", lo12), ("ci95_high", hi12))
-            for c_i, cname in enumerate(const.TWELVE_CONDITIONS):
-                sp, t_cls, side = cname.split("-")
-                lm_idx = [
-                    int(np.argmin(np.abs(times_out - t))) if np.isfinite(t) else None
-                    for t in t12_lm[:, c_i]
-                ]
-                i_cm = lm_idx[1]
-                for k_pos in range(k_use):
-                    if not reps[k_pos]:
-                        continue
-                    n_slice = n12[c_i, :, k_pos]
-                    n_cm = int(n_slice[i_cm] if i_cm is not None else n_slice.max())
-                    row: dict[str, Any] = {
-                        "cell": cell,
-                        "band": band,
-                        "lock": lock,
-                        "speed": sp,
-                        "trial_class": t_cls,
-                        "choice_side": side,
-                        "n_subjects": n_cm,
-                        "t_first_token_s": float(t12_lm[0, c_i]),
-                        "t_commit_s": float(t12_lm[1, c_i]),
-                        "t_press_s": float(t12_lm[2, c_i]),
-                        "component": k_pos + 1,
-                        "display_sign": float(signs[k_pos]),
-                        "plane_2d_omission": omission,
-                    }
-                    for lm_name, idx in zip(lm_names, lm_idx, strict=True):
-                        for s_name, arr3 in lm_arrs:
-                            v = float(arr3[c_i, idx, k_pos]) if idx is not None else float("nan")
-                            row[f"{lm_name}_{s_name}"] = v
-                    landmark_rows.append(row)
-    return h5_datasets, h5_attrs, pd.DataFrame(landmark_rows)
-
-
 def _fit_log_dt_slope(y: np.ndarray, meta: pd.DataFrame, *, include_speed: bool) -> float:
     cols = {"log_dt": np.log(meta["dt_ms"].to_numpy(dtype=float) / 1000.0)}
     if include_speed:
@@ -1628,52 +1455,40 @@ def compute_commitment_dt_regression(
 def summarize_projected_variance(
     variance_by_cell: Mapping[str, Mapping[str, Mapping[str, Any]]],
     *,
-    locks: Sequence[str] = const.PROJECT_LOCKS,
     top_k: int = const.TOP_K_COMPONENTS,
 ) -> pd.DataFrame:
-    """Aggregate stored grand-average projected variance ratios across locks."""
+    """Variance captured by the replicated components in the fit window and at commitment.
+
+    One row per cell, band and lock: ``enter_fit`` is the explained variance ratio in the
+    press-locked fit window and ``decision`` the grand-average projected variance ratio on the
+    commitment lock, each summed over the band's replicated components among the first ``top_k``;
+    ``ratio_to_fit`` divides each by the fit-window sum.
+    """
+    cols = ["cell", "band", "lock", "n_components", "ga_pvr", "ga_fit_evr", "ratio_to_fit"]
     rows: list[dict[str, Any]] = []
     for cell, band_map in variance_by_cell.items():
         for band, dat in band_map.items():
             fit_evr = np.asarray(dat["fit_evr"], dtype=float)
-            pr = float(dat["participation_ratio"])
-            rep_mask = np.asarray(dat["replicated_mask"], dtype=bool)
-            n_comp = int(fit_evr.size)
-            n_top = min(top_k, n_comp)
-            subsets: list[tuple[str, np.ndarray]] = [
-                ("replicated", np.flatnonzero(rep_mask[:n_top])),
-                ("top4", np.arange(n_top)),
-                ("top20", np.arange(n_comp)),
-                *[(f"pc{i + 1}", np.array([i])) for i in range(n_comp)],
-            ]
-            pvr_map = dat["projected_variance_ratio"]
-            lock_series = [
-                ("enter_fit", fit_evr),
-                *((lk, pvr_map[lk]) for lk in locks),
-            ]
-            for lock_name, vec in lock_series:
-                v_arr = np.asarray(vec, dtype=float)
-                for sub_name, indices in subsets:
-                    ga_fit = float(fit_evr[indices].sum()) if indices.size else 0.0
-                    ga_pvr = float(v_arr[indices].sum()) if indices.size else 0.0
-                    rows.append(
-                        {
-                            "cell": cell,
-                            "band": band,
-                            "lock": lock_name,
-                            "subset": sub_name,
-                            "n_components": int(indices.size),
-                            "ga_pvr": ga_pvr,
-                            "ga_fit_evr": ga_fit,
-                            "ratio_to_fit": ga_pvr / ga_fit if ga_fit > 0.0 else float("nan"),
-                            "participation_ratio": pr,
-                        }
-                    )
-    return pd.DataFrame(rows)
+            rep = np.flatnonzero(np.asarray(dat["replicated_mask"], dtype=bool)[:top_k])
+            ga_fit = float(fit_evr[rep].sum())
+            dec_pvr = np.asarray(dat["projected_variance_ratio"]["decision"], dtype=float)
+            for lock_name, vec in (("enter_fit", fit_evr), ("decision", dec_pvr)):
+                ga_pvr = float(vec[rep].sum())
+                rows.append(
+                    {
+                        "cell": cell,
+                        "band": band,
+                        "lock": lock_name,
+                        "n_components": int(rep.size),
+                        "ga_pvr": ga_pvr,
+                        "ga_fit_evr": ga_fit,
+                        "ratio_to_fit": ga_pvr / ga_fit if ga_fit > 0.0 else float("nan"),
+                    }
+                )
+    return pd.DataFrame(rows, columns=cols)
 
 
 __all__ = [
-    "build_class_trajectories",
     "build_naming_criteria",
     "compute_anatomical_loadings",
     "compute_commitment_dt_regression",

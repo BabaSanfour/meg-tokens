@@ -158,18 +158,6 @@ def _fast_slow_check_records(deltas: list[float], err: float) -> list[dict[str, 
     return out
 
 
-def _class12_trials_df() -> pd.DataFrame:
-    cols = (
-        "primary_analysis_eligible condition trial_class_name "
-        "choice_side model_time_at_lock_zero_s motor_baseline_ms"
-    ).split()
-    rows = [
-        (True, C.CONDITION_BY_KEY[sp], cls, C.SIDE_CODE_BY_LABEL[sd], 0.6, 200.0)
-        for sp, cls, sd in (c.split("-") for c in C.TWELVE_CONDITIONS)
-    ]
-    return pd.DataFrame(rows, columns=cols)
-
-
 def _commit_records(n_sub: int = 8) -> list[dict[str, object]]:
     t_dec, t_go = np.array([-0.2, -0.1, 0.0, 0.1]), np.array([-0.5, -0.35, -0.2])
     conds, classes = np.repeat(["Fast", "Slow"], 15), np.tile(C.TRIAL_CLASSES, 10)
@@ -745,54 +733,22 @@ def test_commitment_dt_requires_identified_slope_and_minimum_trial_count() -> No
     assert np.isnan(ss._fit_log_dt_slope(y, collinear, include_speed=True))
 
 
-def test_a3_projected_variance_by_lock_exact_ratios() -> None:
+def test_a3_projected_variance_fit_window_and_commitment_exact() -> None:
     evr = np.array([0.4, 0.2, 0.1, 0.05, 0.02])
     pvr = {lk: r * evr for lk, r in dict(go=0.5, decision=0.8, enter=1.0, feedback=0.2).items()}
     dat = dict(
         fit_evr=evr,
-        participation_ratio=3.5,
         replicated_mask=np.array([True, True, False, False]),
         projected_variance_ratio=pvr,
     )
     df = ss.summarize_projected_variance({"dss_sloreta": {"beta": dat}}, top_k=4)
-    dec = df.query("lock == 'decision' and subset == 'replicated'").iloc[0]
-    got = [float(dec[k]) for k in ("ga_fit_evr", "ga_pvr", "ratio_to_fit", "participation_ratio")]
-    assert got == pytest.approx([0.6, 0.48, 0.8, 3.5], abs=1e-12)
-    assert df.query("lock == 'decision' and subset == 'pc5'")["ga_pvr"].item() == pytest.approx(
-        0.016, abs=1e-12
+    assert df.columns.tolist() == (
+        "cell band lock n_components ga_pvr ga_fit_evr ratio_to_fit".split()
     )
-
-
-def test_addition1_trajectory_summary_exact_ci_and_display_sign() -> None:
-    times, vals = np.linspace(-0.5, 0.5, 11), np.arange(1, 11, dtype=float)
-    scores = np.zeros((10, 12, times.size, 3))
-    scores[..., 0], scores[..., 1] = vals[:, None, None], 2.0 * vals[:, None, None]
-    rows = [("beta", c, True, -1.0 if c == 1 else 1.0) for c in (1, 2, 3)]
-    naming = pd.DataFrame(rows, columns="band component replicated display_sign".split())
-    naming["candidate_label"] = "urgency"
-    naming["gate_status"] = "gate_unmet"
-    ds, attrs, lm_df = ss.build_class_trajectories(
-        "dss_sloreta",
-        {"decision": {"beta": _c12(times, scores, 4)}},
-        {"decision": [_class12_trials_df()] * 10},
-        naming,
-        locks=("decision",),
-        smooth_sigma_ms=0.0,
-        decimate_factor=1,
-    )
-    dec, b = ds["decision"], ds["decision/beta"]
-    half = float(stats.t.ppf(0.975, 9) * vals.std(ddof=1) / np.sqrt(10))
-    ci_w = float(b["class12_ci95_high"][0, 5, 0] - b["class12_ci95_low"][0, 5, 0])
-    got = (
-        float(b["class12_mean"][0, 5, 0]),
-        ci_w,
-        float(dec["class12_t_first_token_s"][0]),
-        float(dec["class12_t_press_s"][0]),
-    )
-    assert got == pytest.approx((-float(vals.mean()), 2.0 * half, -0.4, 0.2), abs=1e-12)
-    assert (dec["times"].shape, b["class12_n_subjects"].shape) == ((11,), (12, 11, 3))
-    assert attrs["cell"] == "dss_sloreta" and attrs["ci_coverage"] == 0.95 and not lm_df.empty
-    assert lm_df["plane_2d_omission"].unique().tolist() == ["gate_unmet"]
+    assert df["lock"].tolist() == ["enter_fit", "decision"]
+    assert df["n_components"].tolist() == [2, 2]
+    got = df[["ga_pvr", "ga_fit_evr", "ratio_to_fit"]].to_numpy()
+    assert got == pytest.approx(np.array([[0.6, 0.6, 1.0], [0.48, 0.6, 0.8]]), abs=1e-12)
 
 
 def test_settings_layout_and_cli_analysis_routing(tmp_path: Path) -> None:
@@ -934,14 +890,6 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
     naming = ss.build_naming_criteria("dss_sloreta", rep_df, anat_df, urg_df, pd.DataFrame())
     naming.loc[naming["component"] == 1, "visual_check_status"] = "disagree"
     naming.loc[naming["component"] == 1, "visual_check_note"] = "slow drift"
-    evr = np.array([0.4, 0.2, 0.1])
-    var_in = dict(
-        fit_evr=evr,
-        participation_ratio=2.5,
-        replicated_mask=np.ones(3, bool),
-        projected_variance_ratio={lk: 0.8 * evr for lk in C.PROJECT_LOCKS},
-    )
-    var_df = ss.summarize_projected_variance({"dss_sloreta": {"beta": var_in}}, top_k=3)
     reg_args = ("dss_sloreta", _varied_commit_records(4), {"beta": [1]}, {("beta", 1): "urgency"})
     reg_df, slopes_df, _ = ss.compute_commitment_dt_regression(*reg_args, n_resamples=200)
     reg_shift, _, _ = ss.compute_commitment_dt_regression(
@@ -956,7 +904,6 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
         ),
         reg_shift,
     )
-    save_table(layout.table("variance", "projected_variance_by_lock.tsv"), var_df)
     assert layout.table("components", "naming_criteria.tsv").with_suffix(".json").is_file()
     # A2b and A2e: Fast - Slow test, slopes on log decision time, and per-bin scores of beta
     # PC1 for four participants before estimated commitment (decision), before the press
@@ -998,18 +945,9 @@ def test_pr_a_panels_render_with_tiny_mesh_and_compliant_captions(tmp_path: Path
                 ("beta", 1, lk, "q5_minus_q1_pooled", 0.1, 0.3, 0.005, 0.01),
             ],
         )
-    traj_ds, traj_attrs, _ = ss.build_class_trajectories(
-        "dss_sloreta",
-        {lk: {"beta": _c12(times, c12_sc, 5)} for lk in C.TRAJECTORY_LOCKS},
-        {lk: [_class12_trials_df()] * 4 for lk in C.TRAJECTORY_LOCKS},
-        naming,
-        smooth_sigma_ms=0.0,
-        decimate_factor=1,
-    )
-    _write_h5(layout.table("trajectories", "class12_trajectory_curves.h5"), traj_ds, traj_attrs)
     outputs = panels_a.render_pr_a_panels(analysis_root, steps_root, surfaces=_tiny_surfaces())
     stems, fig_dir = {p.stem for p in outputs if p.suffix == ".pdf"}, layout.figures_dir()
-    assert len(stems) == 10
+    assert len(stems) == 7
     assert {"panel_A2h_quintiles_go", "panel_A2h_quintiles_press"} <= stems
     assert {"panel_A2b_matched_dt_fast_slow", "panel_A2e_commitment_checks"} <= stems
     req = (

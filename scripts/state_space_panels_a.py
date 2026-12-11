@@ -1,4 +1,4 @@
-"""Render the standalone A1-A3 state-space panels from saved tables only."""
+"""Render the standalone A1 and A2 state-space panels from saved tables only."""
 
 from __future__ import annotations
 
@@ -12,14 +12,12 @@ from coco_pipe.dim_reduction import window_mask
 import h5py
 import matplotlib
 from matplotlib.axes import Axes
-from matplotlib.collections import LineCollection
-from matplotlib.colors import LogNorm, Normalize, to_rgb
+from matplotlib.colors import LogNorm, Normalize
 from matplotlib.lines import Line2D
-from matplotlib.patches import Ellipse, Patch
+from matplotlib.patches import Patch
 from matplotlib.ticker import FormatStrFormatter, MaxNLocator, MultipleLocator
 from matplotlib.transforms import ScaledTranslation, blended_transform_factory
 import matplotlib.pyplot as plt
-from mpl_toolkits.mplot3d.art3d import Line3DCollection
 import numpy as np
 import pandas as pd
 
@@ -1184,268 +1182,6 @@ def panel_a2e_commitment_checks(
     return written
 
 
-def _select_2d_pairs(naming_df: DF, band: str) -> list[tuple[int, int]]:
-    sub = _where(naming_df, band=band, replicated=True)
-    comps = sorted(sub["component"].astype(int).unique().tolist())
-    if len(comps) < 2:
-        return []
-    prim = {
-        str(r.candidate_label): int(r.component)
-        for r in _where(sub, gate_status="primary").itertuples(index=False)
-    }
-    pairs_2d = [
-        (prim[a], prim[b])
-        for a, b in (("urgency", "choice"), ("evidence", "choice"))
-        if a in prim and b in prim and prim[a] != prim[b]
-    ]
-    if not pairs_2d and {"urgency", "evidence"} <= prim.keys():
-        if prim["urgency"] != prim["evidence"]:
-            pairs_2d.append((prim["urgency"], prim["evidence"]))
-    provisional = sub["gate_status"].eq("provisional_pending_a5_a7").any()
-    if not pairs_2d and "urgency" in prim and provisional:
-        first = prim["urgency"]
-        pairs_2d.append((first, next(c for c in comps if c != first)))
-    return pairs_2d
-
-
-def _plot_traj_ax(
-    ax: Any,
-    l_grp: Any,
-    band: str,
-    c_pos: list[int],
-    titles: list[str],
-    sp_i: int,
-    sp_key: str,
-    lock: str,
-    ndim: int,
-    view: tuple[int, int],
-) -> None:
-    b_grp, times = l_grp[band], l_grp["times"][:]
-    t_ft, t_cm, t_pr = (l_grp[f"class12_t_{k}_s"][:] for k in ("first_token", "commit", "press"))
-    mean = b_grp["class12_mean"][:]
-    lo = b_grp["class12_ci95_low"][:] if ndim == 2 else None
-    hi = b_grp["class12_ci95_high"][:] if ndim == 2 else None
-    all_pts: list[np.ndarray] = []
-    for cname, c_i in index_by_name(l_grp["class12_names"]).items():
-        if not cname.startswith(f"{sp_key}-"):
-            continue
-        _, t_cls, side = cname.split("-")
-        mask = (times >= t_ft[c_i]) & (times <= t_pr[c_i])
-        if mask.sum() < 2:
-            continue
-        pts = np.column_stack([mean[c_i, mask, ci] for ci in c_pos])
-        col, rgb = style.CLASS_COLORS[t_cls], to_rgb(style.CLASS_COLORS[t_cls])
-        segs = np.stack([pts[:-1], pts[1:]], axis=1)
-        alphas = np.linspace(0.25, 1.0, max(len(segs), 1)) ** 1.2
-        if side == "left" and len(segs) > 2:
-            keep = np.arange(len(segs)) % 2 == 0
-            segs, alphas = segs[keep], alphas[keep]
-        rgba = [(*rgb, float(a)) for a in alphas]
-        if ndim == 2:
-            ax.add_collection(LineCollection(segs, colors=rgba, linewidths=1.1))
-        else:
-            if (fin := pts[np.all(np.isfinite(pts), axis=1)]).size:
-                all_pts.append(fin)
-            ax.add_collection3d(Line3DCollection(segs, colors=rgba, linewidths=1.0))
-        marks = ((t_ft[c_i], "s", False), (t_cm[c_i], "o", True), (t_pr[c_i], "D", True))
-        for t_mk, mk, ci_ok in marks:
-            if not np.isfinite(t_mk):
-                continue
-            im = int(np.argmin(np.abs(times - t_mk)))
-            pt = [float(mean[c_i, im, ci]) for ci in c_pos]
-            kw = {"s": 16, "zorder": 4} if ndim == 2 else {"s": 14}
-            ax.scatter(*([v] for v in pt), color=col, marker=mk, **kw)
-            if ci_ok and lo is not None and hi is not None:
-                wx = float(hi[c_i, im, c_pos[0]] - lo[c_i, im, c_pos[0]])
-                wy = float(hi[c_i, im, c_pos[1]] - lo[c_i, im, c_pos[1]])
-                if np.isfinite(wx) and np.isfinite(wy) and wx > 0 and wy > 0:
-                    ax.add_patch(Ellipse((pt[0], pt[1]), wx, wy, fc=col, ec="none", alpha=0.12))
-    if ndim == 2:
-        ax.autoscale_view()
-        ax.set(xlabel=titles[0], ylabel=titles[1] if sp_i == 0 else "")
-    else:
-        if all_pts:
-            st = np.concatenate(all_pts, axis=0)
-            ax.auto_scale_xyz(st[:, 0], st[:, 1], st[:, 2])
-        ax.view_init(elev=view[0], azim=view[1])
-        ax.grid(False)
-        for fn, t in zip((ax.set_xlabel, ax.set_ylabel, ax.set_zlabel), titles):
-            fn(t)
-    ax.set_title(f"{const.CONDITION_BY_KEY[sp_key]} ({lock})")
-
-
-def _render_trajectories(
-    layout: Layout, naming_df: DF, out_dir: Path, *, cell: str, ndim: int, stem: str, lead: str
-) -> PanelOut | None:
-    h5_path = require_file(
-        layout.table("trajectories", "class12_trajectory_curves.h5", cell),
-        purpose=f"{cell} trajectory curves",
-    )
-    specs: list[tuple[str, tuple[int, ...], str]] = []
-    shown, rep_pairs = [], _replicated_pairs(naming_df)
-    with h5py.File(h5_path, "r") as handle:
-        locks = const.TRAJECTORY_LOCKS
-        for band in const.BAND_NAMES:
-            if not locks or band not in handle[locks[0]]:
-                continue
-            if ndim == 2:
-                groups: list[tuple[int, ...]] = list(_select_2d_pairs(naming_df, band))
-            else:
-                rep = [c for b, c in rep_pairs if b == band]
-                if len(rep) < 3:
-                    continue
-                b_p = _where(naming_df, band=band, gate_status="primary")
-                prim = {str(r.candidate_label): int(r.component) for r in b_p.itertuples(False)}
-                named = [prim[k] for k in const.COMPONENT_CANDIDATE_LABELS if k in prim]
-                named = list(dict.fromkeys(named))
-                groups = [tuple(named if len(named) == 3 else rep[:3])]
-            for comps in groups:
-                specs.extend((band, comps, lk) for lk in locks)
-                shown.extend((band, c) for c in comps)
-        if not specs:
-            with style.apply_paper_panel_style():
-                fig, axes = style.figure_grid(1, 1, width="double", panel_height_in=1.6)
-                ax = axes[0, 0]
-                ax.text(
-                    0.5,
-                    0.5,
-                    "No component set met the criteria for this view",
-                    ha="center",
-                    transform=ax.transAxes,
-                )
-                ax.set_axis_off()
-                return _finish(
-                    fig,
-                    out_dir,
-                    stem,
-                    "No component set met the criteria for this view.",
-                    naming_df,
-                    [],
-                )
-        with style.apply_paper_panel_style():
-            fig, axes = (
-                style.figure_grid(len(specs), 2, width="double", panel_height_in=1.6)
-                if ndim == 2
-                else (plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 2.0 * len(specs))), None)
-            )
-            for r_i, (band, comps, lock) in enumerate(specs):
-                titles = [_component_meta(naming_df, band, c)["title"] for c in comps]
-                c_pos = [c - 1 for c in comps]
-                view = (16, -66)
-                if ndim == 3 and (planes := _select_2d_pairs(naming_df, band)):
-                    plane = planes[0]
-                    if all(c in comps for c in plane):
-                        axes_in_plane = tuple(sorted(comps.index(c) for c in plane))
-                        view = {(0, 1): (80, -66), (0, 2): (10, -90), (1, 2): (10, 0)}[
-                            axes_in_plane
-                        ]
-                for sp_i, sp_key in enumerate(const.TASK_CONDITION_KEYS):
-                    ax = (
-                        axes[r_i, sp_i]
-                        if ndim == 2
-                        else fig.add_subplot(len(specs), 2, r_i * 2 + sp_i + 1, projection="3d")
-                    )
-                    _plot_traj_ax(
-                        ax, handle[lock], band, c_pos, titles, sp_i, sp_key, lock, ndim, view
-                    )
-            return _finish(fig, out_dir, stem, lead, naming_df, shown)
-
-
-def panel_a2f_trajectory_planes_2d(
-    layout: Layout,
-    naming_df: DF,
-    out_dir: Path,
-    *,
-    cell: str = const.DEFAULT_STATE_SPACE_CELL,
-) -> PanelOut | None:
-    """Panel A2f: Descriptive 2D named-pair trajectory planes with 95% CIs."""
-    return _render_trajectories(
-        layout,
-        naming_df,
-        out_dir,
-        cell=cell,
-        ndim=2,
-        stem="panel_A2f_trajectory_planes_2d",
-        lead=(
-            "Descriptive 2D state-space trajectory planes "
-            f"({style.STATE_SPACE_CELL_LABELS[cell]}, no statistical test) from "
-            "first token (square) through estimated commitment (circle) to the button press "
-            "(diamond). Ellipse width and height show the 95% confidence interval of the mean "
-            "across participants on each axis, at estimated commitment and at the press. "
-            'When only "urgency" has a name, the other axis is the highest-ranked remaining '
-            "replicated component."
-        ),
-    )
-
-
-def panel_a2g_trajectories_3d(
-    layout: Layout, naming_df: DF, out_dir: Path, *, cell: str = const.DEFAULT_STATE_SPACE_CELL
-) -> PanelOut | None:
-    """Panel A2g: Descriptive 3D trajectories of named / top-3 replicated PCs."""
-    return _render_trajectories(
-        layout,
-        naming_df,
-        out_dir,
-        cell=cell,
-        ndim=3,
-        stem="panel_A2g_trajectories_3d",
-        lead=(
-            "Descriptive 3D state-space trajectories "
-            f"({style.STATE_SPACE_CELL_LABELS[cell]}, no statistical test) of the "
-            "named or top three replicated components per band from first token (square) "
-            "through estimated commitment (circle) to button press (diamond)."
-        ),
-    )
-
-
-def panel_a3_projected_variance_by_lock(
-    layout: Layout, naming_df: DF, out_dir: Path, cells: Sequence[str]
-) -> PanelOut:
-    """Panel A3: Shared press-basis grand-average projected variance ratio across locks."""
-    paths = [layout.table("variance", "projected_variance_by_lock.tsv", c) for c in cells]
-    frames = [df for p in paths if p.is_file() and not (df := load_table(p)).empty]
-    var_df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-    lock_order = ("enter_fit", *const.PROJECT_LOCKS)
-    x_pos = list(range(len(lock_order)))
-    with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(1, 2, width="double", panel_height_in=2.1)
-        if not var_df.empty:
-            rep_var = _where(var_df, subset="replicated")
-            base_df = _where(rep_var, cell=const.DEFAULT_STATE_SPACE_CELL)
-            for band in const.BAND_NAMES:
-                sub = _where(base_df, band=band).groupby("lock")["ga_pvr"].first()
-                if not sub.empty:
-                    vals = [float(sub.get(lk, np.nan)) for lk in lock_order]
-                    axes[0, 0].plot(x_pos, vals, marker="o", label=style.BAND_SYMBOLS[band])
-            for cell, grp in rep_var.groupby("cell"):
-                means = grp.groupby("lock")["ratio_to_fit"].mean()
-                vals = [float(means.get(lk, np.nan)) for lk in lock_order]
-                axes[0, 1].plot(
-                    x_pos, vals, marker="o", label=style.STATE_SPACE_CELL_LABELS[str(cell)]
-                )
-            axes[0, 1].axhline(1.0, color=style.INK_MUTED, ls="--", lw=0.7)
-            for ax, ylabel, title in (
-                (axes[0, 0], "Grand-average variance ratio", "Replicated subspace across locks"),
-                (axes[0, 1], "Ratio to enter_fit", "Cross-cell variance retention"),
-            ):
-                ax.set(xticks=x_pos, ylabel=ylabel, title=title)
-                ax.set_xticklabels(lock_order, rotation=20)
-                ax.legend()
-        return _finish(
-            fig,
-            out_dir,
-            "panel_A3_projected_variance_by_lock",
-            (
-                "Grand-average variance explained by the press-fit PCA basis projected onto go, "
-                "decision, enter, and feedback locks (left) and ratio relative to the enter_fit "
-                "window across available robustness cells (right)."
-            ),
-            naming_df,
-            _replicated_pairs(naming_df),
-            include_speed_def=False,
-        )
-
-
 def render_pr_a_panels(
     analysis_root: str | Path,
     steps_root: str | Path,
@@ -1484,7 +1220,6 @@ def render_pr_a_panels(
                         for lock in const.QUINTILE_LOCKS
                     ),
                     panel_a2e_commitment_checks(layout, c_nam, c_out, pool),
-                    panel_a3_projected_variance_by_lock(layout, c_nam, c_out, pool),
                 )
             )
         if cell in const.FAST_SLOW_CELLS:
@@ -1492,18 +1227,14 @@ def render_pr_a_panels(
                 panel_a2b_matched_dt_fast_slow(layout, c_nam, c_out, press_s, cell=cell)
             )
         if cell in const.FULL_STATE_SPACE_CELLS:
-            cell_res.extend(
-                (
-                    panel_a1f_loading_brain_maps(
-                        layout,
-                        c_nam,
-                        c_out,
-                        cell=cell,
-                        surfaces=surfaces,
-                        subjects_dir=subjects_dir,
-                    ),
-                    panel_a2f_trajectory_planes_2d(layout, c_nam, c_out, cell=cell),
-                    panel_a2g_trajectories_3d(layout, c_nam, c_out, cell=cell),
+            cell_res.append(
+                panel_a1f_loading_brain_maps(
+                    layout,
+                    c_nam,
+                    c_out,
+                    cell=cell,
+                    surfaces=surfaces,
+                    subjects_dir=subjects_dir,
                 )
             )
         written.extend(p for r in cell_res if r is not None for p in r)
@@ -1512,7 +1243,7 @@ def render_pr_a_panels(
 
 def main(argv: Sequence[str] | None = None) -> int:
     matplotlib.use("Agg")
-    p = argparse.ArgumentParser(description="Render standalone A1-A3 state-space panels.")
+    p = argparse.ArgumentParser(description="Render standalone A1 and A2 state-space panels.")
     p.add_argument("--config", help="State-space TOML configuration file.")
     p.add_argument("--analysis-root", dest="analysis_root")
     p.add_argument("--state-space-root", "--steps-root", dest="steps_root")

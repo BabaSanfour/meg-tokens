@@ -336,5 +336,4 @@ SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_post200": (-1.0, 0.2),
     "pre_only": (-1.25, 0.0),
 }
-TRAJECTORY_LOCKS: Final[tuple[str, ...]] = ("decision", "enter")
 TRAJECTORY_DECIMATE_FACTOR: Final[int] = 6

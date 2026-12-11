@@ -1,4 +1,4 @@
-"""Workflow of the state-space statistical analyses A1-A3."""
+"""Workflow of the state-space statistical analyses A1 and A2 and the variance table."""
 
 from __future__ import annotations
 
@@ -28,7 +28,6 @@ from meg_tokens.io import (
     save_table,
     write_step_provenance,
 )
-from meg_tokens.workflows.state_space import _write_h5
 
 
 def _seed(key: str) -> int:
@@ -137,7 +136,6 @@ def _load_step2_cell_bundle(
             band_sum = summary_df.loc[summary_df["band"] == band].sort_values("component")
             bundle["variance"][band] = {
                 "fit_evr": h["explained_variance_ratio"][:],
-                "participation_ratio": float(h["participation_ratio"][()]),
                 "replicated_mask": band_sum["named"].to_numpy(dtype=bool),
                 "projected_variance_ratio": pvr_by_lock,
             }
@@ -204,20 +202,6 @@ def _iter_commitment_dt_subjects(
         rec["enter_trials"] = load_table(ent_tr)
         rec.update({f"enter_{k}": v for k, v in _read_st_h5(ent_st, top_k).items()})
         yield rec
-
-
-def _load_trials_by_lock(
-    steps: StateSpaceLayout, subjects: list[str], locks: list[str]
-) -> dict[str, list[pd.DataFrame]]:
-    return {
-        lk: [
-            load_table(
-                require_file(steps.trial_table(subject=s, lock=lk), purpose="Step 1 trial table")
-            )
-            for s in subjects
-        ]
-        for lk in locks
-    }
 
 
 def _run_pr_a_cell(
@@ -291,11 +275,7 @@ def _run_pr_a_cell(
         emit(
             "variance",
             "projected_variance_by_lock.tsv",
-            stats.summarize_projected_variance(
-                {cell: bundle["variance"]},
-                locks=locks,
-                top_k=ss.top_k,
-            ),
+            stats.summarize_projected_variance({cell: bundle["variance"]}, top_k=ss.top_k),
         )
     else:
         naming_df = load_table(
@@ -349,20 +329,6 @@ def _run_pr_a_cell(
         if not sc_df.empty:
             scalar_frames.append(sc_df)
     emit("timecourses", "lock_scalar_windows.tsv", scalar_frames)
-    traj_locks = ["decision"] if shift_s != 0.0 else list(const.TRAJECTORY_LOCKS)
-    traj_c12 = {lk: _split_view(projs[lk], bands, "class12") for lk in traj_locks if lk in projs}
-    if traj_c12:
-        traj_ds, traj_attrs, landmarks_df = stats.build_class_trajectories(
-            cell,
-            traj_c12,
-            _load_trials_by_lock(steps, subjects, list(traj_c12)),
-            naming_df,
-            locks=list(traj_c12),
-            time_shift_s=shift_s,
-        )
-        p = layout.table("trajectories", "class12_trajectory_curves.h5", cell, shift_s=shift_s)
-        outputs.append(_write_h5(p, traj_ds, traj_attrs))
-        emit("trajectories", "class12_landmarks.tsv", landmarks_df)
     if cell in const.FAST_SLOW_CELLS:
         emit(
             "timecourses",
@@ -439,7 +405,7 @@ def _run_pr_a_cell(
 def run_pr_a(
     config: StateSpaceAnalysisConfig, *, config_path: str | Path | None = None, n_jobs: int = 1
 ) -> WorkflowResult:
-    """Run analyses A1-A3: loading tables, trajectories, commitment level vs decision time."""
+    """Run analyses A1 and A2: loading, variance, time-course and decision-time tables."""
     t0, started_utc = time.perf_counter(), datetime.now(timezone.utc).isoformat()
     env_at_start = runtime_provenance(packages=STATE_SPACE_PACKAGES)
     workers = resolve_n_jobs(n_jobs)
