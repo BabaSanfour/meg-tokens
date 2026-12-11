@@ -319,6 +319,8 @@ TOWARD_CHOSEN_SET_QUERIES: Final[dict[str, str]] = {
 }
 TOWARD_CHOSEN_MIN_TRIALS: Final[int] = 8
 TOWARD_CHOSEN_CURVE_WINDOW_S: Final[tuple[float, float]] = (-1.5, 0.5)
+VISUAL_CHECK_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.5)
+CLASS_PATH_SMOOTH_S: Final[float] = 0.2
 SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_post200": (-1.0, 0.2),
     "pre_only": (-1.25, 0.0),
@@ -349,13 +351,6 @@ ALIGNMENT_ROIS: Final[tuple[tuple[str, str, str], ...]] = (
     ("evidence_window", "alpha", "visual"),
     ("token_by_token", "alpha", "visual"),
 )
-STIMULUS_MODES: Final[tuple[str, ...]] = (
-    "evidence_window",
-    "leading_timevarying",
-    "token_by_token",
-    "peri_token",
-)
-HEMISPHERE_MEASURES: Final[tuple[str, ...]] = ("contra", "ipsi", "contra_minus_ipsi", "bilateral")
 PERI_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-0.1, 0.5)
 PERI_TOKEN_MIN_BEFORE_PRESS_S: Final[float] = 0.15
 

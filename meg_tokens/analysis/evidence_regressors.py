@@ -13,7 +13,7 @@ from typing import Any
 from coco_pipe.dim_reduction import cluster_p_adjust, grouped_p_adjust
 import numpy as np
 import pandas as pd
-from scipy import sparse, stats
+from scipy import stats
 from sklearn.model_selection import StratifiedKFold
 
 from meg_tokens.analysis.lateralization import SPATIAL_RENAME, cluster_rows
@@ -110,22 +110,6 @@ def nested_cv_r2(
     return {"nested": r2[n_lag], "fixed": r2[:n_lag], "lag_idx": np.asarray(lag_idx)}
 
 
-def partial_betas(y: np.ndarray, x: np.ndarray) -> np.ndarray:
-    """Standardized joint OLS slopes per sample: ``(n_lags, T, q, p)`` from ``x`` ``(L, n, T, p)``."""
-    out = []
-    for x_l in x:
-        m = np.isfinite(x_l).all(axis=2) & np.isfinite(y).all(axis=2)
-        n = np.maximum(m.sum(0), 1)[:, None]
-        xm, ym = np.where(m[..., None], x_l, 0.0), np.where(m[..., None], y, 0.0)
-        xc = (xm - xm.sum(0) / n) * m[..., None]
-        yc = (ym - ym.sum(0) / n) * m[..., None]
-        beta = np.linalg.pinv(np.einsum("ntp,ntr->tpr", xc, xc)) @ np.einsum("ntp,ntq->tpq", xc, yc)
-        sd_x = np.sqrt((xc**2).sum(0) / n)
-        sd_y = np.sqrt((yc**2).sum(0) / n)
-        out.append(np.swapaxes(beta, 1, 2) * sd_x[:, None, :] / sd_y[..., None])
-    return np.stack(out)
-
-
 def collinearity_rows(
     x: np.ndarray, trials: pd.DataFrame, lags_ms: Sequence[int]
 ) -> list[dict[str, Any]]:
@@ -204,14 +188,6 @@ def cv_r2_by_speed(
     }
 
 
-def betas_by_speed(y: np.ndarray, joint: np.ndarray, trials: pd.DataFrame) -> np.ndarray:
-    """Standardized joint slopes, Fast and Slow fitted apart and averaged: ``(L, T, q, p)``."""
-    return np.nanmean(
-        np.stack([partial_betas(y[rows], joint[:, rows]) for rows in _speed_groups(trials, False)]),
-        axis=0,
-    )
-
-
 def subject_evidence_fit(
     y: np.ndarray,
     targets: pd.DataFrame,
@@ -256,7 +232,6 @@ def subject_evidence_fit(
                     vals = np.nanmean(fit["fixed"][lg], 0)
                     frames.append(targets.assign(model=name, lag_ms=float(lag), r2=vals))
     pairs = targets["target_type"].eq("pair").to_numpy()
-    named = ~pairs
     joint = np.stack([regs["e_filt"], regs["spd"]], axis=3)
     pcs = targets["target_type"].eq("component").to_numpy()
     return {
@@ -266,7 +241,6 @@ def subject_evidence_fit(
             for a, b in const.EVIDENCE_CONTRASTS
             if a in r2 and b in r2
         },
-        "beta": betas_by_speed(y[..., named], joint, trials),
         "vif": collinearity_rows(joint, trials, const.EVIDENCE_LAGS_MS),
         "deciles": {r: decile_profile(regs[r][0], y[..., pcs]) for r in const.EVIDENCE_GATE_MODELS},
     }
@@ -458,45 +432,7 @@ def regional_cluster_table(
     return cluster_p_adjust(table, ["band", "model_contrast"])
 
 
-def partial_beta_table(
-    betas: Sequence[np.ndarray],
-    named: pd.DataFrame,
-    keep: np.ndarray,
-    times: np.ndarray,
-    seed: int,
-    n_jobs: int,
-) -> pd.DataFrame:
-    """Time x lag clusters of the standardized partial slopes of ``e_filt`` and ``spd``.
-
-    ``betas`` are participants' ``(n_lags, T, q_named, 2)`` arrays; ``keep`` selects the
-    replicated components and planned regions among ``named``. BH within target type.
-    """
-    lags = [str(lag) for lag in const.EVIDENCE_LAGS_MS]
-    lag_adj = sparse.diags([1, 1], [-1, 1], shape=(len(lags), len(lags)), format="csr")
-    seed_seq, rows = np.random.SeedSequence(seed), []
-    for j in np.flatnonzero(keep):
-        tgt = named.iloc[j]
-        name = f"PC{int(tgt['target'])}" if tgt["target_type"] == "component" else tgt["target"]
-        for p_i, pred in enumerate(("e_filt|spd", "spd|e_filt")):
-            data = np.stack([np.swapaxes(b[:, :, j, p_i], 0, 1) for b in betas])
-            prefix = {
-                "band": tgt["band"],
-                "target": name,
-                "target_type": tgt["target_type"],
-                "lock": "decision",
-                "predictor": pred,
-            }
-            rows += cluster_rows(
-                data, times, prefix, seed_seq, n_jobs, adjacency=lag_adj, space_labels=lags
-            )
-    table = pd.DataFrame(rows).rename(columns={"mean_diff": "mean_beta"})
-    table = table.assign(peak_lag_ms=pd.to_numeric(table.pop("peak_region")))
-    table = table.drop(columns=["n_regions", "regions", "roi_tags"])
-    return cluster_p_adjust(table, ["band", "target", "predictor"], ["target_type"])
-
-
 __all__ = [
-    "betas_by_speed",
     "collinearity_rows",
     "commit_scalars",
     "comparison_table",
@@ -505,8 +441,6 @@ __all__ = [
     "decile_table",
     "lagged_samples",
     "nested_cv_r2",
-    "partial_beta_table",
-    "partial_betas",
     "regional_cluster_table",
     "single_regressor_table",
     "spatial_regressors",

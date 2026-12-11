@@ -24,6 +24,7 @@ from meg_tokens.analysis.adjacency import build_hcpmmp1_adjacency
 from meg_tokens.analysis.trials import trial_latent_time_courses
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
 from meg_tokens.core import (
+    ProjectConfig,
     StateSpaceAnalysisConfig,
     StateSpaceConfig,
     WorkflowResult,
@@ -257,7 +258,7 @@ def _subject_power(
         press_s = tr.loc[eligible, "trial_id"].map(press).to_numpy(dtype=float)
         if fit_level:
             meta = tr.query(stats.SLOPE_TRIAL_QUERY)
-            fifth = stats.dt_quintile_bins(meta)
+            fifth = stats.dt_quintile_bins(meta, pooled=True)
             dt = meta["dt_ms"] / 1000.0
         with h5py.File(_band_power_path(meg, config, subject, lock)) as h:
             dec_times = h["times"][:][::q]
@@ -332,15 +333,16 @@ def _subject_power(
                         )
                         if band != "beta" or measure not in ("contra", "ipsi"):
                             continue
-                        bins = roi_vals.assign(dt=dt).groupby([meta["condition"], fifth]).mean()
-                        for speed in const.TASK_CONDITIONS:
-                            idx = pd.MultiIndex.from_product(
-                                [[speed], range(1, const.QUINTILE_COUNT + 1)]
-                            )
-                            for roi in motor:
-                                quintiles[band, roi, measure, lock, speed] = bins.reindex(idx)[
-                                    ["dt", roi]
-                                ].to_numpy()
+                        bins = (
+                            roi_vals.assign(dt=dt)
+                            .groupby(fifth)
+                            .mean()
+                            .reindex(range(1, const.QUINTILE_COUNT + 1))
+                        )
+                        for roi in motor:
+                            quintiles[band, roi, measure, lock, "pooled"] = bins[
+                                ["dt", roi]
+                            ].to_numpy()
                 if fit_evidence:
                     pair = diff[meta.index][:, window]
                     pc_y = pc[pc_bands[band], meta.index][:, window]
@@ -497,7 +499,8 @@ def _run_cell(
     meg = DerivativeLayout(ss.bids_root, task=ss.task)
     with h5py.File(_band_power_path(meg, ss, subjects[0], "decision")) as h:
         sources = [s for s in _read_strs(h["sources"]) if s not in VOLUME_LABELS]
-    adj_360, adj_180, stems = build_hcpmmp1_adjacency(config.subjects_dir, sources)
+    subjects_dir = ProjectConfig(ss.bids_root.parent).subjects_dir
+    adj_360, adj_180, stems = build_hcpmmp1_adjacency(subjects_dir, sources)
     rois = lateralization.roi_columns(stems)
     results = run_task_batch(
         subjects,
@@ -508,7 +511,7 @@ def _run_cell(
             shift_s=shift_s,
             rois=rois,
             stems=stems,
-            locks=("decision",) if shift_s else const.PROJECT_LOCKS,
+            locks=("decision",) if shift_s else ss.project_locks,
             single_trials=full,
         ),
         workers,
@@ -647,19 +650,23 @@ def _run_cell(
             reference_naming=reference_naming,
         )
         emit("components", "naming_criteria.tsv", naming_df)
-        for lock_pos, lock in enumerate(locks):
-            clusters = stats.compute_lock_timecourse_clusters(
-                lock,
-                projs[lock],
-                replicated,
-                display_signs=signs,
-                eval_windows_s=const.SCORE_EVAL_WINDOWS_S if lock == "enter" else None,
-                seed=const.CLUSTER_PERMUTATION_SEED + lock_pos * 10,
-                n_jobs=workers,
-            )
-            emit("timecourses", f"lock-{lock}_clusters.tsv", clusters)
-            if lock == "decision":
-                decision_clusters = clusters
+
+    for lock_pos, lock in enumerate(locks):
+        lk_shift = shift_s if lock == "decision" else 0.0
+        eval_wins = const.SCORE_EVAL_WINDOWS_S if (lock == "enter" and not shift_s) else None
+        clusters = stats.compute_lock_timecourse_clusters(
+            lock,
+            projs[lock],
+            replicated,
+            display_signs=signs,
+            time_shift_s=lk_shift,
+            eval_windows_s=eval_wins,
+            seed=const.CLUSTER_PERMUTATION_SEED + lock_pos * 10,
+            n_jobs=workers,
+        )
+        emit("timecourses", f"lock-{lock}_clusters.tsv", clusters)
+        if lock == "decision":
+            decision_clusters = clusters
 
     primary = naming_df.loc[naming_df["gate_status"].eq("primary")]
     named = {
@@ -673,11 +680,11 @@ def _run_cell(
         }
         for label in ("urgency", "choice")
     }
-    urgency_named = named["urgency"] if cell in const.FAST_SLOW_CELLS and not shift_s else {}
+    urgency_named = named["urgency"] if cell in const.FAST_SLOW_CELLS else {}
     choice_named = named["choice"] if full else {}
     trials = pd.DataFrame()
     if any(urgency_named.values()) or any(choice_named.values()):
-        trials, error_curves = stats.trial_scores(
+        trials = stats.trial_scores(
             _iter_commitment_dt_subjects(steps, subjects, ss.top_k),
             urgency_named,
             signs,
@@ -691,7 +698,9 @@ def _run_cell(
         )
         order_df = load_table(require_file(order_path, purpose="behaviour block order"))
         first_condition = dict(zip(order_df["subject"], order_df["first_condition"]))
-        reg_df, slopes_df = stats.compute_commitment_dt_regression(cell, urgency_trials)
+        reg_df, slopes_df = stats.compute_commitment_dt_regression(
+            cell, urgency_trials, time_shift_s=shift_s
+        )
         for name, frame in (
             (
                 "shared_quintile_fast_vs_slow.tsv",
@@ -711,7 +720,12 @@ def _run_cell(
         reg, slopes = stats.compute_commitment_dt_regression(
             cell, choice_trials, time_shift_s=shift_s, toward_chosen=True
         )
-        errors, curves = stats.compute_toward_chosen_errors(choice_trials, error_curves)
+        errors, curves = stats.compute_toward_chosen_errors(
+            choice_trials,
+            _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
+            signs,
+            time_shift_s=shift_s,
+        )
         for name, frame in (
             ("toward_chosen_errors.tsv", errors),
             ("toward_chosen_commit_vs_dt.tsv", reg),

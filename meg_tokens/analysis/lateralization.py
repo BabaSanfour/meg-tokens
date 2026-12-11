@@ -230,13 +230,17 @@ def unit_map_rows(
     return grouped_p_adjust(frame, q_col="q_fdr")
 
 
-def map_cluster_p(maps: pd.DataFrame, clusters: pd.DataFrame, keys: Sequence[str]) -> pd.Series:
-    """Cluster p of the cluster holding each map unit (NaN outside clusters)."""
-    hit = clusters.loc[clusters["cluster_idx"] > 0, [*keys, "units", "p_cluster"]].copy()
-    hit["unit_name"] = hit.pop("units").str.split(";")
-    hit = hit.explode("unit_name").drop_duplicates([*keys, "unit_name"])
+def map_cluster_p(maps: pd.DataFrame, clusters: pd.DataFrame, keys: Sequence[str]) -> pd.DataFrame:
+    """Cluster p and BH q_fdr of the cluster holding each map unit (NaN outside clusters)."""
+    hit = clusters.loc[clusters["cluster_idx"] > 0, [*keys, "regions", "p_cluster", "q_fdr"]].copy()
+    hit["unit_name"] = hit.pop("regions").str.split(";")
+    hit = hit.explode("unit_name").sort_values("p_cluster").drop_duplicates([*keys, "unit_name"])
     merged = maps[[*keys, "unit_name"]].merge(hit, on=[*keys, "unit_name"], how="left")
-    return merged["p_cluster"].set_axis(maps.index)
+    return (
+        merged[["p_cluster", "q_fdr"]]
+        .set_axis(["cluster_p", "cluster_q_fdr"], axis=1)
+        .set_axis(maps.index)
+    )
 
 
 def frame_cluster_table(
@@ -432,18 +436,12 @@ def commit_dt_tables(
             paired.append({**grp.iloc[0].to_dict(), "lock": "decision_minus_enter", **row})
     rois = pd.concat([rois, pd.DataFrame(paired)], ignore_index=True)
     rois = grouped_p_adjust(rois, ["band", "lock"], q_col="q_fdr")
-    clusters = pd.DataFrame(cl_rows).rename(
-        columns={
-            "n_regions": "n_units",
-            "peak_region": "peak_unit",
-            "regions": "units",
-            "mean_diff": "mean_slope",
-        }
+    clusters = cluster_p_adjust(
+        pd.DataFrame(cl_rows), ["band"], ["map_space", "hemisphere_measure", "lock"]
     )
-    clusters = cluster_p_adjust(clusters, ["band"], ["map_space", "hemisphere_measure", "lock"])
     maps_df = pd.concat(maps, ignore_index=True)
     keys = ["band", "map_space", "hemisphere_measure", "lock"]
-    maps_df["cluster_p"] = map_cluster_p(maps_df, clusters, keys)
+    maps_df[["cluster_p", "cluster_q_fdr"]] = map_cluster_p(maps_df, clusters, keys)
     quint = pd.DataFrame(
         [
             {
@@ -458,7 +456,7 @@ def commit_dt_tables(
             for row in dt_quintile_rows(arr)
         ]
     )
-    return {"rois": rois, "quintiles": quint, "clusters": clusters, "maps": maps_df}
+    return {"rois": rois, "quintiles": quint, "maps": maps_df}
 
 
 __all__ = [
