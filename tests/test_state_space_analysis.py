@@ -231,6 +231,22 @@ def test_evidence_cv_r2_and_lateralization_exact():
     align = tables["lateralization/lateralization_vs_pc_corr"].query("component == 1").iloc[0]
     exp_r = np.tanh(np.arctanh(1.0 / np.sqrt(1.0 + (0.2 + 0.05 * S) ** 2)).mean())
     assert align["mean_r"] == pytest.approx(exp_r, abs=1e-9) and align["q_fdr"] < 0.05
+    t_r = np.linspace(-0.5, 0.0, 6)
+    ramp = (t_r[None, :] >= t_r[1:5, None]).astype(float)
+    lat_r = {("beta", "decision", "choice"): np.broadcast_to(ramp[:, None, :, None], (4, 2, 6, 1))}
+    roi_s = lat.roi_summary_table(
+        lat_r,
+        {"decision": t_r},
+        {"M1_S1": np.array([0])},
+        np.arange(4.0),
+        np.random.SeedSequence(0),
+        1,
+    )
+    bal = roi_s.query("contrast == 'balanced_vs_zero'").iloc[0]
+    assert bal["half_peak_dt_spearman_r"] == pytest.approx(1.0)
+    assert np.fromstring(bal["subject_half_peak_s"], sep=";") == pytest.approx(t_r[1:5])
+    assert np.fromstring(bal["subject_dt_s"], sep=";") == pytest.approx(np.arange(4.0))
+    assert roi_s.query("contrast == 'fast_minus_slow'").iloc[0]["subject_half_peak_s"] == ""
 
 
 def test_separation_scaling_and_class_paths_3d_exact():

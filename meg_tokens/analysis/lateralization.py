@@ -201,19 +201,24 @@ def roi_summary_table(
             )
             ok = np.isfinite(half) & np.isfinite(dt_s)
             rho = stats.spearmanr(half[ok], dt_s[ok]) if ok.sum() > 2 else None
+            dt_str = ";".join(f"{x:.6g}" for x in dt_s[ok])
+            hp_str = ";".join(f"{x:.6g}" for x in half[ok])
             for contrast, data in (
                 ("balanced_vs_zero", balanced),
                 ("fast_minus_slow", curves[:, 0] - curves[:, 1]),
             ):
-                on_balanced = rho is not None and contrast == "balanced_vs_zero"
+                bal = contrast == "balanced_vs_zero"
+                has_rho = rho is not None and bal
                 prefix = {
                     "band": band,
                     "frame": frame,
                     "roi_group": roi,
                     "lock": lock,
                     "contrast": contrast,
-                    "half_peak_dt_spearman_r": rho.statistic if on_balanced else np.nan,
-                    "half_peak_dt_p": rho.pvalue if on_balanced else np.nan,
+                    "half_peak_dt_spearman_r": rho.statistic if has_rho else np.nan,
+                    "half_peak_dt_p": rho.pvalue if has_rho else np.nan,
+                    "subject_dt_s": dt_str if bal else "",
+                    "subject_half_peak_s": hp_str if bal else "",
                 }
                 rows += cluster_rows(data, t, prefix, seed_seq, n_jobs)
     table = pd.DataFrame(rows).rename(columns={"mean_diff": "mean_diff_db"})

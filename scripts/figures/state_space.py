@@ -894,6 +894,7 @@ def render_figures(
         written += dyn.evidence_lag_figure(layout, naming, out)
         written += dyn.roi_lateralization_figure(layout, naming, out, press_s, motor=True)
         written += dyn.roi_lateralization_figure(layout, naming, out, press_s, motor=False)
+        written += dyn.half_peak_latency_figure(layout, out)
         written += dyn.chosen_hand_lateralization_maps_figure(layout, out, base_surfaces, sources)
         written += dyn.motor_beta_by_dt_figure(layout, out)
         written += dyn.commit_power_vs_dt_maps_figure(layout, out, base_surfaces, sources)

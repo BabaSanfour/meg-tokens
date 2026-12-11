@@ -62,6 +62,12 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
     r_grid, m_grid = list(product(rois, lks)), list(product(C.MOTOR_BETA_ROIS, hm, lks))
     regs = ("e_filt_spatial", "spd_spatial")
     maps_u = (("unflipped", "L_4_ROI-lh"), *((m, "4") for m in (*hm, "contra_minus_ipsi")))
+    ev_checks = (
+        ("e_filt_at_commit", "spd_at_commit"),
+        ("e_filt_at_commit", "e_logodds_at_commit"),
+        ("e_filt_unit_gain", "spd_pooled"),
+    )
+    roi_tail = ("balanced_vs_zero", -0.4, 0.0, 0.01, 0.01, 0.8, 0.02, "0.6;0.9", "-0.4;-0.2")
     extra = {
         "evidence_regressors/single_regressor_decile_profiles": (
             "band component regressor mean_regressor_val mean_score",
@@ -69,7 +75,12 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         ),
         "evidence_regressors/cv_r2_comparison": (
             "band target target_type model_a model_b mean_delta_r2 ci95_low ci95_high q_fdr",
-            [("beta", "PC3", "component", "e_filt", "spd", 0.5, 0.3, 0.7, 0.01)],
+            [
+                ("beta", tgt, tt, a, b, 0.5, 0.3, 0.7, 0.01)
+                for (tgt, tt), (a, b) in product(
+                    (("PC3", "component"), ("visual", "roi")), (*C.EVIDENCE_CONTRASTS, *ev_checks)
+                )
+            ],
         ),
         "evidence_regressors/collinearity_vif": (
             "condition trial_class lag_ms mean_vif_efilt",
@@ -77,15 +88,16 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         ),
         "evidence_regressors/regional_180pair_clusters": (
             "band model_contrast p_cluster q_fdr pairs mean_delta_r2",
-            [("beta", "e_filt_vs_spd", 0.01, 0.01, "4", 0.1)],
+            [("beta", f"{a}_vs_{b}", 0.01, 0.01, "4", 0.1) for a, b in C.EVIDENCE_CONTRASTS],
         ),
         "lateralization/planned_roi_curves": (
             "band frame roi_group lock time_s mean_diff_db ci95_low ci95_high",
             [(*sp, lk, t, -0.5, -0.7, -0.3) for (sp, lk), t in product(r_grid, (-0.5, 0.5))],
         ),
         "lateralization/planned_roi_summary": (
-            "band frame roi_group lock contrast t_start_s t_end_s p_cluster q_fdr",
-            [(*sp, lk, "balanced_vs_zero", -0.4, 0.0, 0.01, 0.01) for sp, lk in r_grid],
+            "band frame roi_group lock contrast t_start_s t_end_s p_cluster q_fdr "
+            "half_peak_dt_spearman_r half_peak_dt_p subject_dt_s subject_half_peak_s",
+            [(*sp, lk, *roi_tail) for sp, lk in r_grid],
         ),
         "lateralization/frame_choice_clusters": (
             "band lock contrast p_cluster q_fdr pairs mean_diff_db",
@@ -105,7 +117,7 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         ),
         "lateralization/commit_power_vs_dt_maps": (
             "band lock hemisphere_measure unit_name mean_slope cluster_p cluster_q_fdr",
-            [("beta", "decision", m, u, -0.5, 0.01, 0.01) for m, u in maps_u],
+            [("beta", lk, m, u, -0.5, 0.01, 0.01) for lk, (m, u) in product(lks, maps_u)],
         ),
     }
     for path, (cols_s, rows) in extra.items():
@@ -124,7 +136,7 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         "filtered_evidence_vs_success_probability motor_choice_lateralization "
         "motor_beta_commit_vs_dt choice_commit_vs_dt secondary_passers visual_check_sheet "
         "toward_chosen_errors evidence_lag_profiles visual_stimulus_lateralization "
-        "chosen_hand_lateralization_maps commit_power_vs_dt_maps"
+        "lateralization_half_peak_vs_dt chosen_hand_lateralization_maps commit_power_vs_dt_maps"
     )
     assert {p.stem for p in written if p.suffix == ".pdf"} == set(expected.split())
     assert any(p.name == "visual_check_sheet.tsv" for p in written)

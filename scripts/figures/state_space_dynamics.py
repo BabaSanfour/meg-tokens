@@ -76,6 +76,22 @@ HEMISPHERE_LABELS = {
     "contra_minus_ipsi": "Contralateral − ipsilateral",
     "bilateral": "Bilateral",
 }
+CONTRAST_LABELS = {
+    ("e_filt", "spd"): "Low-pass filtered evidence − success probability",
+    ("e_filt", "e_logodds"): "Low-pass filtered evidence − log-odds evidence",
+    ("e_filt+u+dv", "e_filt+u"): "Filtered evidence + urgency + decision variable − additive",
+}
+EVIDENCE_CHECKS = (
+    (
+        ("e_filt", "spd", "Main (−0.8 to 0 s)", style.INK),
+        ("e_filt_at_commit", "spd_at_commit", "Commitment window (−0.5 to 0 s)", "#00666e"),
+        ("e_filt_unit_gain", "spd_pooled", "Unit gain, pooled", "#8c5a2b"),
+    ),
+    (
+        ("e_filt", "e_logodds", "Main (−0.8 to 0 s)", style.INK),
+        ("e_filt_at_commit", "e_logodds_at_commit", "Commitment window (−0.5 to 0 s)", "#00666e"),
+    ),
+)
 
 
 def _forest(ax: Axes, table: DF, labels: Sequence[str], value: str, passed: pd.Series) -> None:
@@ -272,38 +288,77 @@ def evidence_comparison_figure(layout: Layout, naming: DF, out: Path, surfaces, 
         load_table(layout.table("evidence_regressors", "single_regressor_cv_r2.tsv")),
         lag_mode="nested",
     )
-    contrasts = _where(
-        load_table(layout.table("evidence_regressors", "cv_r2_comparison.tsv")),
-        model_a="e_filt",
-        model_b="spd",
-    )
-    regional = _where(
-        load_table(layout.table("evidence_regressors", "regional_180pair_clusters.tsv")),
-        model_contrast="e_filt_vs_spd",
+    comp = load_table(layout.table("evidence_regressors", "cv_r2_comparison.tsv"))
+    reg_df = load_table(layout.table("evidence_regressors", "regional_180pair_clusters.tsv"))
+    b_pos = {b: i for i, b in enumerate(const.BAND_NAMES)}
+    r_pos = {r: i for i, r in enumerate(ROI_LABELS)}
+    idx = ["band", "target_type", "target"]
+
+    def _lbl(b: str, tt: str, tgt: str) -> str:
+        if tt == "component":
+            return _component(naming, b, int(tgt.removeprefix("PC")))[0]
+        return f"{style.BAND_SYMBOLS[b]} {ROI_LABELS[tgt]}"
+
+    def _ord(k: tuple[str, str, str]) -> tuple[int, int, int]:
+        pos = int(k[2].removeprefix("PC")) if k[1] == "component" else r_pos.get(k[2], 99)
+        return (b_pos.get(k[0], 99), int(k[1] != "component"), pos)
+
+    keys = sorted({tuple(r) for r in comp[idx].itertuples(index=False)}, key=_ord)
+    key_labels = [_lbl(*k) for k in keys]
+    n_pcs, n_tgt, nv = max(len(_where(cv, regressor="spd_spatial")), 1), max(len(keys), 1), 4
+    dr2 = "Difference in R²"
+    heights = (
+        max(1.6, 0.14 * n_pcs + 0.5),
+        *(max(2.6, 0.11 * n_tgt + 0.5),) * len(const.EVIDENCE_CONTRASTS),
+        max(1.8, 0.16 * n_tgt + 0.7),
     )
     with style.apply_paper_panel_style():
-        fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 5.8))
-        top, bottom = fig.subfigures(2, 1, height_ratios=(1, 1))
-        axs = top.subplots(1, 3)
-        for ax, (reg, (name, _)) in zip(axs, REGRESSORS.items()):
-            rows = _where(cv, regressor=reg)
-            labels = [_component(naming, r.band, r.component)[0] for r in rows.itertuples()]
-            _forest(ax, rows, labels, "mean_cv_r2", rows["passed"])
+        fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, sum(heights)))
+        subs = fig.subfigures(len(heights), 1, height_ratios=heights)
+        for ax, (reg, (name, _)) in zip(subs[0].subplots(1, len(REGRESSORS)), REGRESSORS.items()):
+            rows = _where(cv, regressor=reg).sort_values(
+                ["band", "component"], key=lambda s: s.map(b_pos) if s.name == "band" else s
+            )
+            lbls = [_component(naming, r.band, r.component)[0] for r in rows.itertuples()]
+            _forest(ax, rows, lbls, "mean_cv_r2", rows["passed"])
             ax.set(title=name, xlabel="Cross-validated R²")
-        labels = [
-            _component(naming, r.band, int(r.target.removeprefix("PC")))[0]
-            if r.target_type == "component"
-            else f"{style.BAND_SYMBOLS[r.band]} {ROI_LABELS[r.target]}"
-            for r in contrasts.itertuples(index=False)
+        for sub, (a, b) in zip(subs[1:-1], const.EVIDENCE_CONTRASTS, strict=True):
+            gs = sub.add_gridspec(len(const.BAND_NAMES), 1 + nv, width_ratios=(3.2, 1, 1, 1, 1))
+            ax = sub.add_subplot(gs[:, 0])
+            c_df = _where(comp, model_a=a, model_b=b).set_index(idx).reindex(keys)
+            c_df = c_df.dropna(subset=["model_a"])
+            if not c_df.empty:
+                lbls = [_lbl(*k) for k in c_df.index]
+                _forest(ax, c_df, lbls, "mean_delta_r2", c_df["q_fdr"].lt(const.FDR_ALPHA))
+            ax.set(title=CONTRAST_LABELS[a, b], xlabel=dr2)
+            r_sub = _where(reg_df, model_contrast=f"{a}_vs_{b}")
+            s_rows = [
+                (style.BAND_SYMBOLS[bd], _cluster_values(_where(r_sub, band=bd), "mean_delta_r2"))
+                for bd in const.BAND_NAMES
+            ]
+            views = np.array([[sub.add_subplot(gs[r, c + 1]) for c in range(nv)] for r in range(5)])
+            _surface_rows(sub, views, s_rows, surfaces, sources, dr2)
+        chk_axs = subs[-1].subplots(1, len(EVIDENCE_CHECKS), sharey=True)
+        y_base = np.arange(len(keys), dtype=float)
+        splits = [i - 0.5 for i in range(1, len(keys)) if keys[i][0] != keys[i - 1][0]]
+        for ax, specs in zip(chk_axs, EVIDENCE_CHECKS, strict=True):
+            ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
+            for y_sep in splits:
+                ax.axhline(y_sep, color=style.INK_MUTED, ls=":", lw=0.5)
+            for j, (a, b, _, color) in enumerate(specs):
+                d = _where(comp, model_a=a, model_b=b).set_index(idx).reindex(keys)
+                y = y_base + 0.24 * (j - (len(specs) - 1) / 2)
+                ax.hlines(y, d["ci95_low"], d["ci95_high"], color=color, lw=0.9)
+                face = np.where(d["q_fdr"].lt(const.FDR_ALPHA), color, style.SURFACE)
+                ax.scatter(d["mean_delta_r2"], y, facecolor=face, edgecolor=color, s=11, zorder=3)
+            ax.set(title=CONTRAST_LABELS[specs[0][:2]], xlabel=dr2, yticks=y_base)
+            ax.set(yticklabels=key_labels, ylim=(n_tgt - 0.5, -0.5))
+        chk_axs[1].tick_params(axis="y", labelleft=False)
+        chk_key = [
+            Line2D([], [], color=c, marker="o", ms=3.5, lw=0.9, label=lb)
+            for _, _, lb, c in EVIDENCE_CHECKS[0]
         ]
-        _forest(axs[2], contrasts, labels, "mean_delta_r2", contrasts["q_fdr"].lt(const.FDR_ALPHA))
-        axs[2].set(title="Filtered evidence − success probability", xlabel="Difference in R²")
-        rows = [
-            (style.BAND_SYMBOLS[b], _cluster_values(_where(regional, band=b), "mean_delta_r2"))
-            for b in const.BAND_NAMES
-        ]
-        views = bottom.subplots(len(rows), len(surface.VIEWS), squeeze=False)
-        _surface_rows(bottom, views, rows, surfaces, sources, "Difference in R²")
+        subs[-1].legend(handles=chk_key, loc="outside upper center", ncols=len(chk_key))
         return style.save_panel(fig, out, "filtered_evidence_vs_success_probability")
 
 
@@ -650,18 +705,60 @@ def chosen_hand_lateralization_maps_figure(layout: Layout, out: Path, surfaces, 
     )
 
 
+def half_peak_latency_figure(layout: Layout, out: Path):
+    summary = _where(
+        load_table(layout.table("lateralization", "planned_roi_summary.tsv")),
+        lock="decision",
+        contrast="balanced_vs_zero",
+    ).drop_duplicates(["band", "frame", "roi_group"])
+    if summary.empty:
+        return []
+    rois, bands = list(const.PLANNED_ROI_STEMS), list(const.BAND_NAMES)
+    sz = (style.WIDTH_DOUBLE_IN, 1.05 * len(rois) + 0.5)
+    with style.apply_paper_panel_style():
+        fig, axes = plt.subplots(len(rois), len(bands), sharex=True, sharey=True, figsize=sz)
+        for row_i, roi in enumerate(rois):
+            frame = "evidence_window" if roi == "visual" else "choice"
+            for col_i, band in enumerate(bands):
+                ax = axes[row_i, col_i]
+                ax.axhline(0.0, color=style.INK_MUTED, ls=":", lw=0.6)
+                sub = _where(summary, band=band, frame=frame, roi_group=roi)
+                if not sub.empty:
+                    r = sub.iloc[0]
+                    dt_s, hp_s = r["subject_dt_s"], r["subject_half_peak_s"]
+                    if pd.notna(dt_s) and pd.notna(hp_s) and str(dt_s) and str(hp_s):
+                        xs = np.fromstring(str(dt_s), sep=";")
+                        ys = np.fromstring(str(hp_s), sep=";")
+                        ax.scatter(xs, ys, s=8, color=style.INK, alpha=0.7, lw=0)
+                    rho, pval = float(r["half_peak_dt_spearman_r"]), float(r["half_peak_dt_p"])
+                    if np.isfinite(rho) and np.isfinite(pval):
+                        txt = f"r = {rho:+.2f}\np = {pval:.2g}"
+                        ax.text(0.04, 0.04, txt, color=style.INK_SECONDARY, transform=ax.transAxes)
+                if row_i == 0:
+                    ax.set_title(style.BAND_SYMBOLS[band])
+                if col_i == 0:
+                    lbl = "Visual cortex\n(token lead)" if roi == "visual" else ROI_LABELS[roi]
+                    ax.set_ylabel(lbl)
+                ax.label_outer()
+        fs = plt.rcParams["axes.labelsize"]
+        fig.supxlabel("Mean decision time (s)", fontsize=fs)
+        fig.supylabel("Half-peak latency before commitment (s)", fontsize=fs)
+        return style.save_panel(fig, out, "lateralization_half_peak_vs_dt")
+
+
 def commit_power_vs_dt_maps_figure(layout: Layout, out: Path, surfaces, sources):
-    maps = _where(
-        load_table(layout.table("lateralization", "commit_power_vs_dt_maps.tsv")), lock="decision"
-    )
+    maps = load_table(layout.table("lateralization", "commit_power_vs_dt_maps.tsv"))
     maps = maps.loc[
         maps["cluster_p"].lt(const.FDR_ALPHA) & maps["cluster_q_fdr"].lt(const.FDR_ALPHA)
     ]
     rows = [
         (
-            f"{style.BAND_SYMBOLS[b]}\n{HEMISPHERE_LABELS[m]}",
-            _where(maps, band=b, hemisphere_measure=m).set_index("unit_name")["mean_slope"],
+            f"{LOCK_LABELS[lk]} · {style.BAND_SYMBOLS[b]}\n{HEMISPHERE_LABELS[m]}",
+            _where(maps, lock=lk, band=b, hemisphere_measure=m).set_index("unit_name")[
+                "mean_slope"
+            ],
         )
+        for lk in ("decision", "enter")
         for b in const.BAND_NAMES
         for m in ("unflipped", "contra", "ipsi", "contra_minus_ipsi")
     ]
