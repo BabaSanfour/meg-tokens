@@ -182,7 +182,7 @@ def subject_evidence_fit(
                 frames.append(targets.assign(model=name, window=label, lag_ms=np.nan, r2=r2_w))
             if name in const.EVIDENCE_GATE_MODELS and name in r2:
                 for lg, lag in enumerate(const.EVIDENCE_LAGS_MS):
-                    vals = np.nanmean(fit["fixed"][lg, :, pcs], 0)
+                    vals = np.nanmean(fit["fixed"][lg][:, pcs], 0)
                     frames.append(
                         pc_targets.assign(
                             model=name,
