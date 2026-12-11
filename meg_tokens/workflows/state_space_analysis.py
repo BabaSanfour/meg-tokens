@@ -442,6 +442,18 @@ def _run_pr_a_cell(
                     for lk in dec_enter
                 ],
             )
+            emit(
+                "timecourses",
+                "shared_quintile_fast_vs_slow_bins.tsv",
+                stats.compute_fast_slow_bins(
+                    "decision",
+                    _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
+                    urgency_named,
+                    labels,
+                    display_signs=signs,
+                    time_shift_s=shift_s,
+                ),
+            )
         reg_df, q_df = stats.compute_commitment_dt_regression(
             cell,
             _iter_commitment_dt_subjects(steps, subjects, ss.top_k, include_enter=shift_s == 0.0),

@@ -1100,6 +1100,64 @@ def compute_shared_quintile_fast_vs_slow(
     return df
 
 
+def compute_fast_slow_bins(
+    lock: str,
+    subject_records: Iterable[Mapping[str, Any]],
+    named_components: Mapping[str, Sequence[int]],
+    assigned_labels: Mapping[tuple[str, int], str],
+    *,
+    windows_s: Mapping[str, tuple[float, float]] | None = None,
+    display_signs: Mapping[tuple[str, int], float] | None = None,
+    time_shift_s: float = 0.0,
+    n_bins: int = const.QUINTILE_COUNT,
+) -> pd.DataFrame:
+    """Mean window score per participant, matched-decision-time bin and speed ("urgency" only).
+
+    Each row also holds the trial count and the bin's mean decision time over both speeds (s).
+    """
+    win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
+    comp_keys = _comp_keys(named_components)
+    rows: list[dict[str, Any]] = []
+    for rec in subject_records:
+        binned = _fast_slow_bins(rec["trials"], const.ELIGIBLE_QUERY, n_bins)
+        if binned is None:
+            continue
+        ov, bins, n_found = binned
+        ov_pos = ov.index.to_numpy(dtype=int)
+        is_fast = ov["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=bool)
+        dt_s = ov["dt_ms"].to_numpy(dtype=float) / 1000.0
+        times = np.asarray(rec["times"], dtype=float) - float(time_shift_s)
+        scores = np.asarray(rec["scores"], dtype=float)
+        band_pos = index_by_name(rec["bands"])
+        for w_name, win in win_map.items():
+            w_mask = window_mask(times, win, tol=const.WINDOW_TOL_S)
+            if not w_mask.any():
+                continue
+            for band, comp in comp_keys:
+                if band not in band_pos:
+                    continue
+                c_win = scores[band_pos[band]][ov_pos][:, w_mask, comp - 1]
+                ok = np.all(np.isfinite(c_win), axis=1)
+                vals = _sign(display_signs, band, comp) * c_win.mean(axis=1)
+                pre = _comp_prefix(band, comp, assigned_labels, lock, window=w_name)
+                for b_id in range(n_found):
+                    in_bin = bins == b_id
+                    for speed, in_speed in zip(const.TASK_CONDITIONS, (is_fast, ~is_fast)):
+                        sel = in_bin & in_speed & ok
+                        rows.append(
+                            {
+                                **pre,
+                                "subject": rec["subject"],
+                                "bin": b_id + 1,
+                                "speed": speed,
+                                "mean_score": float(vals[sel].mean()) if sel.any() else np.nan,
+                                "n_trials": int(sel.sum()),
+                                "mean_dt_s": float(dt_s[in_bin].mean()),
+                            }
+                        )
+    return pd.DataFrame(rows)
+
+
 def compute_fast_slow_checks(
     lock: str,
     subject_records: Iterable[Mapping[str, Any]],
@@ -1832,6 +1890,7 @@ __all__ = [
     "compute_commitment_dt_regression",
     "compute_display_signs",
     "compute_error_decoupling",
+    "compute_fast_slow_bins",
     "compute_fast_slow_checks",
     "compute_lock_scalar_windows",
     "compute_lock_timecourse_clusters",
