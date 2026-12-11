@@ -12,6 +12,7 @@ from scipy import stats
 
 from meg_tokens.analysis.lateralization import cluster_rows, pc_alignment_table, roi_columns
 from meg_tokens.analysis.state_space_stats import block_order_adjusted_summary, fit_log_dt_slope
+from meg_tokens.analysis.trials import join_stage1_token_times
 from meg_tokens.behavior.math.inference import within_participant_ci95
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.behavior.schema import parse_token_directions
@@ -812,19 +813,18 @@ def subject_decisive_prep(
     trials: pd.DataFrame,
     dec_times: np.ndarray,
     sentinels: Mapping[str, np.ndarray],
-    slow_beh_by_run: Mapping[int, pd.DataFrame],
+    behavior_by_run: Mapping[tuple[str, int], pd.DataFrame],
 ) -> dict[str, Any]:
-    """Join per-run slow behaviour ``tTime``/``tEnterTarget`` and build decisive-token designs."""
+    """Join per-run behaviour ``tTime``/``tEnterTarget`` and build decisive-token designs."""
     t_start, t_end = const.DECISIVE_TOKEN_WINDOW_S
     step = float(np.median(np.diff(dec_times)))
     n_steps = int(round((t_end - t_start) / step))
     t_dec = np.round(t_start + np.arange(n_steps + 1, dtype=float) * step, 6)
     w_post = window_mask(t_dec, const.DECISIVE_TOKEN_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
 
-    lookup: dict[tuple[int, int], tuple[Any, float]] = {}
-    for run, tbl in slow_beh_by_run.items():
-        for row in tbl[["nTrialIndex", "tTime", "tEnterTarget"]].itertuples(index=False):
-            lookup[run, int(row.nTrialIndex)] = (row.tTime, float(row.tEnterTarget))
+    joined = join_stage1_token_times(trials, behavior_by_run)
+    token_times_col = joined["tTime"].tolist()
+    enter_times_col = joined["tEnterTarget"].to_numpy(dtype=float)
 
     slow_mask = (
         trials.eval(const.ELIGIBLE_QUERY).to_numpy(dtype=bool)
@@ -839,11 +839,11 @@ def subject_decisive_prep(
     deltas: list[float] = []
     settled = 0
     for idx in np.flatnonzero(slow_mask):
-        row = trials.iloc[idx]
-        key = (int(row["run"]), int(row["nTrialIndex"]))
-        if key not in lookup:
+        t_time = token_times_col[idx]
+        t_enter = enter_times_col[idx]
+        if t_time is None or not np.isfinite(t_enter):
             continue
-        t_time, t_enter = lookup[key]
+        row = trials.iloc[idx]
         k_dec = decisive_token_index(parse_token_directions(str(row["token_directions"])))
         dt_dec = (float(t_time[k_dec - 1]) - t_enter) / 1000.0
         if dt_dec <= 0.0:

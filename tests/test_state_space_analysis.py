@@ -15,7 +15,9 @@ from meg_tokens.analysis import (
     lateralization as lat,
     state_space_regional as reg,
     state_space_stats as ss,
+    trials as tr_mod,
 )
+from meg_tokens.behavior.features import design_spd_at_decision
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
@@ -423,7 +425,7 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     tr = records()[0]["enter_trials"].copy().assign(run=1, nTrialIndex=np.arange(1, 217))
     tr["spd"] = np.linspace(0.55, 0.95, len(tr))
     tr["design_time_alignment_valid"], tr["token_log_short"] = True, False
-    tr["token_directions"] = "1,1,1,1,1,1,1,1,2,2,2,2,2,2,2"
+    tr["token_directions"] = "111111112222222"
     t_fb, rng = np.round(np.linspace(-0.5, 1.5, 21), 4), np.random.default_rng(7)
     is_err = (~tr["isCorrect"].astype(bool)).to_numpy(float)
     veog = (1.0 * is_err + rng.normal(0, 0.3, len(tr)))[:, None] * np.ones((1, t_fb.size))
@@ -444,7 +446,9 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     ) == pytest.approx(1.2, abs=1e-4)
     tt = [[200.0 * k for k in range(1, 16)] for _ in range(len(tr))]
     sbeh = {
-        1: pd.DataFrame({"nTrialIndex": tr["nTrialIndex"], "tTime": tt, "tEnterTarget": 1200.0})
+        (C.SLOW_CONDITION, 1): pd.DataFrame(
+            {"nTrialIndex": tr["nTrialIndex"], "tTime": tt, "tEnterTarget": 1200.0}
+        )
     }
     s_en = {k: np.zeros((len(tr), t_en.size)) for k in C.SENTINEL_NAMES}
     dprep = reg.subject_decisive_prep(tr, t_en, s_en, sbeh)
@@ -459,43 +463,65 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     with pytest.raises(ValueError, match="trial_id mismatch"):
         load_sentinel_signals(s_path, "feedback", ["a", "c"])
 
-    # Unified commit_scalars at shift 0 (trial table) and shift +0.1 s (latents).
+    # Unified commit_scalars at shift 0 (trial table) and shift +0.1 s (latents + logged tTime).
+    dirs_15 = "111111112222222"
+    logged_tt = [200.0 * k + 14.0 for k in range(1, 16)]
+    sp_2 = design_spd_at_decision(dirs_15, target=1, n_tokens_at_decision=2)
+    sp_3 = design_spd_at_decision(dirs_15, target=1, n_tokens_at_decision=3)
+    assert sp_2 != sp_3
     c_tr = pd.DataFrame(
         {
+            "condition": [C.FAST_CONDITION, C.SLOW_CONDITION, C.FAST_CONDITION],
+            "run": [1, 1, 2],
+            "nTrialIndex": [1, 1, 99],
             "nCorrectChoice": [1, 2, 1],
             "choice_side": [1, 1, 2],
+            "motor_baseline_ms": [200.0, 200.0, 200.0],
+            "token_directions": [dirs_15, dirs_15, dirs_15],
             "urgency_filtered_evidence_at_decision": [0.4, 0.6, 0.2],
             "urgency_logodds_filtered_evidence_at_decision": [0.3, 0.5, 0.1],
-            "spd": [0.8, 0.3, 0.6],
+            "spd": [sp_2, sp_2, 0.6],
         }
     )
+    # Trial 0 (Fast run 1): tEnterTarget=700 -> at +0.1 s, decision_ms=600 ms.
+    # Nominal 200 ms clock counts 3 tokens (sp_3), logged tTime (first token 214 ms) counts 2 (sp_2).
+    # Trial 1 (Slow run 1): tEnterTarget=720 -> at +0.1 s, decision_ms=620 ms -> logged counts 3 (sp_3).
+    # Trial 2 (Fast run 2, nTrialIndex=99): unmatched -> NaN.
+    beh_sh = {
+        (C.FAST_CONDITION, 1): pd.DataFrame(
+            {"nTrialIndex": [1], "tTime": [logged_tt], "tEnterTarget": [700.0]}
+        ),
+        (C.SLOW_CONDITION, 1): pd.DataFrame(
+            {"nTrialIndex": [1], "tTime": [logged_tt], "tEnterTarget": [720.0]}
+        ),
+    }
+    assert tr_mod.spd_at_shift(c_tr, beh_sh, shift_s=0.0)[:2] == pytest.approx([sp_2, sp_2])
+    assert np.isnan(tr_mod.spd_at_shift(c_tr, beh_sh, shift_s=0.0)[2])
     sc0 = ev.commit_scalars(c_tr)
     assert sc0["e_filt"] == pytest.approx([0.4, -0.6, 0.2])
     assert sc0["e_logodds"] == pytest.approx([0.3, -0.5, 0.1])
-    assert sc0["spd"] == pytest.approx([0.3, -0.2, -0.1])
+    assert sc0["spd"] == pytest.approx([sp_2 - 0.5, sp_2 - 0.5, -0.1])
     e_arr = np.zeros((3, 20), dtype=float)
     l_arr = np.zeros((3, 20), dtype=float)
-    p_arr = np.full((3, 20), 0.5, dtype=float)
-    e_arr[0, 12], l_arr[0, 13], p_arr[0, 12] = 0.7, 0.5, 0.9
-    e_arr[1, 15], l_arr[1, 16], p_arr[1, 15] = 0.4, 0.2, 0.2
+    e_arr[0, 12], l_arr[0, 13] = 0.7, 0.5
+    e_arr[1, 15], l_arr[1, 16] = 0.4, 0.2
     lat_sh = {
         "urgency_filtered_evidence_correct": e_arr,
         "urgency_logodds_filtered_evidence_correct": l_arr,
-        "success_probability_chosen": p_arr,
         "urgency_commit_index": np.array([2, 5, -1]),
         "urgency_logodds_commit_index": np.array([3, 6, -1]),
     }
-    sc1 = ev.commit_scalars(c_tr, latents=lat_sh, shift_s=0.1)
+    sc1 = ev.commit_scalars(c_tr, latents=lat_sh, behavior_by_run=beh_sh, shift_s=0.1)
     assert sc1["e_filt"][:2] == pytest.approx([0.7, -0.4])
     assert sc1["e_logodds"][:2] == pytest.approx([0.5, -0.2])
-    assert sc1["spd"][:2] == pytest.approx([0.4, -0.3])
+    assert sc1["spd"][:2] == pytest.approx([sp_2 - 0.5, sp_3 - 0.5])
     assert all(np.isnan(sc1[k][2]) for k in ("e_filt", "e_logodds", "spd"))
     assert set(ev.COMMIT_LATENT_KEYS) == set(lat_sh)
-    c_tr_na = c_tr.assign(choice_side=[1.0, 1.0, np.nan], spd=[0.8, 0.3, np.nan])
+    c_tr_na = c_tr.assign(choice_side=[1.0, 1.0, np.nan], spd=[sp_2, sp_2, np.nan])
     raw0 = ev.commit_scalars(c_tr_na, spatial=False)["spd"]
-    assert raw0[:2] == pytest.approx([0.8, 0.3]) and np.isnan(raw0[2])
-    raw1 = ev.commit_scalars(c_tr_na, latents=lat_sh, shift_s=0.1, spatial=False)["spd"]
-    assert raw1[:2] == pytest.approx([0.9, 0.2]) and np.isnan(raw1[2])
+    assert raw0[:2] == pytest.approx([sp_2, sp_2]) and np.isnan(raw0[2])
+    raw1 = tr_mod.spd_at_shift(c_tr_na, beh_sh, shift_s=0.1)
+    assert raw1[:2] == pytest.approx([sp_2, sp_3]) and np.isnan(raw1[2])
 
     # Tonic run-label permutation with a missing run on a null target: n_subjects drops by 1
     # and p_run_perm stays well above its minimum 1 / (CLUSTER_N_PERMUTATIONS + 1).

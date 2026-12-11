@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import numpy as np
 import pandas as pd
 
@@ -11,11 +13,13 @@ from meg_tokens.behavior.analyses.sequential_sampling import (
 )
 from meg_tokens.behavior.features import (
     chosen_frame_token_lead,
+    design_spd_at_decision,
     error_lead_counts,
     error_lead_favoured_unchosen,
     evidence_side_at_decision,
     side_label,
 )
+from meg_tokens.behavior.math.probability import tokens_seen_at_decision
 from meg_tokens.behavior.trials import scorable_mask
 from meg_tokens.core.constants import LATENT_MODELS, URGENCY_MODEL
 
@@ -166,4 +170,87 @@ def trial_latent_time_courses(
     return out
 
 
-__all__ = ["join_trial_table", "trial_latent_time_courses"]
+def join_stage1_token_times(
+    trials: pd.DataFrame,
+    behavior_by_run: Mapping[tuple[str, int], pd.DataFrame],
+) -> pd.DataFrame:
+    """Join ``tTime`` and ``tEnterTarget`` from Stage 1 run tables by ``(condition, run, nTrialIndex)``.
+
+    Returns a copy of ``trials`` with ``tTime`` (token timestamp sequence or ``None``) and
+    ``tEnterTarget`` (float ms or ``NaN``) aligned to ``trials`` row order. Unmatched trials
+    receive ``tTime = None`` and ``tEnterTarget = NaN``.
+    """
+    lookup: dict[tuple[str, int, int], tuple[object, float]] = {}
+    for (condition, run), table in behavior_by_run.items():
+        cond_key = str(condition)
+        run_num = int(run)
+        for row in table[["nTrialIndex", "tTime", "tEnterTarget"]].itertuples(index=False):
+            lookup[cond_key, run_num, int(row.nTrialIndex)] = (row.tTime, float(row.tEnterTarget))
+
+    n_rows = len(trials)
+    token_times: list[object] = [None] * n_rows
+    enter_times = np.full(n_rows, np.nan, dtype=float)
+    conditions = trials["condition"].to_numpy()
+    runs = pd.to_numeric(trials["run"], errors="coerce").to_numpy(dtype=float)
+    trial_indices = pd.to_numeric(trials["nTrialIndex"], errors="coerce").to_numpy(dtype=float)
+    for idx in range(n_rows):
+        if (
+            pd.isna(conditions[idx])
+            or not np.isfinite(runs[idx])
+            or not np.isfinite(trial_indices[idx])
+        ):
+            continue
+        match = lookup.get((str(conditions[idx]), int(runs[idx]), int(trial_indices[idx])))
+        if match is not None:
+            token_times[idx] = match[0]
+            enter_times[idx] = match[1]
+
+    out = trials.copy()
+    out["tTime"] = token_times
+    out["tEnterTarget"] = enter_times
+    return out
+
+
+def spd_at_shift(
+    trials: pd.DataFrame,
+    behavior_by_run: Mapping[tuple[str, int], pd.DataFrame],
+    *,
+    shift_s: float = 0.0,
+) -> np.ndarray:
+    """Chosen-target success probability on logged ``tTime`` at ``decision_time + shift_s``.
+
+    Uses ``tokens_seen_at_decision`` and ``design_spd_at_decision`` with the same inputs as
+    ``behavior.features.build_trial_features`` (at ``shift_s == 0.0``, equals the trial
+    table's ``spd`` column on matched task trials with a choice). Unmatched or non-choice
+    trials receive ``NaN``.
+    """
+    joined = join_stage1_token_times(trials, behavior_by_run)
+    out = np.full(len(joined), np.nan, dtype=float)
+    shift_ms = 1000.0 * float(shift_s)
+    choice_sides = pd.to_numeric(joined["choice_side"], errors="coerce").to_numpy(dtype=float)
+    motor_ms = pd.to_numeric(joined["motor_baseline_ms"], errors="coerce").to_numpy(dtype=float)
+    enter_ms = joined["tEnterTarget"].to_numpy(dtype=float)
+    token_times_col = joined["tTime"].tolist()
+    directions_col = joined["token_directions"].tolist()
+    for idx in range(len(joined)):
+        side_val = choice_sides[idx]
+        if not np.isfinite(side_val) or int(side_val) not in (1, 2):
+            continue
+        t_time = token_times_col[idx]
+        decision_ms = enter_ms[idx] - motor_ms[idx] + shift_ms
+        if t_time is None or not np.isfinite(decision_ms):
+            continue
+        dirs = directions_col[idx]
+        if not isinstance(dirs, str) or not dirs:
+            continue
+        n_tokens = tokens_seen_at_decision(t_time, decision_time=decision_ms)
+        out[idx] = design_spd_at_decision(dirs, target=int(side_val), n_tokens_at_decision=n_tokens)
+    return out
+
+
+__all__ = [
+    "join_stage1_token_times",
+    "join_trial_table",
+    "spd_at_shift",
+    "trial_latent_time_courses",
+]

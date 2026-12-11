@@ -22,7 +22,7 @@ from meg_tokens.analysis import evidence_regressors as evidence
 from meg_tokens.analysis import lateralization, state_space_regional as regional
 from meg_tokens.analysis import state_space_stats as stats
 from meg_tokens.analysis.adjacency import build_hcpmmp1_adjacency
-from meg_tokens.analysis.trials import trial_latent_time_courses
+from meg_tokens.analysis.trials import spd_at_shift, trial_latent_time_courses
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
 from meg_tokens.behavior.tables import read_behavior_table
 from meg_tokens.core import (
@@ -218,6 +218,26 @@ def _iter_commitment_dt_subjects(
         yield rec
 
 
+def _load_stage1_behavior(
+    beh: DerivativeLayout,
+    subject: str,
+    trial_tables: Sequence[pd.DataFrame],
+    conditions: Sequence[str],
+) -> dict[tuple[str, int], pd.DataFrame]:
+    """Read Stage 1 behaviour run tables for only the ``(condition, run)`` pairs present."""
+    pairs: set[tuple[str, int]] = set()
+    for table in trial_tables:
+        present = table.loc[table["condition"].isin(conditions), ["condition", "run"]].dropna()
+        for cond, run in present.itertuples(index=False):
+            pairs.add((str(cond), int(run)))
+    return {
+        (cond, run): read_behavior_table(
+            beh.behavior(subject=subject, run=f"{run:02d}", condition=const.CONDITION_KEYS[cond])
+        )
+        for cond, run in sorted(pairs)
+    }
+
+
 def _subject_power(
     subject: str,
     *,
@@ -282,7 +302,13 @@ def _subject_power(
     motor = {name: rois[name] for name in const.MOTOR_BETA_ROIS}
     rois_enter = {k: v for k, v in rois_fb.items() if k != "frontal_theta"}
     sent_path = StateSpaceLayout(sentinels_root).sentinels(subject=subject, stream=config.stream)
-    ssm_fits: pd.DataFrame | None = None
+    beh_by_run = (
+        _load_stage1_behavior(
+            beh, subject, [trials[lk] for lk in power_locks], const.TASK_CONDITIONS
+        )
+        if shift_s
+        else _load_stage1_behavior(beh, subject, [trials["enter"]], (const.SLOW_CONDITION,))
+    )
     for lock in power_locks:
         tr, in_locks = trials[lock], lock in locks
         fit_level = in_locks and lock in LEVEL_LOCKS
@@ -307,30 +333,19 @@ def _subject_power(
             )
             times[lock] = relative[keep]
             if lock == "feedback":
-                lfb = None
-                if shift_s:
-                    ssm_fits = read_ssm_fits(beh, subject)
-                    lfb = trial_latent_time_courses(
-                        tr, ssm_fits, extra_samples=round(shift_s / SOLVER_STEP_S)
-                    )
-                spd = evidence.commit_scalars(tr, latents=lfb, shift_s=shift_s, spatial=False)[
-                    "spd"
-                ]
+                spd = (
+                    spd_at_shift(tr, beh_by_run, shift_s=shift_s)
+                    if shift_s
+                    else tr["spd"].to_numpy(dtype=float)
+                )
                 s_fb = load_sentinel_signals(sent_path, "feedback", tr["trial_id"].astype(str))
                 fb_prep = regional.subject_feedback_prep(tr, dec_times, s_fb, spd, shift_s=shift_s)
                 times["feedback_curve"], fb_sent = fb_prep["t_cv"], fb_prep["sentinels"]
             if lock == "enter" and not shift_s:
                 w_dt = window_mask(dec_times, const.PREPRESS_DT_WINDOW_S, tol=const.WINDOW_TOL_S)
                 times["prepress_dt"] = dec_times[w_dt]
-                s_col = tr.loc[tr["condition"].eq(const.SLOW_CONDITION), "run"].dropna().unique()
-                slow_beh = {
-                    int(r): read_behavior_table(
-                        beh.behavior(subject=subject, run=f"{int(r):02d}", condition="slow")
-                    )
-                    for r in sorted(s_col)
-                }
                 s_en = load_sentinel_signals(sent_path, "enter", tr["trial_id"].astype(str))
-                dec_prep = regional.subject_decisive_prep(tr, dec_times, s_en, slow_beh)
+                dec_prep = regional.subject_decisive_prep(tr, dec_times, s_en, beh_by_run)
                 times["decisive"] = dec_prep["t_dec"]
                 dec_meta = {
                     k: dec_prep[k] for k in ("usable", "n_err", "n_cor", "settled_excluded")
@@ -433,7 +448,7 @@ def _subject_power(
     decision = trials["decision"].query(stats.SLOPE_TRIAL_QUERY)
     fit, target_table = {}, pd.DataFrame()
     if single_trials:
-        fits = ssm_fits if ssm_fits is not None else read_ssm_fits(beh, subject)
+        fits = read_ssm_fits(beh, subject)
         if shift_s:
             latents = trial_latent_time_courses(
                 trials["decision"], fits, extra_samples=round(shift_s / SOLVER_STEP_S)
@@ -464,7 +479,12 @@ def _subject_power(
             regressors,
             decision.reset_index(drop=True),
             level,
-            evidence.commit_scalars(decision, latents=dec_latents, shift_s=shift_s),
+            evidence.commit_scalars(
+                decision,
+                latents=dec_latents,
+                behavior_by_run=beh_by_run if shift_s else None,
+                shift_s=shift_s,
+            ),
             drift,
             const.EVIDENCE_SEED,
         )

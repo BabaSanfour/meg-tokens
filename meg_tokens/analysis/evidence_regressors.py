@@ -16,6 +16,7 @@ import pandas as pd
 from scipy import stats
 
 from meg_tokens.analysis.lateralization import SPATIAL_RENAME, cluster_rows
+from meg_tokens.analysis.trials import spd_at_shift
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
 from meg_tokens.behavior.math.inference import one_sample_statistics, subject_summary_row
 from meg_tokens.core import constants as const
@@ -38,7 +39,6 @@ def spatial_regressors(
 _COMMIT_LATENT_SPECS: tuple[tuple[str, str, str], ...] = (
     ("e_filt", "urgency_filtered_evidence_correct", "urgency_commit_index"),
     ("e_logodds", "urgency_logodds_filtered_evidence_correct", "urgency_logodds_commit_index"),
-    ("spd", "success_probability_chosen", "urgency_commit_index"),
 )
 COMMIT_LATENT_KEYS: tuple[str, ...] = tuple(
     dict.fromkeys(key for _, arr_key, idx_key in _COMMIT_LATENT_SPECS for key in (arr_key, idx_key))
@@ -49,25 +49,28 @@ def commit_scalars(
     trials: pd.DataFrame,
     *,
     latents: Mapping[str, np.ndarray] | None = None,
+    behavior_by_run: Mapping[tuple[str, int], pd.DataFrame] | None = None,
     shift_s: float = 0.0,
     spatial: bool = True,
 ) -> dict[str, np.ndarray]:
     """Values at estimated commitment (or ``shift_s`` later).
 
     At ``shift_s == 0.0``, reads the trial-table columns in ``const.COMMIT_SCALARS``.
-    At ``shift_s != 0.0``, samples ``e_filt``, ``e_logodds``, and ``spd`` from ``latents``
-    (produced by ``trial_latent_time_courses(..., extra_samples=...)``) at
-    ``commit_index + round(shift_s / SOLVER_STEP_S)``. When ``spatial=True`` (default),
-    projects values into the right-minus-left frame; when ``spatial=False``, returns raw
-    trial/latent values (so ``spd`` stays in the chosen-target ``[0, 1]`` frame).
+    At ``shift_s != 0.0``, samples ``e_filt`` and ``e_logodds`` from ``latents`` at
+    ``commit_index + round(shift_s / SOLVER_STEP_S)`` and computes ``spd`` on the logged
+    token times via ``spd_at_shift(trials, behavior_by_run, shift_s=shift_s)``. When
+    ``spatial=True`` (default), projects values into the right-minus-left frame; when
+    ``spatial=False``, returns raw trial/latent values (so ``spd`` stays in ``[0, 1]``).
     """
     if shift_s == 0.0:
         raw = {
             name: trials[col].to_numpy(dtype=float) for name, col in const.COMMIT_SCALARS.items()
         }
     else:
-        if latents is None:
-            raise ValueError("commit_scalars with shift_s != 0 requires `latents`.")
+        if latents is None or behavior_by_run is None:
+            raise ValueError(
+                "commit_scalars with shift_s != 0 requires `latents` and `behavior_by_run`."
+            )
         extra = round(float(shift_s) / SOLVER_STEP_S)
         rows = np.arange(len(trials))
         raw = {}
@@ -77,6 +80,7 @@ def commit_scalars(
             idx = base_idx + extra
             ok = (base_idx >= 0) & (idx >= 0) & (idx < arr.shape[1])
             raw[name] = np.where(ok, arr[rows, np.where(ok, idx, 0)], np.nan)
+        raw["spd"] = spd_at_shift(trials, behavior_by_run, shift_s=shift_s)
     if not spatial:
         return raw
     s_corr = np.where(trials["nCorrectChoice"].to_numpy() == 1, 1.0, -1.0)
