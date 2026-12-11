@@ -1039,9 +1039,8 @@ def compute_fast_slow_bins(
 ) -> pd.DataFrame:
     """Mean window score per participant, matched-decision-time bin and speed ("urgency" only).
 
-    The bins come from the trials of ``lock``: on the decision lock and on the enter lock they
-    follow the same rule. Each row also holds the trial count and the bin's mean decision time
-    over both speeds (s).
+    The bins come from the trials of ``lock``. Each row also holds the trial count and the
+    bin's mean decision time over both speeds (s).
     """
     win_map = const.A2_SCALAR_WINDOWS_S if windows_s is None else windows_s
     comp_keys = _comp_keys(named_components)
@@ -1432,16 +1431,20 @@ def compute_commitment_dt_regression(
     """Slopes on log decision time of the score before estimated commitment and before the press.
 
     Windows: the 0.5 s before estimated commitment (decision lock, ``time_shift_s`` later)
-    and the 0.5 s before the press (enter lock). The rise is the commitment value minus the
+    and the 0.5 s before the press (enter lock). The commitment and press levels use the
+    trials (``trial_id``) present in both locks. The rise is the commitment value minus the
     same trial's mean over ``pretoken_window_s`` on the go lock. Per participant, outcome and
     speed scope, single trials: OLS slope on log(dt_ms / 1000) with block (scope "all") and
     trial class as covariates. Group: one-sample t-test of each slope, and paired t-test of
     the commitment slope minus the press slope (``commit_minus_press``); ``p_holm`` is
     Holm-adjusted across ``named_components`` within each outcome and speed scope.
+    ``shift_s`` is the shift of each row's own window (0 for the press level).
 
     Returns the group table (no rows, same columns, when no component is given), each
-    participant's slopes, and each participant's mean rise per matched-decision-time bin and
-    speed (``compute_fast_slow_bins`` columns, window ``pre_500ms_minus_pre_go``).
+    participant's slopes, and each participant's mean per matched-decision-time bin and speed
+    (``compute_fast_slow_bins`` columns) of the rise (window ``pre_500ms_minus_pre_go``) and of
+    the press level (lock ``enter``, window ``pre_500ms``). Each press-locked trial takes the
+    bin of the same trial at estimated commitment.
     """
     rng = np.random.default_rng(seed)
     shift = float(time_shift_s)
@@ -1451,10 +1454,10 @@ def compute_commitment_dt_regression(
     levels = ("commit_level", "pretoken_to_commit_rise", "press_level")
     win_str = {sh: f"{win[0] + sh:.2f}_{win[1] + sh:.2f}s" for sh in (shift, 0.0)}
     outcome_meta = {
-        "commit_level": ("decision", win_str[shift]),
-        "pretoken_to_commit_rise": ("decision", win_str[shift]),
-        "press_level": ("enter", win_str[0.0]),
-        "commit_minus_press": ("decision_vs_enter", win_str[shift]),
+        "commit_level": ("decision", shift),
+        "pretoken_to_commit_rise": ("decision", shift),
+        "press_level": ("enter", 0.0),
+        "commit_minus_press": ("decision_vs_enter", shift),
     }
     reg_kw: dict[str, Any] = {
         "mean_key": "mean_beta_log_dt",
@@ -1485,7 +1488,7 @@ def compute_commitment_dt_regression(
         return np.asarray(rec[f"{lock}_scores"], dtype=float)[:, :, t_mask].mean(axis=2)
 
     def _prefix(band: str, comp: int, out_name: str) -> dict[str, Any]:
-        lock, w_str = outcome_meta[out_name]
+        lock, w_shift = outcome_meta[out_name]
         return {
             "cell": cell,
             "band": band,
@@ -1494,8 +1497,8 @@ def compute_commitment_dt_regression(
             "display_sign": _sign(display_signs, band, comp),
             "outcome": out_name,
             "lock": lock,
-            "window_s": w_str,
-            "shift_s": shift,
+            "window_s": win_str[w_shift],
+            "shift_s": w_shift,
         }
 
     def _reg_row(
@@ -1547,6 +1550,8 @@ def compute_commitment_dt_regression(
         go_tr = rec["go_trials"].set_index("trial_id", verify_integrity=True).loc[go_ids]
         go_pos = go_ids.get_indexer(dec_tr["trial_id"])
         has_go = go_pos >= 0
+        ent_pos = pd.Index(ent_tr["trial_id"]).get_indexer(dec_tr["trial_id"])
+        in_both = ent_pos >= 0
         dec_ok, ent_ok, go_ok = map(_eligible_mask, (dec_tr, ent_tr, go_tr))
         dec_means = _window_means(rec, "decision", win, shift)
         ent_means = _window_means(rec, "enter", win, 0.0)
@@ -1561,13 +1566,19 @@ def compute_commitment_dt_regression(
             g_pos = go_pos[has_go]
             pre_go[has_go] = np.where(go_ok[g_pos], sign * go_means[b_i, g_pos, k], np.nan)
             rise = commit - pre_go
-            press = np.where(ent_ok, sign * ent_means[b_i, :, k], np.nan)
-            for out_name, tr, vals in zip(levels, (dec_tr, dec_tr, ent_tr), (commit, rise, press)):
+            # Press level in decision-lock trial order; NaN for trials absent from the enter lock.
+            press = np.full(commit.shape, np.nan)
+            e_pos = ent_pos[in_both]
+            press[in_both] = np.where(ent_ok[e_pos], sign * ent_means[b_i, e_pos, k], np.nan)
+            commit = np.where(in_both, commit, np.nan)
+            cond = dec_tr["condition"].to_numpy()
+            for out_name, vals in zip(levels, (commit, rise, press)):
                 ok = np.isfinite(vals)
-                cond = tr["condition"].to_numpy()
                 for scope in scopes:
                     sel = ok if scope == "all" else ok & (cond == scope)
-                    slope = _fit_log_dt_slope(vals[sel], tr.loc[sel], include_speed=scope == "all")
+                    slope = _fit_log_dt_slope(
+                        vals[sel], dec_tr.loc[sel], include_speed=scope == "all"
+                    )
                     if np.isfinite(slope):
                         slope_rows.append(
                             {
@@ -1580,16 +1591,18 @@ def compute_commitment_dt_regression(
                         )
             if binned is not None:
                 ov, bins, n_found = binned
-                ov_rise = rise[ov.index.to_numpy(dtype=int)]
+                ov_pos = ov.index.to_numpy(dtype=int)
                 is_fast = ov["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=bool)
                 dt_s = ov["dt_ms"].to_numpy(dtype=float) / 1000.0
-                pre = _comp_prefix(
-                    band, comp, assigned_labels, "decision", window=f"{w_name}_minus_pre_go"
-                )
-                ok_rise = np.isfinite(ov_rise)
-                bin_rows.extend(
-                    _bin_rows(pre, rec["subject"], ov_rise, ok_rise, bins, n_found, is_fast, dt_s)
-                )
+                for lock, window, vals in (
+                    ("decision", f"{w_name}_minus_pre_go", rise[ov_pos]),
+                    ("enter", w_name, press[ov_pos]),
+                ):
+                    pre = _comp_prefix(band, comp, assigned_labels, lock, window=window)
+                    ok = np.isfinite(vals)
+                    bin_rows.extend(
+                        _bin_rows(pre, rec["subject"], vals, ok, bins, n_found, is_fast, dt_s)
+                    )
 
     slopes = pd.DataFrame(slope_rows, columns=slope_cols)
     reg_rows: list[dict[str, Any]] = []

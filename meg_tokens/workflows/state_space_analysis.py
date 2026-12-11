@@ -231,7 +231,6 @@ def _run_pr_a_cell(
 ) -> tuple[list[Path], dict[str, Any]]:
     ss = config.state_space
     steps = layout.steps_layout(cell, base_steps_root=ss.output_root)
-    include_st = cell in const.FULL_STATE_SPACE_CELLS
     shift_s, bands = config.shift_s, list(ss.bands)
     locks = (
         ["decision"] if shift_s != 0.0 else list(dict.fromkeys([*ss.project_locks, ss.fit_lock]))
@@ -380,7 +379,7 @@ def _run_pr_a_cell(
                 for lk in dec_enter
             ],
         )
-        reg_df, slopes_df, rise_bins_df = stats.compute_commitment_dt_regression(
+        reg_df, slopes_df, level_bins_df = stats.compute_commitment_dt_regression(
             cell,
             _iter_commitment_dt_subjects(steps, subjects, ss.top_k),
             urgency_named,
@@ -417,23 +416,19 @@ def _run_pr_a_cell(
                 "timecourses",
                 "shared_quintile_fast_vs_slow_bins.tsv",
                 [
-                    *(
-                        stats.compute_fast_slow_bins(
-                            lk,
-                            _iter_single_trial_lock(steps, subjects, lk, ss.top_k),
-                            urgency_named,
-                            labels,
-                            display_signs=signs,
-                            time_shift_s=shift_s if lk == "decision" else 0.0,
-                        )
-                        for lk in dec_enter
+                    stats.compute_fast_slow_bins(
+                        "decision",
+                        _iter_single_trial_lock(steps, subjects, "decision", ss.top_k),
+                        urgency_named,
+                        labels,
+                        display_signs=signs,
+                        time_shift_s=shift_s,
                     ),
-                    rise_bins_df,
+                    level_bins_df,
                 ],
             )
 
     return outputs, {
-        "include_single_trials": include_st,
         "n_replicated": sum(len(v) for v in replicated.values()),
         "n_urgency_primary": int(is_urg.sum()),
         "untestable_cluster_tests": unavailable_cluster_tests,

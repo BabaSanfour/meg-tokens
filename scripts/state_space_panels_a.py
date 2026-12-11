@@ -1066,7 +1066,7 @@ def panel_a2e_commitment_checks(
     (a) rise from before the go cue to estimated commitment per matched decision-time bin,
     Fast and Slow; (b) slopes on log decision time at commitment, at the press and their
     difference: main cell, main cell with commitment 0.1 s later, and each other cell's
-    components named "urgency".
+    components named "urgency", for the tables present; the caption names the rows drawn.
     """
     base = const.DEFAULT_STATE_SPACE_CELL
     named = _where(
@@ -1106,6 +1106,16 @@ def panel_a2e_commitment_checks(
                 tag = f"{style.STATE_SPACE_CELL_LABELS[c]} {style.BAND_SYMBOLS.get(b_c, b_c)}"
                 tag = f"{tag} PC{k_c}" + ("\ncommitment 0.1 s later" if sh else "")
                 groups.append((tag, rows_c))
+        drawn = [key for key, df_c in tables.items() if key[0] != base and not df_c.empty]
+        rows_txt = "Rows: this analysis"
+        if (base, const.COMMITMENT_SHIFT_S) in tables:
+            rows_txt += (
+                "; the same with estimated commitment placed 0.1 s later (the commitment window "
+                "ends 0.1 s closer to the press; the press window is unchanged)"
+            )
+        if drawn:
+            names = ", ".join(style.STATE_SPACE_CELL_LABELS[c] for c, _ in drawn)
+            rows_txt += f'; and the components named "urgency" in {names}'
         with paper_style():
             fig = plt.figure(figsize=(NATURE_WIDTH_IN, 70 / 25.4))
             ax_a = fig.add_axes((0.07, 0.25, 0.30, 0.68))
@@ -1154,11 +1164,8 @@ def panel_a2e_commitment_checks(
             "on the logarithm of decision time (s), with block and trial class as covariates, "
             "over the 0.5 s before estimated commitment (black), over the 0.5 s before the "
             "press (grey) and the paired difference, commitment slope minus press slope "
-            "(white), with Student-t 95% confidence intervals. Rows: this analysis; the same "
-            "with estimated commitment placed 0.1 s later (the commitment window ends 0.1 s "
-            "closer to the press; the press window is unchanged); and each other analysis in "
-            'which a component is named "urgency", for that analysis\'s named component. '
-            "Dashed line: slope of zero."
+            f"(white), with Student-t 95% confidence intervals. {rows_txt}. Dashed line: slope "
+            "of zero."
         )
         stem = "panel_A2e_commitment_checks"
         if len(named) > 1:
