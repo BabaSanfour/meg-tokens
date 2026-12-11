@@ -24,6 +24,7 @@ EXPECTED_PDF_STEMS = {
     "urgency_checks",
     "separation_vs_level",
     "class_paths_3d",
+    "evidence_slope_timecourses",
     "filtered_evidence_vs_success_probability",
     "motor_choice_lateralization",
     "motor_beta_commit_vs_dt",
@@ -113,8 +114,21 @@ def _write_evidence_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
     )
     tables = {
         "single_regressor_decile_profiles.tsv": (
-            ["band", "component", "regressor", "mean_regressor_val", "mean_score"],
-            [("beta", c, r, d - 1.0, d) for c, r, d in product((1, 2, 3), regs, (0.0, 1.0))],
+            [
+                "band",
+                "component",
+                "regressor",
+                "choice_side",
+                "decile_idx",
+                "mean_regressor_val",
+                "mean_score",
+            ],
+            [
+                ("beta", c, r, sd, idx + 1, d - 1.0, d)
+                for c, r, sd, (idx, d) in product(
+                    (1, 2, 3), regs, C.SIDE_LABELS, enumerate((0.0, 1.0))
+                )
+            ],
         ),
         "cv_r2_comparison.tsv": (
             [

@@ -98,6 +98,39 @@ def _synthetic_lock_projections(recs: list[dict]) -> dict[str, dict[str, Any]]:
     return projs
 
 
+def _synthetic_evidence_tables(
+    recs: list[dict[str, Any]],
+    tr: pd.DataFrame,
+    tgts: pd.DataFrame,
+    signs: dict[tuple[str, int], float],
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    t_dec = TIMES["decision"]
+    ev_mask = (t_dec >= C.EVIDENCE_WINDOW_S[0] - C.WINDOW_TOL_S) & (
+        t_dec <= C.EVIDENCE_WINDOW_S[1] + C.WINDOW_TOL_S
+    )
+    t_ev = t_dec[ev_mask]
+    level_ev = t_ev >= C.LEVEL_WINDOW_S[0] - C.WINDOW_TOL_S
+    ev_keys, r2_rows, slope_rows = (("e_filt", "ev_x"), ("spd", "ev_spd")), [], []
+    pc_bands = tgts["band"].to_numpy()
+    for r in recs:
+        y = r["decision_scores"][0, :, :2, :]
+        mods = {
+            n: np.broadcast_to(r[k][None, :, None, None], (2, len(tr), 2, 1)) for n, k in ev_keys
+        }
+        for m, res in ev.cv_r2_by_speed(y, mods, tr, C.EVIDENCE_SEED).items():
+            b = tgts.assign(subject=r["subject"], model=m, window=C.EVIDENCE_MAIN_WINDOW)
+            r2_rows.append(b.assign(lag_ms=np.nan, r2=res["nested"].mean(0)))
+            r2_rows += [b.assign(lag_ms=lg * 50.0, r2=res["fixed"][lg].mean(0)) for lg in (0, 1)]
+        y_ev = r["decision_scores"][0][:, ev_mask, :]
+        regs_lag0 = {n: np.broadcast_to(r[k][:, None], (len(tr), t_ev.size)) for n, k in ev_keys}
+        slope_rows.append(ev.subject_evidence_slopes(y_ev, pc_bands, regs_lag0, tr))
+    ev_cv = ev.single_regressor_table(pd.concat(r2_rows, ignore_index=True), CELL, REPLICATED)
+    ev_slopes, ev_curves = ev.evidence_slope_tables(
+        slope_rows, tgts, t_ev, level_ev, REPLICATED, signs, CELL
+    )
+    return ev_cv, ev_slopes, ev_curves
+
+
 def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
     """Tables and HDF5 payloads for PC1 ("choice"), PC2 ("urgency") and PC3 ("evidence")."""
     recs = records(rl_shift)
@@ -125,18 +158,8 @@ def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
     align = lat.pc_alignment_table(roi_c, {("choice", "beta"): rl_e}, REPLICATED, signs)
     t_cols = ["band", "target_type", "target"]
     tgts = pd.DataFrame([("beta", "component", c) for c in (1, 2, 3)], columns=t_cols)
-    ev_keys, r2_rows = (("e_filt", "ev_x"), ("spd", "ev_spd")), []
-    for r in recs:
-        y = r["decision_scores"][0, :, :2, :]
-        mods = {
-            n: np.broadcast_to(r[k][None, :, None, None], (2, len(tr), 2, 1)) for n, k in ev_keys
-        }
-        for m, res in ev.cv_r2_by_speed(y, mods, tr, C.EVIDENCE_SEED).items():
-            b = tgts.assign(subject=r["subject"], model=m, window=C.EVIDENCE_MAIN_WINDOW)
-            r2_rows.append(b.assign(lag_ms=np.nan, r2=res["nested"].mean(0)))
-            r2_rows += [b.assign(lag_ms=lg * 50.0, r2=res["fixed"][lg].mean(0)) for lg in (0, 1)]
-    ev_cv = ev.single_regressor_table(pd.concat(r2_rows, ignore_index=True), CELL, REPLICATED)
-    naming = ss.build_naming_criteria(CELL, rep, anat, parcel, urg, choice, align, ev_cv, signs)
+    ev_cv, ev_slopes, ev_curves = _synthetic_evidence_tables(recs, tr, tgts, signs)
+    naming = ss.build_naming_criteria(CELL, rep, anat, parcel, urg, choice, align, ev_slopes, signs)
     trials = ss.trial_scores(recs, {"beta": [2]}, signs, choice_components={"beta": [1]})
     urg_tr, ch_tr = trials.loc[trials["urgency"]], trials.loc[trials["choice"]]
     commit_reg, slopes = ss.compute_commitment_dt_regression(CELL, urg_tr)
@@ -157,6 +180,8 @@ def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
         "components/urgency_gate_slopes": urg,
         "components/naming_criteria": naming,
         "evidence_regressors/single_regressor_cv_r2": ev_cv,
+        "evidence_regressors/evidence_slope_clusters": ev_slopes,
+        "evidence_regressors/evidence_slope_curves": ev_curves,
         "lateralization/lateralization_vs_pc_corr": align,
         "timecourses/shared_quintile_fast_vs_slow": ss.compute_shared_quintile_fast_vs_slow(urg_tr),
         "timecourses/shared_quintile_fast_vs_slow_bins": ss.compute_fast_slow_bins(urg_tr),
@@ -620,3 +645,48 @@ def test_tonic_missing_run_and_one_sample_array_exact():
                 assert np.isnan(v_arr)
             else:
                 assert v_arr == pytest.approx(v_sc, rel=1e-12, abs=1e-12)
+
+
+def test_finite_mean_fold_groups_evidence_slopes_and_pre_movement_choice():
+    arr = np.array([[1.0, np.nan], [3.0, np.nan]], dtype=float)
+    got = lat.finite_mean(arr, axis=0)
+    assert got[0] == pytest.approx(2.0) and np.isnan(got[1])
+
+    rng = np.random.default_rng(7)
+    n_tr, n_t = 40, 4
+    tr = pd.DataFrame(
+        {
+            "condition": ["Fast"] * 20 + ["Slow"] * 20,
+            "trial_class_name": ["easy"] * 18 + ["misleading"] * 2 + ["easy"] * 20,
+            "choice_side": ([1, 2] * 9) + [1, 1] + ([1, 2] * 10),
+        }
+    )
+    fg = pd.DataFrame(ev.fold_group_sizes(tr)).set_index("speed")
+    assert int(fg.loc["Fast", "min_stratum_n"]) == 2
+    assert int(fg.loc["Fast", "n_strata_lt_outer"]) == 1
+    assert int(fg.loc["Slow", "min_stratum_n"]) == 10
+
+    sig = rng.standard_normal((n_tr, n_t))
+    chosen = tr["choice_side"].eq(1).to_numpy(float)
+    fast = tr["condition"].eq("Fast").to_numpy(float)
+    y_true = 2.5 * sig + 10.0 * chosen[:, None] + 4.0 * fast[:, None]
+    y_pcs = np.stack([y_true, y_true], axis=-1)
+    y_pcs[0, :, 0] = np.nan
+    slopes = ev.subject_evidence_slopes(
+        y_pcs, np.array(["theta", "beta"]), {"e_filt": sig, "spd": sig}, tr
+    )
+    for scope in C.EVIDENCE_SLOPE_SCOPES:
+        assert slopes[(scope, "e_filt")][:, 0] == pytest.approx(2.5, abs=1e-10)
+        assert slopes[(scope, "e_filt")][:, 1] == pytest.approx(2.5, abs=1e-10)
+
+    recs = records()
+    projs = _synthetic_lock_projections(recs)
+    main_ch = ss.evaluate_choice_gate_terms({"beta": projs["enter"]}, REPLICATED)
+    pre_ch = ss.evaluate_choice_pre_movement_terms(
+        {"beta": projs["enter"]}, {"beta": projs["decision"]}, REPLICATED, main_ch
+    )
+    assert set(pre_ch["lock"]) == {"enter", "decision"}
+    assert set(pre_ch["window_s"]) == {"-0.50,-0.15", "-0.50,+0.00"}
+    pc1 = pre_ch.query("component == 1")
+    assert pc1["main_choice_rl_pass"].all() and pc1["choice_rl_pass"].all()
+    assert pc1["main_choice_err_ch_pass"].all() and pc1["choice_err_ch_pass"].all()
