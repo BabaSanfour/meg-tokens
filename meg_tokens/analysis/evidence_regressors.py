@@ -133,6 +133,49 @@ def decile_profile(reg: np.ndarray, y: np.ndarray) -> np.ndarray:
     return frame.to_numpy()
 
 
+def _strata_labels(trials: pd.DataFrame, *, pooled: bool = False) -> np.ndarray:
+    """Stratification labels matching ``cv_r2_by_speed`` fold groups."""
+    cols = ["choice_side", "trial_class_name", *(["condition"] if pooled else [])]
+    return trials[cols].astype(str).agg("_".join, axis=1).to_numpy()
+
+
+def fold_group_sizes(trials: pd.DataFrame) -> list[dict[str, Any]]:
+    """Smallest CV stratification group size per speed (and pooled across speeds)."""
+    rows: list[dict[str, Any]] = []
+    speeds = trials["condition"].to_numpy()
+    groups: list[tuple[str, pd.DataFrame, bool]] = [
+        *((cond, trials.loc[speeds == cond], False) for cond in const.TASK_CONDITIONS),
+        ("pooled", trials, True),
+    ]
+    for speed, sub, pooled in groups:
+        if sub.empty:
+            rows.append(
+                {
+                    "speed": speed,
+                    "n_trials": 0,
+                    "n_strata": 0,
+                    "min_stratum_n": 0,
+                    "min_stratum": "",
+                    "n_strata_lt_outer": 0,
+                    "n_strata_lt_inner": 0,
+                }
+            )
+            continue
+        counts = pd.Series(_strata_labels(sub, pooled=pooled)).value_counts()
+        rows.append(
+            {
+                "speed": speed,
+                "n_trials": int(len(sub)),
+                "n_strata": int(len(counts)),
+                "min_stratum_n": int(counts.min()),
+                "min_stratum": str(counts.idxmin()),
+                "n_strata_lt_outer": int((counts < const.EVIDENCE_OUTER_FOLDS).sum()),
+                "n_strata_lt_inner": int((counts < const.EVIDENCE_INNER_FOLDS).sum()),
+            }
+        )
+    return rows
+
+
 def cv_r2_by_speed(
     y: np.ndarray,
     models: Mapping[str, np.ndarray],
@@ -146,8 +189,7 @@ def cv_r2_by_speed(
     ``models`` maps a name to ``(n_lags, n, T, p)``; ``pooled`` fits both speeds together.
     Samples with fewer than ``EVIDENCE_MIN_TRIALS`` usable trials (lag 0, every model) are NaN.
     """
-    cols = ["choice_side", "trial_class_name", *(["condition"] if pooled else [])]
-    strata = trials[cols].astype(str).agg("_".join, axis=1).to_numpy()
+    strata = _strata_labels(trials, pooled=pooled)
     usable = np.isfinite(y).all(axis=2)
     for x in models.values():
         usable &= np.isfinite(x[0]).all(axis=2)
@@ -273,6 +315,7 @@ def subject_evidence_fit(
         if r2
         else {},
         "vif": collinearity_rows(joint, trials, const.EVIDENCE_LAGS_MS),
+        "fold_groups": fold_group_sizes(trials),
         "deciles": {r: decile_profile(regs[r][0], y[..., pcs]) for r in const.EVIDENCE_GATE_MODELS},
     }
 
@@ -490,6 +533,7 @@ __all__ = [
     "decile_profile",
     "decile_table",
     "evidence_target_slice",
+    "fold_group_sizes",
     "lagged_samples",
     "regional_cluster_table",
     "single_regressor_table",

@@ -129,6 +129,7 @@ class _TableEmitter:
     outputs: list[Path] = field(default_factory=list)
     unavailable_cluster_tests: dict[str, int] = field(default_factory=dict)
     empty_roi_curve_rows: dict[str, int] = field(default_factory=dict)
+    fold_group_summary: dict[str, Any] = field(default_factory=dict)
 
     def emit(self, subdir: str, name: str, df: pd.DataFrame | list[pd.DataFrame]) -> None:
         if isinstance(df, list) and not df:
@@ -497,6 +498,7 @@ def _subject_evidence_fit(
         const.EVIDENCE_SEED,
     )
     fit["r2"] = fit["r2"].assign(subject=subject)
+    fit["fold_groups"] = [{"subject": subject, **row} for row in fit["fold_groups"]]
     acc["times"]["evidence"] = acc["evidence_times"]
     return fit, target_table
 
@@ -745,6 +747,17 @@ def _cell_evidence_and_naming(
             "collinearity_vif.tsv",
             evidence.vif_table([row for r in results for row in r["fit"]["vif"]]),
         )
+        fg_df = pd.DataFrame([row for r in results for row in r["fit"]["fold_groups"]])
+        emitter.emit("evidence_regressors", "fold_group_sizes.tsv", fg_df)
+        if not fg_df.empty:
+            emitter.fold_group_summary = {
+                str(speed): {
+                    "min_stratum_n": int(grp["min_stratum_n"].min()),
+                    "n_subjects_lt_outer": int(grp["n_strata_lt_outer"].gt(0).sum()),
+                    "n_subjects_lt_inner": int(grp["n_strata_lt_inner"].gt(0).sum()),
+                }
+                for speed, grp in fg_df.groupby("speed", sort=True)
+            }
 
     if ctx.shift_s:
         return gates["naming_df"]
@@ -1078,6 +1091,7 @@ def _run_cell(
         "n_primary_by_label": primary["candidate_label"].value_counts().to_dict(),
         "decimate_dropped_trials": dropped_summary,
         "token_frame_empty_curve_rows": emitter.empty_roi_curve_rows,
+        "evidence_fold_group_sizes": emitter.fold_group_summary,
         "untestable_cluster_tests": emitter.unavailable_cluster_tests,
         "n_outputs": len(emitter.outputs),
     }
