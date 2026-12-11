@@ -82,9 +82,7 @@ def single_lock(recs: list[dict], lock: str) -> list[dict]:
     return [{**r, **{k: r[f"{lock}_{k}"] for k in ("trials", "times", "scores")}} for r in recs]
 
 
-def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
-    """Tables and HDF5 payloads for PC1 ("choice"), PC2 ("urgency") and PC3 ("evidence")."""
-    recs = records(rl_shift)
+def _synthetic_lock_projections(recs: list[dict]) -> dict[str, dict[str, Any]]:
     tr, projs = recs[0]["enter_trials"], {}
     for lk in ("enter", "decision"):
         sl, p = single_lock(recs, lk), {"times": TIMES[lk]}
@@ -98,20 +96,35 @@ def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
             p[f"{pre}_counts"] = np.tile([int(m.sum()) for m in ms], (N_SUB, 1))
             p[f"{pre}_names"] = list(qs)
         projs[lk] = p
+    return projs
+
+
+def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
+    """Tables and HDF5 payloads for PC1 ("choice"), PC2 ("urgency") and PC3 ("evidence")."""
+    recs = records(rl_shift)
+    tr, projs = recs[0]["enter_trials"], _synthetic_lock_projections(recs)
     ent, dec = projs["enter"], projs["decision"]
     c12 = {k.removeprefix("class12_"): ent[k] for k in ent if k.startswith("class12_")}
     c12["times"] = TIMES["enter"]
     urg = ss.evaluate_urgency_gate(CELL, {"beta": c12}, single_lock(recs, "enter"), REPLICATED)
     choice = ss.evaluate_choice_gate_terms({"beta": ent}, REPLICATED)
     signs = ss.compute_display_signs(urg, choice)
-    cols = "band component evr named matched_idx matched_abs_cos rank_shift".split()
+    cols = [
+        "band",
+        "component",
+        "evr",
+        "named",
+        "matched_idx",
+        "matched_abs_cos",
+        "rank_shift",
+    ]
     rep = pd.DataFrame([("beta", c, 0.3 / c, True, c, 1.0, 0) for c in (1, 2, 3)], columns=cols)
     anat, parcel = ss.compute_anatomical_loadings(CELL, LOADINGS, SOURCES, REPLICATED)
     roi_c = {("choice", "beta", "M1_S1"): np.stack([_C1 + (0.2 + 0.05 * s) * _C2 for s in S])}
     fs = ent["fit_scores"]
     rl_e = 0.5 * (fs[:, 0] + fs[:, 2] - fs[:, 1] - fs[:, 3])
     align = lat.pc_alignment_table(roi_c, {("choice", "beta"): rl_e}, REPLICATED, signs)
-    t_cols = "band target_type target".split()
+    t_cols = ["band", "target_type", "target"]
     tgts = pd.DataFrame([("beta", "component", c) for c in (1, 2, 3)], columns=t_cols)
     ev_keys, r2_rows = (("e_filt", "ev_x"), ("spd", "ev_spd")), []
     for r in recs:
@@ -127,7 +140,7 @@ def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
     naming = ss.build_naming_criteria(CELL, rep, anat, parcel, urg, choice, align, ev_cv, signs)
     trials = ss.trial_scores(recs, {"beta": [2]}, signs, choice_components={"beta": [1]})
     urg_tr, ch_tr = trials.loc[trials["urgency"]], trials.loc[trials["choice"]]
-    reg, slopes = ss.compute_commitment_dt_regression(CELL, urg_tr)
+    commit_reg, slopes = ss.compute_commitment_dt_regression(CELL, urg_tr)
     ch_reg, ch_slopes = ss.compute_commitment_dt_regression(CELL, ch_tr, toward_chosen=True)
     err_tbl, err_h5 = ss.compute_toward_chosen_errors(ch_tr, single_lock(recs, "decision"), signs)
     sep = ss.compute_separation_scaling({"beta": dec}, naming)
@@ -148,7 +161,7 @@ def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
         "lateralization/lateralization_vs_pc_corr": align,
         "timecourses/shared_quintile_fast_vs_slow": ss.compute_shared_quintile_fast_vs_slow(urg_tr),
         "timecourses/shared_quintile_fast_vs_slow_bins": ss.compute_fast_slow_bins(urg_tr),
-        "timecourses/commit_level_vs_dt": reg,
+        "timecourses/commit_level_vs_dt": commit_reg,
         "timecourses/commit_level_vs_dt_slopes": slopes,
         "timecourses/toward_chosen_commit_vs_dt": ch_reg,
         "timecourses/toward_chosen_commit_vs_dt_slopes": ch_slopes,
@@ -190,11 +203,13 @@ def test_fast_minus_slow_slopes_and_toward_chosen_exact():
     assert (fs["window"], fs["n_subjects"]) == ("pre_500ms", N_SUB)
     p_fs, p_b = (stats.ttest_1samp(x, 0.0).pvalue for x in (offsets, betas))
     assert [fs["mean_diff"], fs["p"]] == pytest.approx([offsets.mean(), p_fs], rel=1e-6)
-    reg = tables["timecourses/commit_level_vs_dt"].query("speed_scope == 'all'")
-    reg, b = reg.set_index("outcome"), betas.mean()
+    commit_reg = tables["timecourses/commit_level_vs_dt"].query("speed_scope == 'all'")
+    commit_reg, b = commit_reg.set_index("outcome"), betas.mean()
     outcomes = ["commit_level", "pretoken_to_commit_rise", "press_level", "commit_minus_press"]
-    assert reg.loc[outcomes, "mean_beta_log_dt"].tolist() == pytest.approx([b, b, 0.0, b], abs=1e-9)
-    assert reg.loc["commit_level", "p"] == pytest.approx(p_b, rel=1e-6)
+    assert commit_reg.loc[outcomes, "mean_beta_log_dt"].tolist() == pytest.approx(
+        [b, b, 0.0, b], abs=1e-9
+    )
+    assert commit_reg.loc["commit_level", "p"] == pytest.approx(p_b, rel=1e-6)
     assert set(tables["timecourses/commit_level_vs_dt_slopes"]["n_trials"]) == {216, 108}
     ch = tables["timecourses/toward_chosen_commit_vs_dt"].query("speed_scope == 'all'")
     ch, cb = ch.set_index("outcome"), (1.0 + 0.1 * S).mean()
@@ -292,9 +307,7 @@ def test_settings_and_command_line(tmp_path: Path):
     assert (s_args.domain, s_args.state_space_command) == ("state-space", "sentinels")
 
 
-def regional_tables() -> dict[str, Any]:
-    """Planted geometry, tonic, feedback, pre-press DT, and decisive-token tables."""
-    subs = [f"H{s + 1:02d}" for s in S]
+def _geometry_fixture_tables(subs: list[str]) -> dict[str, Any]:
     motor_ms = {sub: 200.0 + 40.0 * s for s, sub in enumerate(subs)}
     commit = np.array([-motor_ms[sub] / 1000.0 for sub in subs])
     t, st = np.linspace(-0.5, 0.2, 8), np.linspace(-0.45, 0.15, 7)
@@ -337,6 +350,11 @@ def regional_tables() -> dict[str, Any]:
     out["geometry_stats/familywise_separation_auc"] = ss.compute_familywise_separation_auc(
         ent, ["beta"], REPLICATED, n_permutations=20
     )
+    return out
+
+
+def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
     srcs, adj = (
         ["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"],
         sparse.eye(4, format="csr"),
@@ -402,12 +420,21 @@ def regional_tables() -> dict[str, Any]:
     return out
 
 
-def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
+def regional_tables() -> dict[str, Any]:
+    """Planted geometry, tonic, feedback, pre-press DT, and decisive-token tables."""
+    subs = [f"H{s + 1:02d}" for s in S]
+    return {**_geometry_fixture_tables(subs), **_regional_power_fixture_tables(subs)}
+
+
+def test_geometry_and_tonic_tables_exact():
     tbls = regional_tables()
     q_vc = "space == 'top4' and window_tag == 'narrow' and sigma_ms == 25.0"
     vc = tbls["geometry_stats/turn_time_vs_commitment"].query(q_vc).iloc[0]
     assert vc["frac_boundary"] == pytest.approx(1.0 / N_SUB)
-    q_sc = "space == 'top4' and sigma_ms == 25.0 and scalar_metric == 'auc' and contrast == 'fast_minus_slow'"
+    q_sc = (
+        "space == 'top4' and sigma_ms == 25.0 and scalar_metric == 'auc' "
+        "and contrast == 'fast_minus_slow'"
+    )
     sc = tbls["geometry_stats/speed_scalars"].query(q_sc).iloc[0]
     assert sc["mean_diff"] == pytest.approx((2.0 + 0.05 * S).mean(), rel=1e-6)
     fw = tbls["geometry_stats/familywise_separation_auc"]
@@ -425,6 +452,9 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     assert pc["order_adj_mean"] == pytest.approx(-8.0, abs=1e-6)
     assert set(tbls["tonic/subjects"]["target_type"]) == {"roi", "pc"}
     assert decisive_token_index([1] * 8 + [2] * 7) == 8
+
+
+def test_feedback_prepress_decisive_and_sentinels_exact(tmp_path: Path):
     srcs = ["L_4_ROI-lh", "L_a24_ROI-lh", "R_4_ROI-rh", "R_a24_ROI-rh"]
     rois_fb, rois_en = reg.rois_360(srcs, frontal_theta=True), reg.rois_360(srcs)
     tr = records()[0]["enter_trials"].copy().assign(run=1, nTrialIndex=np.arange(1, 217))
@@ -468,7 +498,8 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     with pytest.raises(ValueError, match="trial_id mismatch"):
         load_sentinel_signals(s_path, "feedback", ["a", "c"])
 
-    # Unified commit_scalars at shift 0 (trial table) and shift +0.1 s (latents + logged tTime).
+
+def test_commit_scalars_and_spd_at_shift_exact():
     dirs_15 = "111111112222222"
     logged_tt = [200.0 * k + 14.0 for k in range(1, 16)]
     sp_2 = design_spd_at_decision(dirs_15, target=1, n_tokens_at_decision=2)
@@ -488,10 +519,6 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
             "spd": [sp_2, sp_2, 0.6],
         }
     )
-    # Trial 0 (Fast run 1): tEnterTarget=700 -> at +0.1 s, decision_ms=600 ms.
-    # Nominal 200 ms clock counts 3 tokens (sp_3), logged tTime (first token 214 ms) counts 2 (sp_2).
-    # Trial 1 (Slow run 1): tEnterTarget=720 -> at +0.1 s, decision_ms=620 ms -> logged counts 3 (sp_3).
-    # Trial 2 (Fast run 2, nTrialIndex=99): unmatched -> NaN.
     beh_sh = {
         (C.FAST_CONDITION, 1): pd.DataFrame(
             {"nTrialIndex": [1], "tTime": [logged_tt], "tEnterTarget": [700.0]}
@@ -506,8 +533,7 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     assert sc0["e_filt"] == pytest.approx([0.4, -0.6, 0.2])
     assert sc0["e_logodds"] == pytest.approx([0.3, -0.5, 0.1])
     assert sc0["spd"] == pytest.approx([sp_2 - 0.5, sp_2 - 0.5, -0.1])
-    e_arr = np.zeros((3, 20), dtype=float)
-    l_arr = np.zeros((3, 20), dtype=float)
+    e_arr, l_arr = np.zeros((3, 20), dtype=float), np.zeros((3, 20), dtype=float)
     e_arr[0, 12], l_arr[0, 13] = 0.7, 0.5
     e_arr[1, 15], l_arr[1, 16] = 0.4, 0.2
     lat_sh = {
@@ -528,8 +554,8 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     raw1 = tr_mod.spd_at_shift(c_tr_na, beh_sh, shift_s=0.1)
     assert raw1[:2] == pytest.approx([sp_2, sp_3]) and np.isnan(raw1[2])
 
-    # Tonic run-label permutation with a missing run on a null target: n_subjects drops by 1
-    # and p_run_perm stays well above its minimum 1 / (CLUSTER_N_PERMUTATIONS + 1).
+
+def test_tonic_missing_run_and_one_sample_array_exact():
     t_subs = [f"H{s + 1:02d}" for s in S]
     t_srcs = ["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"]
     t_first = {sub: ("fast" if i < 4 else "slow") for i, sub in enumerate(t_subs)}
@@ -569,7 +595,6 @@ def test_geometry_tonic_feedback_prepress_and_sentinels_exact(tmp_path: Path):
     assert int(null_row["n_subjects"]) == N_SUB - 1
     assert float(null_row["p_run_perm"]) > 0.1
 
-    # Column-wise one_sample_array_statistics matches scalar one_sample_statistics across edge cases.
     mat = np.array(
         [
             [1.0, np.nan, 2.0, np.nan, 3.0],
