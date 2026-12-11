@@ -19,10 +19,12 @@ from scipy import signal
 
 from meg_tokens import __version__
 from meg_tokens.analysis import evidence_regressors as evidence
-from meg_tokens.analysis import lateralization, state_space_stats as stats
+from meg_tokens.analysis import lateralization, state_space_regional as regional
+from meg_tokens.analysis import state_space_stats as stats
 from meg_tokens.analysis.adjacency import build_hcpmmp1_adjacency
 from meg_tokens.analysis.trials import trial_latent_time_courses
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
+from meg_tokens.behavior.tables import read_behavior_table
 from meg_tokens.core import (
     ProjectConfig,
     StateSpaceAnalysisConfig,
@@ -42,6 +44,7 @@ from meg_tokens.io import (
     save_table,
     write_step_provenance,
 )
+from meg_tokens.meg.sentinels import load_sentinel_signals
 from meg_tokens.meg.sources import VOLUME_LABELS
 from meg_tokens.workflows.state_space import _band_power_path, _load_band_container, _write_h5
 from meg_tokens.workflows.trial_tables import read_ssm_fits
@@ -93,6 +96,7 @@ def _load_step2_cell_bundle(
     bundle: dict[str, Any] = {
         "summary": summary_df,
         "components": {},
+        "mean": {},
         "sources": {},
         "subjects": [],
         "projections": projections,
@@ -102,6 +106,7 @@ def _load_step2_cell_bundle(
         pca_path = require_file(steps.pca_band(band=band), purpose=f"Step 2 {band} pca.h5")
         with h5py.File(pca_path, "r") as h:
             bundle["components"][band] = h["components"][:]
+            bundle["mean"][band] = h["mean"][:]
             bundle["sources"][band] = _read_strs(h["sources"])
             fit_names = _read_strs(h["fit_groups"])
             band_subjects = _read_strs(h["subjects"])
@@ -134,6 +139,28 @@ def _load_step2_cell_bundle(
                 "projected_variance_ratio": pvr_by_lock,
             }
     return bundle
+
+
+def _load_geometry_bundle(steps: StateSpaceLayout, bands: Sequence[str]) -> dict[str, Any]:
+    """Load Step 3 per-band geometry metrics HDF5 files."""
+    attrs = ("smooth_sigmas_ms", "turn_window_s", "turn_wide_window_s", "turn_margin_s")
+    out: dict[str, Any] = {}
+    for band in bands:
+        path = require_file(steps.geometry_band(band=band), purpose=f"Step 3 {band} geometry.h5")
+        with h5py.File(path, "r") as h:
+            out[band] = {
+                **{k: _read_strs(h[k]) for k in ("subjects", "groups")},
+                **{k: h[k][:] for k in ("times", "speed_times")},
+                **{k: h.attrs[k] for k in attrs if k in h.attrs},
+                "condition_metrics": {
+                    s: {k: g[k][:] for k in g} for s, g in h["condition_metrics"].items()
+                },
+                "pair_metrics": {
+                    s: {p: {k: pg[k][:] for k in pg} for p, pg in g.items()}
+                    for s, g in h["pair_metrics"].items()
+                },
+            }
+    return out
 
 
 def _iter_single_trial_lock(
@@ -196,23 +223,29 @@ def _subject_power(
     *,
     config: StateSpaceConfig,
     steps: StateSpaceLayout,
+    sentinels_root: Path,
     shift_s: float,
     locks: Sequence[str],
     rois: Mapping[str, np.ndarray],
+    rois_fb: Mapping[str, np.ndarray],
     stems: Sequence[str],
     single_trials: bool,
+    feedback_basis: Mapping[str, tuple[np.ndarray, np.ndarray, Sequence[int]]] | None = None,
 ) -> dict[str, Any]:
     """Participant-level cortical power curves, slopes and evidence-signal fits."""
     q = const.LATERALIZATION_DECIMATE_FACTOR
     decimate = partial(signal.decimate, q=q, zero_phase=True)
     meg = DerivativeLayout(config.bids_root, task=config.task)
+    beh = DerivativeLayout(config.behavior_root, task=config.task)
+    power_locks = tuple(dict.fromkeys((*locks, "feedback"))) if shift_s else tuple(locks)
     trials = {
         lock: load_table(
             steps.trial_table(subject=subject, lock=lock), converters={"token_directions": str}
         )
-        for lock in dict.fromkeys((*locks, "enter", config.fit_lock))
+        for lock in dict.fromkeys((*power_locks, "enter", config.fit_lock))
     }
     press = trials["enter"].set_index("trial_id")["model_time_at_lock_zero_s"]
+    motor_ms = float(trials["enter"]["motor_baseline_ms"].dropna().iloc[0])
     refs = {}
     if config.measure == "db_run":
         with h5py.File(require_file(steps.pca_run_baselines(), purpose="run baselines")) as h:
@@ -223,7 +256,7 @@ def _subject_power(
         refs = {
             lock: np.stack([runs[key] for key in zip(tr["condition"], tr["run"].astype(str))])
             for lock, tr in trials.items()
-            if lock in locks
+            if lock in power_locks
         }
     else:
         lock = config.fit_lock
@@ -244,12 +277,16 @@ def _subject_power(
             }
 
     lat, pc_lat, times, slopes, quintiles = {}, {}, {}, {}, {}
+    fb_out, prepress_dt, decisive, fb_sent, dec_meta = {}, {}, {}, {}, {}
     targets, evidence_scores = [], []
     motor = {name: rois[name] for name in const.MOTOR_BETA_ROIS}
-    for lock in locks:
-        tr = trials[lock]
-        fit_level = lock in LEVEL_LOCKS
-        fit_evidence = single_trials and lock == "decision"
+    rois_enter = {k: v for k, v in rois_fb.items() if k != "frontal_theta"}
+    sent_path = StateSpaceLayout(sentinels_root).sentinels(subject=subject, stream=config.stream)
+    ssm_fits: pd.DataFrame | None = None
+    for lock in power_locks:
+        tr, in_locks = trials[lock], lock in locks
+        fit_level = in_locks and lock in LEVEL_LOCKS
+        fit_evidence = single_trials and in_locks and lock == "decision"
         align_evidence = single_trials and not shift_s and fit_level
         eligible = tr.eval(const.ELIGIBLE_QUERY) & tr["condition"].isin(const.TASK_CONDITIONS)
         rows = np.flatnonzero(eligible)
@@ -265,10 +302,39 @@ def _subject_power(
             relative = dec_times - shift_s if lock == "decision" else dec_times
             keep = (
                 window_mask(relative, const.COMMITMENT_SHIFT_WINDOW_S, tol=const.WINDOW_TOL_S)
-                if shift_s
+                if shift_s and lock == "decision"
                 else np.ones(relative.size, dtype=bool)
             )
             times[lock] = relative[keep]
+            if lock == "feedback":
+                if shift_s:
+                    ssm_fits, extra = read_ssm_fits(beh, subject), round(shift_s / SOLVER_STEP_S)
+                    lfb = trial_latent_time_courses(tr, ssm_fits, extra_samples=max(0, extra))
+                    ci = lfb[f"{const.URGENCY_MODEL}_commit_index"] + extra
+                    sp_a = lfb["success_probability_chosen"]
+                    ok_c = (ci >= 0) & (ci < sp_a.shape[1])
+                    idx_c = np.clip(ci, 0, sp_a.shape[1] - 1)
+                    spd = np.where(ok_c, sp_a[np.arange(len(tr)), idx_c], np.nan)
+                else:
+                    spd = tr["spd"].to_numpy(dtype=float)
+                s_fb = load_sentinel_signals(sent_path, "feedback", tr["trial_id"].astype(str))
+                fb_prep = regional.subject_feedback_prep(tr, dec_times, s_fb, spd, shift_s=shift_s)
+                times["feedback_curve"], fb_sent = fb_prep["t_cv"], fb_prep["sentinels"]
+            if lock == "enter" and not shift_s:
+                w_dt = window_mask(dec_times, const.PREPRESS_DT_WINDOW_S, tol=const.WINDOW_TOL_S)
+                times["prepress_dt"] = dec_times[w_dt]
+                s_col = tr.loc[tr["condition"].eq(const.SLOW_CONDITION), "run"].dropna().unique()
+                slow_beh = {
+                    int(r): read_behavior_table(
+                        beh.behavior(subject=subject, run=f"{int(r):02d}", condition="slow")
+                    )
+                    for r in sorted(s_col)
+                }
+                s_en = load_sentinel_signals(sent_path, "enter", tr["trial_id"].astype(str))
+                dec_prep = regional.subject_decisive_prep(tr, dec_times, s_en, slow_beh)
+                times["decisive"] = dec_prep["t_dec"]
+                ks = ("usable", "n_err", "n_cor", "settled_excluded")
+                dec_meta = {k: dec_prep[k] for k in ks}
             if lock != "feedback":
                 sides["evidence_window"] = (
                     tr.loc[eligible, "evidence_side_at_decision"]
@@ -299,6 +365,17 @@ def _subject_power(
                 )
                 power = decimate(dc.data.to_numpy()).astype(np.float32)
                 del dc
+                if lock == "feedback":
+                    bas = feedback_basis.get(band) if feedback_basis else None
+                    fb_out[band] = regional.subject_feedback_band(power, fb_prep, rois_fb, bas)
+                if lock == "enter" and not shift_s:
+                    prepress_dt[band] = regional.subject_prepress_dt_band(power, dec_times, meta)
+                    decisive[band] = regional.subject_decisive_band(
+                        power, dec_times, dec_prep, rois_enter
+                    )
+                if not in_locks:
+                    del power
+                    continue
                 diff = lateralization.pair_difference(power)
                 selected = diff[rows][:, keep]
                 for frame, side in sides.items():
@@ -356,8 +433,7 @@ def _subject_power(
     decision = trials["decision"].query(stats.SLOPE_TRIAL_QUERY)
     fit, target_table = {}, pd.DataFrame()
     if single_trials:
-        beh = DerivativeLayout(config.behavior_root, task=config.task)
-        fits = read_ssm_fits(beh, subject)
+        fits = ssm_fits if ssm_fits is not None else read_ssm_fits(beh, subject)
         if shift_s:
             latents = trial_latent_time_courses(
                 trials["decision"], fits, extra_samples=round(shift_s / SOLVER_STEP_S)
@@ -398,6 +474,12 @@ def _subject_power(
         "dt_s": decision["dt_ms"].mean() / 1000.0,
         "fit": fit,
         "targets": target_table,
+        "motor_baseline_ms": motor_ms,
+        "feedback": fb_out,
+        "feedback_sentinels": fb_sent,
+        "prepress_dt": prepress_dt,
+        "decisive": decisive,
+        "decisive_meta": dec_meta,
     }
 
 
@@ -411,7 +493,8 @@ def _run_cell(
     workers: int,
 ) -> tuple[list[Path], dict[str, Any]]:
     ss = config.state_space
-    steps = layout.steps_layout(cell, base_steps_root=ss.output_root)
+    base_steps_root = ss.output_root
+    steps = layout.steps_layout(cell, base_steps_root=base_steps_root)
     if cell != const.DEFAULT_STATE_SPACE_CELL:
         ss = StateSpaceConfig.from_toml(steps.config_copy())
     shift_s, bands = config.shift_s, list(ss.bands)
@@ -496,23 +579,42 @@ def _run_cell(
     subjects_dir = ProjectConfig(ss.bids_root.parent).subjects_dir
     adj_360, adj_180, stems = build_hcpmmp1_adjacency(subjects_dir, sources)
     rois = lateralization.roi_columns(stems)
+    rois_fb, src_pos = regional.rois_360(sources, frontal_theta=True), index_by_name(sources)
+    fb_basis = None
+    if not shift_s:
+        fb_basis = {
+            b: (
+                bundle["components"][b],
+                bundle["mean"][b],
+                [src_pos[s] for s in bundle["sources"][b]],
+            )
+            for b in bands
+        }
     results = run_task_batch(
         subjects,
         partial(
             _subject_power,
             config=ss,
             steps=steps,
+            sentinels_root=base_steps_root,
             shift_s=shift_s,
             rois=rois,
+            rois_fb=rois_fb,
             stems=stems,
             locks=("decision",) if shift_s else ss.project_locks,
             single_trials=full,
+            feedback_basis=fb_basis,
         ),
         workers,
     )
 
-    def stack(key: str) -> dict[Any, np.ndarray]:
-        return {k: np.stack([r[key][k] for r in results]) for k in results[0][key]}
+    def _stk(items: list[Any]) -> Any:
+        if isinstance(items[0], dict):
+            return {k: _stk([x[k] for x in items]) for k in items[0]}
+        return np.stack(items)
+
+    def stack(key: str) -> dict[Any, Any]:
+        return _stk([r[key] for r in results])
 
     lat, times = stack("lat"), results[0]["times"]
     seq = np.random.SeedSequence(const.LATERALIZATION_SEED)
@@ -660,13 +762,15 @@ def _run_cell(
             choice_components=choice_named,
             time_shift_s=shift_s,
         )
-    if any(urgency_named.values()):
-        urgency_trials = trials.loc[trials["urgency"]]
+    first_condition: dict[str, str] = {}
+    if any(urgency_named.values()) or (not shift_s and ss.measure == "db_run"):
         order_path = DerivativeLayout(ss.behavior_root, task=ss.task).behavior_analysis(
             "conditionorder"
         )
         order_df = load_table(require_file(order_path, purpose="behaviour block order"))
         first_condition = dict(zip(order_df["subject"], order_df["first_condition"]))
+    if any(urgency_named.values()):
+        urgency_trials = trials.loc[trials["urgency"]]
         reg_df, slopes_df = stats.compute_commitment_dt_regression(
             cell, urgency_trials, time_shift_s=shift_s
         )
@@ -735,6 +839,38 @@ def _run_cell(
     for name in ("maps", "rois", "quintiles"):
         emit("lateralization", f"commit_power_vs_dt_{name}.tsv", power_tables[name])
 
+    motor_ms = {s: r["motor_baseline_ms"] for s, r in zip(subjects, results)}
+    geom = _load_geometry_bundle(steps, bands)
+    g_kw = {"naming": naming_df, "shift_s": shift_s, "n_jobs": workers}
+    for name, df in stats.compute_geometry_stats(geom, replicated, motor_ms, **g_kw).items():
+        emit("geometry_stats", f"{name}.tsv", df)
+    if full and not shift_s:
+        ent_it = _iter_single_trial_lock(steps, subjects, "enter", ss.top_k)
+        fw = stats.compute_familywise_separation_auc(ent_it, bands, replicated, n_jobs=workers)
+        emit("geometry_stats", "familywise_separation_auc.tsv", fw)
+    if not shift_s and ss.measure == "db_run":
+        with h5py.File(require_file(steps.pca_run_baselines(), purpose="run baselines")) as h:
+            rb = {k: _read_strs(h[k]) if h[k].dtype.kind in ("S", "O", "U") else h[k][:] for k in h}
+        t_in = (rb, bundle["components"], bundle["sources"], replicated, signs, first_condition)
+        for name, df in regional.tonic_baseline_tables(*t_in, adj_360, n_jobs=workers).items():
+            emit("tonic", f"{name}.tsv", df)
+    fb_in = (stack("feedback"), stack("feedback_sentinels"), times["feedback_curve"], sources)
+    fb_st = (replicated, signs, adj_360, ss.stream)
+    for name, df in regional.feedback_tables(
+        *fb_in, *fb_st, n_jobs=workers, shift_s=shift_s
+    ).items():
+        emit("feedback", f"{name}.tsv", df)
+    if not shift_s:
+        dt_in = (stack("prepress_dt"), times["prepress_dt"], sources, adj_360)
+        for k, df in regional.prepress_dt_tables(*dt_in, n_jobs=workers).items():
+            emit("prepress_dt", f"regional_logdt_{k}.tsv", df)
+        cnt = pd.DataFrame(
+            [{"subject": s, **r["decisive_meta"]} for s, r in zip(subjects, results)]
+        )
+        dec_in = (stack("decisive"), cnt, times["decisive"], sources, adj_360)
+        for k, df in regional.decisive_token_tables(*dec_in, n_jobs=workers).items():
+            emit("prepress_dt", f"decisive_token_slow_errors_{k}.tsv", df)
+
     return outputs, {
         "n_replicated": sum(len(v) for v in replicated.values()),
         "n_primary_by_label": primary["candidate_label"].value_counts().to_dict(),
@@ -802,6 +938,10 @@ def run_state_space_analysis(
                         "evidence": const.EVIDENCE_SEED,
                         "lateralization": const.LATERALIZATION_SEED,
                         "lateralization_dt": const.LATERALIZATION_DT_SEED,
+                        "geometry_stats": const.GEOMETRY_STATS_SEED,
+                        "tonic": const.TONIC_SEED,
+                        "feedback": const.FEEDBACK_SEED,
+                        "prepress_dt": const.PREPRESS_DT_SEED,
                     },
                     **health,
                 },
