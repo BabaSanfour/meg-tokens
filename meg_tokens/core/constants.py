@@ -406,4 +406,4 @@ PREPRESS_DT_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.0)
 DECISIVE_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-1.0, 1.0)
 DECISIVE_TOKEN_SCALAR_WINDOW_S: Final[tuple[float, float]] = (0.0, 0.5)
 DECISIVE_TOKEN_MIN_TRIALS: Final[int] = 10
-SENTINEL_NAMES: Final[tuple[str, ...]] = ("veog_rms", "heog_rms", "rim_65_100", "rim_110_140")
+SENTINEL_NAMES: Final[tuple[str, ...]] = ("veog", "heog", "rim_65_100", "rim_110_140")

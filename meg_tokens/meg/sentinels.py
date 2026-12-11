@@ -19,7 +19,6 @@ from meg_tokens.meg.checks import rim_index
 from meg_tokens.meg.meg_bids import RAW_MEG_RUNS, epoched_meg_runs, resolve_subjects
 from meg_tokens.meg.preprocessing import HEOG_CHANNEL, MUSCLE_BAND, VEOG_CHANNEL, stream_paths
 
-SENTINEL_CHANNELS: tuple[str, ...] = ("veog", "heog", "rim_65_100", "rim_110_140")
 EOG_BAND_HZ: tuple[float, float] = (1.0, 40.0)
 RIM_BANDS_HZ: dict[str, tuple[float, float]] = {
     "rim_65_100": const.CLEANING_HIGH_FREQ_BAND_HZ,
@@ -107,7 +106,7 @@ def extract_subject_sentinels(
                 "trial_id", data=np.array(np.concatenate([c["trial_id"] for c in chunks[lk]]), "S")
             )
             grp.create_dataset("times", data=times_by_lock[lk])
-            for name in SENTINEL_CHANNELS:
+            for name in const.SENTINEL_NAMES:
                 grp.create_dataset(name, data=np.concatenate([c[name] for c in chunks[lk]], axis=0))
         h.attrs.update(
             subject=subject,
@@ -149,8 +148,13 @@ def extract_state_space_sentinels(
 
 def load_sentinel_signals(
     path: str | Path, lock: str, trial_ids: Sequence[str]
-) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """Load all four sentinel traces for ``lock``, verifying exact ``trial_id`` alignment."""
+) -> dict[str, np.ndarray]:
+    """Load the four sentinel traces for ``lock`` on the decimated power grid.
+
+    Verifies exact ``trial_id`` alignment; the time axis is the same
+    ``window(sfreq, lock)`` grid decimated by ``LATERALIZATION_DECIMATE_FACTOR``
+    as the band-power arrays.
+    """
     expected = [str(t) for t in trial_ids]
     with h5py.File(path, "r") as h:
         grp = h[lock]
@@ -159,13 +163,12 @@ def load_sentinel_signals(
             raise ValueError(
                 f"{path} ({lock}): trial_id mismatch ({len(stored)} vs {len(expected)})"
             )
-        return grp["times"][:], {name: grp[name][:] for name in SENTINEL_CHANNELS}
+        return {name: grp[name][:] for name in const.SENTINEL_NAMES}
 
 
 __all__ = [
     "EOG_BAND_HZ",
     "RIM_BANDS_HZ",
-    "SENTINEL_CHANNELS",
     "extract_state_space_sentinels",
     "extract_subject_sentinels",
     "load_sentinel_signals",
