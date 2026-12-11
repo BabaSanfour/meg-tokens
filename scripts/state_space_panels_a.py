@@ -16,7 +16,7 @@ from matplotlib.collections import LineCollection
 from matplotlib.colors import LogNorm, Normalize, to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.patches import Ellipse, Patch
-from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import FormatStrFormatter, MaxNLocator, MultipleLocator
 from matplotlib.transforms import ScaledTranslation, blended_transform_factory
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
@@ -32,6 +32,14 @@ from meg_tokens.io import (
     require_file,
 )
 from meg_tokens.reports import style, surface
+from behavior_figure1 import (
+    GREY,
+    harmonize_text,
+    legend_row,
+    letter,
+    paper_style,
+    significance_marker,
+)
 from behavior_figures import within_subject_error
 
 DF = pd.DataFrame
@@ -60,6 +68,8 @@ INSULA_CAVEAT = (
     "amplitude of occipital sources (Hauk et al. 2011), so insular weights cannot be separated "
     "cleanly from adjacent frontal operculum."
 )
+FAST_SLOW_TABLE = "shared_quintile_fast_vs_slow.tsv"
+FAST_SLOW_BINS_TABLE = "shared_quintile_fast_vs_slow_bins.tsv"
 # First token, about 214 ms after the go cue (docs/behavior.md).
 FIRST_TOKEN_S = 0.214
 
@@ -758,40 +768,114 @@ def panel_a2a_named_timecourses(
     )
 
 
-def panel_a2b_matched_dt_fast_slow(layout: Layout, naming_df: DF, out_dir: Path) -> PanelOut:
-    """Panel A2b: Fast minus Slow at matched decision time, before estimated commitment."""
-    m1_df = load_table(layout.table("timecourses", "shared_quintile_fast_vs_slow.tsv"))
-    pairs = _replicated_pairs(naming_df)
-    with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(
-            1, 1, width="single", panel_height_in=max(2.4, 0.25 * len(pairs))
+def panel_a2b_matched_dt_fast_slow(
+    layout: Layout, naming_df: DF, out_dir: Path, *, cell: str
+) -> list[Path]:
+    """Panel A2b: Fast and Slow before estimated commitment at matched decision time.
+
+    One panel per component named "urgency" in the cell; none when nothing is named.
+    (a) per-bin Fast and Slow means, (b) each participant's Fast - Slow and the test.
+    """
+    where = {"lock": "decision", "window": "pre_500ms"}
+    test = _where(load_table(layout.table("timecourses", FAST_SLOW_TABLE, cell)), **where)
+    if test.empty:
+        return []
+    bins_df = _where(load_table(layout.table("timecourses", FAST_SLOW_BINS_TABLE, cell)), **where)
+    written: list[Path] = []
+    for row in test.itertuples(index=False):
+        band, comp = str(row.band), int(row.component)
+        sub = _where(bins_df, band=band, component=comp)
+        scores = sub.pivot(index="subject", columns=["speed", "bin"], values="mean_score").dropna()
+        stack = np.stack([scores[sp].to_numpy() for sp in const.TASK_CONDITIONS], axis=1)
+        half = within_subject_error(stack.reshape(len(scores), -1)).reshape(stack.shape[1:])
+        bin_dt = sub.loc[sub["subject"].isin(scores.index)].groupby("bin")["mean_dt_s"].mean()
+        diffs = stack[:, 0].mean(axis=1) - stack[:, 1].mean(axis=1)
+        sym = style.BAND_SYMBOLS.get(band, band)
+        with paper_style():
+            fig = plt.figure(figsize=(89 / 25.4, 52 / 25.4))
+            ax_a = fig.add_axes((0.13, 0.27, 0.56, 0.66))
+            ax_b = fig.add_axes((0.82, 0.27, 0.15, 0.66))
+            for sp_i, (speed, offset) in enumerate(zip(const.TASK_CONDITIONS, (-0.012, 0.012))):
+                ax_a.errorbar(
+                    bin_dt.to_numpy() + offset,
+                    stack[:, sp_i].mean(axis=0),
+                    yerr=half[sp_i],
+                    color=style.SPEED_COLORS[speed],
+                    marker="o",
+                    ms=3.5,
+                    lw=1.2,
+                    elinewidth=0.85,
+                    capsize=0,
+                )
+            ax_a.set(xlabel="Decision time (s)", ylabel=f"{sym} PC{comp} score (a.u.)")
+            ax_a.xaxis.set_major_locator(MultipleLocator(0.5))
+            ax_a.xaxis.set_major_formatter(FormatStrFormatter("%.1f"))
+            ax_a.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+            x_jit = np.random.default_rng(0).uniform(-0.25, 0.25, diffs.size)
+            ax_b.axhline(0.0, color="#cccccc", lw=0.6)
+            ax_b.scatter(x_jit, diffs, s=5, color=GREY, alpha=0.7, lw=0)
+            ci = [[row.mean_diff - row.ci95_low], [row.ci95_high - row.mean_diff]]
+            ax_b.errorbar(
+                [0.62],
+                [row.mean_diff],
+                yerr=ci,
+                color="black",
+                marker="o",
+                ms=3.5,
+                elinewidth=0.9,
+                capsize=0,
+            )
+            ax_b.annotate(
+                significance_marker(row.p_holm),
+                (0.62, row.ci95_high),
+                xytext=(0, 2),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+            )
+            ax_b.set(xlim=(-0.4, 0.9), xticks=[], ylabel="Fast − Slow (a.u.)")
+            ax_b.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+            ax_b.spines["bottom"].set_visible(False)
+            letter(ax_a, "a")
+            letter(ax_b, "b")
+            key = [
+                ({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS
+            ]
+            legend_row(fig, [("Speed", key)], y=0.04, x=0.13)
+            harmonize_text(fig)
+        p_val = f"{row.p_holm:.3f}" if row.p_holm >= 0.001 else f"{row.p_holm:.1e}"
+        n, n_out = int(row.n_subjects), int(row.n_subjects_excluded)
+        holm = (
+            f'; p is Holm-adjusted across the {len(test)} components named "urgency"'
+            if len(test) > 1
+            else ""
         )
-        sub = _where(m1_df, lock="decision", window="pre_500ms")
-        _forest_ci_ax(
-            axes[0, 0],
-            sub,
-            _df_titles(naming_df, sub),
-            "mean_diff",
-            color=style.SPEED_COLORS["Fast"],
-            title="Fast − Slow at matched decision time",
-            xlabel="Score difference (Fast − Slow)",
+        left_out = (
+            f" {n_out} participants without both blocks in every bin are left out." if n_out else ""
         )
-        return _finish(
-            fig,
-            out_dir,
-            "panel_A2b_matched_dt_fast_slow",
-            (
-                "Fast minus Slow mean score from 0.5 s before estimated commitment to estimated "
-                "commitment, at matched decision time (go cue to button press): within each "
-                "participant, trials with a decision time in the range shared by the Fast and "
-                "Slow blocks are split into five equal-count decision-time bins, Fast minus Slow "
-                "is taken in each bin and averaged over the five bins; participants without "
-                "both blocks in every bin are left out. Bars: 95% confidence intervals across "
-                "participants; filled markers: Benjamini–Hochberg adjusted p below 0.05."
-            ),
-            naming_df,
-            pairs,
+        lead = (
+            f'{sym} PC{comp} "urgency" ({style.STATE_SPACE_CELL_LABELS[cell]}): mean score over '
+            "the 0.5 s before estimated commitment (button press minus the participant's simple "
+            "reaction time) in Fast (red) and Slow (purple) blocks at matched decision time (go "
+            "cue to estimated commitment). Within each participant, trials whose decision time "
+            "lies in the range shared by the two blocks are split into five equal-count bins. "
+            "(a) Mean over participants in each bin, at the bin's mean decision time (Fast and "
+            "Slow points offset by 12 ms). Error bars: within-participant 95% confidence "
+            "intervals (Cousineau–Morey) across the ten bin × block means; they show the spread "
+            "of the means and are not a test per bin. (b) Each participant's Fast − Slow score "
+            "averaged over the five bins (grey, random horizontal spread) and the mean across "
+            f"participants with its Student-t 95% confidence interval (black): {row.mean_diff:.2f} "
+            f"(95% CI {row.ci95_low:.2f} to {row.ci95_high:.2f}), t({n - 1}) = {row.t:.2f}, "
+            f"p = {p_val}, n = {n} participants; {int(row.n_positive)} of {n} have Fast > Slow."
+            f"{left_out} Asterisks: * p < 0.05, ** p < 0.01, *** p < 0.001. Fast − Slow was "
+            'tested only on the component named "urgency" (two-sided one-sample t-test, '
+            f"α = 0.05){holm}."
         )
+        stem = "panel_A2b_matched_dt_fast_slow"
+        if len(test) > 1:
+            stem = f"{stem}_{band}_pc{comp}"
+        written.extend(_finish(fig, out_dir, stem, lead, naming_df, [(band, comp)]))
+    return written
 
 
 def panel_a2h_quintile_timecourses(
@@ -1370,7 +1454,6 @@ def render_pr_a_panels(
                 (
                     panel_a1_components(layout, steps_root, c_nam, c_out, pool),
                     panel_a2a_named_timecourses(layout, steps, c_nam, c_out, press_s),
-                    panel_a2b_matched_dt_fast_slow(layout, c_nam, c_out),
                     *(
                         panel_a2h_quintile_timecourses(layout, steps, c_nam, c_out, lock)
                         for lock in const.QUINTILE_LOCKS
@@ -1382,6 +1465,7 @@ def render_pr_a_panels(
         if cell in const.FULL_STATE_SPACE_CELLS:
             cell_res.extend(
                 (
+                    panel_a2b_matched_dt_fast_slow(layout, c_nam, c_out, cell=cell),
                     panel_a1f_loading_brain_maps(
                         layout,
                         c_nam,
