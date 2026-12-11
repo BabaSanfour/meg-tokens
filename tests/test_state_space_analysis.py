@@ -3,48 +3,70 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
 
-from meg_tokens.analysis import state_space_stats as ss
+from meg_tokens.analysis import (
+    evidence_regressors as ev,
+    lateralization as lat,
+    state_space_stats as ss,
+)
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
 
-N_SUB, S, CELL, NAMED = 8, np.arange(8), "dss_sloreta", {"beta": [1]}
-TIMES = {"enter": np.linspace(-1, 0, 21), "decision": np.linspace(-0.5, 0, 6)}
+N_SUB, S, CELL, REPLICATED = 8, np.arange(8), "dss_sloreta", {"beta": [1, 2, 3]}
+TIMES = {"enter": np.linspace(-1.0, 0.0, 21), "decision": np.linspace(-0.8, 0.2, 11)}
 TIMES["go"] = np.linspace(-0.5, -0.2, 4)
-LOADINGS = {"beta": np.array([[0.9, 0.4, 0, 0], [0, 0, 0.9, 0.4]])}
-SOURCES = {"beta": ["L_4_ROI-lh", "R_4_ROI-rh", "L_V1_ROI-lh", "R_V1_ROI-rh"]}
+LOADINGS = {"beta": np.array([[0.9, 0.0, -0.4, 0.0], [0.9, 0.0, 0.4, 0.0], [0.0, 0.9, 0.0, 0.4]])}
+SOURCES = {"beta": ["L_4_ROI-lh", "L_V1_ROI-lh", "R_4_ROI-rh", "R_V1_ROI-rh"]}
+_TH = np.linspace(-np.pi, np.pi, TIMES["enter"].size)
+_C1 = np.cos(_TH) - np.cos(_TH).mean()
+_C1 /= np.linalg.norm(_C1)
+_C2 = np.cos(2.0 * _TH) - np.cos(2.0 * _TH).mean()
+_C2 = (_C2 - (_C2 @ _C1) * _C1) / np.linalg.norm(_C2 - (_C2 @ _C1) * _C1)
 
 
 def records(rl_shift: float = 0.0) -> list[dict]:
-    """Eight participants; 72 correct trials each (speed x class x side x 600 to 1100 ms).
+    """Eight participants; 216 trials each (72 correct, 144 errors across 600 to 1100 ms).
 
-    Enter lock, PC1: slope 2 + 0.02 s, plus (rl_shift + 0.02 (-1)^s) / 2 on right-hand and
-    minus that on left-hand choices, plus 0.01 (-1)^(s // 2) on Easy and minus that on
-    Misleading trials. PC2: slope 0.5 (-1)^s. Decision lock, PC1: (3 + 0.1 s) log(dt, s)
-    + (0.4 + 0.05 s) on Fast trials. Go lock: zero.
+    PC1 ("choice"): enter Right - Left = 4 + 0.2 s + 2 _C1; decision toward-chosen =
+    (1 + 0.1 s)(log(dt) + offset * fast) + 1.5 - (0.8 + 0.02 s) against. PC2 ("urgency"):
+    enter rise 2 + 0.02 s + (rl_shift + 0.02 (-1)^s) side + 0.01 (-1)^(s // 2) em;
+    decision (3 + 0.1 s) log(dt) + (0.4 + 0.05 s) fast. PC3 ("evidence"): ev_x + noise.
     """
     grid = [C.TASK_CONDITIONS, C.TRIAL_CLASSES, (1, 2), np.arange(600.0, 1200.0, 100.0)]
     names = ["condition", "trial_class_name", "choice_side", "dt_ms"]
-    tr = pd.MultiIndex.from_product(grid, names=names).to_frame(index=False)
-    tr = tr.assign(primary_analysis_eligible=True, isCorrect=True, trial_id=tr.index.astype(str))
+    base = pd.MultiIndex.from_product(grid, names=names).to_frame(index=False)
+    sets = ((True, 1.0), (False, -1.0), (False, 1.0))
+    tr = pd.concat(
+        [base.assign(isCorrect=ok, token_lead_at_decision_chosen=ld) for ok, ld in sets],
+        ignore_index=True,
+    ).assign(primary_analysis_eligible=True, motor_baseline_ms=200.0)
+    tr["trial_id"] = tr.index.astype(str)
     side = np.where(tr["choice_side"].eq(1), 0.5, -0.5)
     em = tr["trial_class_name"].map({"easy": 1.0, "ambiguous": 0.0, "misleading": -1.0}).to_numpy()
     fast, log_dt = tr["condition"].eq("Fast").to_numpy(float), np.log(tr["dt_ms"].to_numpy() / 1e3)
-    out = []
+    against = (~tr["isCorrect"] & tr["token_lead_at_decision_chosen"].lt(0)).to_numpy(float)
+    t_e, out = TIMES["enter"], []
     for s in S:
+        ev_x, ev_spd, ev_n = np.random.default_rng(s).standard_normal((3, len(tr)))
+        off = 0.4 + 0.05 * s
         rise = 2.0 + 0.02 * s + (rl_shift + 0.02 * (-1) ** s) * side + 0.01 * (-1) ** (s // 2) * em
-        sc = {lk: np.zeros((1, len(tr), t.size, 2)) for lk, t in TIMES.items()}
-        sc["enter"][0, :, :, 0] = np.outer(rise, TIMES["enter"])
-        sc["enter"][0, :, :, 1] = 0.5 * (-1) ** s * TIMES["enter"]
-        sc["decision"][0, :, :, 0] = ((3.0 + 0.1 * s) * log_dt + (0.4 + 0.05 * s) * fast)[:, None]
+        ch = (1.0 + 0.1 * s) * (log_dt + off * fast) + 1.5 - (0.8 + 0.02 * s) * against
+        sc = {lk: np.zeros((1, len(tr), t.size, 3)) for lk, t in TIMES.items()}
+        sc["enter"][0, :, :, 0] = 0.5 * (-1) ** s * t_e + np.outer(2.0 * side, 2.0 + 0.1 * s + _C1)
+        sc["enter"][0, :, :, 1] = np.outer(rise, t_e)
+        sc["enter"][0, :, :, 2] = np.outer(0.5 * (-1) ** s + 0.02 * (-1) ** (s // 2) * side, t_e)
+        sc["decision"][0, :, :, 0] = (ch * 2.0 * side)[:, None]
+        sc["decision"][0, :, :, 1] = ((3.0 + 0.1 * s) * log_dt + off * fast)[:, None]
+        sc["decision"][0, :, :, 2] = (ev_x + (0.2 + 0.05 * s) * ev_n)[:, None]
         rec = {f"{lk}_{k}": v for lk in TIMES for k, v in (("trials", tr), ("times", TIMES[lk]))}
         rec.update({f"{lk}_scores": v for lk, v in sc.items()}, go_trial_ids=list(tr["trial_id"]))
-        out.append(dict(rec, subject=f"H{s + 1:02d}", bands=["beta"]))
+        out.append(dict(rec, subject=f"H{s + 1:02d}", bands=["beta"], ev_x=ev_x, ev_spd=ev_spd))
     return out
 
 
@@ -52,45 +74,90 @@ def single_lock(recs: list[dict], lock: str) -> list[dict]:
     return [{**r, **{k: r[f"{lock}_{k}"] for k in ("trials", "times", "scores")}} for r in recs]
 
 
-def analysis_tables(rl_shift: float = 0.0) -> dict[str, pd.DataFrame]:
-    """The tables the analysis writes for PC1 and PC2 (PC1 tested as "urgency"), by path."""
-    recs, tr = records(rl_shift), records()[0]["enter_trials"]
-    enter = single_lock(recs, "enter")
-    key = tr.condition.map(C.CONDITION_KEYS) + "-" + tr.trial_class_name + "-"
-    key = (key + tr.choice_side.map(C.SIDE_NAMES)).to_numpy()
-    c12 = np.stack([[r["scores"][0][key == c].mean(0) for c in C.TWELVE_CONDITIONS] for r in enter])
-    c12 = dict(times=TIMES["enter"], scores=c12, counts=np.full(c12.shape[:2], 6))
-    c12["names"] = C.TWELVE_CONDITIONS
-    urg = ss.evaluate_urgency_gate(CELL, {"beta": c12}, enter, {"beta": [1, 2]})
+def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
+    """Tables and HDF5 payloads for PC1 ("choice"), PC2 ("urgency") and PC3 ("evidence")."""
+    recs = records(rl_shift)
+    tr, projs = recs[0]["enter_trials"], {}
+    for lk in ("enter", "decision"):
+        sl, p = single_lock(recs, lk), {"times": TIMES[lk]}
+        for pre, qs in (
+            ("class12", C.TWELVE_CONDITION_QUERIES),
+            ("fit", C.FIT_GROUP_QUERIES),
+            ("err_ch", C.ERROR_CHOSEN_SIDE_QUERIES),
+        ):
+            ms = [tr.eval(q).to_numpy() for q in qs.values()]
+            p[f"{pre}_scores"] = np.stack([[r["scores"][0][m].mean(0) for m in ms] for r in sl])
+            p[f"{pre}_counts"] = np.tile([int(m.sum()) for m in ms], (N_SUB, 1))
+            p[f"{pre}_names"] = list(qs)
+        projs[lk] = p
+    ent, dec = projs["enter"], projs["decision"]
+    c12 = {k.removeprefix("class12_"): ent[k] for k in ent if k.startswith("class12_")}
+    c12["times"] = TIMES["enter"]
+    urg = ss.evaluate_urgency_gate(CELL, {"beta": c12}, single_lock(recs, "enter"), REPLICATED)
+    choice = ss.evaluate_choice_gate_terms({"beta": ent}, REPLICATED)
+    signs = ss.compute_display_signs(urg, choice)
     cols = "band component evr named matched_idx matched_abs_cos rank_shift".split()
-    rep = pd.DataFrame([("beta", c, 0.3 / c, True, c, 1.0, 0) for c in (1, 2)], columns=cols)
-    anat, parcel = ss.compute_anatomical_loadings(CELL, LOADINGS, SOURCES, {"beta": [1, 2]})
-    naming = ss.build_naming_criteria(CELL, rep, anat, parcel, urg)
-    trials = ss.trial_scores(recs, NAMED, dict.fromkeys([("beta", 1), ("beta", 2)], 1.0))
-    reg, slopes = ss.compute_commitment_dt_regression(CELL, trials)
+    rep = pd.DataFrame([("beta", c, 0.3 / c, True, c, 1.0, 0) for c in (1, 2, 3)], columns=cols)
+    anat, parcel = ss.compute_anatomical_loadings(CELL, LOADINGS, SOURCES, REPLICATED)
+    roi_c = {("choice", "beta", "M1_S1"): np.stack([_C1 + (0.2 + 0.05 * s) * _C2 for s in S])}
+    fs = ent["fit_scores"]
+    rl_e = 0.5 * (fs[:, 0] + fs[:, 2] - fs[:, 1] - fs[:, 3])
+    align = lat.pc_alignment_table(roi_c, {("choice", "beta"): rl_e}, REPLICATED, signs)
+    t_cols = "band target_type target".split()
+    tgts = pd.DataFrame([("beta", "component", c) for c in (1, 2, 3)], columns=t_cols)
+    ev_keys, r2_rows = (("e_filt", "ev_x"), ("spd", "ev_spd")), []
+    for r in recs:
+        y = r["decision_scores"][0, :, :2, :]
+        mods = {
+            n: np.broadcast_to(r[k][None, :, None, None], (2, len(tr), 2, 1)) for n, k in ev_keys
+        }
+        for m, res in ev.cv_r2_by_speed(y, mods, tr, C.EVIDENCE_SEED).items():
+            b = tgts.assign(subject=r["subject"], model=m)
+            r2_rows.append(b.assign(lag_ms=np.nan, r2=res["nested"].mean(0)))
+            r2_rows += [b.assign(lag_ms=lg * 50.0, r2=res["fixed"][lg].mean(0)) for lg in (0, 1)]
+    ev_cv = ev.single_regressor_table(pd.concat(r2_rows, ignore_index=True), CELL, REPLICATED)
+    naming = ss.build_naming_criteria(CELL, rep, anat, parcel, urg, choice, align, ev_cv, signs)
+    trials = ss.trial_scores(recs, {"beta": [2]}, signs, choice_components={"beta": [1]})
+    urg_tr, ch_tr = trials.loc[trials["urgency"]], trials.loc[trials["choice"]]
+    reg, slopes = ss.compute_commitment_dt_regression(CELL, urg_tr)
+    ch_reg, ch_slopes = ss.compute_commitment_dt_regression(CELL, ch_tr, toward_chosen=True)
+    err_tbl, err_h5 = ss.compute_toward_chosen_errors(ch_tr, single_lock(recs, "decision"), signs)
+    sep = ss.compute_separation_scaling({"beta": dec}, naming)
     # Fast and Slow condition means differ by 3 +/- 0.3 from 0 to 0.2 s only.
     t, fit = np.arange(-3, 5) / 10.0, np.zeros((12, 4, 8, 1))
     fit[:, :2, (t >= 0.0) & (t <= 0.2), 0] = 3.0 + np.linspace(-0.3, 0.3, 12)[:, None, None]
     proj = {"beta": {"times": t, "fit_scores": fit, "fit_names": list(C.FIT_GROUP_QUERIES)}}
-    clusters = ss.compute_lock_timecourse_clusters("decision", proj, NAMED, n_permutations=200)
+    cl = ss.compute_lock_timecourse_clusters("decision", proj, {"beta": [1]}, n_permutations=200)
+    dec_tr = [r["decision_trials"] for r in recs]
+    paths_h5, paths_axes = ss.build_class_paths_3d(CELL, {"beta": dec}, dec_tr, naming, cl)
     return {
         "components/replication_summary": rep,
         "components/anatomical_loadings": anat,
         "components/parcel_loadings": parcel,
         "components/urgency_gate_slopes": urg,
         "components/naming_criteria": naming,
-        "timecourses/shared_quintile_fast_vs_slow": ss.compute_shared_quintile_fast_vs_slow(trials),
-        "timecourses/shared_quintile_fast_vs_slow_bins": ss.compute_fast_slow_bins(trials),
+        "evidence_regressors/single_regressor_cv_r2": ev_cv,
+        "lateralization/lateralization_vs_pc_corr": align,
+        "timecourses/shared_quintile_fast_vs_slow": ss.compute_shared_quintile_fast_vs_slow(urg_tr),
+        "timecourses/shared_quintile_fast_vs_slow_bins": ss.compute_fast_slow_bins(urg_tr),
         "timecourses/commit_level_vs_dt": reg,
         "timecourses/commit_level_vs_dt_slopes": slopes,
-        **{f"timecourses/lock-{lk}_clusters": clusters for lk in ("decision", *C.QUINTILE_LOCKS)},
+        "timecourses/toward_chosen_commit_vs_dt": ch_reg,
+        "timecourses/toward_chosen_commit_vs_dt_slopes": ch_slopes,
+        "timecourses/toward_chosen_commit_dt_fifths": ss.toward_chosen_fifths(ch_tr),
+        "timecourses/toward_chosen_errors": err_tbl,
+        "timecourses/toward_chosen_error_curves.h5": err_h5,
+        "timecourses/separation_scaling": sep,
+        "trajectories/class_paths_3d_axes": paths_axes,
+        "trajectories/class_paths_3d.h5": paths_h5,
+        **{f"timecourses/lock-{lk}_clusters": cl for lk in ("decision", *C.QUINTILE_LOCKS)},
     }
 
 
-@pytest.mark.parametrize(("rl_shift", "pc1_status"), [(0.0, "primary"), (1.5, "gate_unmet")])
-def test_urgency_test_names_the_component_that_rises_alike(rl_shift: float, pc1_status: str):
+@pytest.mark.parametrize(("rl_shift", "pc2_status"), [(0.0, "primary"), (1.5, "gate_unmet")])
+def test_naming_assigns_planted_passers(rl_shift: float, pc2_status: str):
     tables = analysis_tables(rl_shift)
-    urg = tables["components/urgency_gate_slopes"].query("component == 1")
+    urg = tables["components/urgency_gate_slopes"].query("component == 2")
     urg = urg.set_index("contrast_or_class")
     for label, diffs in (
         ("right_minus_left", rl_shift + 0.02 * (-1.0) ** S),
@@ -100,11 +167,16 @@ def test_urgency_test_names_the_component_that_rises_alike(rl_shift: float, pc1_
         exp = (abs(diffs.mean()) + half) / (2.0 + 0.02 * S.mean())
         assert urg.loc[label, "ci90_max_abs_over_rise"] == pytest.approx(exp, abs=1e-9)
     assert urg.loc["min_abs_t", "passed"]
-    naming = tables["components/naming_criteria"].query("candidate_label == 'urgency'")
-    assert naming["gate_status"].tolist() == [pc1_status, "gate_unmet"]
+    naming = tables["components/naming_criteria"]
+    for label, expected in (
+        ("choice", ["primary", "gate_unmet", "gate_unmet"]),
+        ("urgency", ["gate_unmet", pc2_status, "gate_unmet"]),
+        ("evidence", ["gate_unmet", "gate_unmet", "primary"]),
+    ):
+        assert naming.query("candidate_label == @label")["gate_status"].tolist() == expected
 
 
-def test_fast_minus_slow_and_level_on_decision_time_exact():
+def test_fast_minus_slow_slopes_and_toward_chosen_exact():
     tables, offsets, betas = analysis_tables(), 0.4 + 0.05 * S, 3.0 + 0.1 * S
     fs = tables["timecourses/shared_quintile_fast_vs_slow"].iloc[0]
     assert (fs["window"], fs["n_subjects"]) == ("pre_500ms", N_SUB)
@@ -115,7 +187,65 @@ def test_fast_minus_slow_and_level_on_decision_time_exact():
     outcomes = ["commit_level", "pretoken_to_commit_rise", "press_level", "commit_minus_press"]
     assert reg.loc[outcomes, "mean_beta_log_dt"].tolist() == pytest.approx([b, b, 0.0, b], abs=1e-9)
     assert reg.loc["commit_level", "p"] == pytest.approx(p_b, rel=1e-6)
-    assert set(tables["timecourses/commit_level_vs_dt_slopes"]["n_trials"]) == {72, 36}
+    assert set(tables["timecourses/commit_level_vs_dt_slopes"]["n_trials"]) == {216, 108}
+    ch = tables["timecourses/toward_chosen_commit_vs_dt"].query("speed_scope == 'all'")
+    ch, cb = ch.set_index("outcome"), (1.0 + 0.1 * S).mean()
+    ch_out = ["commit_level", "press_level", "commit_minus_press"]
+    assert ch.loc[ch_out, "mean_beta_log_dt"].tolist() == pytest.approx([cb, 0.0, cb], abs=1e-9)
+    err = tables["timecourses/toward_chosen_errors"].set_index("set_or_contrast")
+    diffs = -(0.8 + 0.02 * S)
+    row = err.loc["evidence_against_choice_minus_correct"]
+    p_err = stats.ttest_1samp(diffs, 0.0).pvalue
+    assert [row["mean"], row["p"]] == pytest.approx([diffs.mean(), p_err], rel=1e-6)
+    assert err.loc["evidence_against_choice", "median_dt_s"] == pytest.approx(0.85, abs=1e-9)
+    h5 = tables["timecourses/toward_chosen_error_curves.h5"]["beta/pc1"]
+    diff_c = h5["curve_evidence_against_choice"] - h5["curve_correct"]
+    assert diff_c == pytest.approx(diffs[:, None], abs=1e-9)
+
+
+def test_evidence_cv_r2_and_lateralization_exact():
+    tables, rec = analysis_tables(), records()[0]
+    tr = rec["decision_trials"]
+    x, y = rec["ev_x"][None, :, None, None], (2.0 * rec["ev_x"] + 1.0)[:, None, None]
+    strata = tr["trial_class_name"].to_numpy()
+    r2_e = ev.nested_cv_r2(y, x, strata, C.EVIDENCE_SEED, np.ones(1, bool))
+    assert r2_e["nested"] == pytest.approx(1.0, abs=1e-12)
+    cv = tables["evidence_regressors/single_regressor_cv_r2"].query("lag_mode == 'nested'")
+    pc3_e = cv.query("component == 3 and regressor == 'e_filt_spatial'").iloc[0]
+    assert pc3_e["mean_cv_r2"] > 0.7 and pc3_e["passed"]
+    assert not cv.loc[cv.index != pc3_e.name, "passed"].any()
+    log_dt = np.log(tr["dt_ms"].to_numpy() / 1e3)
+    centered = log_dt - log_dt.mean()
+    contra, ipsi = -2.0 + 1.5 * centered, -0.5 + 0.5 * centered
+    sides = tr["choice_side"].to_numpy()
+    pwr = np.zeros((len(tr), 4, 2))
+    pwr[:, 0, :] = np.where(sides == 1, contra, ipsi)[:, None]
+    pwr[:, 2, :] = np.where(sides == 1, ipsi, contra)[:, None]
+    meas = lat.hemisphere_measures(pwr[:, :, 0], sides)
+    assert meas["contra_minus_ipsi"][:, 0].mean() == pytest.approx(-1.5, abs=1e-12)
+    spd = tr["condition"].eq("Slow").to_numpy(int)
+    c_i = lat.hemisphere_lateralization(lat.pair_difference(pwr), sides, spd, 2)
+    assert c_i[:, 0, 0] == pytest.approx([-1.5, -1.5], abs=1e-12)
+    y_dt = np.column_stack([meas[k][:, 0] for k in ("contra", "ipsi", "contra_minus_ipsi")])
+    got = ss.fit_log_dt_slope(y_dt, tr, include_speed=True, include_side=True)
+    assert got == pytest.approx([1.5, 0.5, 1.0], abs=1e-9)
+    align = tables["lateralization/lateralization_vs_pc_corr"].query("component == 1").iloc[0]
+    exp_r = np.tanh(np.arctanh(1.0 / np.sqrt(1.0 + (0.2 + 0.05 * S) ** 2)).mean())
+    assert align["mean_r"] == pytest.approx(exp_r, abs=1e-9) and align["q_fdr"] < 0.05
+
+
+def test_separation_scaling_and_class_paths_3d_exact():
+    tables = analysis_tables()
+    q = "level_band == 'beta' and level_component == 2 and separation_component == 1"
+    sep = tables["timecourses/separation_scaling"].query(q).iloc[0]
+    exp = 2.0 + 0.2 * S
+    assert sep["mean_slope"] == pytest.approx(exp.mean(), abs=1e-9) and sep["q_fdr"] < 0.05
+    axes = tables["trajectories/class_paths_3d_axes"].iloc[0]
+    cols = ["band", "urgency_component", "choice_component", "third_component"]
+    assert axes[cols].tolist() == ["beta", 2, 1, 3]
+    h5 = tables["trajectories/class_paths_3d.h5"]["beta"]
+    assert h5["paths"].shape == (6, TIMES["decision"].size, 3)
+    assert not h5["first_token_clipped"].any()
 
 
 def test_cluster_found_where_fast_and_slow_differ():
