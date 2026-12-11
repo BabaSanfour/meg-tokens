@@ -7,8 +7,11 @@
 # afterwards from a login node inside tmux using:
 #   scripts/archive_state_space_sentinels.sh
 #
-# Usage:
-#   EXPECTED_COMMIT=<meg-sha> sbatch scripts/extract_state_space_sentinels.sh
+# Usage (CONFIG must be a StateSpaceConfig TOML without [analysis], e.g.
+# config/state_space.toml.template or /scratch/hamza97/state-space-run/state_space_sentinels.toml,
+# whose [paths].output_root resolves to /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space):
+#   EXPECTED_COMMIT=<meg-sha> CONFIG=/scratch/hamza97/state-space-run/state_space_sentinels.toml \
+#     sbatch scripts/extract_state_space_sentinels.sh
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=ss-sentinels
@@ -23,7 +26,6 @@ REPO="${MEG_TOKENS_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 VENV="${MEG_TOKENS_VENV:-${REPO}/.venv}"
 BIDS_ROOT="${BIDS_ROOT:-/scratch/hamza97/meg-tokens/BIDS}"
 STATE_SPACE_ROOT="${STATE_SPACE_ROOT:-${BIDS_ROOT}/derivatives/state_space}"
-CONFIG="${CONFIG:-${STATE_SPACE_ROOT}/config.toml}"
 SENTINELS_DIR="${STATE_SPACE_ROOT}/sentinels"
 ARCHIVE_DIR="${ARCHIVE_DIR:-/project/rrg-kjerbi/hamza97/meg-tokens/archive}"
 DATE_STAMP="${DATE_STAMP:-$(date -u +%Y-%m-%d)}"
@@ -31,6 +33,7 @@ LOG_FILE="${ARCHIVE_DIR}/state_space_sentinels_extract_${DATE_STAMP}.log"
 EXPECTED_FILES=64
 
 : "${EXPECTED_COMMIT:?set EXPECTED_COMMIT to the reviewed meg-tokens commit}"
+: "${CONFIG:?set CONFIG to a StateSpaceConfig TOML whose output_root is STATE_SPACE_ROOT}"
 
 mkdir -p "${ARCHIVE_DIR}"
 exec > >(tee -a "${LOG_FILE}") 2>&1
@@ -51,16 +54,24 @@ if [ -e "${SENTINELS_DIR}" ]; then
     exit 1
 fi
 
-"${VENV}/bin/python" - "${EXPECTED_COMMIT}" <<'PY'
+"${VENV}/bin/python" - "${EXPECTED_COMMIT}" "${CONFIG}" "${STATE_SPACE_ROOT}" <<'PY'
+from pathlib import Path
 import sys
+from meg_tokens.core import StateSpaceConfig
 from meg_tokens.io import runtime_provenance
 
-expected = sys.argv[1]
+expected, config_path, expected_root = sys.argv[1], sys.argv[2], Path(sys.argv[3]).resolve()
 prov = runtime_provenance(packages=("mne", "coco_pipe"))
 commit, dirty = prov.get("git_commit", ""), prov.get("git_dirty", True)
 if not commit.startswith(expected) or dirty:
     raise SystemExit(f"ERROR: repo commit={commit!r} dirty={dirty!r}, expected clean {expected!r}")
-print(f"Verified meg-tokens commit={commit} dirty={dirty}")
+cfg = StateSpaceConfig.from_toml(config_path)
+resolved_out = cfg.output_root.resolve()
+if resolved_out != expected_root:
+    raise SystemExit(
+        f"ERROR: {config_path} output_root={resolved_out} does not match STATE_SPACE_ROOT={expected_root}"
+    )
+print(f"Verified meg-tokens commit={commit} dirty={dirty} output_root={resolved_out}")
 PY
 
 # Temporarily allow creating state_space/sentinels/ if state_space is locked read-only.
