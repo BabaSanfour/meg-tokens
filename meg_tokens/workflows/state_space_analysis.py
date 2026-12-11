@@ -268,7 +268,12 @@ def _run_pr_a_cell(
         nm = rep_df.loc[rep_df["named"]]
         replicated = {b: nm.loc[nm["band"] == b, "component"].astype(int).tolist() for b in bands}
         ep = projs["enter"]
-        urg_df = stats.evaluate_urgency_gate(cell, _split_view(ep, bands, "class12"), replicated)
+        urg_df = stats.evaluate_urgency_gate(
+            cell,
+            _split_view(ep, bands, "class12"),
+            _iter_single_trial_lock(steps, subjects, "enter", ss.top_k),
+            replicated,
+        )
         choice_df = stats.evaluate_choice_gate_terms(
             _split_view(ep, bands, "fit", extra=()), _split_view(ep, bands, "err_ch"), replicated
         )

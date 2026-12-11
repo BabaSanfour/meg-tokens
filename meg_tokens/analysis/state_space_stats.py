@@ -21,6 +21,7 @@ import statsmodels.api as sm
 from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
     bca_confidence_interval,
+    confidence_interval,
     departure_from_linearity,
     morey_within_sem,
     ols_slopes,
@@ -296,22 +297,109 @@ def compute_anatomical_loadings(
     return pd.DataFrame(anat_rows), parcel_df
 
 
+def _dt_overlap_bins(
+    dt: np.ndarray, is_a: np.ndarray, n_bins: int
+) -> tuple[np.ndarray, int] | None:
+    """Equal-count bin of each trial in the decision-time range shared by groups a and b.
+
+    Bins are 0-based; trials outside the shared range get -1. Tied edges merge bins, so the
+    number of bins found is returned too. None when the two groups do not overlap.
+    """
+    if not (is_a.any() and (~is_a).any()):
+        return None
+    lo = max(float(np.min(dt[is_a])), float(np.min(dt[~is_a])))
+    hi = min(float(np.max(dt[is_a])), float(np.max(dt[~is_a])))
+    if not hi > lo:
+        return None
+    in_ov = (dt >= lo) & (dt <= hi)
+    edges = np.unique(np.quantile(dt[in_ov], np.linspace(0.0, 1.0, n_bins + 1)))
+    bins = np.full(dt.size, -1, dtype=int)
+    bins[in_ov] = pd.cut(dt[in_ov], bins=edges, include_lowest=True, labels=False)
+    return bins, edges.size - 1
+
+
+def _matched_pairs(
+    group: pd.DataFrame, is_a: np.ndarray, n_bins: int
+) -> list[tuple[np.ndarray, np.ndarray, int]]:
+    """Per shared-decision-time bin: trial positions of groups a and b and min(n_a, n_b) >= 1."""
+    binned = _dt_overlap_bins(group["dt_ms"].to_numpy(dtype=float), is_a, n_bins)
+    if binned is None:
+        return []
+    bins, n_found = binned
+    pos = group.index.to_numpy(dtype=int)
+    pairs = []
+    for b_id in range(n_found):
+        pos_a = pos[(bins == b_id) & is_a]
+        pos_b = pos[(bins == b_id) & ~is_a]
+        if k := min(pos_a.size, pos_b.size):
+            pairs.append((pos_a, pos_b, k))
+    return pairs
+
+
+def _matched_group_slopes(
+    rng: np.random.Generator,
+    strata_by_speed: Mapping[str, Sequence[list[tuple[np.ndarray, np.ndarray, int]]]],
+    traj: np.ndarray,
+    t_win: np.ndarray,
+    min_samples: int,
+) -> tuple[np.ndarray, np.ndarray, int] | None:
+    """Slopes of the mean trajectory of equal draws of groups a and b, per component.
+
+    Each draw takes k trials of each group in every bin of every stratum; slopes are averaged
+    over draws, then over speeds. None when a speed has no matched trials.
+    """
+    slopes_a, slopes_b, n_matched = [], [], 0
+    for strata in strata_by_speed.values():
+        pairs = [pair for stratum in strata for pair in stratum]
+        if not pairs:
+            return None
+        draws_a, draws_b = [], []
+        for _ in range(const.URGENCY_MATCH_DRAWS):
+            pos_a = np.concatenate([rng.choice(x, k, replace=False) for x, _, k in pairs])
+            pos_b = np.concatenate([rng.choice(y, k, replace=False) for _, y, k in pairs])
+            for pos, draws in ((pos_a, draws_a), (pos_b, draws_b)):
+                with np.errstate(invalid="ignore"):
+                    mean_traj = np.nanmean(traj[pos], axis=0)
+                draws.append(ols_slopes(t_win, mean_traj.T, min_n=min_samples))
+        slopes_a.append(np.mean(draws_a, axis=0))
+        slopes_b.append(np.mean(draws_b, axis=0))
+        n_matched += sum(k for *_, k in pairs)
+    return np.mean(slopes_a, axis=0), np.mean(slopes_b, axis=0), n_matched
+
+
+_SAME_RISE_CONTRASTS: tuple[tuple[str, str], ...] = (
+    ("rl", "right_minus_left"),
+    ("em", "easy_minus_misleading"),
+)
+# naming_criteria.tsv column suffix and the urgency_gate_slopes.tsv field it copies.
+_SAME_RISE_NAMING_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("n", "n_subjects"),
+    ("n_left_out", "n_subjects_left_out"),
+    ("mean", "mean_val"),
+    ("ci90_low", "ci90_low"),
+    ("ci90_high", "ci90_high"),
+    ("ci90_max_abs", "ci90_max_abs"),
+    ("ci90_max_abs_over_rise", "ci90_max_abs_over_rise"),
+)
+
+
 def evaluate_urgency_gate(
     cell: str,
     enter_class12_by_band: Mapping[str, Mapping[str, Any]],
+    enter_subject_records: Iterable[Mapping[str, Any]],
     replicated_components: Mapping[str, Sequence[int]],
     *,
     slope_window_s: tuple[float, float] = const.URGENCY_SLOPE_WINDOW_S,
     min_samples: int = const.URGENCY_SLOPE_MIN_SAMPLES,
-    equivalence_dz_max: float = const.URGENCY_EQUIVALENCE_DZ_MAX,
 ) -> pd.DataFrame:
-    """Evaluate pre-press 12-class rise and Right/Left + Easy/Misleading equivalence."""
-    urg_kw: dict[str, Any] = {
-        "mean_key": "mean_val",
-        "sem_key": "sem",
-        "include_wilcoxon": True,
-        "include_equivalence": True,
-    }
+    """Evaluate the pre-press 12-class rise and the decision-time-matched "same rise" step.
+
+    Same rise, on correct trials: Easy - Misleading matched on decision time within each speed
+    (sides pooled) and Right - Left within each speed x trial type, 5 bins, equal draws per
+    bin. D = largest absolute end of the 90% t interval of the contrast across participants,
+    R = |mean of the 12 class slopes|; the step passes if D / R is below the limit on both.
+    """
+    urg_kw: dict[str, Any] = {"mean_key": "mean_val", "sem_key": "sem", "include_wilcoxon": True}
 
     def _urg_row(
         band: str,
@@ -319,7 +407,6 @@ def evaluate_urgency_gate(
         test_type: str,
         label: str,
         vals_a: Sequence[float] | np.ndarray = (),
-        vals_b: Sequence[float] | np.ndarray | None = None,
         **overrides: Any,
     ) -> dict[str, Any]:
         pre = {
@@ -329,12 +416,12 @@ def evaluate_urgency_gate(
             "test_type": test_type,
             "contrast_or_class": label,
         }
-        row = {**pre, **subject_summary_row(vals_a, vals_b, **urg_kw), "passed": False}
+        row = {**pre, **subject_summary_row(vals_a, **urg_kw), "passed": False}
         row.update(overrides)
         return row
 
     rise_rows: list[dict[str, Any]] = []
-    slopes_cache: dict[tuple[str, int], np.ndarray] = {}
+    comp_keys: list[tuple[str, int]] = []
     for band, comps in replicated_components.items():
         if not comps:
             continue
@@ -349,7 +436,7 @@ def evaluate_urgency_gate(
             comp_i = int(comp)
             slopes = ols_slopes(times[win], sub_scores[..., comp_i - 1], min_n=min_samples)
             slopes = np.where(sub_counts >= 1, slopes, np.nan)
-            slopes_cache[(band, comp_i)] = slopes
+            comp_keys.append((band, comp_i))
             rise_rows.extend(
                 _urg_row(band, comp_i, "class_rise", cname, slopes[:, c_pos])
                 for c_pos, cname in enumerate(const.TWELVE_CONDITIONS)
@@ -363,12 +450,41 @@ def evaluate_urgency_gate(
     )["q_fdr"]
     rise_df["passed"] = np.isfinite(rise_df["q_fdr"]) & (rise_df["q_fdr"] < const.FDR_ALPHA)
 
+    # One set of draws per participant, speed and contrast, shared by all components.
+    rngs = {
+        label: np.random.default_rng(const.URGENCY_MATCH_SEED) for _, label in _SAME_RISE_CONTRASTS
+    }
+    side_query = f"{const.CORRECT_QUERY} and choice_side in {list(const.SIDE_NAMES)}"
+    right_code, n_bins = const.SIDE_CODE_BY_LABEL["right"], const.QUINTILE_COUNT
+    group_slopes: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {lbl: [] for lbl in rngs}
+    nan_pair = (np.full(len(comp_keys), np.nan), np.full(len(comp_keys), np.nan))
+    for rec in enter_subject_records:
+        trials = rec["trials"].reset_index(drop=True).query(side_query)
+        trials = trials.dropna(subset=["dt_ms"])
+        times = np.asarray(rec["times"], dtype=float)
+        win = window_mask(times, slope_window_s, tol=const.WINDOW_TOL_S)
+        scores = np.asarray(rec["scores"], dtype=float)
+        band_pos = index_by_name(rec["bands"])
+        traj = np.stack([scores[band_pos[b]][:, win, c - 1] for b, c in comp_keys], axis=-1)
+        strata: dict[str, dict[str, list[Any]]] = {label: {} for label in rngs}
+        for speed in const.TASK_CONDITIONS:
+            in_speed = trials.loc[trials["condition"] == speed]
+            em = in_speed.loc[in_speed["trial_class_name"].isin(("easy", "misleading"))]
+            is_easy = em["trial_class_name"].eq("easy").to_numpy()
+            strata["easy_minus_misleading"][speed] = [_matched_pairs(em, is_easy, n_bins)]
+            strata["right_minus_left"][speed] = [
+                _matched_pairs(grp, grp["choice_side"].eq(right_code).to_numpy(), n_bins)
+                for grp in (
+                    in_speed.loc[in_speed["trial_class_name"] == cls] for cls in const.TRIAL_CLASSES
+                )
+            ]
+        for label, rng in rngs.items():
+            res = _matched_group_slopes(rng, strata[label], traj, times[win], min_samples)
+            ok = res is not None and res[2] >= const.URGENCY_MATCH_MIN_TRIALS
+            group_slopes[label].append(res[:2] if ok else nan_pair)
+
     extra_rows: list[dict[str, Any]] = []
-    right_idx = [i for i, c in enumerate(const.TWELVE_CONDITIONS) if c.endswith("-right")]
-    left_idx = [i for i, c in enumerate(const.TWELVE_CONDITIONS) if c.endswith("-left")]
-    easy_idx = [i for i, c in enumerate(const.TWELVE_CONDITIONS) if "-easy-" in c]
-    mis_idx = [i for i, c in enumerate(const.TWELVE_CONDITIONS) if "-misleading-" in c]
-    for (band, comp), slopes in slopes_cache.items():
+    for j, (band, comp) in enumerate(comp_keys):
         sub = rise_df.loc[(rise_df["band"] == band) & (rise_df["component"] == comp)]
         means = sub["mean_val"].to_numpy(dtype=float)
         t_vals = np.abs(sub["t"].to_numpy(dtype=float))
@@ -384,16 +500,34 @@ def evaluate_urgency_gate(
         kw = {"n_subjects": n_min, "mean_val": mean_slope, "passed": rise_pass}
         for tag, stat_val in (("min_abs_t", min_t), ("mean_abs_t", mean_t)):
             extra_rows.append(_urg_row(band, comp, "rise_summary", tag, t=stat_val, **kw))
-        for label, idx_a, idx_b in (
-            ("right_minus_left", right_idx, left_idx),
-            ("easy_minus_misleading", easy_idx, mis_idx),
-        ):
-            va = np.mean(slopes[:, idx_a], axis=1)
-            vb = np.mean(slopes[:, idx_b], axis=1)
-            row = _urg_row(band, comp, "equivalence", label, va, vb)
-            eq_dz = row["equivalence_bound_dz"]
-            row["passed"] = bool(np.isfinite(eq_dz) and eq_dz < equivalence_dz_max)
-            extra_rows.append(row)
+        rise = abs(mean_slope)
+        for _, label in _SAME_RISE_CONTRASTS:
+            diffs = np.array([a[j] - b[j] for a, b in group_slopes[label]], dtype=float)
+            st = one_sample_statistics(diffs)
+            lo, hi = confidence_interval(
+                st["mean"], st["sem"], st["df"], coverage=const.URGENCY_SAME_RISE_COVERAGE
+            )
+            d_max = max(abs(lo), abs(hi))
+            ratio = d_max / rise if rise > 0.0 else float("nan")
+            same = bool(np.isfinite(ratio) and ratio < const.URGENCY_SAME_RISE_MAX_RATIO)
+            extra_rows.append(
+                {
+                    "cell": cell,
+                    "band": band,
+                    "component": comp,
+                    "test_type": "same_rise",
+                    "contrast_or_class": label,
+                    "n_subjects": int(st["n_subjects"]),
+                    "n_subjects_left_out": int(diffs.size - st["n_subjects"]),
+                    "mean_val": float(st["mean"]),
+                    "ci90_low": lo,
+                    "ci90_high": hi,
+                    "ci90_max_abs": d_max,
+                    "rise_abs_mean_slope": rise,
+                    "ci90_max_abs_over_rise": ratio,
+                    "passed": same,
+                }
+            )
     return pd.concat([rise_df, pd.DataFrame(extra_rows)], ignore_index=True)
 
 
@@ -547,17 +681,23 @@ def build_naming_criteria(
         )
         top3_str = ";".join(top3_list)
         r_min = urg_map.get((*key, "rise_summary", "min_abs_t")) if replicated else None
-        eq_rl = urg_map.get((*key, "equivalence", "right_minus_left")) if replicated else None
-        eq_em = urg_map.get((*key, "equivalence", "easy_minus_misleading")) if replicated else None
+        same_rows = [
+            (tag, urg_map.get((*key, "same_rise", label)) if replicated else None)
+            for tag, label in _SAME_RISE_CONTRASTS
+        ]
         urg_rise: Any = bool(r_min.passed) if r_min is not None else pd.NA
         urg_rank_t = float(r_min.t) if r_min is not None else np.nan
-        urg_dz_rl = float(eq_rl.equivalence_bound_dz) if eq_rl is not None else np.nan
-        urg_dz_em = float(eq_em.equivalence_bound_dz) if eq_em is not None else np.nan
         urg_same: Any = (
-            bool(eq_rl is not None and eq_em is not None and eq_rl.passed and eq_em.passed)
+            all(r is not None and bool(r.passed) for _, r in same_rows)
             if (replicated and not urgency_df.empty)
             else pd.NA
         )
+        same_cols = {"urgency_rise_abs_mean_slope": np.nan}
+        for tag, r in same_rows:
+            for col, field in _SAME_RISE_NAMING_COLUMNS:
+                same_cols[f"urgency_{tag}_{col}"] = np.nan if r is None else getattr(r, field)
+            if r is not None:
+                same_cols["urgency_rise_abs_mean_slope"] = r.rise_abs_mean_slope
         ch_row = choice_map.get(key)
         ch_rl_pass: Any = bool(ch_row.choice_rl_pass) if ch_row is not None else pd.NA
         ch_ec_pass: Any = bool(ch_row.choice_err_ch_pass) if ch_row is not None else pd.NA
@@ -607,8 +747,7 @@ def build_naming_criteria(
                     "visual_cortex_flag": vis_flag,
                     "insula_top5_flag": ins_flag,
                     "urgency_rise_pass": urg_rise if (replicated and is_urg) else pd.NA,
-                    "urgency_eq_dz_rl": urg_dz_rl if (replicated and is_urg) else np.nan,
-                    "urgency_eq_dz_em": urg_dz_em if (replicated and is_urg) else np.nan,
+                    **{k: v if (replicated and is_urg) else np.nan for k, v in same_cols.items()},
                     "urgency_same_pass": urg_same if (replicated and is_urg) else pd.NA,
                     "choice_rl_pass": ch_rl_pass if (replicated and is_ch) else pd.NA,
                     "choice_err_ch_pass": ch_ec_pass if (replicated and is_ch) else pd.NA,

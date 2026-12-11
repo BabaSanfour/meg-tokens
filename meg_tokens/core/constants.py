@@ -102,6 +102,7 @@ SIDE_LABELS: Final[tuple[str, ...]] = tuple(SIDE_NAMES.values())
 SIDE_CODE_BY_LABEL: Final[dict[str, int]] = {label: code for code, label in SIDE_NAMES.items()}
 
 ELIGIBLE_QUERY: Final[str] = "primary_analysis_eligible == True"
+CORRECT_QUERY: Final[str] = f"{ELIGIBLE_QUERY} and isCorrect == True"
 
 TWELVE_CONDITIONS: Final[tuple[str, ...]] = tuple(
     f"{CONDITION_KEYS[speed]}-{trial_class}-{side}"
@@ -307,7 +308,7 @@ BOOTSTRAP_N_RESAMPLES: Final[int] = 10_000
 
 COMPONENT_CANDIDATE_LABELS: Final[tuple[str, ...]] = ("urgency", "choice", "evidence")
 ASSIGNING_TESTS: Final[dict[str, str]] = {
-    "urgency": "A1_class12_rise_and_equiv_dz0.5",
+    "urgency": "A1_class12_rise_and_dt_matched_same_rise",
     "choice": "A2_prepress_RL_errch+A7_motor_beta_lat",
     "evidence": "A5_single_regressor_cv_r2",
 }
@@ -316,7 +317,13 @@ TOP_PARCEL_FRACTIONS: Final[tuple[float, ...]] = (0.03, 0.05, 0.10)
 
 URGENCY_SLOPE_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.0)
 URGENCY_SLOPE_MIN_SAMPLES: Final[int] = 301
-URGENCY_EQUIVALENCE_DZ_MAX: Final[float] = 0.5
+# "Same rise": decision-time-matched Right - Left and Easy - Misleading slope differences on
+# correct trials; passes if the largest absolute end of the 90% interval is below half the rise.
+URGENCY_MATCH_SEED: Final[int] = 20261210
+URGENCY_MATCH_DRAWS: Final[int] = 100
+URGENCY_MATCH_MIN_TRIALS: Final[int] = 10
+URGENCY_SAME_RISE_COVERAGE: Final[float] = 0.90
+URGENCY_SAME_RISE_MAX_RATIO: Final[float] = 0.5
 CHOICE_GATE_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
 MIN_ERROR_TRIALS_PER_SIDE: Final[int] = 5
 
