@@ -41,15 +41,6 @@ def spatial_regressors(
     }
 
 
-_COMMIT_LATENT_SPECS: tuple[tuple[str, str, str], ...] = (
-    ("e_filt", "urgency_filtered_evidence_correct", "urgency_commit_index"),
-    ("e_logodds", "urgency_logodds_filtered_evidence_correct", "urgency_logodds_commit_index"),
-)
-COMMIT_LATENT_KEYS: tuple[str, ...] = tuple(
-    dict.fromkeys(key for _, arr_key, idx_key in _COMMIT_LATENT_SPECS for key in (arr_key, idx_key))
-)
-
-
 def commit_scalars(
     trials: pd.DataFrame,
     *,
@@ -79,7 +70,7 @@ def commit_scalars(
         extra = round(float(shift_s) / SOLVER_STEP_S)
         rows = np.arange(len(trials))
         raw = {}
-        for name, arr_key, idx_key in _COMMIT_LATENT_SPECS:
+        for name, (arr_key, idx_key) in const.COMMIT_LATENTS.items():
             arr = np.asarray(latents[arr_key], dtype=float)
             base_idx = np.asarray(latents[idx_key], dtype=int)
             idx = base_idx + extra
@@ -104,6 +95,28 @@ def lagged_samples(
     ok = np.isfinite(idx) & (idx >= 0) & (idx < reg.shape[1])
     rows = np.arange(reg.shape[0])[None, :, None]
     return np.where(ok, reg[rows, np.where(ok, idx, 0).astype(int)], np.nan)
+
+
+def subject_regressors(
+    trials: pd.DataFrame,
+    rows: np.ndarray,
+    latents: Mapping[str, np.ndarray],
+    meg_times: np.ndarray,
+) -> dict[str, np.ndarray]:
+    """Evidence-signal regressors of the trials at ``rows``, sampled at every lag."""
+    lags_s = np.asarray(const.EVIDENCE_LAGS_MS, dtype=float) / 1000.0
+    zero = trials["model_time_at_lock_zero_s"].to_numpy(dtype=float)[rows]
+    return {
+        name: lagged_samples(reg[rows], zero, meg_times, lags_s)
+        for name, reg in spatial_regressors(trials, latents).items()
+    }
+
+
+def trial_drift_scale(trials: pd.DataFrame, fits: pd.DataFrame) -> np.ndarray:
+    """Fitted drift scale of the urgency model for each trial's speed."""
+    urgency = fits.loc[fits["model"].eq(const.URGENCY_MODEL) & fits["converged"].astype(bool)]
+    scale = urgency.set_index("condition")["drift_scale"]
+    return trials["condition"].map(const.CONDITION_KEYS).map(scale).to_numpy(float)
 
 
 def collinearity_rows(
@@ -233,6 +246,18 @@ def fold_group_sizes(trials: pd.DataFrame) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def fold_group_summary(table: pd.DataFrame) -> dict[str, dict[str, int]]:
+    """Smallest fold group of each speed and the participants with a group below the folds."""
+    return {
+        str(speed): {
+            "min_stratum_n": int(grp["min_stratum_n"].min()),
+            "n_subjects_lt_outer": int(grp["n_strata_lt_outer"].gt(0).sum()),
+            "n_subjects_lt_inner": int(grp["n_strata_lt_inner"].gt(0).sum()),
+        }
+        for speed, grp in table.groupby("speed")
+    }
 
 
 def cv_r2_by_speed(
@@ -433,25 +458,9 @@ def single_regressor_table(
                 "cohens_dz": st["cohens_dz"],
             }
         )
-    columns = [
-        "cell",
-        "band",
-        "component",
-        "lock",
-        "window",
-        "regressor",
-        "lag_mode",
-        "lag_ms",
-        "n_subjects",
-        "mean_cv_r2",
-        "ci95_low",
-        "ci95_high",
-        "t",
-        "p_gt0",
-        "p_wilcoxon_gt0",
-        "cohens_dz",
-    ]
-    out = pd.DataFrame(rows, columns=columns)
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return out
     out["family"] = out["lag_mode"] + out["lag_ms"].astype(str) + out["window"]
     out = grouped_p_adjust(out, ["family"], p_col="p_gt0", q_col="q_fdr_t")
     out = grouped_p_adjust(out, ["family"], p_col="p_wilcoxon_gt0", q_col="q_fdr_wilcoxon")
@@ -515,46 +524,6 @@ def comparison_table(r2: pd.DataFrame, replicated: Mapping[str, Sequence[int]]) 
     return out.drop(columns="family")
 
 
-_SLOPE_CLUSTER_COLUMNS: tuple[str, ...] = (
-    "cell",
-    "band",
-    "component",
-    "lock",
-    "window",
-    "scope",
-    "regressor",
-    "n_subjects",
-    "cluster_forming_p",
-    "cluster_forming_t",
-    "cluster_idx",
-    "t_start_s",
-    "t_end_s",
-    "peak_t_s",
-    "mean_slope",
-    "ci95_low",
-    "ci95_high",
-    "cohens_dz",
-    "cluster_mass",
-    "p_cluster",
-    "q_fdr",
-    "passed",
-)
-_SLOPE_CURVE_COLUMNS: tuple[str, ...] = (
-    "cell",
-    "band",
-    "component",
-    "lock",
-    "window",
-    "scope",
-    "regressor",
-    "time_s",
-    "n_subjects",
-    "mean_slope",
-    "ci95_low",
-    "ci95_high",
-)
-
-
 def evidence_slope_tables(
     subject_slopes: Sequence[Mapping[tuple[str, str], np.ndarray]],
     targets: pd.DataFrame,
@@ -599,24 +568,16 @@ def evidence_slope_tables(
                         }
                         cl_rows += cluster_rows(arr, times_w, prefix, seed_seq, n_jobs, tail=0)
                         curve_frames.append(curve_table(arr, times_w, prefix, "mean_slope"))
-    if cl_rows:
-        clusters = pd.DataFrame(cl_rows).rename(columns={"mean_diff": "mean_slope"})
-        clusters = cluster_p_adjust(
-            clusters, ["band", "component", "regressor"], ["window", "scope"]
-        )
-        clusters["passed"] = (
-            clusters["cluster_idx"].gt(0)
-            & clusters["p_cluster"].lt(const.FDR_ALPHA)
-            & clusters["q_fdr"].lt(const.FDR_ALPHA)
-        )
-    else:
-        clusters = pd.DataFrame(columns=list(_SLOPE_CLUSTER_COLUMNS))
-    curves = (
-        pd.concat(curve_frames, ignore_index=True)
-        if curve_frames
-        else pd.DataFrame(columns=list(_SLOPE_CURVE_COLUMNS))
+    if not cl_rows:
+        return pd.DataFrame(), pd.DataFrame()
+    clusters = pd.DataFrame(cl_rows).rename(columns={"mean_diff": "mean_slope"})
+    clusters = cluster_p_adjust(clusters, ["band", "component", "regressor"], ["window", "scope"])
+    clusters["passed"] = (
+        clusters["cluster_idx"].gt(0)
+        & clusters["p_cluster"].lt(const.FDR_ALPHA)
+        & clusters["q_fdr"].lt(const.FDR_ALPHA)
     )
-    return clusters, curves
+    return clusters, pd.concat(curve_frames, ignore_index=True)
 
 
 def decile_table(
@@ -645,19 +606,7 @@ def decile_table(
                             "n_subjects": st["n_subjects"],
                         }
                     )
-    columns = [
-        "band",
-        "component",
-        "regressor",
-        "choice_side",
-        "decile_idx",
-        "mean_regressor_val",
-        "mean_score",
-        "ci95_low",
-        "ci95_high",
-        "n_subjects",
-    ]
-    return pd.DataFrame(rows, columns=columns)
+    return pd.DataFrame(rows)
 
 
 def vif_table(rows: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
@@ -696,7 +645,6 @@ def regional_cluster_table(
 
 
 __all__ = [
-    "COMMIT_LATENT_KEYS",
     "collinearity_rows",
     "commit_scalars",
     "comparison_table",
@@ -706,11 +654,14 @@ __all__ = [
     "evidence_slope_tables",
     "evidence_target_slice",
     "fold_group_sizes",
+    "fold_group_summary",
     "lagged_samples",
     "regional_cluster_table",
     "single_regressor_table",
     "spatial_regressors",
     "subject_evidence_fit",
     "subject_evidence_slopes",
+    "subject_regressors",
+    "trial_drift_scale",
     "vif_table",
 ]

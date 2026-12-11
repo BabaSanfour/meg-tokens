@@ -10,7 +10,6 @@ import time
 from typing import Any
 
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
-import h5py
 import numpy as np
 import pandas as pd
 
@@ -18,7 +17,13 @@ from meg_tokens.analysis.trials import join_trial_table, trial_latent_time_cours
 from meg_tokens.behavior.tables import read_trial_features
 from meg_tokens.core import StateSpaceConfig, WorkflowResult
 from meg_tokens.core.constants import TASK_CONDITION_KEYS, URGENCY_MODEL
-from meg_tokens.io import DerivativeLayout, StateSpaceLayout, read_ssm_fits, require_file
+from meg_tokens.io import (
+    DerivativeLayout,
+    StateSpaceLayout,
+    read_ssm_fits,
+    require_file,
+    write_h5,
+)
 from meg_tokens.io.provenance import (
     STATE_SPACE_PACKAGES,
     runtime_provenance,
@@ -67,18 +72,15 @@ def _trial_tables_subject_worker(
         tsv_out = run_layout.trial_table(subject=subject, lock=lock)
         joined.to_csv(tsv_out, sep="\t", index=False, na_rep="n/a")
 
-        h5_out = run_layout.trial_latents(subject=subject, lock=lock)
-        with h5py.File(h5_out, "w") as handle:
-            handle.create_dataset(
-                "trial_id", data=np.array(joined["trial_id"].astype(str), dtype="S")
-            )
-            handle.create_dataset(
-                "model_time_at_lock_zero_s",
-                data=joined["model_time_at_lock_zero_s"].to_numpy(dtype=np.float64),
-            )
-            for key, arr in latents.items():
-                handle.create_dataset(key, data=arr)
-            handle.attrs.update({"subject": subject, "lock": lock, "stream": config.stream})
+        h5_out = write_h5(
+            run_layout.trial_latents(subject=subject, lock=lock),
+            {
+                "trial_id": np.array(joined["trial_id"].astype(str), dtype="S"),
+                "model_time_at_lock_zero_s": joined["model_time_at_lock_zero_s"].to_numpy(float),
+                **latents,
+            },
+            {"subject": subject, "lock": lock, "stream": config.stream},
+        )
 
         outputs.extend([tsv_out, h5_out])
         summary_rows.append(

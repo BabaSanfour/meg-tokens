@@ -9,6 +9,7 @@ import warnings
 
 import numpy as np
 from scipy import stats
+import statsmodels.api as sm
 
 
 def _column_sd(
@@ -385,6 +386,66 @@ def subject_summary_row(
     return row
 
 
+def group_adjusted_mean(values: np.ndarray, in_group: np.ndarray) -> dict[str, float]:
+    """Mean of ``values`` adjusted for a two-group factor of the participants.
+
+    Intercept, 95% interval, t and p of the least-squares fit of ``values`` on the group coded
+    +1/2 (``in_group``) and -1/2. Non-finite values are dropped; ``NaN`` with fewer than two
+    participants in either group.
+    """
+    finite = np.isfinite(values)
+    kept, group = values[finite], in_group[finite]
+    out = dict.fromkeys(("mean", "ci95_low", "ci95_high", "t", "p"), np.nan)
+    if min(group.sum(), (~group).sum()) >= 2:
+        fit = sm.OLS(kept, sm.add_constant(np.where(group, 0.5, -0.5))).fit()
+        low, high = fit.conf_int()[0]
+        estimates = (fit.params[0], low, high, fit.tvalues[0], fit.pvalues[0])
+        out = dict(zip(out, map(float, estimates), strict=True))
+    return {"n_subjects": kept.size, **out}
+
+
+def label_permutation_p(
+    values: np.ndarray,
+    splits: Sequence[tuple[np.ndarray, np.ndarray]],
+    n_permutations: int,
+    seed_seq: np.random.SeedSequence,
+) -> np.ndarray:
+    """Two-sided permutation p of the mean participant difference, for each column of ``values``.
+
+    ``splits`` holds each participant's rows of the two labels. The statistic is the one-sample
+    t across participants of the difference between label means; each permutation shuffles the
+    labels of the rows within every participant.
+    """
+    diffs = np.stack([values[a].mean(axis=0) - values[b].mean(axis=0) for a, b in splits])
+    n_valid = np.isfinite(diffs).sum(axis=0)
+    valid = n_valid >= 2
+    if not valid.any():
+        return np.full(values.shape[1], np.nan)
+    rng = np.random.default_rng(seed_seq.spawn(1)[0])
+    total = np.zeros((n_permutations, values.shape[1]))
+    squares = np.zeros_like(total)
+    for diff, (rows_a, rows_b) in zip(diffs, splits):
+        weights = np.r_[
+            np.full(len(rows_a), 1.0 / len(rows_a)), np.full(len(rows_b), -1.0 / len(rows_b))
+        ]
+        shuffled = rng.permuted(np.broadcast_to(weights, (n_permutations, weights.size)), axis=1)
+        draws = shuffled @ np.where(np.isfinite(diff), values[np.r_[rows_a, rows_b]], 0.0)
+        total += draws
+        squares += draws * draws
+    n = np.where(valid, n_valid, np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = total / n
+        variance = np.maximum((squares - n * mean**2) / (n - 1.0), 0.0)
+        t_permuted = np.where(
+            variance > 0, mean / np.sqrt(variance / n), np.where(mean == 0, 0.0, np.inf)
+        )
+        sd = np.full(values.shape[1], np.nan)
+        sd[valid] = np.nanstd(diffs[:, valid], axis=0, ddof=1)
+        t_observed = finite_mean(diffs, axis=0) / (sd / np.sqrt(n))
+    hits = np.sum(np.abs(t_permuted) >= np.abs(t_observed), axis=0)
+    return np.where(valid & np.isfinite(t_observed), (1.0 + hits) / (n_permutations + 1.0), np.nan)
+
+
 def finite_mean(values: np.ndarray, axis: int = 0) -> np.ndarray:
     """Mean along ``axis`` over finite entries, returning ``NaN`` on empty slices without warning."""
     arr = np.asarray(values, dtype=float)
@@ -457,6 +518,8 @@ __all__ = [
     "departure_from_linearity",
     "equivalence_bound",
     "finite_mean",
+    "group_adjusted_mean",
+    "label_permutation_p",
     "ols_beta",
     "one_sample_array_statistics",
     "one_sample_statistics",

@@ -12,7 +12,6 @@ from typing import Any
 from coco_pipe.dim_reduction import window_mask
 from coco_pipe.io import DataContainer
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
-import h5py
 import numpy as np
 import pandas as pd
 
@@ -23,6 +22,7 @@ from meg_tokens.io import (
     read_pca_band,
     read_single_trial_scores,
     read_trial_table,
+    write_h5,
 )
 from meg_tokens.io.provenance import (
     STATE_SPACE_PACKAGES,
@@ -127,38 +127,31 @@ def compute_state_space_geometry(
         dropped_counts_by_band,
         strict=True,
     ):
-        g_path = run_layout.geometry_band(band=band)
-        g_path.parent.mkdir(parents=True, exist_ok=True)
-        with h5py.File(g_path, "w") as handle:
-            handle.create_dataset("subjects", data=np.array(geom["subjects"], dtype="S"))
-            handle.create_dataset("groups", data=np.array(geom["groups"], dtype="S"))
-            handle.create_dataset("times", data=geom["times"])
-            handle.create_dataset("speed_times", data=geom["speed_times"])
-            handle.create_dataset("condition_counts", data=fit_counts)
-            handle.create_dataset("condition_dropped_nan_counts", data=dropped_counts)
-            for space_name, arrays in geom["condition_metrics"].items():
-                sp_grp = handle.require_group(f"condition_metrics/{space_name}")
-                for k, arr in arrays.items():
-                    sp_grp.create_dataset(k, data=arr)
-            for space_name, pairs in geom["pair_metrics"].items():
-                for pair_name, arrays in pairs.items():
-                    p_grp = handle.require_group(f"pair_metrics/{space_name}/{pair_name}")
-                    for k, arr in arrays.items():
-                        p_grp.create_dataset(k, data=arr)
-            handle.attrs.update(
-                {
-                    "band": band,
-                    "lock": lock,
-                    "analysis_window_s": list(config.fit_window_s),
-                    "smooth_sigmas_ms": list(config.smooth_sigmas_ms),
-                    "turn_window_s": list(config.turn_window_s),
-                    "turn_margin_s": float(config.turn_margin_s),
-                    "turn_step_ms": float(config.turn_step_ms),
-                    "turn_wide_window_s": list(config.turn_wide_window_s),
-                    "equalize_draws": int(config.equalize_draws),
-                    "equalize_seed": int(config.equalize_seed),
-                }
-            )
+        g_path = write_h5(
+            run_layout.geometry_band(band=band),
+            {
+                "subjects": np.array(geom["subjects"], dtype="S"),
+                "groups": np.array(geom["groups"], dtype="S"),
+                "condition_counts": fit_counts,
+                "condition_dropped_nan_counts": dropped_counts,
+                **{
+                    key: geom[key]
+                    for key in ("times", "speed_times", "condition_metrics", "pair_metrics")
+                },
+            },
+            {
+                "band": band,
+                "lock": lock,
+                "analysis_window_s": list(config.fit_window_s),
+                "smooth_sigmas_ms": list(config.smooth_sigmas_ms),
+                "turn_window_s": list(config.turn_window_s),
+                "turn_margin_s": float(config.turn_margin_s),
+                "turn_step_ms": float(config.turn_step_ms),
+                "turn_wide_window_s": list(config.turn_wide_window_s),
+                "equalize_draws": int(config.equalize_draws),
+                "equalize_seed": int(config.equalize_seed),
+            },
+        )
         outputs.append(g_path)
 
         n_times = int(geom["times"].size)

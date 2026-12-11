@@ -15,9 +15,10 @@ of the recording's ends or of a flux jump are invalid.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from coco_pipe.io import DataContainer
 import mne
 import numpy as np
 from scipy import signal, sparse
@@ -346,6 +347,39 @@ def remove_event_responses(
                 predicted[:, where[inside]] += kernel[:, j : j + 1] * values[inside]
     cleaned._data -= predicted
     return cleaned, responses
+
+
+def band_measure(
+    power: np.ndarray,
+    trial_ids: Sequence[str],
+    *,
+    measure: str | None = None,
+    reference: np.ndarray | None = None,
+) -> tuple[DataContainer, np.ndarray | None]:
+    """Convert linear power (trials x sources x times) to the analysis ``measure``.
+
+    ``"db_run"``: decibels relative to each trial's ``reference`` (trials x sources). ``"log10"``:
+    log10 power minus ``reference`` (one value per source), or minus the mean over trials and
+    times, which is then returned. ``None``: linear power. Non-finite values become ``NaN``.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if measure == "db_run":
+            values = 10.0 * np.log10(power / np.asarray(reference, dtype=np.float64)[:, :, None])
+        elif measure == "log10":
+            values = np.log10(power, dtype=np.float64)
+        else:
+            values = np.asarray(power, dtype=np.float64)
+    values[~np.isfinite(values)] = np.nan
+    ids = np.asarray(trial_ids, dtype=str).astype(object)
+    container = DataContainer(values, dims=("obs", "space", "time"), ids=ids)
+    if measure != "log10":
+        return container, None
+    if reference is not None:
+        container.data -= np.asarray(reference, dtype=np.float64)[None, :, None]
+        return container, None
+    center = container.data.mean(dim=("obs", "time"))
+    container.data -= center
+    return container, center.to_numpy()
 
 
 def decimate_complete(

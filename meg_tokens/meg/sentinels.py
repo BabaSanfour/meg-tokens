@@ -7,10 +7,8 @@ from functools import partial
 from pathlib import Path
 
 from coco_pipe.utils import resolve_n_jobs, run_task_batch
-import h5py
 import mne
 import numpy as np
-from scipy import signal
 
 from meg_tokens.core import RunSpec, StateSpaceConfig, WorkflowResult, constants as const
 from meg_tokens.io import (
@@ -18,17 +16,17 @@ from meg_tokens.io import (
     StateSpaceLayout,
     require_file,
     runtime_provenance,
+    write_h5,
 )
-from meg_tokens.meg.band_power import invalid_samples, validated_epoch_samples, window
+from meg_tokens.meg.band_power import (
+    decimate_complete,
+    invalid_samples,
+    validated_epoch_samples,
+    window,
+)
 from meg_tokens.meg.checks import rim_index
 from meg_tokens.meg.meg_bids import RAW_MEG_RUNS, epoched_meg_runs, resolve_subjects
-from meg_tokens.meg.preprocessing import HEOG_CHANNEL, MUSCLE_BAND, VEOG_CHANNEL, stream_paths
-
-EOG_BAND_HZ: tuple[float, float] = (1.0, 40.0)
-RIM_BANDS_HZ: dict[str, tuple[float, float]] = {
-    "rim_65_100": const.CLEANING_HIGH_FREQ_BAND_HZ,
-    "rim_110_140": MUSCLE_BAND,
-}
+from meg_tokens.meg.preprocessing import HEOG_CHANNEL, VEOG_CHANNEL, stream_paths
 
 
 def _run_sentinels(raw_path: Path):
@@ -39,15 +37,17 @@ def _run_sentinels(raw_path: Path):
         raise ValueError(f"{raw_path}: missing EOG ({eog_chs}) or RIM channels")
     raw.pick(eog_chs + rim_chs).load_data(verbose=False)
     sfreq = float(raw.info["sfreq"])
-    eog = raw.copy().pick(eog_chs).filter(*EOG_BAND_HZ, picks="all", verbose=False)
-    eog_half = mne.filter.create_filter(None, sfreq, *EOG_BAND_HZ, verbose=False).size // 2
+    eog = raw.copy().pick(eog_chs).filter(*const.SENTINEL_EOG_BAND_HZ, picks="all", verbose=False)
+    eog_half = (
+        mne.filter.create_filter(None, sfreq, *const.SENTINEL_EOG_BAND_HZ, verbose=False).size // 2
+    )
     eog_inv = invalid_samples(raw, eog_half)
     traces = {
         "veog": (eog.get_data(picks=[VEOG_CHANNEL])[0], eog_inv),
         "heog": (eog.get_data(picks=[HEOG_CHANNEL])[0], eog_inv),
     }
     rim = raw.copy().pick(rim_chs)
-    for name, (lo, hi) in RIM_BANDS_HZ.items():
+    for name, (lo, hi) in const.SENTINEL_RIM_BANDS_HZ.items():
         z = rim.copy().filter(lo, hi, picks="all", verbose=False)
         z = z.apply_hilbert(picks="all", verbose=False).get_data()
         half = mne.filter.create_filter(None, sfreq, l_freq=lo, h_freq=hi, verbose=False).size // 2
@@ -95,34 +95,35 @@ def extract_subject_sentinels(
             times_by_lock[lk] = (offsets / sfreq)[::q]
             row = {"trial_id": ep.metadata["trial_id"].astype(str).to_numpy()}
             for name, (sig, inv) in traces.items():
-                arr = signal.decimate(sig[samples], q, zero_phase=True, axis=-1)
+                arr, _ = decimate_complete(sig[samples], q)
                 arr = np.maximum(arr, 0.0) if name.startswith("rim_") else arr
                 arr[inv[samples][:, ::q]] = np.nan
                 row[name] = arr.astype(np.float32)
             chunks[lk].append(row)
-    out = StateSpaceLayout(output_root).sentinels(subject=subject, stream=stream)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with h5py.File(out, "w") as h:
-        for lk in locks:
-            if not chunks[lk]:
-                raise FileNotFoundError(f"No kept epochs for {subject} {stream} lock={lk}")
-            grp = h.create_group(lk)
-            grp.create_dataset(
-                "trial_id", data=np.array(np.concatenate([c["trial_id"] for c in chunks[lk]]), "S")
-            )
-            grp.create_dataset("times", data=times_by_lock[lk])
-            for name in const.SENTINEL_NAMES:
-                grp.create_dataset(name, data=np.concatenate([c[name] for c in chunks[lk]], axis=0))
-        h.attrs.update(
-            subject=subject,
-            stream=stream,
-            sfreq=sfreq / q,
-            source_sfreq=sfreq,
-            decimate_factor=q,
-            eog_band_hz=list(EOG_BAND_HZ),
-            **runtime_provenance(packages=("mne",), hdf5=True),
-        )
-    return out
+    missing = [lk for lk in locks if not chunks[lk]]
+    if missing:
+        raise FileNotFoundError(f"No kept epochs for {subject} {stream} lock(s) {missing}")
+    datasets = {
+        lk: {
+            "trial_id": np.concatenate([c["trial_id"] for c in chunks[lk]]).astype("S"),
+            "times": times_by_lock[lk],
+            **{
+                name: np.concatenate([c[name] for c in chunks[lk]]) for name in const.SENTINEL_NAMES
+            },
+        }
+        for lk in locks
+    }
+    attrs = {
+        "subject": subject,
+        "stream": stream,
+        "sfreq": sfreq / q,
+        "source_sfreq": sfreq,
+        "decimate_factor": q,
+        "eog_band_hz": list(const.SENTINEL_EOG_BAND_HZ),
+        **runtime_provenance(packages=("mne",), hdf5=True),
+    }
+    path = StateSpaceLayout(output_root).sentinels(subject=subject, stream=stream)
+    return write_h5(path, datasets, attrs)
 
 
 def _extract_pair(item: tuple[str, str], *, bids_root: Path, output_root: Path, task: str) -> Path:
@@ -151,9 +152,4 @@ def extract_state_space_sentinels(
     )
 
 
-__all__ = [
-    "EOG_BAND_HZ",
-    "RIM_BANDS_HZ",
-    "extract_state_space_sentinels",
-    "extract_subject_sentinels",
-]
+__all__ = ["extract_state_space_sentinels", "extract_subject_sentinels"]

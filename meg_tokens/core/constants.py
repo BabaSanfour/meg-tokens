@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from typing import Final
 
 # Task, subjects, spaces, and parcellation
@@ -24,6 +25,8 @@ BAND_NAMES: Final[tuple[str, ...]] = tuple(BANDS)
 # Cleaning high-frequency tonic-muscle band (65-100 Hz avoids 60 Hz line)
 CLEANING_HIGH_FREQ_BAND_NAME: Final[str] = "65-100"
 CLEANING_HIGH_FREQ_BAND_HZ: Final[tuple[float, float]] = (65.0, 100.0)
+# High-frequency band of muscle activity, above the 60 Hz line and its first artefacts.
+MUSCLE_BAND_HZ: Final[tuple[float, float]] = (110.0, 140.0)
 STREAM_CHANGE_BANDS: Final[tuple[tuple[str, tuple[float, float]], ...]] = (
     ("alpha", BANDS["alpha"]),
     ("beta", BANDS["beta"]),
@@ -103,6 +106,12 @@ SIDE_CODE_BY_LABEL: Final[dict[str, int]] = {label: code for code, label in SIDE
 
 ELIGIBLE_QUERY: Final[str] = "primary_analysis_eligible == True"
 CORRECT_QUERY: Final[str] = f"{ELIGIBLE_QUERY} and isCorrect == True"
+# Trials of the decision-time slopes: eligible, with a decision time, speed, class and side.
+SLOPE_TRIAL_QUERY: Final[str] = (
+    f"{ELIGIBLE_QUERY} and 0 < dt_ms <= {sys.float_info.max} "
+    f"and condition in {list(TASK_CONDITIONS)} and trial_class_name in {list(TRIAL_CLASSES)} "
+    f"and choice_side in {list(SIDE_NAMES)}"
+)
 
 TWELVE_CONDITIONS: Final[tuple[str, ...]] = tuple(
     f"{CONDITION_KEYS[speed]}-{trial_class}-{side}"
@@ -127,6 +136,11 @@ FIT_GROUP_QUERIES: Final[dict[str, str]] = {
     )
     for sp in TASK_CONDITIONS
     for sd in SIDE_LABELS
+}
+# Contrasts of the four fit groups: the mean of two groups minus the mean of the other two.
+FIT_CONTRAST_GROUPS: Final[dict[str, tuple[tuple[str, str], tuple[str, str]]]] = {
+    "fast_minus_slow": (("fast-right", "fast-left"), ("slow-right", "slow-left")),
+    "right_minus_left": (("fast-right", "slow-right"), ("fast-left", "slow-left")),
 }
 
 ERROR_CHOSEN_SIDE_QUERIES: Final[dict[str, str]] = {
@@ -189,6 +203,12 @@ GEOMETRY_PAIR_SPECS: Final[tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
 # Sequential-sampling latent models and figure export formats
 LATENT_MODELS: Final[tuple[str, ...]] = ("urgency", "urgency_logodds")
 URGENCY_MODEL: Final[str] = "urgency"
+# Columns of the model predictions per trial and their names in the joined trial table.
+SSM_PREDICTION_COLUMNS: Final[dict[str, str]] = {
+    "criterion_at_decision": "criterion_at_decision",
+    "decision_variable_at_decision": "filtered_evidence_at_decision",
+    "predicted_accuracy": "predicted_accuracy",
+}
 FIGURE_FORMATS: Final[tuple[str, ...]] = (".pdf", ".png")
 
 # Robust dispersion scaling (Gaussian-consistent MAD factor)
@@ -306,8 +326,10 @@ URGENCY_MATCH_DRAWS: Final[int] = 100
 URGENCY_MATCH_MIN_TRIALS: Final[int] = 10
 URGENCY_SAME_RISE_COVERAGE: Final[float] = 0.90
 URGENCY_SAME_RISE_MAX_RATIO: Final[float] = 0.5
+URGENCY_SAME_RISE_CONTRASTS: Final[tuple[str, ...]] = ("right_minus_left", "easy_minus_misleading")
 # Window of the level before estimated commitment and before the press, and its table label.
 LEVEL_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
+LEVEL_LOCKS: Final[tuple[str, ...]] = ("decision", "enter")
 PRE_MOVEMENT_WINDOW_S: Final[tuple[float, float]] = (-0.5, -0.15)
 LEVEL_WINDOW: Final[str] = "pre_500ms"
 COMMITMENT_SHIFT_S: Final[float] = 0.1
@@ -385,6 +407,11 @@ COMMIT_SCALARS: Final[dict[str, str]] = {
     "e_logodds": "urgency_logodds_filtered_evidence_at_decision",
     "spd": "spd",
 }
+# Model time course and commitment-sample index of the same values at a shifted commitment.
+COMMIT_LATENTS: Final[dict[str, tuple[str, str]]] = {
+    "e_filt": ("urgency_filtered_evidence_correct", "urgency_commit_index"),
+    "e_logodds": ("urgency_logodds_filtered_evidence_correct", "urgency_logodds_commit_index"),
+}
 DECILE_COUNT: Final[int] = 10
 
 # Trajectory geometry, run-level tonic baselines, feedback responses, and pre-press DT.
@@ -399,6 +426,10 @@ FEEDBACK_SEED: Final[int] = 20262009
 PREPRESS_DT_SEED: Final[int] = 20262059
 DECISIVE_TOKEN_SEED: Final[int] = 20262069
 OPERCULUM_CONTROL_STEMS: Final[tuple[str, ...]] = ("FOP4", "FOP5")
+REGIONAL_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
+    **PLANNED_ROI_STEMS,
+    "operculum_control": OPERCULUM_CONTROL_STEMS,
+}
 FRONTAL_THETA_ROI_STEMS: Final[tuple[str, ...]] = (
     *PLANNED_ROI_STEMS["pre_SMA"],
     *PLANNED_ROI_STEMS["mid_cingulate"],
@@ -411,4 +442,10 @@ PREPRESS_DT_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.0)
 DECISIVE_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-1.0, 1.0)
 DECISIVE_TOKEN_SCALAR_WINDOW_S: Final[tuple[float, float]] = (0.0, 0.5)
 DECISIVE_TOKEN_MIN_TRIALS: Final[int] = 10
-SENTINEL_NAMES: Final[tuple[str, ...]] = ("veog", "heog", "rim_65_100", "rim_110_140")
+# Eye-movement (EOG) and occipital-rim muscle signals kept next to the source power.
+SENTINEL_EOG_BAND_HZ: Final[tuple[float, float]] = (1.0, 40.0)
+SENTINEL_RIM_BANDS_HZ: Final[dict[str, tuple[float, float]]] = {
+    "rim_65_100": CLEANING_HIGH_FREQ_BAND_HZ,
+    "rim_110_140": MUSCLE_BAND_HZ,
+}
+SENTINEL_NAMES: Final[tuple[str, ...]] = ("veog", "heog", *SENTINEL_RIM_BANDS_HZ)

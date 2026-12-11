@@ -21,13 +21,7 @@ from meg_tokens.behavior.features import (
 )
 from meg_tokens.behavior.math.probability import tokens_seen_at_decision
 from meg_tokens.behavior.trials import scorable_mask
-from meg_tokens.core.constants import LATENT_MODELS, URGENCY_MODEL
-
-_SSM_PRED_COLUMNS: dict[str, str] = {
-    "criterion_at_decision": "criterion_at_decision",
-    "decision_variable_at_decision": "filtered_evidence_at_decision",
-    "predicted_accuracy": "predicted_accuracy",
-}
+from meg_tokens.core.constants import LATENT_MODELS, SSM_PREDICTION_COLUMNS, URGENCY_MODEL
 
 
 def _join_ssm_predictions(
@@ -35,18 +29,18 @@ def _join_ssm_predictions(
 ) -> tuple[pd.DataFrame, dict[str, int]]:
     latent_preds = ssm_predictions.loc[
         ssm_predictions["model"].isin(LATENT_MODELS),
-        ["trial_id", "model", *_SSM_PRED_COLUMNS],
+        ["trial_id", "model", *SSM_PREDICTION_COLUMNS],
     ]
     expected_cols = pd.MultiIndex.from_tuples(
-        [(src, model) for model in LATENT_MODELS for src in _SSM_PRED_COLUMNS]
+        [(src, model) for model in LATENT_MODELS for src in SSM_PREDICTION_COLUMNS]
     )
     wide_preds = latent_preds.pivot(
         index="trial_id",
         columns="model",
-        values=list(_SSM_PRED_COLUMNS),
+        values=list(SSM_PREDICTION_COLUMNS),
     ).reindex(columns=expected_cols)
     wide_preds.columns = [
-        f"{model}_{dst}" for model in LATENT_MODELS for dst in _SSM_PRED_COLUMNS.values()
+        f"{model}_{dst}" for model in LATENT_MODELS for dst in SSM_PREDICTION_COLUMNS.values()
     ]
     joined = out.join(wide_preds.astype(float), on="trial_id", how="left", validate="one_to_one")
     n_matched_ssm: dict[str, int] = {}

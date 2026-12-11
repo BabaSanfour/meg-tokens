@@ -26,7 +26,7 @@ from scipy.stats import median_abs_deviation
 from sklearn.exceptions import ConvergenceWarning
 
 from meg_tokens.core import STREAMS
-from meg_tokens.core.constants import MAD_TO_SD
+from meg_tokens.core.constants import MAD_TO_SD, MUSCLE_BAND_HZ
 from meg_tokens.core.entities import condition_key
 from meg_tokens.io import save_sidecar, sidecar_path
 
@@ -59,12 +59,11 @@ JUMP_PAD = 0.5
 AMPLITUDE_PEAK_T = 1.2485926067065662e-12
 AMPLITUDE_FLAT_T = 1.2485926067065662e-16
 MUSCLE_Z = 7.0
-MUSCLE_BAND = (110.0, 140.0)
 MUSCLE_ANNOTATE_KWARGS = {
     "threshold": MUSCLE_Z,
     "ch_type": "mag",
     "min_length_good": 0.1,
-    "filter_freq": MUSCLE_BAND,
+    "filter_freq": MUSCLE_BAND_HZ,
     "n_jobs": 1,
     "verbose": False,
 }

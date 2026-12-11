@@ -143,6 +143,18 @@ def token_sides(
     }
 
 
+def trial_sides(
+    trials: pd.DataFrame, meg_times: np.ndarray, press_model_s: np.ndarray, *, evidence: bool
+) -> dict[str, np.ndarray]:
+    """Side code of each trial per frame: the choice and, with ``evidence``, the token sides."""
+    sides = {"choice": trials["choice_side"].fillna(0).to_numpy(dtype=int)}
+    if evidence:
+        at_decision = trials["evidence_side_at_decision"].map(const.SIDE_CODE_BY_LABEL)
+        sides["evidence_window"] = at_decision.fillna(0).to_numpy(dtype=int)
+        sides.update(token_sides(trials, meg_times, press_model_s))
+    return sides
+
+
 def hemisphere_measures(window_power: np.ndarray, choice_side: np.ndarray) -> dict[str, np.ndarray]:
     """Contralateral, ipsilateral, their difference and bilateral power per pair: ``(n, 180)``."""
     half = window_power.shape[1] // 2
@@ -345,23 +357,9 @@ def pc_alignment_table(
                         "cohens_dz": st["cohens_dz"],
                     }
                 )
-    columns = [
-        "roi_band",
-        "roi_group",
-        "frame",
-        "pc_band",
-        "component",
-        "lock",
-        "n_subjects",
-        "mean_r",
-        "ci95_low",
-        "ci95_high",
-        "t",
-        "p",
-        "cohens_dz",
-    ]
-    table = pd.DataFrame(rows, columns=columns)
-    return grouped_p_adjust(table, ["roi_band", "roi_group", "frame"], q_col="q_fdr")
+    if not rows:
+        return pd.DataFrame()
+    return grouped_p_adjust(pd.DataFrame(rows), ["roi_band", "roi_group", "frame"], q_col="q_fdr")
 
 
 def _commit_dt_paired_rois(
@@ -609,4 +607,5 @@ __all__ = [
     "roi_summary_table",
     "subject_commit_dt_effects",
     "token_sides",
+    "trial_sides",
 ]

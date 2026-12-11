@@ -24,26 +24,24 @@ from meg_tokens.analysis.lateralization import (
     pc_alignment_table,
     roi_columns,
 )
-from meg_tokens.analysis.state_space_stats import block_order_adjusted_summary
 from meg_tokens.analysis.trials import join_stage1_token_times
-from meg_tokens.behavior.math.inference import finite_mean, ols_beta, within_participant_ci95
+from meg_tokens.behavior.math.inference import (
+    finite_mean,
+    group_adjusted_mean,
+    label_permutation_p,
+    ols_beta,
+    within_participant_ci95,
+)
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
 
-_ORDER_SUMMARY_KEYS = ("mean", "ci95_low", "ci95_high", "t", "p")
 DECISIVE_CONTRAST_KEYS = (
     (False, "error_minus_correct_unadjusted"),
     (False, "error_minus_correct_adjusted"),
     (True, "error_minus_correct_adjusted"),
 )
-_ROI_GROUPS = {
-    **const.PLANNED_ROI_STEMS,
-    "operculum_control": const.OPERCULUM_CONTROL_STEMS,
-}
-_ROI_MAP = {stem: name for name, stems in _ROI_GROUPS.items() for stem in stems}
-
 _PREPRESS_SUMMARY_COLUMNS = [
     "band",
     "target",
@@ -74,6 +72,12 @@ def rois_360(sources: Sequence[str], *, frontal_theta: bool = False) -> dict[str
         return regions
     frontal = np.flatnonzero(np.isin(stems, const.FRONTAL_THETA_ROI_STEMS))
     return {"frontal_theta": frontal, **regions}
+
+
+def _region_roi_groups(sources: Sequence[str]) -> list[str]:
+    """Planned cortical region (or operculum control) of each parcel; empty for the others."""
+    groups = {stem: name for name, stems in const.REGIONAL_ROI_STEMS.items() for stem in stems}
+    return [groups.get(source.split("_")[1], "") for source in sources]
 
 
 def _eog_rms(traces: Sequence[np.ndarray], win_mask: np.ndarray) -> np.ndarray:
@@ -132,48 +136,6 @@ def _tonic_subject_diffs(
     return diffs, within_sd, within_pair
 
 
-def _tonic_run_perm_p(
-    values: np.ndarray,
-    splits: Sequence[tuple[str, np.ndarray, np.ndarray]],
-    diffs: np.ndarray,
-    seed_seq: np.random.SeedSequence,
-) -> np.ndarray:
-    n_features = values.shape[1]
-    n_valid = np.isfinite(diffs).sum(axis=0)
-    valid_feat = n_valid >= 2
-    if not valid_feat.any():
-        return np.full(n_features, np.nan)
-    n_perm = const.CLUSTER_N_PERMUTATIONS
-    rng = np.random.default_rng(seed_seq.spawn(1)[0])
-    sum_perm = np.zeros((n_perm, n_features))
-    sum_sq_perm = np.zeros((n_perm, n_features))
-    for idx, (_, fast_idx, slow_idx) in enumerate(splits):
-        weights = np.r_[
-            np.full(len(fast_idx), 1.0 / len(fast_idx)),
-            np.full(len(slow_idx), -1.0 / len(slow_idx)),
-        ]
-        weight_mat = np.broadcast_to(weights, (n_perm, weights.size))
-        run_vals = values[np.r_[fast_idx, slow_idx]]
-        safe_vals = np.where(np.isfinite(diffs[idx])[None, :], run_vals, 0.0)
-        draws = rng.permuted(weight_mat, axis=1) @ safe_vals
-        sum_perm = sum_perm + draws
-        sum_sq_perm = sum_sq_perm + draws * draws
-    n_use = np.where(valid_feat, n_valid, np.nan)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        mean_perm = sum_perm / n_use
-        var_perm = np.maximum((sum_sq_perm - n_use * mean_perm**2) / (n_use - 1.0), 0.0)
-        t_perm = np.where(
-            var_perm > 0,
-            mean_perm / np.sqrt(var_perm / n_use),
-            np.where(mean_perm == 0, 0.0, np.inf),
-        )
-        sd_obs = np.full(n_features, np.nan)
-        sd_obs[valid_feat] = np.nanstd(diffs[:, valid_feat], axis=0, ddof=1)
-        t_obs = finite_mean(diffs, axis=0) / (sd_obs / np.sqrt(n_use))
-    hits = np.sum(np.abs(t_perm) >= np.abs(t_obs), axis=0)
-    return np.where(valid_feat & np.isfinite(t_obs), (1.0 + hits) / (n_perm + 1.0), np.nan)
-
-
 def _evaluate_tonic_target(
     values: np.ndarray,
     splits: Sequence[tuple[str, np.ndarray, np.ndarray]],
@@ -191,29 +153,28 @@ def _evaluate_tonic_target(
     subjects = [sub for sub, _, _ in splits]
     diffs, within_sd, within_pair = _tonic_subject_diffs(values, splits)
     excess = np.abs(diffs) - within_pair
-    p_perm = _tonic_run_perm_p(values, splits, diffs, seed_seq)
+    p_perm = label_permutation_p(
+        values, [rows for _, *rows in splits], const.CLUSTER_N_PERMUTATIONS, seed_seq
+    )
     table = one_sample_table(diffs, targets, prefix, mean_col, target_col).rename(
         columns={"t": "t_paired", "p": "p_paired"}
     )
     if add_roi_group:
-        roi_groups = [_ROI_MAP.get(str(target).split("_")[1], "") for target in targets]
+        roi_groups = _region_roi_groups(targets)
         table.insert(table.columns.get_loc(target_col) + 1, "roi_group", roi_groups)
     with np.errstate(invalid="ignore", divide="ignore"):
         exceeds_test = stats.ttest_1samp(
             excess, 0.0, axis=0, nan_policy="omit", alternative="greater"
         )
-    order_df = pd.DataFrame(
-        [
-            block_order_adjusted_summary(diffs[:, col_idx], subjects, first_condition)
-            for col_idx in range(values.shape[1])
-        ]
-    )
+    fast_key = const.CONDITION_KEYS[const.FAST_CONDITION]
+    fast_first = np.array([first_condition[sub] == fast_key for sub in subjects])
+    adjusted = pd.DataFrame([group_adjusted_mean(diff, fast_first) for diff in diffs.T])
     table["p_run_perm"] = p_perm
     table["mean_within_speed_sd"] = finite_mean(within_sd, axis=0)
     table["mean_abs_diff_minus_within_pair"] = finite_mean(excess, axis=0)
     table["p_exceeds_within"] = np.asarray(exceeds_test.pvalue, dtype=float)
-    for key in _ORDER_SUMMARY_KEYS:
-        table[f"order_adj_{key}"] = order_df[key].to_numpy(dtype=float)
+    for key in ("mean", "ci95_low", "ci95_high", "t", "p"):
+        table[f"order_adj_{key}"] = adjusted[key]
 
     subject_df: pd.DataFrame | None = None
     if subject_target_type is not None:
@@ -733,7 +694,6 @@ def prepress_dt_tables(
     w_scalar = window_mask(times, const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
     window_label = "{:.2f}_{:.2f}s".format(*const.LEVEL_WINDOW_S)
     rois = rois_360(sources)
-    roi_groups_by_source = [_ROI_MAP.get(source.split("_")[1], "") for source in sources]
 
     region_frames: list[pd.DataFrame] = []
     roi_frames: list[pd.DataFrame] = []
@@ -749,7 +709,7 @@ def prepress_dt_tables(
             "target",
             include_ci=True,
             apply_fdr=True,
-        ).assign(roi_group=roi_groups_by_source)
+        ).assign(roi_group=_region_roi_groups(sources))
         region_frames.append(attach_cluster_p(reg_df, clusters_df, "target", ["band"]))
 
         roi_scalar = np.column_stack([scalar[:, cols].mean(axis=1) for cols in rois.values()])

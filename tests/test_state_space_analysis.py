@@ -350,6 +350,10 @@ def test_settings_and_command_line(tmp_path: Path):
 
 
 def _geometry_fixture_tables(subs: list[str]) -> dict[str, Any]:
+    naming = pd.DataFrame(
+        [("beta", 1, "choice", "primary"), ("beta", 3, "evidence", "primary")],
+        columns=["band", "component", "candidate_label", "gate_status"],
+    )
     motor_ms = {sub: 200.0 + 40.0 * s for s, sub in enumerate(subs)}
     commit = np.array([-motor_ms[sub] / 1000.0 for sub in subs])
     t, st = np.linspace(-0.5, 0.2, 8), np.linspace(-0.45, 0.15, 7)
@@ -386,7 +390,9 @@ def _geometry_fixture_tables(subs: list[str]) -> dict[str, Any]:
         "condition_metrics": {k: cm for k in ("top4", "pc1", "pc2", "pc3")},
         "pair_metrics": {k: pm for k in ("top4", "pc1", "pc2", "pc3")},
     }
-    g0 = ss.compute_geometry_stats({"beta": g_b}, REPLICATED, motor_ms, n_permutations=40)
+    g0 = ss.compute_geometry_stats(
+        {"beta": g_b}, REPLICATED, motor_ms, naming, n_permutations=40
+    )
     out: dict[str, Any] = {f"geometry_stats/{k}": v for k, v in g0.items()}
     ent = single_lock(records(), "enter")
     out["geometry_stats/familywise_separation_auc"] = ss.compute_familywise_separation_auc(
@@ -519,7 +525,7 @@ def test_feedback_prepress_decisive_and_sentinels_exact(tmp_path: Path):
     y_dt = 1.2 * np.log(tr["dt_ms"].to_numpy(float) / 1e3) + 0.5 * tr["condition"].eq("Fast")
     p_en = np.broadcast_to(y_dt.to_numpy()[:, None, None], (len(tr), 4, t_en.size))
     assert reg.subject_prepress_dt_band(
-        p_en, t_en, tr.query(ss.SLOPE_TRIAL_QUERY)
+        p_en, t_en, tr.query(C.SLOPE_TRIAL_QUERY)
     ) == pytest.approx(1.2, abs=1e-4)
     tt = [[200.0 * k for k in range(1, 16)] for _ in range(len(tr))]
     sbeh = {
@@ -589,7 +595,6 @@ def test_commit_scalars_and_spd_at_shift_exact():
     assert sc1["e_logodds"][:2] == pytest.approx([0.5, -0.2])
     assert sc1["spd"][:2] == pytest.approx([sp_2 - 0.5, sp_3 - 0.5])
     assert all(np.isnan(sc1[k][2]) for k in ("e_filt", "e_logodds", "spd"))
-    assert set(ev.COMMIT_LATENT_KEYS) == set(lat_sh)
     c_tr_na = c_tr.assign(choice_side=[1.0, 1.0, np.nan], spd=[sp_2, sp_2, np.nan])
     raw0 = ev.commit_scalars(c_tr_na, spatial=False)["spd"]
     assert raw0[:2] == pytest.approx([sp_2, sp_2]) and np.isnan(raw0[2])
