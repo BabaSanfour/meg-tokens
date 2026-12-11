@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from coco_pipe.dim_reduction import apply_pca_score_baseline, window_mask
@@ -266,12 +267,59 @@ def _draw_evidence_checks(
     sub.legend(handles=chk_key, loc="outside upper center", ncols=len(chk_key))
 
 
-def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path, surfaces, sources):
-    cv = ss_plot.filter_rows(
-        load_table(layout.table("evidence_regressors", "single_regressor_cv_r2.tsv")),
-        lag_mode="nested",
+def evidence_slopes_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list[Path]:
+    """Per-component choice-adjusted OLS evidence slopes over time with 95% CI and clusters."""
+    pairs = ss_plot.replicated_pairs(naming)
+    if not pairs:
+        return []
+    curves = ss_plot.filter_rows(
+        load_table(layout.table("evidence_regressors", "evidence_slope_curves.tsv")),
         window=MAIN,
+        scope="all",
     )
+    clusters = ss_plot.filter_rows(
+        load_table(layout.table("evidence_regressors", "evidence_slope_clusters.tsv")),
+        window=MAIN,
+        scope="all",
+    )
+    n_cols = min(len(pairs), 4)
+    n_rows = math.ceil(len(pairs) / n_cols)
+    with style.apply_paper_panel_style():
+        fig, axes = style.figure_grid(n_rows, n_cols, panel_height_in=1.55)
+        flat = axes.ravel()
+        for ax, (band, comp) in zip(flat, pairs, strict=False):
+            ax.axhline(0.0, color=style.INK_MUTED, ls=":", lw=0.6)
+            ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.6)
+            for reg in style.REGRESSOR_LABELS:
+                color = style.REGRESSOR_COLORS[reg]
+                d = ss_plot.filter_rows(
+                    curves, band=band, component=comp, regressor=reg
+                ).sort_values("time_s")
+                if not d.empty:
+                    ax.plot(d["time_s"], d["mean_slope"], color=color, lw=1.0)
+                    ax.fill_between(
+                        d["time_s"], d["ci95_low"], d["ci95_high"], color=color, alpha=0.15, lw=0
+                    )
+                sig = ss_plot.filter_rows(clusters, band=band, component=comp, regressor=reg)
+                sig = sig.loc[sig["passed"].astype(bool)] if not sig.empty else sig
+                for row in sig.itertuples(index=False):
+                    ax.axvspan(row.t_start_s, row.t_end_s, color=color, alpha=0.16, lw=0)
+            ax.set_title(ss_plot.component_label(naming, band, comp)[0])
+            ax.set_xlim(const.EVIDENCE_WINDOW_S)
+        for ax in flat[len(pairs) :]:
+            ax.set_axis_off()
+        key = [
+            Line2D([], [], color=style.REGRESSOR_COLORS[reg], lw=1.2, label=label)
+            for reg, label in style.REGRESSOR_LABELS.items()
+        ]
+        fig.legend(handles=key, loc="outside upper center", ncols=len(key))
+        fs = plt.rcParams["axes.labelsize"]
+        fig.supxlabel("Time from estimated commitment (s)", fontsize=fs)
+        fig.supylabel("Evidence slope (a.u.)", fontsize=fs)
+        return list(style.save_panel(fig, out, "evidence_slope_timecourses"))
+
+
+def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path, surfaces, sources):
     comp = load_table(layout.table("evidence_regressors", "cv_r2_comparison.tsv"))
     reg_df = load_table(layout.table("evidence_regressors", "regional_180pair_clusters.tsv"))
     b_pos = {b: i for i, b in enumerate(const.BAND_NAMES)}
@@ -282,29 +330,16 @@ def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path, 
         key=lambda item: _evidence_target_key(item, b_pos, r_pos),
     )
     key_labels = [_evidence_target_label(naming, *k) for k in keys]
-    n_pcs = max(len(ss_plot.filter_rows(cv, regressor="spd_spatial")), 1)
     n_tgt, nv = max(len(keys), 1), 4
     dr2 = "Difference in R²"
     heights = (
-        max(1.6, 0.14 * n_pcs + 0.5),
         *(max(2.6, 0.11 * n_tgt + 0.5),) * len(const.EVIDENCE_CONTRASTS),
         max(1.8, 0.16 * n_tgt + 0.7),
     )
     with style.apply_paper_panel_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, sum(heights)))
         subs = fig.subfigures(len(heights), 1, height_ratios=heights)
-        for ax, (reg, name) in zip(
-            subs[0].subplots(1, len(style.REGRESSOR_LABELS)), style.REGRESSOR_LABELS.items()
-        ):
-            rows = ss_plot.filter_rows(cv, regressor=reg).sort_values(
-                ["band", "component"], key=lambda s: s.map(b_pos) if s.name == "band" else s
-            )
-            lbls = [
-                ss_plot.component_label(naming, r.band, r.component)[0] for r in rows.itertuples()
-            ]
-            ss_plot.plot_forest(ax, rows, lbls, "mean_cv_r2", rows["passed"])
-            ax.set(title=name, xlabel="Cross-validated R²")
-        for sub, (a, b) in zip(subs[1:-1], const.EVIDENCE_CONTRASTS, strict=True):
+        for sub, (a, b) in zip(subs[:-1], const.EVIDENCE_CONTRASTS, strict=True):
             gs = sub.add_gridspec(len(const.BAND_NAMES), 1 + nv, width_ratios=(3.2, 1, 1, 1, 1))
             ax = sub.add_subplot(gs[:, 0])
             c_df = (
@@ -485,7 +520,6 @@ def _draw_visual_check_row(
     sources: list[str],
     anatomy: pd.DataFrame,
     deciles: pd.DataFrame,
-    cv: pd.DataFrame,
     pca_band: dict,
     surfaces,
 ) -> None:
@@ -527,13 +561,19 @@ def _draw_visual_check_row(
         view[2].fill_between(times, lo, hi, color=color, alpha=0.13, lw=0)
     for reg, label in style.REGRESSOR_LABELS.items():
         color = style.REGRESSOR_COLORS[reg]
-        d = ss_plot.filter_rows(deciles, band=band, component=comp, regressor=reg)
-        r2 = ss_plot.filter_rows(cv, band=band, component=comp, regressor=reg)["mean_cv_r2"]
-        legend = f"{label} · R² {r2.iloc[0]:.3g}" if len(r2) else label
-        view[3].plot(
-            d["mean_regressor_val"], sign * d["mean_score"], "o-", color=color, label=legend
-        )
-    view[3].legend(fontsize=4.5)
+        for side in const.SIDE_LABELS:
+            d = ss_plot.filter_rows(
+                deciles, band=band, component=comp, regressor=reg, choice_side=side
+            ).sort_values("decile_idx")
+            view[3].plot(
+                d["mean_regressor_val"],
+                sign * d["mean_score"],
+                marker="o",
+                ms=2.2,
+                color=color,
+                ls=style.SIDE_LINESTYLES[side],
+                label=f"{label} · {side.title()}",
+            )
 
 
 def visual_check_figure(
@@ -545,11 +585,6 @@ def visual_check_figure(
     anatomy = load_table(layout.table("components", "anatomical_loadings.tsv"))
     deciles = load_table(
         layout.table("evidence_regressors", "single_regressor_decile_profiles.tsv")
-    )
-    cv = ss_plot.filter_rows(
-        load_table(layout.table("evidence_regressors", "single_regressor_cv_r2.tsv")),
-        lag_mode="nested",
-        window=MAIN,
     )
     sources = parcels["source"].drop_duplicates().tolist()
     pca_by_band = {
@@ -568,13 +603,15 @@ def visual_check_figure(
                 sources,
                 anatomy,
                 deciles,
-                cv,
                 pca_by_band[band],
                 surfaces,
             )
-        for ax, title in zip(axes[0, 1:], ("Press-locked classes", "Right − Left", "By decile")):
+        for ax, title in zip(
+            axes[0, 1:], ("Press-locked classes", "Right − Left", "By decile within choice")
+        ):
             ax.set_title(title)
         axes[0, 2].legend(fontsize=5)
+        axes[0, 3].legend(fontsize=4.5)
         for ax, label in zip(axes[-1, 1:], ("Time (s)", "Time (s)", "Regressor value")):
             ax.set_xlabel(label)
         result = style.save_panel(fig, out, "visual_check_sheet")
