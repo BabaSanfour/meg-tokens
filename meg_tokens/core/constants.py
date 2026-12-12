@@ -493,3 +493,30 @@ COMMITMENT_TIMING_NULL_SLOPES: Final[dict[str, tuple[float, ...]]] = {
     "enter": (0.0, -1.0),
     "decision": (0.0, 1.0),
 }
+
+# Post-error pretrial power, previous-hand carryover, choice model, and individual differences.
+PRETRIAL_HISTORY_SEED: Final[int] = 20262609
+PRETRIAL_HISTORY_LOCK: Final[str] = "go"
+PRETRIAL_PRIMARY_WINDOW_S: Final[tuple[float, float]] = (-0.5, -0.2)
+PRETRIAL_SUPP_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
+PRETRIAL_CELLS: Final[tuple[str, ...]] = FAST_SLOW_CELLS
+PRETRIAL_CHOICE_SUBSETS: Final[tuple[str, ...]] = ("all", "ambiguous")
+PRETRIAL_TRIAL_CLASSES: Final[tuple[int, ...]] = (1, 2, 3)
+PRETRIAL_SENTINEL_NAMES: Final[tuple[str, ...]] = (*SENTINEL_NAMES, "heog_signed")
+PRETRIAL_CHOICE_MIN_TRIALS: Final[int] = 10
+
+INDIVIDUAL_DIFFS_SEED: Final[int] = 20262709
+INDIVIDUAL_DIFFS_PREDICTORS: Final[tuple[str, ...]] = (
+    "mean_dt_ms",
+    "sat_adjustment_ms",
+    "urgency_rate",
+)
+INDIVIDUAL_DIFFS_TARGETS: Final[tuple[str, ...]] = ("U", "T", "K", "S")
+INDIVIDUAL_DIFFS_FIT_CONFIGS: Final[tuple[str, ...]] = ("original", "expanded_bounds")
+INDIVIDUAL_DIFFS_EXPANDED_CONFIG: Final[str] = "expanded_bounds"
+INDIVIDUAL_DIFFS_K_BAND: Final[str] = "beta"
+INDIVIDUAL_DIFFS_K_REP: Final[str] = "roi_pair"
+INDIVIDUAL_DIFFS_K_TARGET: Final[str] = "M1_S1"
+INDIVIDUAL_DIFFS_T_BAND: Final[str] = "beta"
+INDIVIDUAL_DIFFS_T_ROI: Final[str] = "M1_S1"
+INDIVIDUAL_DIFFS_WINDOW_S: Final[tuple[float, float]] = LEVEL_WINDOW_S
