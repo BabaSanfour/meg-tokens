@@ -405,6 +405,49 @@ def group_adjusted_mean(values: np.ndarray, in_group: np.ndarray) -> dict[str, f
     return {"n_subjects": kept.size, **out}
 
 
+def ols_slope_summary(x: np.ndarray, y: np.ndarray, *, null_slope: float = 0.0) -> dict[str, float]:
+    """OLS slope and intercept of ``y`` on ``x`` with 95% CIs and a ``null_slope`` test.
+
+    Non-finite pairs are dropped; returns ``NaN`` estimates below three finite pairs or when
+    ``x`` is constant.
+    """
+    x_arr = np.asarray(x, dtype=float).ravel()
+    y_arr = np.asarray(y, dtype=float).ravel()
+    finite = np.isfinite(x_arr) & np.isfinite(y_arr)
+    x_ok = x_arr[finite]
+    y_ok = y_arr[finite]
+    keys = (
+        "slope",
+        "intercept",
+        "slope_ci95_low",
+        "slope_ci95_high",
+        "intercept_ci95_low",
+        "intercept_ci95_high",
+        "r_value",
+        "t",
+        "p",
+    )
+    out = dict.fromkeys(keys, np.nan)
+    if x_ok.size >= 3 and np.ptp(x_ok) > 0.0:
+        fit = sm.OLS(y_ok, sm.add_constant(x_ok)).fit()
+        ci = fit.conf_int()
+        test = fit.t_test(f"x1 = {float(null_slope)}")
+        r_val = float(np.sign(fit.params[1]) * np.sqrt(max(float(fit.rsquared), 0.0)))
+        estimates = (
+            fit.params[1],
+            fit.params[0],
+            ci[1, 0],
+            ci[1, 1],
+            ci[0, 0],
+            ci[0, 1],
+            r_val,
+            np.asarray(test.tvalue).item(),
+            np.asarray(test.pvalue).item(),
+        )
+        out = dict(zip(out, map(float, estimates), strict=True))
+    return {"n_subjects": int(x_ok.size), "null_slope": float(null_slope), **out}
+
+
 def label_permutation_p(
     values: np.ndarray,
     splits: Sequence[tuple[np.ndarray, np.ndarray]],
@@ -460,6 +503,12 @@ def finite_mean(values: np.ndarray, axis: int = 0) -> np.ndarray:
     return np.nansum(arr, axis=axis) / np.where(count > 0, count, np.nan)
 
 
+def root_mean_square(traces: Sequence[np.ndarray], window: np.ndarray | None = None) -> np.ndarray:
+    """Root mean square of each trace over ``window`` (all samples if ``None``): trials x traces."""
+    cols = slice(None) if window is None else window
+    return np.column_stack([np.sqrt(finite_mean(tr[:, cols] ** 2, axis=1)) for tr in traces])
+
+
 def _solve_ols_slope(
     design: np.ndarray,
     predictors: np.ndarray,
@@ -467,31 +516,51 @@ def _solve_ols_slope(
     target: np.ndarray,
     *,
     min_grp: int = 0,
+    cols: tuple[int, ...] = (0,),
+    multi: bool = False,
 ) -> np.ndarray:
-    """Return the first predictor's OLS slope on ``target`` for rows in ``mask``."""
+    """Return OLS slope(s) for predictor ``cols`` on ``target`` for rows in ``mask``."""
+    out_shape = (len(cols), *target.shape[1:]) if multi else target.shape[1:]
     n_obs = int(mask.sum())
     design_sub = design[mask]
     if min_grp:
         n_zero = int((predictors[mask, 0] == 0).sum())
         n_one = int((predictors[mask, 0] == 1).sum())
         if min(n_zero, n_one) < min_grp:
-            return np.full(target.shape[1:], np.nan)
+            return np.full(out_shape, np.nan)
     if n_obs <= design_sub.shape[1] + 1:
-        return np.full(target.shape[1:], np.nan)
+        return np.full(out_shape, np.nan)
     rank_full = np.linalg.matrix_rank(design_sub)
-    rank_reduced = np.linalg.matrix_rank(np.delete(design_sub, 1, axis=1))
-    if rank_full == rank_reduced:
-        return np.full(target.shape[1:], np.nan)
-    flat_target = target.reshape(n_obs, -1)
-    coef = np.linalg.lstsq(design_sub, flat_target, rcond=None)[0][1]
-    return coef.reshape(target.shape[1:])
+    identifiable = [
+        np.linalg.matrix_rank(np.delete(design_sub, col + 1, axis=1)) < rank_full for col in cols
+    ]
+    if not any(identifiable):
+        return np.full(out_shape, np.nan)
+    sol = np.linalg.lstsq(design_sub, target.reshape(n_obs, -1), rcond=None)[0]
+    if not multi:
+        return sol[cols[0] + 1].reshape(target.shape[1:])
+    out = np.full(out_shape, np.nan)
+    for idx, (col, ok) in enumerate(zip(cols, identifiable, strict=True)):
+        if ok:
+            out[idx] = sol[col + 1].reshape(target.shape[1:])
+    return out
 
 
-def ols_beta(y: np.ndarray, x: np.ndarray, *, min_grp: int = 0) -> np.ndarray:
-    """Fit OLS with intercept on ``y`` (2D or 3D) and return the first predictor's slope.
+def ols_beta(
+    y: np.ndarray,
+    x: np.ndarray,
+    *,
+    min_grp: int = 0,
+    column: int | Sequence[int] = 0,
+) -> np.ndarray:
+    """Fit OLS with intercept on ``y`` (2D or 3D) and return predictor slope(s) for ``column``.
 
     ``x`` may be ``(n,)`` or ``(n, p)`` (shared across time) or ``(n, T, p)`` (per sample).
+    Passing a sequence for ``column`` prepends a coefficient axis of length ``len(column)``.
     """
+    multi = not isinstance(column, (int, np.integer))
+    cols = tuple(int(c) for c in column) if multi else (int(column),)
+    stack_axis = 1 if multi else 0
     is_2d = y.ndim == 2
     y3 = y[:, None, :] if is_2d else y
     ones = np.ones(len(y3))
@@ -501,24 +570,38 @@ def ols_beta(y: np.ndarray, x: np.ndarray, *, min_grp: int = 0) -> np.ndarray:
             pred_t = x[:, t_idx, :]
             design_t = np.column_stack([ones, pred_t])
             mask = np.isfinite(pred_t).all(axis=1) & np.isfinite(y3[:, t_idx]).all(axis=1)
-            rows.append(_solve_ols_slope(design_t, pred_t, mask, y3[mask, t_idx], min_grp=min_grp))
-        out = np.stack(rows)
-        return out[0] if is_2d else out
+            rows.append(
+                _solve_ols_slope(
+                    design_t, pred_t, mask, y3[mask, t_idx], min_grp=min_grp, cols=cols, multi=multi
+                )
+            )
+        out = np.stack(rows, axis=stack_axis)
+        return (out[:, 0] if multi else out[0]) if is_2d else out
     predictors = x[:, None] if x.ndim == 1 else x
     x_ok = np.isfinite(predictors).all(axis=1)
     design = np.column_stack([ones, predictors])
     all_finite = x_ok & np.isfinite(y3).all(axis=(1, 2))
     if all_finite.sum() == x_ok.sum():
-        out = _solve_ols_slope(design, predictors, all_finite, y3[all_finite], min_grp=min_grp)
+        out = _solve_ols_slope(
+            design, predictors, all_finite, y3[all_finite], min_grp=min_grp, cols=cols, multi=multi
+        )
     else:
         rows = []
         for t_idx in range(y3.shape[1]):
             mask = x_ok & np.isfinite(y3[:, t_idx]).all(axis=1)
             rows.append(
-                _solve_ols_slope(design, predictors, mask, y3[mask, t_idx], min_grp=min_grp)
+                _solve_ols_slope(
+                    design,
+                    predictors,
+                    mask,
+                    y3[mask, t_idx],
+                    min_grp=min_grp,
+                    cols=cols,
+                    multi=multi,
+                )
             )
-        out = np.stack(rows)
-    return out[0] if is_2d else out
+        out = np.stack(rows, axis=stack_axis)
+    return (out[:, 0] if multi else out[0]) if is_2d else out
 
 
 __all__ = [
@@ -528,10 +611,12 @@ __all__ = [
     "group_adjusted_mean",
     "label_permutation_p",
     "ols_beta",
+    "ols_slope_summary",
     "one_sample_array_statistics",
     "one_sample_statistics",
     "paired_subject_statistics",
     "repeated_measures_anova",
+    "root_mean_square",
     "subject_summary_row",
     "t_confidence_interval",
     "within_participant_ci95",

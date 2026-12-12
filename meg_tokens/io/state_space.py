@@ -289,6 +289,21 @@ def read_sentinel_signals(
         return {name: grp[name][:] for name in const.SENTINEL_NAMES}
 
 
+def read_timing_reliability_mask(
+    path: Path,
+    key_cols: Sequence[str],
+    *,
+    lock: str = const.COMMITMENT_TIMING_PRIMARY_LOCK,
+) -> dict[tuple[Any, ...], bool]:
+    """Read per-target reliability flags for ``lock`` from a shift-0 lag-regression table."""
+    df = load_table(require_file(path, purpose=f"shift-0 {lock} lag regression"))
+    sub = df.loc[df["lock"].eq(lock)].drop_duplicates(list(key_cols))
+    return {
+        tuple(row[:-1]): bool(row[-1])
+        for row in sub[[*key_cols, "reliable"]].itertuples(index=False, name=None)
+    }
+
+
 __all__ = [
     "band_power_path",
     "read_band_power",
@@ -303,6 +318,7 @@ __all__ = [
     "read_ssm_fits",
     "read_stage1_behavior",
     "read_subject_run_baselines",
+    "read_timing_reliability_mask",
     "read_toward_chosen_error_curves",
     "read_trial_table",
     "write_analysis_dataset_description",
