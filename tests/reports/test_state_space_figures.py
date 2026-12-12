@@ -6,6 +6,7 @@ from itertools import product
 from pathlib import Path
 import warnings
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
@@ -17,6 +18,7 @@ from meg_tokens.io import (
     save_table,
     write_h5,
 )
+from meg_tokens.reports.style import PNG_DPI
 from state_space import render_figures
 import state_space_regional as reg_fig
 from tests.test_state_space_analysis import SOURCES, analysis_tables, regional_tables
@@ -64,7 +66,8 @@ EXPECTED_PDF_STEMS = {
     "post_error_pretrial",
     "previous_hand_carryover",
     "responder_associations",
-    "pretrial_responder_maps",
+    "pretrial_responder_maps_baseline",
+    "pretrial_responder_maps_kernel_drop",
 }
 
 
@@ -374,10 +377,10 @@ def _write_full_prego_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
         "q_fdr",
     ]
     pc_rows = [
-        (b, w0, w1, c, comp, 0.25 if c == "post_error" else -0.15, 0.05, 0.45, 0.03)
+        (b, w0, w1, c, comp, mean, mean - 0.2, mean + 0.2, 0.03)
         for b in C.BAND_NAMES
         for comp in (1, 2, 3)
-        for c in ("post_error", "error_neighbors")
+        for c, mean in (("post_error", 0.25), ("error_neighbors", -0.15))
     ]
     hand_cols = [*reg_cols[:6], "subset", *reg_cols[6:]]
     hand_rows = (
@@ -397,7 +400,7 @@ def _write_full_prego_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
                 w0,
                 w1,
                 "choice_firth",
-                "next_right_choice",
+                "right_choice",
                 "M1_S1",
                 s,
                 0.35,
@@ -468,7 +471,7 @@ def test_pretrial_and_individual_diffs_figures_draw_without_warnings(tmp_path: P
             *reg_fig.post_error_pretrial_figure(layout, out, surfaces, SOURCES["beta"]),
             *reg_fig.previous_hand_carryover_figure(layout, out, surfaces, SOURCES["beta"]),
             *reg_fig.responder_associations_figure(layout, out),
-            *reg_fig.pretrial_responder_maps_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.pretrial_responder_maps_figures(layout, out, surfaces, SOURCES["beta"]),
             *reg_fig.post_error_pretrial_figure(
                 full_layout, tmp_path / "figures_full", surfaces, SOURCES["beta"]
             ),
@@ -481,6 +484,9 @@ def test_pretrial_and_individual_diffs_figures_draw_without_warnings(tmp_path: P
         "post_error_pretrial",
         "previous_hand_carryover",
         "responder_associations",
-        "pretrial_responder_maps",
+        "pretrial_responder_maps_baseline",
+        "pretrial_responder_maps_kernel_drop",
     }
     assert all(p.is_file() for p in written)
+    heights_in = [plt.imread(p).shape[0] / PNG_DPI for p in written if p.suffix == ".png"]
+    assert max(heights_in) <= 10.0

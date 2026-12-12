@@ -296,15 +296,15 @@ REPRESENTATION_LABELS: Final[Mapping[str, str]] = {
 }
 PRETRIAL_CONTRAST_LABELS: Final[Mapping[str, str]] = {
     "post_error": "Post-error − post-correct",
-    "error_neighbors": "After − before error",
+    "error_neighbors": "Trial after − trial before error",
     "prev_hand": "Previous Right − Left hand",
-    "next_right_choice": "Next-trial Right choice",
+    "right_choice": "Right choice on the same trial",
 }
 PRETRIAL_CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "post_error": OUTCOME_COLORS["error"],
     "error_neighbors": "#5c2d91",
     "prev_hand": HAND_COLORS["right"],
-    "next_right_choice": CHOICE_CONTRAST_COLOR,
+    "right_choice": CHOICE_CONTRAST_COLOR,
 }
 PRETRIAL_SENTINEL_LABELS: Final[Mapping[str, str]] = {
     **SENTINEL_LABELS,
