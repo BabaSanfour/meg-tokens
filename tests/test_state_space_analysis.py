@@ -253,7 +253,7 @@ def test_fast_minus_slow_slopes_and_toward_chosen_exact():
     assert err.loc["evidence_against_choice", "median_dt_s"] == pytest.approx(0.85, abs=1e-9)
     h5 = tables["timecourses/toward_chosen_error_curves.h5"]["beta/pc1"]
     diff_c = h5["curve_evidence_against_choice"] - h5["curve_correct"]
-    assert diff_c == pytest.approx(diffs[:, None], abs=1e-9)
+    np.testing.assert_allclose(diff_c, np.broadcast_to(diffs[:, None], diff_c.shape), atol=1e-9)
 
 
 def test_evidence_cv_r2_and_lateralization_exact():

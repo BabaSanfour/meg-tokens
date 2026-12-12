@@ -192,8 +192,8 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
                 ax.set_ylabel("Cross-validated squared distance (a.u.²)")
                 ax.legend(frameon=False, fontsize=5.5)
                 style.letter(ax, "a")
-        mid = max(1, len(bands) // 2)
-        ax_scalars = fig.add_subplot(gs[1, :mid])
+        bottom = gs[1, :].subgridspec(1, 2, wspace=0.4)
+        ax_scalars = fig.add_subplot(bottom[0])
         labels = [
             f"{style.BAND_SYMBOLS[r.band]} {r.comparison.replace('_', ' ')}"
             for r in scalars.itertuples()
@@ -201,7 +201,7 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
         ss_plot.plot_forest(ax_scalars, scalars, labels, "mean_diff")
         ax_scalars.set_xlabel("Cross-validated squared distance AUC diff (a.u.²·s)")
         style.letter(ax_scalars, "b")
-        ax_auc = fig.add_subplot(gs[1, mid:])
+        ax_auc = fig.add_subplot(bottom[1])
         if not familywise.empty:
             x = np.arange(len(bands))
             for pair, offset in (("fast_vs_slow", -0.18), ("right_vs_left", 0.18)):

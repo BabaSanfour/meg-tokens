@@ -245,7 +245,7 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
     steps, layout = StateSpaceLayout(steps_root), StateSpaceAnalysisLayout(analysis_root)
     _write_synthetic_steps(steps, layout, steps_root)
     for path, val in {**analysis_tables(), **regional_tables()}.items():
-        if path.startswith("_"):
+        if path.startswith("_") or (isinstance(val, pd.DataFrame) and val.empty):
             continue
         if isinstance(val, pd.DataFrame):
             save_table(layout.table(*f"{path}.tsv".split("/")), val)
