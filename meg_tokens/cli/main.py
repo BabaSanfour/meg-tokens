@@ -77,6 +77,12 @@ def build_parser() -> argparse.ArgumentParser:
     analyze_cmd.add_argument("--cell", dest="cells", nargs="+", choices=STATE_SPACE_CELLS)
     analyze_cmd.add_argument("--shift-s", dest="shift_s", type=float)
     analyze_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
+    sent_cmd = state_space_commands.add_parser(
+        "sentinels", help="Extract EOG and occipital-rim sentinels for all locks."
+    )
+    sent_cmd.add_argument("--subjects", nargs="+")
+    sent_cmd.add_argument("--streams", nargs="+", choices=STREAMS, default=list(STREAMS))
+    sent_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
 
     # --- behavior ------------------------------------------------------------
     behavior = domains.add_parser("behavior", help="Behavior ingestion and analysis.")
@@ -444,6 +450,14 @@ def _state_space_analyze(config: StateSpaceAnalysisConfig, args: argparse.Namesp
     overrides = {"cells": args.cells, "shift_s": args.shift_s}
     config = replace(config, **{k: v for k, v in overrides.items() if v is not None})
     return run_state_space_analysis(config, config_path=args.config, n_jobs=args.n_jobs)
+
+
+def _state_space_sentinels(config: StateSpaceConfig, args: argparse.Namespace) -> object:
+    from meg_tokens.meg.sentinels import extract_state_space_sentinels
+
+    return extract_state_space_sentinels(
+        config, subjects=args.subjects, streams=args.streams, n_jobs=args.n_jobs
+    )
 
 
 # --- behavior handlers -------------------------------------------------------
@@ -848,6 +862,7 @@ _HANDLERS: dict[tuple[str, str], Handler] = {
     ("state-space", "pca"): _state_space_pca,
     ("state-space", "geometry"): _state_space_geometry,
     ("state-space", "analyze"): _state_space_analyze,
+    ("state-space", "sentinels"): _state_space_sentinels,
     ("behavior", "ingest"): _behavior_ingest,
     ("behavior", "analyze"): _behavior_analyze,
     ("behavior", "characterization"): _behavior_characterization,

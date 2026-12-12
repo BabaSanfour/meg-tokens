@@ -15,10 +15,10 @@ from meg_tokens.analysis.pca import fit_pca, pca_replication
 from meg_tokens.analysis.trials import join_trial_table
 from meg_tokens.core import StateSpaceConfig, constants as C
 from meg_tokens.io import DerivativeLayout, StateSpaceLayout
+from meg_tokens.meg.band_power import band_measure
 from meg_tokens.meg.evoked import build_quintile_groups
 from meg_tokens.meg.sources import VOLUME_LABELS
 from meg_tokens.workflows.state_space import (
-    _load_band_container,
     fit_state_space_basis,
     project_state_space_locks,
 )
@@ -314,35 +314,17 @@ def test_queries_and_quintiles_exclude_ineligible_trials():
     assert got_dt == pytest.approx([100.0, 500.0, 1100.0, 1500.0])
 
 
-def test_load_band_container_log10_centers_and_masks_nonfinite(tmp_path):
-    power = np.array(
-        [
-            [[[100.0, 100.0], [10.0, 10.0], [np.nan, np.nan]]],
-            [[[np.nan, 10000.0], [10000.0, 0.0], [np.nan, np.nan]]],
-        ],
-        dtype=np.float32,
-    )
-    trials = _trials_df(2)
-    mask = np.array([True, True, False])
-    with h5py.File(tmp_path / "bp.h5", "w") as h:
-        h["power"] = power
-        dc, center = _load_band_container(h["power"], 0, mask, trials, measure="log10")
-        assert_allclose(center, [8.0 / 3.0, 2.0], atol=1e-12)
-        expected = [
-            [[-2.0 / 3.0, -2.0 / 3.0], [-1.0, -1.0]],
-            [[np.nan, 4.0 / 3.0], [2.0, np.nan]],
-        ]
-        assert_allclose(dc.X, expected, atol=1e-12, equal_nan=True)
-        dc_ref, c_ref = _load_band_container(
-            h["power"],
-            0,
-            mask,
-            trials,
-            measure="log10",
-            baseline_ref=center,
-        )
-        assert c_ref is None
-        assert_allclose(dc_ref.X, dc.X, atol=1e-12, equal_nan=True)
+def test_band_measure_log10_centers_and_masks_nonfinite():
+    power = np.array([[[100.0, 100.0], [10.0, 10.0]], [[np.nan, 10000.0], [10000.0, 0.0]]])
+    container, center = band_measure(power, ["a", "b"], measure="log10")
+    assert_allclose(center, [8.0 / 3.0, 2.0], atol=1e-12)
+    expected = [
+        [[-2.0 / 3.0, -2.0 / 3.0], [-1.0, -1.0]],
+        [[np.nan, 4.0 / 3.0], [2.0, np.nan]],
+    ]
+    assert_allclose(container.X, expected, atol=1e-12, equal_nan=True)
+    centered, _ = band_measure(power, ["a", "b"], measure="log10", reference=center)
+    assert_allclose(centered.X, expected, atol=1e-12, equal_nan=True)
 
 
 def test_step2_fit_and_project_end_to_end(tmp_path):

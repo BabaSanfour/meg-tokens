@@ -15,14 +15,21 @@ of the recording's ends or of a flux jump are invalid.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from coco_pipe.io import DataContainer
 import mne
 import numpy as np
-from scipy import sparse
+from scipy import signal, sparse
 
-from meg_tokens.core.constants import BANDS, FSAVERAGE_SPACE, PARCELLATION, WINDOWS
+from meg_tokens.core.constants import (
+    BANDS,
+    FSAVERAGE_SPACE,
+    LATERALIZATION_DECIMATE_FACTOR,
+    PARCELLATION,
+    WINDOWS,
+)
 from meg_tokens.meg.sources import SPACING, VOLUME_LABELS
 
 # Transition widths below and above each band, in Hz. A zero-phase FIR is down
@@ -340,3 +347,76 @@ def remove_event_responses(
                 predicted[:, where[inside]] += kernel[:, j : j + 1] * values[inside]
     cleaned._data -= predicted
     return cleaned, responses
+
+
+def band_measure(
+    power: np.ndarray,
+    trial_ids: Sequence[str],
+    *,
+    measure: str | None = None,
+    reference: np.ndarray | None = None,
+) -> tuple[DataContainer, np.ndarray | None]:
+    """Convert linear power (trials x sources x times) to the analysis ``measure``.
+
+    ``"db_run"``: decibels relative to each trial's ``reference`` (trials x sources). ``"log10"``:
+    log10 power minus ``reference`` (one value per source), or minus the mean over trials and
+    times, which is then returned. ``None``: linear power. Non-finite values become ``NaN``.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if measure == "db_run":
+            values = 10.0 * np.log10(power / np.asarray(reference, dtype=np.float64)[:, :, None])
+        elif measure == "log10":
+            values = np.log10(power, dtype=np.float64)
+        else:
+            values = np.asarray(power, dtype=np.float64)
+    values[~np.isfinite(values)] = np.nan
+    ids = np.asarray(trial_ids, dtype=str).astype(object)
+    container = DataContainer(values, dims=("obs", "space", "time"), ids=ids)
+    if measure != "log10":
+        return container, None
+    if reference is not None:
+        container.data -= np.asarray(reference, dtype=np.float64)[None, :, None]
+        return container, None
+    center = container.data.mean(dim=("obs", "time"))
+    container.data -= center
+    return container, center.to_numpy()
+
+
+def decimate_complete(
+    data: np.ndarray,
+    factor: int = LATERALIZATION_DECIMATE_FACTOR,
+    *,
+    axis: int = -1,
+    item_axes: tuple[int, ...] = (0,),
+) -> tuple[np.ndarray, np.ndarray]:
+    """Downsample along ``axis`` after dropping items with any missing sample.
+
+    Items indexed by ``item_axes`` that contain any non-finite value are dropped before
+    ``scipy.signal.decimate`` (whose zero-phase recursive filter would otherwise spread one
+    gap across the whole epoch) and returned as ``NaN``. Returns ``(decimated, dropped_mask)``.
+    """
+    arr = np.asarray(data, dtype=float)
+    norm_axis = axis % arr.ndim
+    norm_items = tuple(ax % arr.ndim for ax in item_axes)
+    check_axes = tuple(ax for ax in range(arr.ndim) if ax not in norm_items)
+    complete = np.isfinite(arr).all(axis=check_axes)
+    out_shape = list(arr.shape)
+    out_shape[norm_axis] = (arr.shape[norm_axis] + factor - 1) // factor
+    if complete.all():
+        return signal.decimate(arr, factor, axis=norm_axis, zero_phase=True), ~complete
+    out = np.full(out_shape, np.nan, dtype=float)
+    if not complete.any():
+        return out, ~complete
+    other_axes = [ax for ax in range(arr.ndim) if ax not in norm_items]
+    perm = [*norm_items, *other_axes]
+    trans = np.transpose(arr, perm)
+    item_shape = trans.shape[: len(norm_items)]
+    flat = trans.reshape(-1, *trans.shape[len(norm_items) :])
+    valid_idx = np.flatnonzero(complete.ravel())
+    dec_valid = signal.decimate(
+        flat[valid_idx], factor, axis=1 + other_axes.index(norm_axis), zero_phase=True
+    )
+    flat_out = np.full((flat.shape[0], *dec_valid.shape[1:]), np.nan, dtype=float)
+    flat_out[valid_idx] = dec_valid
+    out = np.transpose(flat_out.reshape(*item_shape, *dec_valid.shape[1:]), np.argsort(perm))
+    return out, ~complete

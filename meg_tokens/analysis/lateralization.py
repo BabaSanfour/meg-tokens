@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from coco_pipe.dim_reduction import (
+    attach_cluster_p,
     cluster_p_adjust,
     grouped_p_adjust,
     permutation_cluster_1samp_table,
@@ -20,6 +21,9 @@ from scipy import stats
 
 from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
+    finite_mean,
+    ols_beta,
+    one_sample_array_statistics,
     one_sample_statistics,
     subject_summary_row,
     within_participant_ci95,
@@ -27,16 +31,23 @@ from meg_tokens.behavior.math.inference import (
 from meg_tokens.behavior.math.probability import TOTAL_TOKENS
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
+from meg_tokens.io import index_by_name
+from meg_tokens.meg.band_power import decimate_complete
 
-SPATIAL_RENAME = {"n_regions": "n_pairs", "peak_region": "peak_pair", "regions": "pairs"}
+
+def roi_columns(
+    stems: Sequence[str], groups: Mapping[str, Sequence[str]] = const.PLANNED_ROI_STEMS
+) -> dict[str, np.ndarray]:
+    """Positions in ``stems`` of the parcels of every cortical region in ``groups``."""
+    return {roi: np.flatnonzero(np.isin(stems, members)) for roi, members in groups.items()}
 
 
-def roi_columns(stems: Sequence[str]) -> dict[str, np.ndarray]:
-    """Pair positions of every cortical region."""
-    return {
-        roi: np.flatnonzero(np.isin(stems, members))
-        for roi, members in const.PLANNED_ROI_STEMS.items()
-    }
+def roi_means(values: np.ndarray, rois: Mapping[str, np.ndarray], *, axis: int = -1) -> np.ndarray:
+    """Mean over the parcels of each cortical region along ``axis``; regions on the last axis.
+
+    A plain mean: the parcels of a participant are missing together.
+    """
+    return np.stack([np.take(values, cols, axis).mean(axis) for cols in rois.values()], axis=-1)
 
 
 def cluster_rows(
@@ -45,9 +56,12 @@ def cluster_rows(
     prefix: Mapping[str, Any],
     seed_seq: np.random.SeedSequence,
     n_jobs: int,
+    *,
+    tail: int = 0,
+    n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
     **space: Any,
 ) -> list[dict[str, Any]]:
-    """Two-sided cluster rows over participants with data and the samples all of them have.
+    """Cluster rows over participants with data and the samples all of them have.
 
     ``space`` passes ``adjacency`` and ``space_labels``; rows with member labels get the
     cortical regions they touch (``roi_tags``).
@@ -62,8 +76,8 @@ def cluster_rows(
         data,
         times,
         cluster_forming_p=const.CLUSTER_FORMING_ALPHA,
-        n_permutations=const.CLUSTER_N_PERMUTATIONS,
-        tail=0,
+        n_permutations=n_permutations,
+        tail=tail,
         random_state=int(seed_seq.spawn(1)[0].generate_state(1)[0]),
         n_jobs=n_jobs,
         **space,
@@ -135,6 +149,18 @@ def token_sides(
     }
 
 
+def trial_sides(
+    trials: pd.DataFrame, meg_times: np.ndarray, press_model_s: np.ndarray, *, evidence: bool
+) -> dict[str, np.ndarray]:
+    """Side code of each trial per frame: the choice and, with ``evidence``, the token sides."""
+    sides = {"choice": trials["choice_side"].fillna(0).to_numpy(dtype=int)}
+    if evidence:
+        at_decision = trials["evidence_side_at_decision"].map(const.SIDE_CODE_BY_LABEL)
+        sides["evidence_window"] = at_decision.fillna(0).to_numpy(dtype=int)
+        sides.update(token_sides(trials, meg_times, press_model_s))
+    return sides
+
+
 def hemisphere_measures(window_power: np.ndarray, choice_side: np.ndarray) -> dict[str, np.ndarray]:
     """Contralateral, ipsilateral, their difference and bilateral power per pair: ``(n, 180)``."""
     half = window_power.shape[1] // 2
@@ -170,7 +196,8 @@ def frame_cluster_table(
             rows += cluster_rows(
                 data, times[lock], prefix, seed_seq, n_jobs, adjacency=adj_180, space_labels=stems
             )
-    table = pd.DataFrame(rows).rename(columns={**SPATIAL_RENAME, "mean_diff": "mean_diff_db"})
+    pair_names = {"n_regions": "n_pairs", "peak_region": "peak_pair", "regions": "pairs"}
+    table = pd.DataFrame(rows).rename(columns={**pair_names, "mean_diff": "mean_diff_db"})
     return cluster_p_adjust(table, ["band"], ["lock", "frame", "contrast"])
 
 
@@ -193,10 +220,15 @@ def roi_summary_table(
     for (band, lock, frame), arr in lat.items():
         t = times[lock]
         pre = t <= const.WINDOW_TOL_S
-        for roi, cols in rois.items():
-            curves = np.nanmean(arr[..., cols], axis=-1)
+        roi_curves = roi_means(arr, rois)
+        for roi_i, roi in enumerate(rois):
+            curves = roi_curves[..., roi_i]
             balanced = 0.5 * (curves[:, 0] + curves[:, 1])
-            sign = np.sign(np.nansum(np.nanmean(balanced, axis=0)[t <= 0])) or 1.0
+            # Token-side frames have no data before the first token or after the press;
+            # average only over pre-lock samples where at least one participant has data.
+            has_data = np.isfinite(balanced).any(axis=0) & (t <= 0)
+            pre_mean = finite_mean(balanced[:, has_data], axis=0) if has_data.any() else np.empty(0)
+            sign = np.sign(np.nansum(pre_mean)) or 1.0
             half = np.array(
                 [
                     float(t[pre][np.argmax(v >= 0.5 * np.nanmax(v))])
@@ -230,6 +262,43 @@ def roi_summary_table(
     return summary, pd.concat(half_rows, ignore_index=True)
 
 
+def one_sample_table(
+    values: np.ndarray,
+    names: Sequence[Any],
+    prefix: Mapping[str, Any],
+    mean_col: str,
+    name_col: str,
+) -> pd.DataFrame:
+    """Column-wise one-sample Student-t table across columns of ``values``."""
+    st = one_sample_array_statistics(values)
+    return pd.DataFrame(
+        {
+            **prefix,
+            name_col: list(names),
+            "n_subjects": st["n_subjects"],
+            mean_col: st["mean"],
+            **{key: st[key] for key in ("ci95_low", "ci95_high", "t", "p", "cohens_dz")},
+        }
+    )
+
+
+def curve_table(
+    values: np.ndarray, times: np.ndarray, prefix: Mapping[str, Any], mean_col: str
+) -> pd.DataFrame:
+    """Group mean and 95% Student-t CI curve over ``times``."""
+    st = one_sample_array_statistics(values)
+    return pd.DataFrame(
+        {
+            **prefix,
+            "time_s": times,
+            "n_subjects": st["n_subjects"],
+            mean_col: st["mean"],
+            "ci95_low": st["ci95_low"],
+            "ci95_high": st["ci95_high"],
+        }
+    )
+
+
 def roi_curve_table(
     lat: Mapping[tuple[str, str, str], np.ndarray],
     times: Mapping[str, np.ndarray],
@@ -239,25 +308,10 @@ def roi_curve_table(
     frames = []
     for (band, lock, frame), arr in lat.items():
         t = times[lock]
-        for roi, cols in rois.items():
-            roi_c = np.nanmean(arr[..., cols], axis=-1)
-            curves = 0.5 * (roi_c[:, 0] + roi_c[:, 1])
-            ci = pd.DataFrame([one_sample_statistics(c) for c in curves.T])
-            frames.append(
-                pd.DataFrame(
-                    {
-                        "band": band,
-                        "frame": frame,
-                        "roi_group": roi,
-                        "lock": lock,
-                        "time_s": t,
-                        "n_subjects": ci["n_subjects"],
-                        "mean_diff_db": ci["mean"],
-                        "ci95_low": ci["ci95_low"],
-                        "ci95_high": ci["ci95_high"],
-                    }
-                )
-            )
+        roi_curves = roi_means(0.5 * (arr[:, 0] + arr[:, 1]), rois)
+        for roi_i, roi in enumerate(rois):
+            prefix = {"band": band, "frame": frame, "roi_group": roi, "lock": lock}
+            frames.append(curve_table(roi_curves[..., roi_i], t, prefix, "mean_diff_db"))
     return pd.concat(frames, ignore_index=True)
 
 
@@ -266,22 +320,24 @@ def pc_alignment_table(
     pc_curves: Mapping[tuple[str, str], np.ndarray],
     replicated: Mapping[str, Sequence[int]],
     display_signs: Mapping[tuple[str, int], float],
+    *,
+    lock: str = "decision+enter",
 ) -> pd.DataFrame:
     """Fisher-z Pearson r between each replicated component and each cortical-region curve."""
     rows = []
     for (frame, roi_band, roi), roi_c in roi_curves.items():
         for band, comps in replicated.items():
             for comp in comps:
-                pc = display_signs[(band, comp)] * pc_curves[(frame, band)][..., comp - 1]
-                z = np.array(
-                    [
-                        np.arctanh(stats.pearsonr(a[ok], b[ok]).statistic)
-                        if (ok := np.isfinite(a) & np.isfinite(b)).sum() >= 3
-                        else np.nan
-                        for a, b in zip(pc, roi_c)
-                    ]
-                )
-                st = one_sample_statistics(z)
+                sign = display_signs.get((band, comp), 1.0)
+                pc = sign * pc_curves[(frame, band)][..., comp - 1]
+                z_vals = []
+                for a, b in zip(pc, roi_c):
+                    ok = np.isfinite(a) & np.isfinite(b)
+                    if ok.sum() >= 3:
+                        z_vals.append(np.arctanh(stats.pearsonr(a[ok], b[ok]).statistic))
+                    else:
+                        z_vals.append(np.nan)
+                st = one_sample_statistics(np.asarray(z_vals, dtype=float))
                 rows.append(
                     {
                         "roi_band": roi_band,
@@ -289,7 +345,7 @@ def pc_alignment_table(
                         "frame": frame,
                         "pc_band": band,
                         "component": comp,
-                        "lock": "decision+enter",
+                        "lock": lock,
                         "n_subjects": st["n_subjects"],
                         "mean_r": float(np.tanh(st["mean"])),
                         "ci95_low": float(np.tanh(st["ci95_low"])),
@@ -299,12 +355,56 @@ def pc_alignment_table(
                         "cohens_dz": st["cohens_dz"],
                     }
                 )
-    columns = (
-        "roi_band roi_group frame pc_band component lock n_subjects mean_r ci95_low ci95_high "
-        "t p cohens_dz"
-    ).split()
-    table = pd.DataFrame(rows, columns=columns)
-    return grouped_p_adjust(table, ["roi_band", "roi_group", "frame"], q_col="q_fdr")
+    if not rows:
+        return pd.DataFrame()
+    return grouped_p_adjust(pd.DataFrame(rows), ["roi_band", "roi_group", "frame"], q_col="q_fdr")
+
+
+def _commit_dt_paired_rois(
+    rois: pd.DataFrame,
+    slopes: Mapping[tuple[str, str, str, str], np.ndarray],
+    roi_labels: Sequence[str],
+) -> list[dict[str, Any]]:
+    paired = []
+    for (band, roi, measure), grp in rois.groupby(["band", "roi_group", "hemisphere_measure"]):
+        if {"decision", "enter"} <= set(grp["lock"]):
+            j = list(roi_labels).index(roi)
+            row = subject_summary_row(
+                slopes[(band, "roi", measure, "decision")][:, j],
+                slopes[(band, "roi", measure, "enter")][:, j],
+                mean_key="mean_slope",
+                include_q_fdr=False,
+                include_n_positive=True,
+            )
+            paired.append({**grp.iloc[0].to_dict(), "lock": "decision_minus_enter", **row})
+    return paired
+
+
+def _commit_dt_quintiles(
+    quintiles: Mapping[tuple[str, str, str, str, str], np.ndarray],
+) -> pd.DataFrame:
+    quint_rows = []
+    for (band, roi, measure, lock, speed), arr in quintiles.items():
+        within = within_participant_ci95(arr[:, :, 1])
+        for q in range(arr.shape[1]):
+            st = one_sample_statistics(arr[:, q, 1])
+            quint_rows.append(
+                {
+                    "band": band,
+                    "roi_group": roi,
+                    "hemisphere_measure": measure,
+                    "lock": lock,
+                    "speed": speed,
+                    "quintile": q + 1,
+                    "n_subjects": st["n_subjects"],
+                    "mean_dt_s": float(finite_mean(arr[:, q, 0])),
+                    "mean_value": st["mean"],
+                    "ci95_low": st["ci95_low"],
+                    "ci95_high": st["ci95_high"],
+                    "within_ci95_half": float(within[q]),
+                }
+            )
+    return pd.DataFrame(quint_rows)
 
 
 def commit_dt_tables(
@@ -335,18 +435,15 @@ def commit_dt_tables(
         if measure == "bilateral":
             continue
         unit_base = {**base, "map_space": space}
-        with np.errstate(invalid="ignore"):
-            res = stats.ttest_1samp(arr, 0.0, axis=0, nan_policy="omit")
-        unit_frame = pd.DataFrame(
-            {
-                **unit_base,
-                "unit_name": list(labels[space]),
-                "mean_slope": np.nanmean(arr, axis=0),
-                "t": np.asarray(res.statistic, dtype=float),
-                "p": np.asarray(res.pvalue, dtype=float),
-            }
+        maps.append(
+            one_sample_table(
+                arr,
+                labels[space],
+                unit_base,
+                "mean_slope",
+                "unit_name",
+            )
         )
-        maps.append(grouped_p_adjust(unit_frame, q_col="q_fdr"))
         cl_rows += cluster_rows(
             arr,
             None,
@@ -357,65 +454,145 @@ def commit_dt_tables(
             space_labels=labels[space],
         )
     rois = pd.DataFrame(roi_rows)
-    paired = []
-    for (band, roi, measure), grp in rois.groupby(["band", "roi_group", "hemisphere_measure"]):
-        if {"decision", "enter"} <= set(grp["lock"]):
-            j = labels["roi"].index(roi)
-            row = subject_summary_row(
-                slopes[(band, "roi", measure, "decision")][:, j],
-                slopes[(band, "roi", measure, "enter")][:, j],
-                mean_key="mean_slope",
-                include_q_fdr=False,
-                include_n_positive=True,
-            )
-            paired.append({**grp.iloc[0].to_dict(), "lock": "decision_minus_enter", **row})
-    rois = pd.concat([rois, pd.DataFrame(paired)], ignore_index=True)
+    rois = pd.concat(
+        [rois, pd.DataFrame(_commit_dt_paired_rois(rois, slopes, labels["roi"]))], ignore_index=True
+    )
     rois = grouped_p_adjust(rois, ["band", "lock"], q_col="q_fdr")
     clusters = cluster_p_adjust(
         pd.DataFrame(cl_rows), ["band"], ["map_space", "hemisphere_measure", "lock"]
     )
-    maps_df = pd.concat(maps, ignore_index=True)
     keys = ["band", "map_space", "hemisphere_measure", "lock"]
-    hit = clusters.loc[clusters["cluster_idx"] > 0, [*keys, "regions", "p_cluster", "q_fdr"]].copy()
-    hit["unit_name"] = hit.pop("regions").str.split(";")
-    hit = hit.explode("unit_name").sort_values("p_cluster").drop_duplicates([*keys, "unit_name"])
-    merged = maps_df[[*keys, "unit_name"]].merge(hit, on=[*keys, "unit_name"], how="left")
-    maps_df[["cluster_p", "cluster_q_fdr"]] = merged[["p_cluster", "q_fdr"]].to_numpy()
-    quint_rows = []
-    for (band, roi, measure, lock, speed), arr in quintiles.items():
-        within = within_participant_ci95(arr[:, :, 1])
-        for q in range(arr.shape[1]):
-            st = one_sample_statistics(arr[:, q, 1])
-            quint_rows.append(
-                {
-                    "band": band,
-                    "roi_group": roi,
-                    "hemisphere_measure": measure,
-                    "lock": lock,
-                    "speed": speed,
-                    "quintile": q + 1,
-                    "n_subjects": st["n_subjects"],
-                    "mean_dt_s": float(np.nanmean(arr[:, q, 0])),
-                    "mean_value": st["mean"],
-                    "ci95_low": st["ci95_low"],
-                    "ci95_high": st["ci95_high"],
-                    "within_ci95_half": float(within[q]),
-                }
+    maps_df = grouped_p_adjust(pd.concat(maps, ignore_index=True), keys, q_col="q_fdr")
+    maps_df = attach_cluster_p(maps_df, clusters, "unit_name", keys)
+    return {"rois": rois, "quintiles": _commit_dt_quintiles(quintiles), "maps": maps_df}
+
+
+def fit_log_dt_slope(
+    y: np.ndarray, meta: pd.DataFrame, *, include_speed: bool, include_side: bool = False
+) -> float | np.ndarray:
+    """Trial-class-adjusted slope on log decision time, for one or more score columns.
+
+    Trials with a missing value in any column are left out.
+    """
+    columns = y.reshape(len(y), -1)
+    keep = np.isfinite(columns).all(axis=1)
+    meta = meta.loc[keep]
+    cols = {"log_dt": np.log(meta["dt_ms"].to_numpy(dtype=float) / 1000.0)}
+    if include_speed:
+        cols["is_fast"] = meta["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=float)
+    if include_side:
+        cols["is_left"] = meta["choice_side"].eq(const.SIDE_CODE_BY_LABEL["left"]).to_numpy(float)
+    trial_class = pd.Categorical(meta["trial_class_name"], categories=const.TRIAL_CLASSES)
+    class_dummies = pd.get_dummies(trial_class, drop_first=True, dtype=float)
+    slope = ols_beta(columns[keep], np.column_stack([*cols.values(), class_dummies.to_numpy()]))
+    return slope if y.ndim > 1 else float(slope[0])
+
+
+def subject_commit_dt_effects(
+    power: np.ndarray,
+    level_mask: np.ndarray,
+    meta: pd.DataFrame,
+    motor_rois: Mapping[str, np.ndarray],
+    fifth: pd.Series,
+    dt_s: pd.Series,
+    band: str,
+    lock: str,
+) -> tuple[
+    dict[tuple[str, str, str, str], np.ndarray], dict[tuple[str, str, str, str, str], np.ndarray]
+]:
+    """Compute one participant's log-DT power slopes (360, 180, ROI) and motor-beta fifths."""
+    slopes: dict[tuple[str, str, str, str], np.ndarray] = {}
+    quintiles: dict[tuple[str, str, str, str, str], np.ndarray] = {}
+    values = power[..., level_mask].mean(-1)[meta.index]
+    slopes[band, "region_360", "unflipped", lock] = fit_log_dt_slope(
+        values, meta, include_speed=True, include_side=True
+    )
+    for measure, vals in hemisphere_measures(values, meta["choice_side"].to_numpy()).items():
+        slopes[band, "pair_180", measure, lock] = fit_log_dt_slope(vals, meta, include_speed=True)
+        roi_vals = pd.DataFrame(
+            roi_means(vals, motor_rois), index=meta.index, columns=list(motor_rois)
+        )
+        slopes[band, "roi", measure, lock] = fit_log_dt_slope(
+            roi_vals.to_numpy(), meta, include_speed=True
+        )
+        if band != "beta" or measure not in ("contra", "ipsi"):
+            continue
+        bins = (
+            roi_vals.assign(dt=dt_s)
+            .groupby(fifth)
+            .mean()
+            .reindex(range(1, const.QUINTILE_COUNT + 1))
+        )
+        for roi in motor_rois:
+            quintiles[band, roi, measure, lock, "pooled"] = bins[["dt", roi]].to_numpy()
+    return slopes, quintiles
+
+
+def _concat_locks(curves: Sequence[np.ndarray]) -> np.ndarray:
+    return np.concatenate(
+        [c[:, sp] for sp in range(len(const.TASK_CONDITIONS)) for c in curves], axis=1
+    )
+
+
+def alignment_curves(
+    projs: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    lat: Mapping[tuple[str, str, str], np.ndarray],
+    pc_lat: Mapping[tuple[str, str, str], np.ndarray] | None,
+    rois: Mapping[str, np.ndarray],
+    bands: Sequence[str],
+    locks: Sequence[str],
+    *,
+    full: bool,
+) -> tuple[dict[tuple[str, str, str], np.ndarray], dict[tuple[str, str], np.ndarray]]:
+    """Build concatenated multi-lock ROI lateralization and PC curves for alignment tests."""
+    roi_curves = {
+        (frame, band, roi): _concat_locks(
+            [roi_means(lat[band, lock, frame], {roi: rois[roi]})[..., 0] for lock in locks]
+        )
+        for frame, band, roi in const.ALIGNMENT_ROIS
+        if band in bands and (full or frame == "choice")
+    }
+    pc_curves: dict[tuple[str, str], np.ndarray] = {}
+    for band in bands:
+        right_left = []
+        for lock in locks:
+            entry = projs[lock][band]
+            sc, idx = entry["fit_scores"], index_by_name(entry["fit_names"])
+            rl = np.stack(
+                [
+                    sc[:, idx[f"{s}-right"]] - sc[:, idx[f"{s}-left"]]
+                    for s in const.TASK_CONDITION_KEYS
+                ],
+                axis=1,
             )
-    return {"rois": rois, "quintiles": pd.DataFrame(quint_rows), "maps": maps_df}
+            right_left.append(decimate_complete(rl, axis=2, item_axes=(0, 1))[0])
+        pc_curves["choice", band] = _concat_locks(right_left)
+    if full and pc_lat is not None:
+        for frame in ("evidence_window", "token_by_token"):
+            for band in bands:
+                pc_curves[frame, band] = _concat_locks(
+                    [pc_lat[band, lock, frame] for lock in locks]
+                )
+    return roi_curves, pc_curves
 
 
 __all__ = [
-    "SPATIAL_RENAME",
+    "alignment_curves",
     "cluster_rows",
     "commit_dt_tables",
+    "curve_table",
+    "fit_log_dt_slope",
     "frame_cluster_table",
     "hemisphere_lateralization",
     "hemisphere_measures",
+    "one_sample_table",
     "pair_difference",
     "pc_alignment_table",
     "roi_columns",
+    "roi_means",
     "roi_curve_table",
     "roi_summary_table",
+    "subject_commit_dt_effects",
     "token_sides",
+    "trial_sides",
 ]
