@@ -449,3 +449,33 @@ SENTINEL_RIM_BANDS_HZ: Final[dict[str, tuple[float, float]]] = {
     "rim_110_140": MUSCLE_BAND_HZ,
 }
 SENTINEL_NAMES: Final[tuple[str, ...]] = ("veog", "heog", *SENTINEL_RIM_BANDS_HZ)
+
+# Token-sensitivity kernels and commitment-timing lag regression.
+TOKEN_KERNEL_SEED: Final[int] = 20262309
+TOKEN_KERNEL_LOCK: Final[str] = "enter"
+TOKEN_KERNEL_WINDOW_S: Final[tuple[float, float]] = (-0.10, 0.60)
+TOKEN_KERNEL_DROP_WINDOW_S: Final[tuple[float, float]] = (0.0, 0.50)
+TOKEN_KERNEL_PREMOVE_MARGIN_S: Final[float] = 0.15
+TOKEN_KERNEL_MAX_FOLLOWING_SLOTS: Final[int] = 3
+TOKEN_KERNEL_MODEL: Final[str] = "eye_adjusted"
+TOKEN_KERNEL_PERIODS: Final[tuple[str, ...]] = ("pre", "post", "post_premove", "after_press_slow")
+TOKEN_KERNEL_CONTRASTS: Final[tuple[str, ...]] = (
+    "pre",
+    "post_premove",
+    "after_press_slow",
+    "pre_minus_post",
+    "pre_minus_post_premove",
+)
+TOKEN_KERNEL_EYE_CHANNELS: Final[tuple[str, str]] = ("veog", "heog")
+COMMITMENT_TIMING_SEED: Final[int] = 20262409
+COMMITMENT_TIMING_LOCKS: Final[tuple[str, ...]] = ("enter", "decision")
+COMMITMENT_TIMING_PRIMARY_LOCK: Final[str] = "enter"
+COMMITMENT_TIMING_HANDS: Final[tuple[str, ...]] = ("right", "left")
+COMMITMENT_TIMING_WINDOW_S: Final[tuple[float, float]] = (-0.80, 0.40)
+COMMITMENT_TIMING_MAX_LAG_S: Final[float] = 0.25
+COMMITMENT_TIMING_MIN_VALID: Final[int] = 24
+COMMITMENT_TIMING_MIN_MEDIAN_R: Final[float] = 0.5
+COMMITMENT_TIMING_NULL_SLOPES: Final[dict[str, tuple[float, ...]]] = {
+    "enter": (0.0, -1.0),
+    "decision": (0.0, 1.0),
+}
