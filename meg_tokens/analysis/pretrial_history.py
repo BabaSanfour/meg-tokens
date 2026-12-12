@@ -211,10 +211,46 @@ def _local_control_triplets(
     )
 
 
+def _firth_history_design(
+    ordered: pd.DataFrame,
+    elig_cur: pd.Series,
+    prev_ok: pd.Series,
+    class_code: pd.Series,
+    init_ms: pd.Series,
+    meg_idx: pd.Series,
+) -> dict[str, Any]:
+    """Build trial rows, outcomes, subset mask, and covariates for the Firth choice model."""
+    maj_right = _majority_token_right(ordered["token_directions"].tolist())
+    firth_mask = (
+        elig_cur
+        & prev_ok
+        & ordered["previous_side"].isin((1, 2))
+        & ordered["previous_is_correct"].notna()
+        & np.isfinite(maj_right)
+    )
+    f_df = ordered.loc[firth_mask]
+    f_covs = np.column_stack(
+        [
+            f_df["previous_side"].eq(1).to_numpy(dtype=float),
+            f_df["previous_is_correct"].eq(False).to_numpy(dtype=float),
+            _class_indicators(class_code.loc[firth_mask].to_numpy(dtype=int)),
+            _standardize(init_ms.loc[firth_mask].to_numpy(dtype=float)),
+            _run_indicators(f_df["condition"], f_df["run"]),
+            maj_right[firth_mask.to_numpy()],
+        ]
+    )
+    return {
+        "firth_rows": meg_idx.loc[firth_mask].to_numpy(dtype=int),
+        "firth_choice_right": f_df["side"].eq(1).to_numpy(dtype=float),
+        "firth_ambiguous": class_code.loc[firth_mask].eq(2).to_numpy(dtype=bool),
+        "firth_covs": f_covs,
+    }
+
+
 def prepare_pretrial_history(
     meg_trials: pd.DataFrame, features: pd.DataFrame, subject: str
 ) -> dict[str, Any]:
-    """Build contiguous E-2..E+1 trial history on full behavioural features before MEG exclusions."""
+    """Build contiguous E-2..E+1 history on full behavioural features before MEG exclusions."""
     sub_feat = features.loc[features["subject"].astype(str).eq(str(subject))]
     ordered = ordered_task_runs(sub_feat).reset_index(drop=True)
     grouped = ordered.groupby(["subject", "condition", "run"], sort=False)
@@ -252,44 +288,22 @@ def prepare_pretrial_history(
     reg_pclass = _class_indicators(prev_class.loc[reg_mask].to_numpy(dtype=int))
     reg_time = _standardize(init_ms.loc[reg_mask].to_numpy(dtype=float))
     reg_runs = _run_indicators(reg_df["condition"], reg_df["run"])
-    c3a_base = np.column_stack(
+    post_error_base = np.column_stack(
         [reg_prev_err, reg_z_dt, reg_prev_right, reg_pclass, reg_time, reg_runs]
     )
-    c3b_base = np.column_stack(
+    prev_hand_base = np.column_stack(
         [reg_prev_right, reg_prev_err, reg_z_dt, reg_pclass, reg_time, reg_runs]
     )
     local_prev, local_next, local_counts = _local_control_triplets(
         ordered, prev_ok, next_ok, meg_pos
     )
-    maj_right = _majority_token_right(ordered["token_directions"].tolist())
-    firth_mask = (
-        elig_cur
-        & prev_ok
-        & ordered["previous_side"].isin((1, 2))
-        & ordered["previous_is_correct"].notna()
-        & np.isfinite(maj_right)
-    )
-    f_df = ordered.loc[firth_mask]
-    f_covs = np.column_stack(
-        [
-            f_df["previous_side"].eq(1).to_numpy(dtype=float),
-            f_df["previous_is_correct"].eq(False).to_numpy(dtype=float),
-            _class_indicators(class_code.loc[firth_mask].to_numpy(dtype=int)),
-            _standardize(init_ms.loc[firth_mask].to_numpy(dtype=float)),
-            _run_indicators(f_df["condition"], f_df["run"]),
-            maj_right[firth_mask.to_numpy()],
-        ]
-    )
     return {
         "reg_rows": meg_idx.loc[reg_mask].to_numpy(dtype=int),
-        "c3a_base": c3a_base,
-        "c3b_base": c3b_base,
+        "post_error_base": post_error_base,
+        "prev_hand_base": prev_hand_base,
         "local_prev_rows": local_prev,
         "local_next_rows": local_next,
-        "firth_rows": meg_idx.loc[firth_mask].to_numpy(dtype=int),
-        "firth_choice_right": f_df["side"].eq(1).to_numpy(dtype=float),
-        "firth_ambiguous": class_code.loc[firth_mask].eq(2).to_numpy(dtype=bool),
-        "firth_covs": f_covs,
+        **_firth_history_design(ordered, elig_cur, prev_ok, class_code, init_ms, meg_idx),
         "counts": {
             "n_linked": int(reg_mask.sum()),
             "n_post_error": int(reg_prev_err.sum()),
@@ -320,8 +334,8 @@ def subject_pretrial_sentinels(
         )
         y_sent = np.column_stack([eye_rms, rim, heog_signed])
         eye_by_win[win] = {"rms": eye_rms, "heog_signed": heog_signed}
-        effects[win, "post_error"] = ols_beta(y_sent[reg_rows], history["c3a_base"])
-        effects[win, "prev_hand"] = ols_beta(y_sent[reg_rows], history["c3b_base"])
+        effects[win, "post_error"] = ols_beta(y_sent[reg_rows], history["post_error_base"])
+        effects[win, "prev_hand"] = ols_beta(y_sent[reg_rows], history["prev_hand_base"])
         effects[win, "error_neighbors"] = _ols_intercept(y_sent[next_rows] - y_sent[prev_rows])
     return eye_by_win, {"effects": effects, "counts": history["counts"]}
 
@@ -349,16 +363,18 @@ def subject_pretrial_band(
         y_180 = pair_difference(y_360, axis=-1)
         eye_rms = eye_by_window[win]["rms"]
         heog_signed = eye_by_window[win]["heog_signed"]
-        x_c3a = np.column_stack([history["c3a_base"], eye_rms[reg_rows]])
-        x_c3b = np.column_stack([history["c3b_base"], eye_rms[reg_rows], heog_signed[reg_rows]])
+        x_post_error = np.column_stack([history["post_error_base"], eye_rms[reg_rows]])
+        x_prev_hand = np.column_stack(
+            [history["prev_hand_base"], eye_rms[reg_rows], heog_signed[reg_rows]]
+        )
         diff_eye = eye_rms[next_rows] - eye_rms[prev_rows]
 
         win_out: dict[str, np.ndarray] = {
-            "post_error_360": ols_beta(y_360[reg_rows], x_c3a).astype(np.float32),
+            "post_error_360": ols_beta(y_360[reg_rows], x_post_error).astype(np.float32),
             "error_neighbors_360": _ols_intercept(
                 y_360[next_rows] - y_360[prev_rows], diff_eye
             ).astype(np.float32),
-            "prev_hand_180": ols_beta(y_180[reg_rows], x_c3b).astype(np.float32),
+            "prev_hand_180": ols_beta(y_180[reg_rows], x_prev_hand).astype(np.float32),
         }
         if pca_weights is not None and pca_col_order is not None:
             pc_y = project_basis(
@@ -366,7 +382,7 @@ def subject_pretrial_band(
                 np.asarray(pca_weights, dtype=float),
                 np.zeros(len(pca_col_order), dtype=float),
             )
-            win_out["post_error_pc"] = ols_beta(pc_y[reg_rows], x_c3a).astype(np.float32)
+            win_out["post_error_pc"] = ols_beta(pc_y[reg_rows], x_post_error).astype(np.float32)
             win_out["error_neighbors_pc"] = _ols_intercept(
                 pc_y[next_rows] - pc_y[prev_rows], diff_eye
             ).astype(np.float32)
@@ -528,6 +544,80 @@ def _adjust_pretrial_outputs(
     }
 
 
+def _collect_band_window_rows(
+    band: str,
+    win: tuple[float, float],
+    sub_list: Sequence[Mapping[str, Any]],
+    rois_bi: Mapping[str, np.ndarray],
+    rois_pr: Mapping[str, np.ndarray],
+    count_cols: Mapping[str, float],
+    inputs: PretrialInputs,
+    seed_seq: np.random.SeedSequence,
+) -> tuple[list[pd.DataFrame], list[pd.DataFrame], list[pd.DataFrame], list[dict[str, Any]]]:
+    """Collect region, PC, carryover, and spatial cluster rows for one band and pre-go window."""
+    comps = list(inputs.replicated.get(band, ()))
+    signs = np.array([inputs.display_signs.get((band, c), 1.0) for c in comps], dtype=float)
+    w_head = {"band": band, "window_start_s": win[0], "window_end_s": win[1]}
+    reg_f: list[pd.DataFrame] = []
+    pc_f: list[pd.DataFrame] = []
+    hand_f: list[pd.DataFrame] = []
+    cl_r: list[dict[str, Any]] = []
+    for contrast in ("post_error", "error_neighbors"):
+        arr_360 = np.stack([r["windows"][win][f"{contrast}_360"] for r in sub_list])
+        head_360 = {**w_head, "representation": "region_360", "contrast": contrast}
+        cl_r += cluster_rows(
+            arr_360,
+            None,
+            head_360,
+            seed_seq,
+            inputs.n_jobs,
+            n_permutations=inputs.n_permutations,
+            adjacency=inputs.adj_360,
+            space_labels=inputs.sources,
+        )
+        reg_f.append(one_sample_table(arr_360, inputs.sources, head_360, "mean_beta", "target"))
+        if rois_bi:
+            head_roi = {**w_head, "representation": "roi_360", "contrast": contrast}
+            reg_f.append(
+                one_sample_table(
+                    roi_means(arr_360, rois_bi), list(rois_bi), head_roi, "mean_beta", "target"
+                )
+            )
+        if comps and f"{contrast}_pc" in sub_list[0]["windows"][win]:
+            arr_pc = (
+                np.stack([r["windows"][win][f"{contrast}_pc"] for r in sub_list])[
+                    :, [c - 1 for c in comps]
+                ]
+                * signs
+            )
+            pc_f.append(
+                one_sample_table(
+                    arr_pc, comps, {**w_head, "contrast": contrast}, "mean_beta", "component"
+                ).assign(**count_cols)
+            )
+    arr_180 = np.stack([r["windows"][win]["prev_hand_180"] for r in sub_list])
+    head_180 = {**w_head, "representation": "pair_180", "contrast": "prev_hand"}
+    cl_r += cluster_rows(
+        arr_180,
+        None,
+        head_180,
+        seed_seq,
+        inputs.n_jobs,
+        n_permutations=inputs.n_permutations,
+        adjacency=inputs.adj_180,
+        space_labels=inputs.stems,
+    )
+    hand_f.append(one_sample_table(arr_180, inputs.stems, head_180, "mean_beta", "target"))
+    if rois_pr:
+        head_proi = {**w_head, "representation": "roi_pair", "contrast": "prev_hand"}
+        hand_f.append(
+            one_sample_table(
+                roi_means(arr_180, rois_pr), list(rois_pr), head_proi, "mean_beta", "target"
+            )
+        )
+    return reg_f, pc_f, hand_f, cl_r
+
+
 def pretrial_history_tables(
     by_band: Mapping[str, Sequence[Mapping[str, Any]]],
     sentinel_results: Sequence[Mapping[str, Any]],
@@ -548,69 +638,15 @@ def pretrial_history_tables(
         win: [] for win in inputs.windows
     }
     for band, sub_list in by_band.items():
-        comps = list(inputs.replicated.get(band, ()))
-        signs = np.array([inputs.display_signs.get((band, c), 1.0) for c in comps], dtype=float)
         for win in inputs.windows:
-            w_head = {"band": band, "window_start_s": win[0], "window_end_s": win[1]}
-            for contrast in ("post_error", "error_neighbors"):
-                arr_360 = np.stack([r["windows"][win][f"{contrast}_360"] for r in sub_list])
-                head_360 = {**w_head, "representation": "region_360", "contrast": contrast}
-                cluster_rows_all += cluster_rows(
-                    arr_360,
-                    None,
-                    head_360,
-                    seed_seq,
-                    inputs.n_jobs,
-                    n_permutations=inputs.n_permutations,
-                    adjacency=inputs.adj_360,
-                    space_labels=inputs.sources,
-                )
-                reg_frames.append(
-                    one_sample_table(arr_360, inputs.sources, head_360, "mean_beta", "target")
-                )
-                if rois_bi:
-                    arr_roi = roi_means(arr_360, rois_bi)
-                    head_roi = {**w_head, "representation": "roi_360", "contrast": contrast}
-                    reg_frames.append(
-                        one_sample_table(arr_roi, list(rois_bi), head_roi, "mean_beta", "target")
-                    )
-                if comps and f"{contrast}_pc" in sub_list[0]["windows"][win]:
-                    arr_pc = (
-                        np.stack([r["windows"][win][f"{contrast}_pc"] for r in sub_list])[
-                            :, [c - 1 for c in comps]
-                        ]
-                        * signs
-                    )
-                    head_pc = {**w_head, "contrast": contrast}
-                    pc_frames.append(
-                        one_sample_table(arr_pc, comps, head_pc, "mean_beta", "component").assign(
-                            **count_cols
-                        )
-                    )
-            arr_180 = np.stack([r["windows"][win]["prev_hand_180"] for r in sub_list])
-            head_180 = {**w_head, "representation": "pair_180", "contrast": "prev_hand"}
-            cluster_rows_all += cluster_rows(
-                arr_180,
-                None,
-                head_180,
-                seed_seq,
-                inputs.n_jobs,
-                n_permutations=inputs.n_permutations,
-                adjacency=inputs.adj_180,
-                space_labels=inputs.stems,
+            rf, pf, hf, cr = _collect_band_window_rows(
+                band, win, sub_list, rois_bi, rois_pr, count_cols, inputs, seed_seq
             )
-            hand_frames.append(
-                one_sample_table(arr_180, inputs.stems, head_180, "mean_beta", "target")
-            )
-            if rois_pr:
-                arr_proi = roi_means(arr_180, rois_pr)
-                head_proi = {**w_head, "representation": "roi_pair", "contrast": "prev_hand"}
-                hand_frames.append(
-                    one_sample_table(arr_proi, list(rois_pr), head_proi, "mean_beta", "target")
-                )
-            for rec in sub_list:
-                if win in rec["choice"]:
-                    choice_by_win[win].append(rec["choice"][win])
+            reg_frames += rf
+            pc_frames += pf
+            hand_frames += hf
+            cluster_rows_all += cr
+            choice_by_win[win].extend(r["choice"][win] for r in sub_list if win in r["choice"])
     return _adjust_pretrial_outputs(
         reg_frames,
         pc_frames,

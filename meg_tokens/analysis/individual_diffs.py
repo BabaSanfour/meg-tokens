@@ -465,52 +465,38 @@ def _responder_map_tables(
     return maps_df, clusters_df
 
 
-def _predictor_profile_rows(
+def _profile_rows(
     subjects: Sequence[str],
     fit_configuration: str,
+    measure_kind: str,
     measure: str,
     values: np.ndarray,
+    *,
+    band: str = "",
+    component: Any = pd.NA,
+    source_label: str = "",
+    available: bool | None = None,
+    reason: str = "",
     boundary_hits: int = 0,
 ) -> list[dict[str, Any]]:
-    """Build tidy participant profile rows for one behavioural predictor."""
+    """Build tidy participant profile rows for one behavioural predictor or neural target."""
     return [
         {
             "subject": sub,
             "fit_configuration": fit_configuration,
-            "measure_kind": "predictor",
+            "measure_kind": measure_kind,
             "measure": measure,
             "value": float(val),
-            "band": "",
-            "component": pd.NA,
-            "source_label": "",
-            "available": bool(np.isfinite(val)),
-            "unavailable_reason": "" if np.isfinite(val) else "missing_predictor",
+            "band": band,
+            "component": component,
+            "source_label": source_label,
+            "available": bool(np.isfinite(val)) if available is None else bool(available),
+            "unavailable_reason": (
+                ("" if np.isfinite(val) else "missing_predictor") if available is None else reason
+            ),
             "n_urgency_boundary_hits": boundary_hits,
         }
         for sub, val in zip(subjects, values, strict=True)
-    ]
-
-
-def _target_profile_rows(
-    subjects: Sequence[str], targets: Mapping[str, Mapping[str, Any]]
-) -> list[dict[str, Any]]:
-    """Build tidy participant profile rows for the four neural targets U, T, K, S."""
-    return [
-        {
-            "subject": sub,
-            "fit_configuration": "original",
-            "measure_kind": "target",
-            "measure": tgt,
-            "value": float(val),
-            "band": info["band"],
-            "component": info["component"],
-            "source_label": info["source_label"],
-            "available": bool(info["available"]),
-            "unavailable_reason": info["reason"],
-            "n_urgency_boundary_hits": 0,
-        }
-        for tgt, info in targets.items()
-        for sub, val in zip(subjects, info["values"], strict=True)
     ]
 
 
@@ -541,16 +527,30 @@ def individual_diffs_tables(
     profile_rows: list[dict[str, Any]] = []
     for pred, vals in predictors_orig.items():
         hits = hits_orig if pred == "urgency_rate" else 0
-        profile_rows += _predictor_profile_rows(inputs.subjects, "original", pred, vals, hits)
-    profile_rows += _target_profile_rows(inputs.subjects, targets)
+        profile_rows += _profile_rows(
+            inputs.subjects, "original", "predictor", pred, vals, boundary_hits=hits
+        )
+    for tgt, info in targets.items():
+        profile_rows += _profile_rows(
+            inputs.subjects,
+            "original",
+            "target",
+            tgt,
+            info["values"],
+            band=info["band"],
+            component=info["component"],
+            source_label=info["source_label"],
+            available=info["available"],
+            reason=info["reason"],
+        )
 
     orig_df = _confirmatory_rows_for_config("original", predictors_orig, targets, inputs.subjects)
     conf_parts = [orig_df]
     if ssm_expanded:
         exp_cfg = const.INDIVIDUAL_DIFFS_EXPANDED_CONFIG
         rate_exp, hits_exp = _urgency_rates(inputs.subjects, ssm_expanded, configuration=exp_cfg)
-        profile_rows += _predictor_profile_rows(
-            inputs.subjects, exp_cfg, "urgency_rate", rate_exp, hits_exp
+        profile_rows += _profile_rows(
+            inputs.subjects, exp_cfg, "predictor", "urgency_rate", rate_exp, boundary_hits=hits_exp
         )
         reused = {
             (str(r["predictor"]), str(r["target"])): r

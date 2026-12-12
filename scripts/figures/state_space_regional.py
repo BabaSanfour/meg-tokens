@@ -900,6 +900,38 @@ def _draw_pretrial_forest(
     ax.set(xlabel=xlabel, title=title)
 
 
+def _pretrial_map_and_forests(
+    maps: pd.DataFrame,
+    map_label: str,
+    panels: Sequence[tuple[pd.DataFrame, Sequence[str], str, str, Sequence[str]]],
+    out: Path,
+    stem: str,
+    surfaces,
+    sources,
+    *,
+    height_in: float = 6.6,
+) -> tuple[Path, Path]:
+    """Shared 5-band surface map + full-width ROI forest + two half-width bottom forests."""
+    n_bands, n_views = len(const.BAND_NAMES), len(style.CORTICAL_VIEWS)
+    with style.apply_paper_panel_style():
+        fig = plt.figure(figsize=(7.2, height_in))
+        gs = fig.add_gridspec(n_bands + 2, n_views, height_ratios=[*([0.55] * n_bands), 1.4, 1.25])
+        views = np.array(
+            [[fig.add_subplot(gs[r, c]) for c in range(n_views)] for r in range(n_bands)]
+        )
+        rows = ss_plot.cluster_map_rows(maps, "target", "mean_beta", _band_groups())
+        surface.render_surface_rows(fig, views, rows, surfaces, sources, map_label)
+        style.panel_label(views[0, 0], "a", offset_points=(-20.0, 6.0))
+        slots = (gs[-2, :], gs[-1, 0:2], gs[-1, 2:4])
+        for letter, slot, (df, labels, xlabel, title, colors) in zip(
+            ("b", "c", "d"), slots, panels, strict=True
+        ):
+            ax = fig.add_subplot(slot)
+            _draw_pretrial_forest(ax, df, labels, xlabel, title, colors=colors)
+            style.panel_label(ax, letter, offset_points=(-20.0, 6.0))
+        return style.save_panel(fig, out, stem)
+
+
 def post_error_pretrial_figure(layout: Layout, out: Path, surfaces, sources) -> tuple[Path, Path]:
     """Post-error pretrial cortical maps, region/PC contrasts, and ocular/rim sentinels."""
     reg = _primary_pretrial_window(
@@ -917,65 +949,42 @@ def post_error_pretrial_figure(layout: Layout, out: Path, surfaces, sources) -> 
         & reg["contrast"].isin(("post_error", "error_neighbors"))
     ]
     sent_pe = sent.loc[sent["contrast"].isin(("post_error", "error_neighbors"))]
-    n_bands, n_views = len(const.BAND_NAMES), len(style.CORTICAL_VIEWS)
-    with style.apply_paper_panel_style():
-        fig = plt.figure(figsize=(7.2, 6.8))
-        gs = fig.add_gridspec(n_bands + 2, n_views, height_ratios=[*([0.55] * n_bands), 1.45, 1.3])
-        views = np.array(
-            [[fig.add_subplot(gs[r, c]) for c in range(n_views)] for r in range(n_bands)]
-        )
-        rows = ss_plot.cluster_map_rows(maps, "target", "mean_beta", _band_groups())
-        surface.render_surface_rows(fig, views, rows, surfaces, sources, "Post-error power (dB)")
-        style.panel_label(views[0, 0], "a", offset_points=(-20.0, 6.0))
-
-        ax_roi = fig.add_subplot(gs[-2, :])
-        roi_lbls = [
-            f"{style.BAND_SYMBOLS[r.band]} {style.ROI_LABELS[r.target]} "
-            f"({style.PRETRIAL_CONTRAST_LABELS[r.contrast]})"
-            for r in rois.itertuples()
-        ]
-        _draw_pretrial_forest(
-            ax_roi,
+    c_lbl, c_col = style.PRETRIAL_CONTRAST_LABELS, style.PRETRIAL_CONTRAST_COLORS
+    panels = (
+        (
             rois,
-            roi_lbls,
+            [
+                f"{style.BAND_SYMBOLS[r.band]} {style.ROI_LABELS[r.target]} ({c_lbl[r.contrast]})"
+                for r in rois.itertuples()
+            ],
             "Pretrial power difference, −0.5 to −0.2 s (dB)",
             "Cortical regions",
-            colors=[style.PRETRIAL_CONTRAST_COLORS[c] for c in rois["contrast"]],
-        )
-        style.panel_label(ax_roi, "b", offset_points=(-20.0, 6.0))
-
-        ax_pc = fig.add_subplot(gs[-1, 0:2])
-        pc_lbls = [
-            f"{style.BAND_SYMBOLS[r.band]} PC{int(r.component)} "
-            f"({style.PRETRIAL_CONTRAST_LABELS[r.contrast]})"
-            for r in pcs.itertuples()
-        ]
-        _draw_pretrial_forest(
-            ax_pc,
+            [c_col[c] for c in rois["contrast"]],
+        ),
+        (
             pcs,
-            pc_lbls,
+            [
+                f"{style.BAND_SYMBOLS[r.band]} PC{int(r.component)} ({c_lbl[r.contrast]})"
+                for r in pcs.itertuples()
+            ],
             "PC score difference (a.u.)",
             "Replicated PCs",
-            colors=[style.PRETRIAL_CONTRAST_COLORS[c] for c in pcs["contrast"]],
-        )
-        style.panel_label(ax_pc, "c", offset_points=(-20.0, 6.0))
-
-        ax_sent = fig.add_subplot(gs[-1, 2:4])
-        sent_lbls = [
-            f"{style.PRETRIAL_SENTINEL_LABELS[r.sentinel]} "
-            f"({style.PRETRIAL_CONTRAST_LABELS[r.contrast]})"
-            for r in sent_pe.itertuples()
-        ]
-        _draw_pretrial_forest(
-            ax_sent,
+            [c_col[c] for c in pcs["contrast"]],
+        ),
+        (
             sent_pe,
-            sent_lbls,
+            [
+                f"{style.PRETRIAL_SENTINEL_LABELS[r.sentinel]} ({c_lbl[r.contrast]})"
+                for r in sent_pe.itertuples()
+            ],
             "Sentinel difference",
             "Ocular & rim sentinels",
-            colors=[style.PRETRIAL_CONTRAST_COLORS[c] for c in sent_pe["contrast"]],
-        )
-        style.panel_label(ax_sent, "d", offset_points=(-20.0, 6.0))
-        return style.save_panel(fig, out, "post_error_pretrial")
+            [c_col[c] for c in sent_pe["contrast"]],
+        ),
+    )
+    return _pretrial_map_and_forests(
+        maps, "Post-error power (dB)", panels, out, "post_error_pretrial", surfaces, sources
+    )
 
 
 def previous_hand_carryover_figure(
@@ -994,57 +1003,43 @@ def previous_hand_carryover_figure(
     maps = tbl.loc[tbl["representation"].eq("pair_180")]
     rois = tbl.loc[tbl["representation"].eq("roi_pair")]
     choice = tbl.loc[tbl["representation"].eq("choice_firth")]
-    n_bands, n_views = len(const.BAND_NAMES), len(style.CORTICAL_VIEWS)
-    with style.apply_paper_panel_style():
-        fig = plt.figure(figsize=(7.2, 6.4))
-        gs = fig.add_gridspec(n_bands + 2, n_views, height_ratios=[*([0.55] * n_bands), 1.35, 1.2])
-        views = np.array(
-            [[fig.add_subplot(gs[r, c]) for c in range(n_views)] for r in range(n_bands)]
-        )
-        rows = ss_plot.cluster_map_rows(maps, "target", "mean_beta", _band_groups())
-        surface.render_surface_rows(
-            fig, views, rows, surfaces, sources, "Previous-hand carryover (dB)"
-        )
-        style.panel_label(views[0, 0], "a", offset_points=(-20.0, 6.0))
-
-        ax_roi = fig.add_subplot(gs[-2, :])
-        roi_lbls = [
-            f"{style.BAND_SYMBOLS[r.band]} {style.ROI_LABELS[r.target]}" for r in rois.itertuples()
-        ]
-        _draw_pretrial_forest(
-            ax_roi,
+    hand_col = style.PRETRIAL_CONTRAST_COLORS["prev_hand"]
+    panels = (
+        (
             rois,
-            roi_lbls,
+            [
+                f"{style.BAND_SYMBOLS[r.band]} {style.ROI_LABELS[r.target]}"
+                for r in rois.itertuples()
+            ],
             "Previous Right − Left hand, L − R power (dB)",
             "Cortical regions (L − R pairs)",
-            colors=[style.PRETRIAL_CONTRAST_COLORS["prev_hand"]] * len(rois),
-        )
-        style.panel_label(ax_roi, "b", offset_points=(-20.0, 6.0))
-
-        ax_ch = fig.add_subplot(gs[-1, 0:2])
-        ch_lbls = [style.CHOICE_SUBSET_LABELS[str(r.subset)] for r in choice.itertuples()]
-        _draw_pretrial_forest(
-            ax_ch,
+            [hand_col] * len(rois),
+        ),
+        (
             choice,
-            ch_lbls,
+            [style.CHOICE_SUBSET_LABELS[str(r.subset)] for r in choice.itertuples()],
             "Log-odds slope on M1/S1 β (L − R)",
             "Next-trial Right choice (Firth)",
-            colors=[style.CHOICE_CONTRAST_COLOR] * len(choice),
-        )
-        style.panel_label(ax_ch, "c", offset_points=(-20.0, 6.0))
-
-        ax_sent = fig.add_subplot(gs[-1, 2:4])
-        sent_lbls = [style.PRETRIAL_SENTINEL_LABELS[r.sentinel] for r in sent.itertuples()]
-        _draw_pretrial_forest(
-            ax_sent,
+            [style.CHOICE_CONTRAST_COLOR] * len(choice),
+        ),
+        (
             sent,
-            sent_lbls,
+            [style.PRETRIAL_SENTINEL_LABELS[r.sentinel] for r in sent.itertuples()],
             "Previous Right − Left sentinel effect",
             "Ocular & rim sentinels",
-            colors=[style.PRETRIAL_CONTRAST_COLORS["prev_hand"]] * len(sent),
-        )
-        style.panel_label(ax_sent, "d", offset_points=(-20.0, 6.0))
-        return style.save_panel(fig, out, "previous_hand_carryover")
+            [hand_col] * len(sent),
+        ),
+    )
+    return _pretrial_map_and_forests(
+        maps,
+        "Previous-hand carryover (dB)",
+        panels,
+        out,
+        "previous_hand_carryover",
+        surfaces,
+        sources,
+        height_in=6.4,
+    )
 
 
 def _overlay_expanded_bounds(

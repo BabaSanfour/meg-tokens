@@ -595,7 +595,6 @@ def _synthetic_individual_diffs_inputs(
 ) -> tuple[Any, ...]:
     """Shared synthetic behavioural profiles, SSM fits, projections, baselines, and kernel drops."""
     srcs, stems = SOURCES["beta"], ["4", "V1"]
-    adj4, adj2 = sparse.eye(4, format="csr"), sparse.eye(2, format="csr")
     dt_ms = np.linspace(500.0, 1200.0, N_SUB)
     sat_ms = np.array([100.0, 150.0, 120.0, 200.0, 180.0, 250.0, 220.0, 300.0])
     prof_beh = pd.DataFrame({"subject": subs, "mean_dt_ms": dt_ms, "sat_adjustment_ms": sat_ms})
@@ -632,69 +631,29 @@ def _synthetic_individual_diffs_inputs(
         "beta": {"times": t_dec, "fit_names": list(C.FIT_GROUP_QUERIES), "fit_scores": fit_scores}
     }
     naming = pd.DataFrame(
-        [
-            {
-                "band": "beta",
-                "component": 2,
-                "gate_status": "primary",
-                "candidate_label": "urgency",
-                "display_sign": 1.0,
-            },
-            {
-                "band": "beta",
-                "component": 1,
-                "gate_status": "primary",
-                "candidate_label": "choice",
-                "display_sign": 1.0,
-            },
-        ]
+        [("beta", 2, "primary", "urgency", 1.0), ("beta", 1, "primary", "choice", 1.0)],
+        columns=["band", "component", "gate_status", "candidate_label", "display_sign"],
     )
-    t_true = 0.2 + 0.001 * dt_ms
+    t_true, k_true = 0.2 + 0.001 * dt_ms, 0.5 + 0.003 * dt_ms
+    fast_b = np.stack([np.full((1, 4), 1.0 + t_true[i]) for i in range(N_SUB)])
+    slow_b = np.full((N_SUB, 1, 4), 1.0)
     run_base = {
-        "b_run_linear": np.power(
-            10.0,
-            np.concatenate(
-                [
-                    np.stack([np.full((1, 4), 1.0 + t_true[i]) for i in range(N_SUB)]),
-                    np.stack([np.full((1, 4), 1.0) for _ in range(N_SUB)]),
-                ]
-            ),
-        ),
+        "b_run_linear": np.power(10.0, np.concatenate([fast_b, slow_b])),
         "subject": subs + subs,
         "condition": [C.FAST_CONDITION] * N_SUB + [C.SLOW_CONDITION] * N_SUB,
         "bands": ["beta"],
         "sources": srcs,
     }
-    k_true = 0.5 + 0.003 * dt_ms
-    k_df = pd.DataFrame(
-        [
-            {
-                "subject": subs[i],
-                "band": "beta",
-                "representation": "roi_pair",
-                "target": "M1_S1",
-                "value": k_true[i],
-            }
-            for i in range(N_SUB)
-        ]
-        + [
-            {
-                "subject": subs[i],
-                "band": "beta",
-                "representation": "pair_180",
-                "target": st,
-                "value": k_true[i],
-            }
-            for i in range(N_SUB)
-            for st in stems
-        ]
-    )
+    k_rows = [(subs[i], "beta", "roi_pair", "M1_S1", k_true[i]) for i in range(N_SUB)] + [
+        (subs[i], "beta", "pair_180", st, k_true[i]) for i in range(N_SUB) for st in stems
+    ]
+    k_df = pd.DataFrame(k_rows, columns=["subject", "band", "representation", "target", "value"])
     inputs = ind.IndividualDiffsInputs(
         subjects=subs,
         sources=srcs,
         stems=stems,
-        adj_360=adj4,
-        adj_180=adj2,
+        adj_360=sparse.eye(4, format="csr"),
+        adj_180=sparse.eye(2, format="csr"),
         measure="db_run",
         n_permutations=40,
     )
@@ -1461,11 +1420,12 @@ def _synthetic_pretrial_features() -> pd.DataFrame:
         prev_cls: Any = np.nan
         for idx in range(1, 25):
             is_err = idx in err_set
-            elig = not (cond == C.FAST_CONDITION and idx == 8)
+            invalid_e2 = cond == C.FAST_CONDITION and idx == 8
+            elig = not invalid_e2
             cls = 2 if idx % 3 == 0 else (idx % 4)
             side = 1 if (idx + idx // 3 + (1 if cond == C.SLOW_CONDITION else 0)) % 2 == 0 else 2
-            dt = float(600.0 + 35.0 * idx + rng.uniform(-20.0, 20.0))
-            tok = "1" * 10 + "2" * 5 if (idx % 4) < 2 else "2" * 10 + "1" * 5
+            dt = np.nan if invalid_e2 else float(600.0 + 35.0 * idx + rng.uniform(-20.0, 20.0))
+            tok = "1" * 10 + "2" * 5 if (idx // 2) % 2 == 0 else "2" * 10 + "1" * 5
             rows.append(
                 {
                     "subject": "H01",
@@ -1493,84 +1453,73 @@ def _synthetic_pretrial_features() -> pd.DataFrame:
 
 def test_pretrial_history_designs_and_firth_exact():
     feats = _synthetic_pretrial_features()
-    meg_tr = feats[["trial_id"]].copy()
-    hist = pt.prepare_pretrial_history(meg_tr, feats, "H01")
-    # Fast errors at 2 (run-start), 4 (E-2=2 err), 6 (E-2=4 err), 10 (E-2=8 invalid),
-    # 14/18/22 (clean), Slow errors at 5/11/17/21 (all clean) -> 11 candidates, 7 retained.
-    assert hist["counts"]["local_candidates"] == 11
-    assert hist["counts"]["local_run_start"] == 1
-    assert hist["counts"]["local_e2_error"] == 2
-    assert hist["counts"]["local_e2_invalid"] == 1
-    assert hist["counts"]["local_retained"] == 7
-    assert hist["counts"]["local_meg_usable"] == 7
+    hist = pt.prepare_pretrial_history(feats[["trial_id"]].copy(), feats, "H01")
+    # Fast errors: 2 (run-start), 4/6 (E-2 err), 10 (E-2 invalid), 14/18/22 + Slow 5/11/17/21 clean.
+    assert [
+        hist["counts"][k] for k in ("local_candidates", "local_run_start", "local_e2_error")
+    ] == [
+        11,
+        1,
+        2,
+    ]
+    assert [
+        hist["counts"][k] for k in ("local_e2_invalid", "local_retained", "local_meg_usable")
+    ] == [
+        1,
+        7,
+        7,
+    ]
 
-    times = np.round(np.arange(-0.5, 0.01, 0.05), 4)
-    win = C.PRETRIAL_PRIMARY_WINDOW_S
-    n_tr, rng = len(feats), np.random.default_rng(23)
+    times, win = np.round(np.arange(-0.5, 0.01, 0.05), 4), C.PRETRIAL_PRIMARY_WINDOW_S
+    n_tr, rng, reg_rows = len(feats), np.random.default_rng(23), hist["reg_rows"]
     veog = rng.normal(0.0, 0.5, (n_tr, times.size))
-    # Build signed HEOG orthogonal to [1, c3a_base, eye_rms] on reg_rows so both post_error
-    # and prev_hand recover planted slopes simultaneously to machine precision.
-    reg_rows = hist["reg_rows"]
-    raw_heog = rng.normal(0.0, 0.4, n_tr)
-    rms_v = np.sqrt(np.mean(veog[:, (times >= -0.5) & (times <= -0.2)] ** 2, axis=1))
-    heog_c = raw_heog.copy()
-    x_orth = np.column_stack([np.ones(reg_rows.size), hist["c3a_base"], rms_v[reg_rows]])
-    q_orth, _ = np.linalg.qr(x_orth)
-    heog_c[reg_rows] -= q_orth @ (q_orth.T @ heog_c[reg_rows])
-    heog = np.broadcast_to(heog_c[:, None], (n_tr, times.size)).copy()
+    heog = np.broadcast_to(rng.normal(0.0, 0.4, n_tr)[:, None], (n_tr, times.size)).copy()
     z = np.zeros_like(veog)
-    sents = {"veog": veog, "heog": heog, "rim_65_100": z, "rim_110_140": z}
-    eye_by_w, sent_res = pt.subject_pretrial_sentinels(sents, hist, times, (win,))
-    eye_rms = eye_by_w[win]["rms"]
-    heog_s = eye_by_w[win]["heog_signed"]
-    # Re-orthogonalize heog_s against actual combined RMS so post_error_360 is exact.
-    x_orth2 = np.column_stack([np.ones(reg_rows.size), hist["c3a_base"], eye_rms[reg_rows]])
-    q2, _ = np.linalg.qr(x_orth2)
+    eye_by_w, sent_res = pt.subject_pretrial_sentinels(
+        {"veog": veog, "heog": heog, "rim_65_100": z, "rim_110_140": z}, hist, times, (win,)
+    )
+    eye_rms, heog_s = eye_by_w[win]["rms"], eye_by_w[win]["heog_signed"]
+    x_pe = np.column_stack([np.ones(reg_rows.size), hist["post_error_base"], eye_rms[reg_rows]])
+    q_pe, _ = np.linalg.qr(x_pe)
     h_eff = heog_s.copy()
-    h_eff[reg_rows] -= q2 @ (q2.T @ h_eff[reg_rows])
+    h_eff[reg_rows] -= q_pe @ (q_pe.T @ h_eff[reg_rows])
     z_indep = rng.normal(0.0, 0.5, n_tr)
-    q3, _ = np.linalg.qr(np.column_stack([x_orth2, h_eff[reg_rows]]))
-    z_indep[reg_rows] -= q3 @ (q3.T @ z_indep[reg_rows])
+    q_ph, _ = np.linalg.qr(np.column_stack([x_pe, h_eff[reg_rows]]))
+    z_indep[reg_rows] -= q_ph @ (q_ph.T @ z_indep[reg_rows])
 
-    prev_err = np.zeros(n_tr)
-    prev_right = np.zeros(n_tr)
-    prev_err[reg_rows] = hist["c3a_base"][:, 0]
-    prev_right[reg_rows] = hist["c3b_base"][:, 0]
+    prev_err, prev_right = np.zeros(n_tr), np.zeros(n_tr)
+    prev_err[reg_rows] = hist["post_error_base"][:, 0]
+    prev_right[reg_rows] = hist["prev_hand_base"][:, 0]
     y_360 = np.zeros((n_tr, 4), dtype=float)
     y_360[:, 0] = 1.5 * prev_err + 1.2 * prev_right + 2.0 * eye_rms + 3.0 * h_eff + z_indep
     y_360[:, 2] = 1.5 * prev_err + 2.0 * eye_rms
-    y_360[hist["local_next_rows"], 1] = (
-        y_360[hist["local_prev_rows"], 1]
-        + 0.8
-        + 1.5 * (eye_rms[hist["local_next_rows"]] - eye_rms[hist["local_prev_rows"]])
-    )
-    raw_db = np.broadcast_to(y_360[:, :, None], (n_tr, 4, times.size)).copy()
-    rois_180 = {"M1_S1": np.array([0]), "operculum_control": np.array([1])}
+    p_r, n_r = hist["local_prev_rows"], hist["local_next_rows"]
+    y_360[n_r, 1] = y_360[p_r, 1] + 0.8 + 1.5 * (eye_rms[n_r] - eye_rms[p_r])
     band_out = pt.subject_pretrial_band(
-        raw_db,
+        np.broadcast_to(y_360[:, :, None], (n_tr, 4, times.size)).copy(),
         hist,
         {win: {"rms": eye_rms, "heog_signed": h_eff}},
         times,
         (win,),
-        rois_180,
+        {"M1_S1": np.array([0]), "operculum_control": np.array([1])},
         pca_weights=np.array([[1.0, 0.0, 0.0, 0.0]]),
         pca_col_order=[0, 1, 2, 3],
         fit_choice=True,
     )
     w_out = band_out["windows"][win]
-    assert w_out["post_error_360"][0] == pytest.approx(1.5, abs=1e-5)
-    assert w_out["post_error_360"][2] == pytest.approx(1.5, abs=1e-5)
+    assert w_out["post_error_360"][[0, 2]] == pytest.approx([1.5, 1.5], abs=1e-5)
     assert w_out["post_error_pc"][0] == pytest.approx(1.5, abs=1e-5)
     assert w_out["error_neighbors_360"][1] == pytest.approx(0.8, abs=1e-5)
     assert w_out["prev_hand_180"][0] == pytest.approx(1.2, abs=1e-5)
-    # Firth choice logistic regression matches direct firth_logistic on both all and ambiguous.
-    m1_lr = y_360[:, 0] - y_360[:, 2]
     f_rows = hist["firth_rows"]
-    x_all = np.column_stack([m1_lr[f_rows], hist["firth_covs"], eye_rms[f_rows], h_eff[f_rows]])
-    keep_all = np.array([np.ptp(x_all[:, j]) > 0 for j in range(x_all.shape[1])])
-    exp_all = firth_logistic(hist["firth_choice_right"], x_all[:, keep_all])
+    p_f = (y_360[:, 0] - y_360[:, 2])[f_rows]
+    z_p = (p_f - p_f.mean()) / p_f.std(ddof=0)
+    x_all = np.column_stack(
+        [np.ones(f_rows.size), z_p, hist["firth_covs"], eye_rms[f_rows], h_eff[f_rows]]
+    )
+    exp_all = firth_logistic(x_all, hist["firth_choice_right"])
     assert band_out["choice"][win]["all"]["converged"]
-    assert band_out["choice"][win]["all"]["beta"] == pytest.approx(exp_all["coef"][1], abs=1e-9)
+    assert band_out["choice"][win]["all"]["beta"] == pytest.approx(exp_all["params"][1], abs=1e-9)
     assert band_out["choice"][win]["ambiguous"]["converged"]
     assert sent_res["effects"][win, "prev_hand"].shape == (len(C.PRETRIAL_SENTINEL_NAMES),)
 
