@@ -110,6 +110,7 @@ class _CellContext:
     adj_360: Any
     adj_180: Any
     stems: list[str]
+    pretrial_windows: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass
@@ -402,11 +403,7 @@ def _subject_band_pretrial(
     del raw_c
     raw_db = (10.0 * raw_dec).astype(np.float32)
     del raw_dec
-    weights, col_order = (
-        (ctx.feedback_basis[band][0], ctx.feedback_basis[band][2])
-        if ctx.feedback_basis and band in ctx.feedback_basis
-        else (None, None)
-    )
+    weights, _, col_order = ctx.feedback_basis[band]
     acc["pretrial"][band] = pretrial.subject_pretrial_band(
         raw_db,
         lk["pt_hist"],
@@ -440,18 +437,18 @@ def _subject_band_power(
         else inputs["centers"][band]
     )
     linear = read_band_power(path, band_idx, cortex)
+    if lock == "go" and ctx.pretrial_windows and lk["pt_hist"] is not None:
+        _subject_band_pretrial(linear, band, dec_times, lk, ctx, acc)
     container, _ = band_measure(
         linear,
         lk["tr"]["trial_id"],
         measure=ctx.config.measure,
         reference=ref,
     )
+    del linear
     power_dec, dropped = decimate_complete(container.data.to_numpy())
     power = power_dec.astype(np.float32)
     del container, power_dec
-    if lock == "go" and ctx.pretrial_windows and lk["pt_hist"] is not None:
-        _subject_band_pretrial(linear, band, dec_times, lk, ctx, acc)
-    del linear
     score_dropped = (
         int(lk["pc_dropped"][lk["pc_bands"][band]].sum()) if lk["pc_dropped"] is not None else pd.NA
     )
@@ -747,14 +744,8 @@ def _cell_power_batch(ctx: _CellContext) -> list[dict[str, Any]]:
         fb_basis = {
             b: (ctx.bundle["components"][b], ctx.bundle["mean"][b], idx_b[b]) for b in ctx.bands
         }
-    pretrial_windows: tuple[tuple[float, float], ...] = ()
     trial_features: pd.DataFrame | None = None
-    if not ctx.shift_s and ctx.cell in const.PRETRIAL_CELLS:
-        pretrial_windows = (
-            (const.PRETRIAL_PRIMARY_WINDOW_S, const.PRETRIAL_SUPP_WINDOW_S)
-            if ctx.cell == const.DEFAULT_STATE_SPACE_CELL
-            else (const.PRETRIAL_PRIMARY_WINDOW_S,)
-        )
+    if ctx.pretrial_windows:
         beh = DerivativeLayout(ctx.ss.behavior_root, task=ctx.ss.task)
         trial_features = read_trial_features(beh)
     sub_ctx = _SubjectContext(
@@ -767,7 +758,7 @@ def _cell_power_batch(ctx: _CellContext) -> list[dict[str, Any]]:
         rois_fb=rois_fb,
         single_trials=ctx.full,
         feedback_basis=fb_basis,
-        pretrial_windows=pretrial_windows,
+        pretrial_windows=ctx.pretrial_windows,
         trial_features=trial_features,
     )
     return run_task_batch(ctx.subjects, partial(_subject_power, ctx=sub_ctx), ctx.workers)
@@ -1235,18 +1226,13 @@ def _cell_pretrial_and_individual_diffs(
     emitter: _TableEmitter,
 ) -> None:
     """Emit pretrial post-error/carryover/choice tables and individual-difference tables."""
-    if not ctx.shift_s and ctx.cell in const.PRETRIAL_CELLS:
-        windows = (
-            (const.PRETRIAL_PRIMARY_WINDOW_S, const.PRETRIAL_SUPP_WINDOW_S)
-            if ctx.cell == const.DEFAULT_STATE_SPACE_CELL
-            else (const.PRETRIAL_PRIMARY_WINDOW_S,)
-        )
+    if ctx.pretrial_windows:
         pt_inputs = pretrial.PretrialInputs(
             sources=ctx.sources,
             stems=ctx.stems,
             adj_360=ctx.adj_360,
             adj_180=ctx.adj_180,
-            windows=windows,
+            windows=ctx.pretrial_windows,
             replicated=gates["replicated"],
             display_signs=gates["signs"],
             n_jobs=ctx.workers,
@@ -1266,7 +1252,7 @@ def _cell_pretrial_and_individual_diffs(
     drop_path = ctx.layout.table(
         "token_kernels", "participant_kernel_drop.tsv", ctx.cell, shift_s=ctx.shift_s
     )
-    kernel_drops = read_participant_kernel_drop(drop_path) if drop_path.is_file() else None
+    kernel_drops = read_participant_kernel_drop(drop_path)
     ind_inputs = ind.IndividualDiffsInputs(
         subjects=ctx.subjects,
         sources=ctx.sources,
@@ -1275,6 +1261,9 @@ def _cell_pretrial_and_individual_diffs(
         adj_180=ctx.adj_180,
         measure=ctx.ss.measure,
         shift_s=ctx.shift_s,
+        include_alpha_exploratory=(
+            ctx.cell == const.DEFAULT_STATE_SPACE_CELL and ctx.shift_s == 0.0
+        ),
     )
     ind_tables = ind.individual_diffs_tables(
         profile_beh,
@@ -1325,6 +1314,15 @@ def _run_cell(
     subjects = bundle["subjects"]
     if ss.subjects and list(ss.subjects) != subjects:
         raise ValueError(f"config subjects {list(ss.subjects)} differ from Step 2 {subjects}")
+    pretrial_windows = (
+        (const.PRETRIAL_PRIMARY_WINDOW_S, const.PRETRIAL_SUPP_WINDOW_S)
+        if not shift_s and cell == const.DEFAULT_STATE_SPACE_CELL
+        else (
+            (const.PRETRIAL_PRIMARY_WINDOW_S,)
+            if not shift_s and cell in const.PRETRIAL_CELLS
+            else ()
+        )
+    )
     ctx = _CellContext(
         **_cortical_parcels(ss, subjects[0]),
         config=config,
@@ -1342,6 +1340,7 @@ def _run_cell(
         subjects=subjects,
         ref_components=ref_components,
         ref_sources=ref_sources,
+        pretrial_windows=pretrial_windows,
     )
     emitter = _TableEmitter(layout=layout, cell=cell, shift_s=shift_s)
     gates = _cell_component_gates(ctx, emitter)

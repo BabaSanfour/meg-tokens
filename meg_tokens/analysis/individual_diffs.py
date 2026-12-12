@@ -19,7 +19,7 @@ import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import roi_tags
 from meg_tokens.analysis.state_space_regional import rois_360
-from meg_tokens.behavior.math.inference import ols_slope_summary
+from meg_tokens.behavior.math.inference import finite_mean, ols_slope_summary
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
 
@@ -35,6 +35,7 @@ class IndividualDiffsInputs:
     adj_180: Any
     measure: str
     shift_s: float = 0.0
+    include_alpha_exploratory: bool = False
     seed: int = const.INDIVIDUAL_DIFFS_SEED
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS
 
@@ -44,24 +45,21 @@ def _urgency_rates(
     fits_by_subject: Mapping[str, pd.DataFrame],
     *,
     configuration: str | None = None,
-) -> tuple[np.ndarray, int]:
-    """Mean inverse positive ``urgency_scale`` across converged Fast and Slow urgency fits."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """Mean inverse positive ``urgency_scale`` and per-subject boundary-hit counts."""
     rates = np.full(len(subjects), np.nan, dtype=float)
-    boundary_hits = 0
+    boundary_hits = np.zeros(len(subjects), dtype=int)
     for idx, sub in enumerate(subjects):
-        df = fits_by_subject.get(sub)
-        if df is None or df.empty:
-            continue
+        df = fits_by_subject[sub]
         sub_df = df.loc[
             df["model"].eq(const.URGENCY_MODEL)
             & df["condition"].isin(const.TASK_CONDITION_KEYS)
             & df["converged"].astype(bool)
         ]
-        if configuration is not None and "configuration" in sub_df:
+        if configuration is not None:
             sub_df = sub_df.loc[sub_df["configuration"].eq(configuration)]
-        if "boundary_parameters" in sub_df:
-            hits = sub_df["boundary_parameters"].fillna("").astype(str)
-            boundary_hits += int(hits.str.contains("urgency_scale").sum())
+        hits = sub_df["boundary_parameters"].fillna("").astype(str)
+        boundary_hits[idx] = int(hits.str.contains("urgency_scale").sum())
         scales = sub_df.set_index("condition")["urgency_scale"].astype(float)
         if all(sp in scales.index for sp in const.TASK_CONDITION_KEYS):
             pair = np.array([scales[sp] for sp in const.TASK_CONDITION_KEYS], dtype=float)
@@ -162,36 +160,55 @@ def _tonic_baseline_maps(
         slow_m = (sub_arr == sub) & (cond_arr == const.SLOW_CONDITION)
         if not (fast_m.any() and slow_m.any()):
             continue
-        fast_mean = np.nanmean(log_p[fast_m], axis=0)
-        slow_mean = np.nanmean(log_p[slow_m], axis=0)
+        fast_mean = finite_mean(log_p[fast_m], axis=0)
+        slow_mean = finite_mean(log_p[slow_m], axis=0)
         for b_i, band in enumerate(bands):
             mean_maps[band][s_i] = 0.5 * (fast_mean[b_i] + slow_mean[b_i])
         if beta_idx >= 0 and m1_cols.size:
             t_vals[s_i] = float(
-                np.nanmean(fast_mean[beta_idx, m1_cols] - slow_mean[beta_idx, m1_cols])
+                finite_mean(fast_mean[beta_idx, m1_cols] - slow_mean[beta_idx, m1_cols])
             )
     return mean_maps, t_vals
 
 
 def _kernel_drop_values(
-    kernel_drops: pd.DataFrame | None,
+    kernel_drops: pd.DataFrame,
     subjects: Sequence[str],
     *,
     band: str,
     representation: str,
     targets: Sequence[str],
 ) -> np.ndarray:
-    """Extract participant x target array of 0-0.5 s C1 drops aligned to ``subjects``."""
-    out = np.full((len(subjects), len(targets)), np.nan, dtype=float)
-    if kernel_drops is None or kernel_drops.empty:
-        return out
+    """Extract participant x target array of 0-0.5 s token-kernel drops aligned to ``subjects``."""
     sub = kernel_drops.loc[
         kernel_drops["band"].eq(band) & kernel_drops["representation"].eq(representation)
     ]
     if sub.empty:
-        return out
+        return np.full((len(subjects), len(targets)), np.nan, dtype=float)
     piv = sub.pivot(index="subject", columns="target", values="value")
     return piv.reindex(index=list(subjects), columns=list(targets)).to_numpy(dtype=float)
+
+
+def _select_choice_or_evidence(
+    naming_df: pd.DataFrame,
+    projections: Mapping[str, Mapping[str, Any]],
+    band: str,
+    n_sub: int,
+    shift_s: float,
+) -> dict[str, Any]:
+    """Select the primary ``choice`` component for ``band``, else ``evidence``, else unavailable."""
+    sel = _select_primary_target(
+        naming_df, projections, band, "choice", _choice_sep_values, shift_s
+    )
+    if sel is None:
+        sel = _select_primary_target(
+            naming_df, projections, band, "evidence", _choice_sep_values, shift_s
+        )
+    return (
+        {**sel, "available": True, "reason": ""}
+        if sel is not None
+        else _unavailable_target(n_sub, "no_primary_choice_or_evidence_component", band=band)
+    )
 
 
 def _unavailable_target(
@@ -216,7 +233,7 @@ def _assemble_targets(
     naming_df: pd.DataFrame,
     decision_projections: Mapping[str, Mapping[str, Any]],
     run_baselines: Mapping[str, Any] | None,
-    kernel_drops: pd.DataFrame | None,
+    kernel_drops: pd.DataFrame,
     inputs: IndividualDiffsInputs,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, np.ndarray]]:
     """Build U, T, K, S participant target vectors and tonic 360-parcel baseline maps."""
@@ -230,6 +247,8 @@ def _assemble_targets(
         )
         targets["T"] = _unavailable_target(n_sub, "unavailable_in_log10_cell", **t_meta)
     else:
+        if run_baselines is None:
+            raise ValueError(f"run_baselines is required for measure={inputs.measure!r}")
         u_sel = _select_primary_target(
             naming_df,
             decision_projections,
@@ -245,20 +264,15 @@ def _assemble_targets(
                 n_sub, "no_primary_urgency_component", band=const.INDIVIDUAL_DIFFS_U_BAND
             )
         )
-        if run_baselines is not None:
-            baseline_maps, t_vec = _tonic_baseline_maps(
-                run_baselines, inputs.subjects, inputs.sources
-            )
-            has_t = bool(np.isfinite(t_vec).sum() >= 3)
-            targets["T"] = {
-                "values": t_vec,
-                **t_meta,
-                "component": pd.NA,
-                "available": has_t,
-                "reason": "" if has_t else "insufficient_tonic_subjects",
-            }
-        else:
-            targets["T"] = _unavailable_target(n_sub, "missing_run_baselines", **t_meta)
+        baseline_maps, t_vec = _tonic_baseline_maps(run_baselines, inputs.subjects, inputs.sources)
+        has_t = bool(np.isfinite(t_vec).sum() >= 3)
+        targets["T"] = {
+            "values": t_vec,
+            **t_meta,
+            "component": pd.NA,
+            "available": has_t,
+            "reason": "" if has_t else "insufficient_tonic_subjects",
+        }
 
     k_vec = _kernel_drop_values(
         kernel_drops,
@@ -274,20 +288,10 @@ def _assemble_targets(
         "component": pd.NA,
         "source_label": const.INDIVIDUAL_DIFFS_K_TARGET,
         "available": has_k,
-        "reason": "" if has_k else "missing_kernel_drop",
+        "reason": "" if has_k else "insufficient_valid_subjects",
     }
-    s_band = const.INDIVIDUAL_DIFFS_S_BAND
-    s_sel = _select_primary_target(
-        naming_df, decision_projections, s_band, "choice", _choice_sep_values, inputs.shift_s
-    )
-    if s_sel is None:
-        s_sel = _select_primary_target(
-            naming_df, decision_projections, s_band, "evidence", _choice_sep_values, inputs.shift_s
-        )
-    targets["S"] = (
-        {**s_sel, "available": True, "reason": ""}
-        if s_sel is not None
-        else _unavailable_target(n_sub, "no_primary_choice_or_evidence_component", band=s_band)
+    targets["S"] = _select_choice_or_evidence(
+        naming_df, decision_projections, const.INDIVIDUAL_DIFFS_S_BAND, n_sub, inputs.shift_s
     )
     return targets, baseline_maps
 
@@ -316,33 +320,28 @@ def _fit_association_with_influence(
     }
 
 
-def _confirmatory_rows_for_config(
+def _association_rows(
     fit_configuration: str,
     predictors: Mapping[str, np.ndarray],
     targets: Mapping[str, Mapping[str, Any]],
     subjects: Sequence[str],
     *,
-    reused_rows: Mapping[tuple[str, str], dict[str, Any]] | None = None,
+    pred_names: Sequence[str],
+    target_names: Sequence[str],
 ) -> pd.DataFrame:
-    """Build all 12 predictor x target slots and apply BH across all 12 (unavailable -> p=1)."""
+    """Build unadjusted OLS + leave-one-out association rows for ``pred_names x target_names``."""
     w_map = {
         "U": const.INDIVIDUAL_DIFFS_WINDOW_S,
         "S": const.INDIVIDUAL_DIFFS_WINDOW_S,
+        const.INDIVIDUAL_DIFFS_ALPHA_TARGET: const.INDIVIDUAL_DIFFS_WINDOW_S,
         "K": const.TOKEN_KERNEL_DROP_WINDOW_S,
         "T": const.DB_RUN_BASELINE_S,
     }
     rows: list[dict[str, Any]] = []
-    for pred in const.INDIVIDUAL_DIFFS_PREDICTORS:
-        for tgt in const.INDIVIDUAL_DIFFS_TARGETS:
-            if reused_rows is not None and (pred, tgt) in reused_rows:
-                row = {**reused_rows[pred, tgt], "fit_configuration": fit_configuration}
-                row["_p_bh"] = (
-                    float(row["p"]) if row["available"] and np.isfinite(row["p"]) else 1.0
-                )
-                rows.append(row)
-                continue
+    for pred in pred_names:
+        x = predictors[pred]
+        for tgt in target_names:
             info = targets[tgt]
-            x = predictors[pred]
             y = info["values"]
             ok_pair = np.isfinite(x) & np.isfinite(y)
             available = (
@@ -358,8 +357,7 @@ def _confirmatory_rows_for_config(
                     "max_abs_loo_slope_change": np.nan,
                     "loo_influence_subject": "",
                 }
-            w0 = w_map[tgt][0]
-            w1 = w_map[tgt][1]
+            w0, w1 = w_map[tgt]
             rows.append(
                 {
                     "fit_configuration": fit_configuration,
@@ -376,41 +374,44 @@ def _confirmatory_rows_for_config(
                     "_p_bh": float(fit["p"]) if available and np.isfinite(fit["p"]) else 1.0,
                 }
             )
-    df = pd.DataFrame(rows)
-    df = grouped_p_adjust(df, ["fit_configuration"], p_col="_p_bh", q_col="q_fdr")
-    unavail = ~df["available"].astype(bool)
-    df.loc[unavail, ["p", "q_fdr"]] = np.nan
+    return pd.DataFrame(rows)
+
+
+def _adjust_association_family(raw_df: pd.DataFrame) -> pd.DataFrame:
+    """Apply BH across all slots in ``raw_df`` (unavailable -> p=1 internally, NaN in output)."""
+    df = grouped_p_adjust(raw_df, ["fit_configuration"], p_col="_p_bh", q_col="q_fdr")
+    df.loc[~df["available"].astype(bool), ["p", "q_fdr"]] = np.nan
+    df["component"] = df["component"].astype("Int64")
     return df.drop(columns=["_p_bh"])
 
 
 def _responder_map_tables(
     predictors: Mapping[str, np.ndarray],
     baseline_maps: Mapping[str, np.ndarray],
-    kernel_drops: pd.DataFrame | None,
+    kernel_drops: pd.DataFrame,
     bands: Sequence[str],
     inputs: IndividualDiffsInputs,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Spatial covariate-cluster permutation maps for 360-parcel baselines and 180-pair C1 drops."""
+    """Spatial covariate-cluster permutation maps for 360-parcel baselines and 180-pair drops."""
     seed_seq = np.random.SeedSequence(inputs.seed)
     specs: list[tuple[str, Sequence[str], Any, tuple[float, float], Mapping[str, np.ndarray]]] = []
     if inputs.measure == "db_run" and inputs.shift_s == 0.0 and baseline_maps:
         specs.append(
             ("region_360", inputs.sources, inputs.adj_360, const.DB_RUN_BASELINE_S, baseline_maps)
         )
-    if kernel_drops is not None and not kernel_drops.empty:
-        drop_maps = {
-            band: _kernel_drop_values(
-                kernel_drops,
-                inputs.subjects,
-                band=band,
-                representation="pair_180",
-                targets=inputs.stems,
-            )
-            for band in bands
-        }
-        specs.append(
-            ("pair_180", inputs.stems, inputs.adj_180, const.TOKEN_KERNEL_DROP_WINDOW_S, drop_maps)
+    drop_maps = {
+        band: _kernel_drop_values(
+            kernel_drops,
+            inputs.subjects,
+            band=band,
+            representation="pair_180",
+            targets=inputs.stems,
         )
+        for band in bands
+    }
+    specs.append(
+        ("pair_180", inputs.stems, inputs.adj_180, const.TOKEN_KERNEL_DROP_WINDOW_S, drop_maps)
+    )
     map_rows: list[dict[str, Any]] = []
     cl_rows: list[dict[str, Any]] = []
     for rep, labels, adj, win, by_band in specs:
@@ -476,9 +477,10 @@ def _profile_rows(
     source_label: str = "",
     available: bool | None = None,
     reason: str = "",
-    boundary_hits: int = 0,
+    boundary_hits: Sequence[int] | np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     """Build tidy participant profile rows for one behavioural predictor or neural target."""
+    hits_seq = [0] * len(subjects) if boundary_hits is None else boundary_hits
     return [
         {
             "subject": sub,
@@ -493,45 +495,32 @@ def _profile_rows(
             "unavailable_reason": (
                 ("" if np.isfinite(val) else "missing_predictor") if available is None else reason
             ),
-            "n_urgency_boundary_hits": boundary_hits,
+            "n_urgency_boundary_hits": int(hit),
         }
-        for sub, val in zip(subjects, values, strict=True)
+        for sub, val, hit in zip(subjects, values, hits_seq, strict=True)
     ]
 
 
-def individual_diffs_tables(
-    profile_beh: pd.DataFrame,
-    ssm_fits: Mapping[str, pd.DataFrame],
-    ssm_expanded: Mapping[str, pd.DataFrame] | None,
-    naming_df: pd.DataFrame,
-    decision_projections: Mapping[str, Mapping[str, Any]],
-    run_baselines: Mapping[str, Any] | None,
-    kernel_drops: pd.DataFrame | None,
-    bands: Sequence[str],
-    inputs: IndividualDiffsInputs,
-) -> dict[str, pd.DataFrame]:
-    """Assemble participant profiles, 12-slot confirmatory OLS, and covariate-cluster maps."""
-    beh_idx = profile_beh.set_index("subject").reindex(list(inputs.subjects))
-    rate_orig, hits_orig = _urgency_rates(inputs.subjects, ssm_fits)
-    predictors_orig = {
-        "mean_dt_ms": pd.to_numeric(beh_idx["mean_dt_ms"], errors="coerce").to_numpy(dtype=float),
-        "sat_adjustment_ms": pd.to_numeric(beh_idx["sat_adjustment_ms"], errors="coerce").to_numpy(
-            dtype=float
-        ),
-        "urgency_rate": rate_orig,
-    }
-    targets, baseline_maps = _assemble_targets(
-        naming_df, decision_projections, run_baselines, kernel_drops, inputs
-    )
-    profile_rows: list[dict[str, Any]] = []
+def _build_profile_table(
+    subjects: Sequence[str],
+    predictors_orig: Mapping[str, np.ndarray],
+    hits_orig: np.ndarray,
+    targets: Mapping[str, Mapping[str, Any]],
+    exp_rate: tuple[str, np.ndarray, np.ndarray] | None,
+) -> pd.DataFrame:
+    """Assemble tidy participant predictor and target rows across fit configurations."""
+    rows: list[dict[str, Any]] = []
     for pred, vals in predictors_orig.items():
-        hits = hits_orig if pred == "urgency_rate" else 0
-        profile_rows += _profile_rows(
-            inputs.subjects, "original", "predictor", pred, vals, boundary_hits=hits
+        hits = hits_orig if pred == "urgency_rate" else None
+        rows += _profile_rows(subjects, "original", "predictor", pred, vals, boundary_hits=hits)
+    if exp_rate is not None:
+        exp_cfg, rate_exp, hits_exp = exp_rate
+        rows += _profile_rows(
+            subjects, exp_cfg, "predictor", "urgency_rate", rate_exp, boundary_hits=hits_exp
         )
     for tgt, info in targets.items():
-        profile_rows += _profile_rows(
-            inputs.subjects,
+        rows += _profile_rows(
+            subjects,
             "original",
             "target",
             tgt,
@@ -542,39 +531,89 @@ def individual_diffs_tables(
             available=info["available"],
             reason=info["reason"],
         )
+    df = pd.DataFrame(rows)
+    df["component"] = df["component"].astype("Int64")
+    return df
 
-    orig_df = _confirmatory_rows_for_config("original", predictors_orig, targets, inputs.subjects)
-    conf_parts = [orig_df]
+
+def individual_diffs_tables(
+    profile_beh: pd.DataFrame,
+    ssm_fits: Mapping[str, pd.DataFrame],
+    ssm_expanded: Mapping[str, pd.DataFrame] | None,
+    naming_df: pd.DataFrame,
+    decision_projections: Mapping[str, Mapping[str, Any]],
+    run_baselines: Mapping[str, Any] | None,
+    kernel_drops: pd.DataFrame,
+    bands: Sequence[str],
+    inputs: IndividualDiffsInputs,
+) -> dict[str, pd.DataFrame]:
+    """Assemble participant profiles, 12-slot confirmatory OLS, optional alpha tests, and maps."""
+    beh_idx = profile_beh.set_index("subject").reindex(list(inputs.subjects))
+    rate_orig, hits_orig = _urgency_rates(inputs.subjects, ssm_fits)
+    predictors_orig = {
+        "mean_dt_ms": pd.to_numeric(beh_idx["mean_dt_ms"], errors="coerce").to_numpy(float),
+        "sat_adjustment_ms": pd.to_numeric(beh_idx["sat_adjustment_ms"], errors="coerce").to_numpy(
+            float
+        ),
+        "urgency_rate": rate_orig,
+    }
+    targets, baseline_maps = _assemble_targets(
+        naming_df, decision_projections, run_baselines, kernel_drops, inputs
+    )
+    all_targets, exploratory_df = dict(targets), pd.DataFrame()
+    preds, tgts = const.INDIVIDUAL_DIFFS_PREDICTORS, const.INDIVIDUAL_DIFFS_TARGETS
+    if inputs.include_alpha_exploratory:
+        a_tgt = const.INDIVIDUAL_DIFFS_ALPHA_TARGET
+        a_info = _select_choice_or_evidence(
+            naming_df,
+            decision_projections,
+            const.INDIVIDUAL_DIFFS_ALPHA_BAND,
+            len(inputs.subjects),
+            inputs.shift_s,
+        )
+        all_targets[a_tgt] = a_info
+        exploratory_df = _adjust_association_family(
+            _association_rows(
+                "original",
+                predictors_orig,
+                {a_tgt: a_info},
+                inputs.subjects,
+                pred_names=preds,
+                target_names=(a_tgt,),
+            )
+        )
+    orig_raw = _association_rows(
+        "original", predictors_orig, targets, inputs.subjects, pred_names=preds, target_names=tgts
+    )
+    conf_parts, exp_rate_info = [_adjust_association_family(orig_raw)], None
     if ssm_expanded:
         exp_cfg = const.INDIVIDUAL_DIFFS_EXPANDED_CONFIG
         rate_exp, hits_exp = _urgency_rates(inputs.subjects, ssm_expanded, configuration=exp_cfg)
-        profile_rows += _profile_rows(
-            inputs.subjects, exp_cfg, "predictor", "urgency_rate", rate_exp, boundary_hits=hits_exp
+        exp_rate_info = (exp_cfg, rate_exp, hits_exp)
+        exp_rate = _association_rows(
+            exp_cfg,
+            {**predictors_orig, "urgency_rate": rate_exp},
+            targets,
+            inputs.subjects,
+            pred_names=("urgency_rate",),
+            target_names=tgts,
         )
-        reused = {
-            (str(r["predictor"]), str(r["target"])): r
-            for r in orig_df.to_dict("records")
-            if r["predictor"] != "urgency_rate"
-        }
-        exp_preds = {**predictors_orig, "urgency_rate": rate_exp}
+        other = orig_raw.loc[orig_raw["predictor"].ne("urgency_rate")].assign(
+            fit_configuration=exp_cfg
+        )
         conf_parts.append(
-            _confirmatory_rows_for_config(
-                exp_cfg, exp_preds, targets, inputs.subjects, reused_rows=reused
-            )
+            _adjust_association_family(pd.concat([other, exp_rate], ignore_index=True))
         )
-
-    profile_df = pd.DataFrame(profile_rows)
-    if "component" in profile_df:
-        profile_df["component"] = profile_df["component"].astype("Int64")
-    conf_df = pd.concat(conf_parts, ignore_index=True)
-    if "component" in conf_df:
-        conf_df["component"] = conf_df["component"].astype("Int64")
+    profile_df = _build_profile_table(
+        inputs.subjects, predictors_orig, hits_orig, all_targets, exp_rate_info
+    )
     maps_df, clusters_df = _responder_map_tables(
         predictors_orig, baseline_maps, kernel_drops, bands, inputs
     )
     return {
         "individual_neural_profile": profile_df,
-        "confirmatory_correlations": conf_df,
+        "confirmatory_correlations": pd.concat(conf_parts, ignore_index=True),
+        "exploratory_correlations": exploratory_df,
         "regional_pretrial_correlations": maps_df,
         "regional_pretrial_clusters": clusters_df,
     }
