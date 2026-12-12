@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from coco_pipe.dim_reduction import window_mask
 import numpy as np
 import pandas as pd
 
@@ -21,7 +22,13 @@ from meg_tokens.behavior.features import (
 )
 from meg_tokens.behavior.math.probability import tokens_seen_at_decision
 from meg_tokens.behavior.trials import scorable_mask
-from meg_tokens.core.constants import LATENT_MODELS, SSM_PREDICTION_COLUMNS, URGENCY_MODEL
+from meg_tokens.core.constants import (
+    COMMITMENT_SHIFT_WINDOW_S,
+    LATENT_MODELS,
+    SSM_PREDICTION_COLUMNS,
+    URGENCY_MODEL,
+    WINDOW_TOL_S,
+)
 
 
 def _join_ssm_predictions(
@@ -267,10 +274,27 @@ def spd_at_shift(
     return out
 
 
+def shift_time_window(
+    times: np.ndarray, shift_s: float = 0.0, *, decimate_factor: int = 1
+) -> tuple[np.ndarray, np.ndarray]:
+    """Shift ``times`` by ``-shift_s`` (with optional decimation) and return ``(shifted, mask)``."""
+    arr = np.asarray(times, dtype=float)
+    if decimate_factor > 1:
+        arr = arr[::decimate_factor]
+    shifted = arr - float(shift_s)
+    keep = (
+        window_mask(shifted, COMMITMENT_SHIFT_WINDOW_S, tol=WINDOW_TOL_S)
+        if shift_s
+        else np.ones(shifted.size, dtype=bool)
+    )
+    return shifted, keep
+
+
 __all__ = [
     "join_stage1_token_times",
     "join_trial_table",
     "nearest_samples",
+    "shift_time_window",
     "spd_at_shift",
     "trial_latent_time_courses",
 ]

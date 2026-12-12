@@ -100,10 +100,19 @@ def cluster_rows(
     return [{**prefix, **row} for row in table.to_dict("records")]
 
 
-def pair_difference(power: np.ndarray) -> np.ndarray:
-    """Left minus right parcel power: ``(n, 360, T)`` to ``(n, T, 180)``."""
-    half = power.shape[1] // 2
-    return np.swapaxes(power[:, :half] - power[:, half:], 1, 2)
+def pair_difference(power: np.ndarray, *, axis: int = 1) -> np.ndarray:
+    """Left minus right parcel power along ``axis``.
+
+    With the default ``axis=1``, converts ``(n, 360, T)`` to ``(n, T, 180)``.
+    """
+    ax = axis % power.ndim
+    half = power.shape[ax] // 2
+    left = [slice(None)] * power.ndim
+    right = [slice(None)] * power.ndim
+    left[ax] = slice(None, half)
+    right[ax] = slice(half, 2 * half)
+    diff = power[tuple(left)] - power[tuple(right)]
+    return np.swapaxes(diff, 1, 2) if axis == 1 and power.ndim == 3 else diff
 
 
 def hemisphere_lateralization(

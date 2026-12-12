@@ -25,6 +25,7 @@ from scipy import stats
 import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import cluster_rows, fit_log_dt_slope
+from meg_tokens.analysis.trials import shift_time_window
 from meg_tokens.behavior.math.inference import (
     finite_mean,
     group_adjusted_mean,
@@ -682,12 +683,7 @@ def compute_lock_timecourse_clusters(
     rows: list[dict[str, Any]] = []
     for band, comps in replicated_components.items():
         proj = projections_by_band[band]
-        times = np.asarray(proj["times"], dtype=float) - time_shift_s
-        t_mask = (
-            window_mask(times, const.COMMITMENT_SHIFT_WINDOW_S, tol=const.WINDOW_TOL_S)
-            if time_shift_s
-            else np.ones(times.size, dtype=bool)
-        )
+        times, t_mask = shift_time_window(proj["times"], time_shift_s)
         contrasts = _lock_contrasts(lock, proj, t_mask, times[t_mask], eval_windows_s)
         for comp in comps:
             sign = 1.0 if display_signs is None else display_signs.get((band, comp), 1.0)
