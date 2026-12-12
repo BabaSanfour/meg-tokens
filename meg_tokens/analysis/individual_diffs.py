@@ -79,7 +79,7 @@ def _urgency_rise_values(
     t_win = times[w_mask]
     f_idx = index_by_name(proj["fit_names"])
     cols = [f_idx[name] for name in const.FIT_GROUP_QUERIES]
-    arr = sign * np.asarray(proj["fit_scores"], dtype=float)[:, cols, :, comp - 1][:, :, w_mask]
+    arr = sign * np.asarray(proj["fit_scores"], dtype=float)[..., comp - 1][:, cols][:, :, w_mask]
     out = np.full(arr.shape[0], np.nan, dtype=float)
     if t_win.size < 2:
         return out
@@ -96,7 +96,7 @@ def _choice_sep_values(
     times = np.asarray(proj["times"], dtype=float) - float(shift_s)
     w_mask = window_mask(times, const.INDIVIDUAL_DIFFS_WINDOW_S, tol=const.WINDOW_TOL_S)
     f_idx = index_by_name(proj["fit_names"])
-    scores = sign * np.asarray(proj["fit_scores"], dtype=float)[:, :, w_mask, comp - 1]
+    scores = sign * np.asarray(proj["fit_scores"], dtype=float)[..., comp - 1][:, :, w_mask]
     fr = scores[:, f_idx["fast-right"]]
     fl = scores[:, f_idx["fast-left"]]
     sr = scores[:, f_idx["slow-right"]]
