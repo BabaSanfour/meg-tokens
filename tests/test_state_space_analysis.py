@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -754,8 +756,9 @@ def test_token_kernel_press_correction_and_eye_fixture_exact():
     dirs_list = []
     e_tok = -0.70
     t_enter = 2000.0
-    # Token 0 at -0.70 s; remaining 14 tokens spaced well past +0.60 s (> -0.10 s) or after window.
-    t_times = [t_enter + 1000.0 * e_tok] + [t_enter + 100.0 * k for k in range(1, 15)]
+    # Token 0 at -0.70 s; the other 14 follow the press 170 ms apart (the Slow spacing), outside
+    # token 0's window and with at most three following tokens per window.
+    t_times = [t_enter + 1000.0 * e_tok] + [t_enter + 170.0 * k for k in range(1, 15)]
     idx = 1
     for cond in C.TASK_CONDITIONS:
         for side, d0_seq in ((1, (1, 1, 1, 2)), (2, (1, 2, 2, 2))):
@@ -994,25 +997,38 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     dec_360 = np.zeros((N_SUB, 2, t_ct.size, 4), dtype=float)
     dec_360[:, :, :, 0] = dec_curve[:, None, :]
     dec_360[:, :, :, 1] = dec_curve[:, None, :]
+    shift_targets = {
+        "region_360": ["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"],
+        "pair_180": ["4", "FOP4"],
+        "roi_pair": ["M1_S1", "operculum_control"],
+    }
+    shift0_reliable = {
+        ("beta", rep, target, hand): (rep, target, hand) == ("roi_pair", "M1_S1", "right")
+        for rep, targets in shift_targets.items()
+        for target in targets
+        for hand in C.COMMITMENT_TIMING_HANDS
+    }
     shift_inputs = ct.TimingInputs(
         subjects=[f"H{s + 1:02d}" for s in S],
-        sources=["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"],
-        stems=["4", "FOP4"],
+        sources=shift_targets["region_360"],
+        stems=shift_targets["pair_180"],
         adj_360=sparse.eye(4, format="csr"),
         adj_180=sparse.eye(2, format="csr"),
         n_permutations=20,
         min_valid=6,
-        enter_reliability={
-            ("beta", "roi_pair", "M1_S1", "right"): True,
-            ("beta", "roi_pair", "operculum_control", "right"): False,
-        },
+        enter_reliability=shift0_reliable,
     )
-    sh_out = ct.commitment_timing_tables(
+    shift_args = (
         {("beta", "decision"): {"region_360": dec_360, "pair_180": dec_360[..., :2]}},
         {"decision": t_ct},
         np.column_stack([0.44 + dm_r, 0.44 - dm_r]),
-        shift_inputs,
     )
+    sh_out = ct.commitment_timing_tables(*shift_args, shift_inputs)
+    incomplete = {k: v for k, v in shift0_reliable.items() if k[1] != "pair_180"}
+    with pytest.raises(KeyError, match="lacks targets"):
+        ct.commitment_timing_tables(
+            *shift_args, dataclasses.replace(shift_inputs, enter_reliability=incomplete)
+        )
     sh_reg = sh_out["lag_regression_regional"]
     sh_m1 = sh_reg.query(
         "representation == 'roi_pair' and target == 'M1_S1' and hand == 'right' and null_slope == 0"
@@ -1044,12 +1060,12 @@ def test_choice_versus_evidence_four_planted_types_exact():
     e_fast = np.array([*t_pre, *t_post_pm, *t_fast_post])
     t_tok_slow = [t_enter + 1000.0 * val for val in e_slow]
     t_tok_fast = [t_enter + 1000.0 * val for val in e_fast]
-    tails = (
-        (1, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1),
-        (1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2),
-        (2, 1, 1, 2, 2, 1, 1, 2, 2, 1, 1, 2),
-        (2, 2, 2, 1, 1, 2, 2, 1, 1, 2, 2, 1),
-    )
+    # An irregular post-press sequence and its mirror, each after both directions of the token at
+    # -0.30 s: the focal direction is identifiable after the press, independent of later tokens,
+    # and every token averages to zero within each speed x hand group (press-mean correction).
+    post_a = (2, 2, 1, 1, 1, 2, 1, 2, 2, 2, 1)
+    post_b = tuple(3 - d for d in post_a)
+    tails = tuple((first, *post) for post in (post_a, post_b) for first in (1, 2))
     rows = []
     tt_map = {C.FAST_CONDITION: [], C.SLOW_CONDITION: []}
     idx_map = {C.FAST_CONDITION: [], C.SLOW_CONDITION: []}
@@ -1232,3 +1248,14 @@ def test_choice_versus_evidence_four_planted_types_exact():
     assert exp_cr_pre < 0.0
     assert cr_sum.loc[2, "pre_mean"] == pytest.approx(exp_cr_pre, abs=1e-9)
     assert cr_sum.loc[4, "pre_mean"] == pytest.approx(exp_cr_pre, abs=1e-9)
+    # Curves: one row per component and sample; the categorical choice stays at 0 before
+    # commitment; the visual transient follows each token (-1 at the early leader, +1 next).
+    cr_curves = cr_out["crossing_curves"]
+    grid = cr_subs[0]["times"]
+    assert len(cr_curves) == 4 * grid.size
+    assert (cr_curves["n_subjects"] == N_SUB).all()
+    pc1_curve = cr_curves.query("component == 1")["mean_score"].to_numpy()
+    np.testing.assert_allclose(pc1_curve, 0.0, atol=1e-9)
+    pc3 = cr_curves.query("component == 3").set_index("t_s")["mean_score"]
+    assert pc3.loc[-0.32] == pytest.approx(-scales.mean(), abs=1e-9)
+    assert pc3.loc[-0.12] == pytest.approx(scales.mean(), abs=1e-9)
