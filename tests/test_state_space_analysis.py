@@ -12,10 +12,12 @@ import pytest
 from scipy import sparse, stats
 
 from meg_tokens.analysis import (
+    commitment_timing as ct,
     evidence_regressors as ev,
     lateralization as lat,
     state_space_regional as reg,
     state_space_stats as ss,
+    token_kernels as tk,
     trials as tr_mod,
 )
 from meg_tokens.behavior.features import design_spd_at_decision
@@ -468,10 +470,104 @@ def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
     return out
 
 
+def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
+    srcs = ["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"]
+    stems = ["4", "FOP4"]
+    adj4, adj2 = sparse.eye(4, format="csr"), sparse.eye(2, format="csr")
+    lags = np.round(np.linspace(-0.10, 0.60, 15), 6)
+    n_lag = lags.size
+    lh_drop = 1.5 + 0.05 * S[:, None, None]
+    b_pre = np.zeros((N_SUB, n_lag, 4))
+    b_post = np.zeros((N_SUB, n_lag, 4))
+    b_slow = np.zeros((N_SUB, n_lag, 4))
+    b_pre[:, :, :2] = 0.5 + lh_drop
+    b_post[:, :, :2] = 0.5
+    b_slow[:, :, :2] = 0.2 + 0.02 * S[:, None, None]
+    tk_band = {
+        "betas": {"pre": b_pre, "post": b_post, "post_premove": b_post, "after_press_slow": b_slow},
+        "n_events": {p: np.full(N_SUB, 40, dtype=int) for p in C.TOKEN_KERNEL_PERIODS},
+        "n_correction_excluded": {p: np.zeros(N_SUB, dtype=int) for p in C.TOKEN_KERNEL_PERIODS},
+        "n_epoch_excluded": np.zeros(N_SUB, dtype=int),
+    }
+    sent_b = {
+        p: np.full((N_SUB, n_lag, 4), 0.1) + 0.01 * S[:, None, None] for p in C.TOKEN_KERNEL_PERIODS
+    }
+    sent_res = {**tk_band, "betas": sent_b}
+    pc_b = {
+        "pre": np.full((N_SUB, n_lag, 3), 2.0) + 0.05 * S[:, None, None],
+        "post": np.full((N_SUB, n_lag, 3), 0.5),
+        "post_premove": np.full((N_SUB, n_lag, 3), 0.5),
+        "after_press_slow": np.full((N_SUB, n_lag, 3), 0.1),
+    }
+    pc_res = {**tk_band, "betas": pc_b}
+    signs = {("beta", c): 1.0 for c in (1, 2, 3)}
+    tk_tbls = tk.token_kernel_tables(
+        {"beta": tk_band},
+        sent_res,
+        lags,
+        subs,
+        srcs,
+        stems,
+        adj4,
+        adj2,
+        "dss",
+        pc_by_band={"beta": pc_res},
+        replicated=REPLICATED,
+        display_signs=signs,
+        n_permutations=80,
+    )
+    t_ct = np.round(np.arange(-1.20, 0.801, 0.01), 6)
+    base_r = np.linspace(0.36, 0.52, N_SUB)
+    base_l = np.linspace(0.38, 0.48, N_SUB) + np.array([0.02, -0.02] * (N_SUB // 2))
+    bases = np.column_stack([base_r, base_l])
+    # Parcel 0 ("4"): commitment-locked (enter slope -1, decision slope 0).
+    # Parcel 1 ("FOP4"): press-locked (enter slope 0, decision slope +1).
+    reg_en = np.zeros((N_SUB, 2, t_ct.size, 4), dtype=float)
+    reg_dec = np.zeros((N_SUB, 2, t_ct.size, 4), dtype=float)
+    for h_i in range(2):
+        dm = bases[:, h_i] - bases[:, h_i].mean()
+        c_en = np.exp(-(((t_ct[None, :] + dm[:, None] + 0.25) / 0.12) ** 2))
+        c_dec = np.exp(-(((t_ct[None, :] + 0.25) / 0.12) ** 2))
+        p_en = np.exp(-(((t_ct[None, :] + 0.10) / 0.12) ** 2))
+        p_dec = np.exp(-(((t_ct[None, :] - dm[:, None] + 0.10) / 0.12) ** 2))
+        reg_en[:, h_i, :, 0], reg_en[:, h_i, :, 1] = c_en, p_en
+        reg_dec[:, h_i, :, 0], reg_dec[:, h_i, :, 1] = c_dec, p_dec
+    pair_en = reg_en[:, :, :, :2].copy()
+    pair_dec = reg_dec[:, :, :, :2].copy()
+    pc_en = np.stack([reg_en[:, :, :, 0], reg_en[:, :, :, 1], reg_en[:, :, :, 0]], axis=-1)
+    pc_dec = np.stack([reg_dec[:, :, :, 0], reg_dec[:, :, :, 1], reg_dec[:, :, :, 0]], axis=-1)
+    ct_tbls = ct.commitment_timing_tables(
+        {
+            ("beta", "enter"): {"region_360": reg_en, "pair_180": pair_en},
+            ("beta", "decision"): {"region_360": reg_dec, "pair_180": pair_dec},
+        },
+        {"enter": t_ct, "decision": t_ct},
+        bases,
+        subs,
+        srcs,
+        stems,
+        adj4,
+        adj2,
+        pc_curves={("beta", "enter"): pc_en, ("beta", "decision"): pc_dec},
+        replicated=REPLICATED,
+        display_signs=signs,
+        n_permutations=80,
+        min_valid=6,
+    )
+    return {
+        **{f"token_kernels/{k}": v for k, v in tk_tbls.items()},
+        **{f"commitment_timing/{k}": v for k, v in ct_tbls.items()},
+    }
+
+
 def regional_tables() -> dict[str, Any]:
-    """Planted geometry, tonic, feedback, pre-press DT, and decisive-token tables."""
+    """Planted geometry, tonic, feedback, pre-press, decisive, kernel, and timing tables."""
     subs = [f"H{s + 1:02d}" for s in S]
-    return {**_geometry_fixture_tables(subs), **_regional_power_fixture_tables(subs)}
+    return {
+        **_geometry_fixture_tables(subs),
+        **_regional_power_fixture_tables(subs),
+        **_kernels_and_timing_fixture_tables(subs),
+    }
 
 
 def test_geometry_and_tonic_tables_exact():
@@ -621,3 +717,208 @@ def test_evidence_slopes_and_pre_movement_choice_exact():
     pc1 = pre_ch.query("component == 1")
     assert pc1["main_choice_rl_pass"].all() and pc1["choice_rl_pass"].all()
     assert pc1["main_choice_err_ch_pass"].all() and pc1["choice_err_ch_pass"].all()
+
+
+def test_token_kernel_press_correction_and_eye_fixture_exact():
+    # Exact fixture (map §5): 4 trials per speed x hand, Right +++-, Left +--- (r(d, h) = 0.5),
+    # fixed token latency -0.70 s, planted K(tau) = 2 + tau, H_R(q) = 5 + 3q, H_L(q) = -4 + q^2.
+    q = np.round(np.arange(-1.5, 2.001, 0.01), 6)
+    lags = np.round(np.arange(-0.10, 0.601, 0.01), 6)
+    planted_k = 2.0 + lags
+    rows, tt_list, dirs_list = [], [], []
+    e_tok = -0.70
+    t_enter = 2000.0
+    # Token 0 at -0.70 s; remaining 14 tokens spaced well past +0.60 s (> -0.10 s) or after window.
+    t_times = [t_enter + 1000.0 * e_tok] + [t_enter + 100.0 * k for k in range(1, 15)]
+    idx = 1
+    for cond in C.TASK_CONDITIONS:
+        for side, d0_seq in ((1, (1, 1, 1, 2)), (2, (1, 2, 2, 2))):
+            for d0 in d0_seq:
+                rows.append(
+                    {
+                        "condition": cond,
+                        "run": 1,
+                        "nTrialIndex": idx,
+                        "choice_side": side,
+                        "primary_analysis_eligible": True,
+                        "design_time_alignment_valid": True,
+                        "token_log_short": False,
+                        "motor_baseline_ms": 400.0,
+                        "token_directions": str(d0) + "1" * 14,
+                    }
+                )
+                tt_list.append(t_times)
+                dirs_list.append(1.0 if d0 == 1 else -1.0)
+                idx += 1
+    trials = pd.DataFrame(rows)
+    beh = {
+        (cond, 1): pd.DataFrame(
+            {
+                "nTrialIndex": trials.loc[trials["condition"].eq(cond), "nTrialIndex"],
+                "tTime": [t_times] * 8,
+                "tEnterTarget": t_enter,
+            }
+        )
+        for cond in C.TASK_CONDITIONS
+    }
+    events = tk.prepare_token_events(trials, beh, q, shift_s=0.0)
+    pre_idx = np.flatnonzero(events["periods"]["pre"])
+    assert pre_idx.size == 16
+    # Build press-locked curves with H_R(q), H_L(q), speed offset, and planted token kernel K(tau).
+    power = np.zeros((16, q.size, 2), dtype=float)
+    win_idx = np.rint((e_tok + lags - q[0]) / 0.01).astype(int)
+    for i in range(16):
+        h_curve = 5.0 + 3.0 * q if trials.loc[i, "choice_side"] == 1 else -4.0 + q**2
+        sp_off = 1.2 if trials.loc[i, "condition"] == C.FAST_CONDITION else -0.8
+        power[i, :, 0] = h_curve + sp_off
+        power[i, win_idx, 0] += dirs_list[i] * planted_k
+        power[i, :, 1] = power[i, :, 0]
+    orig_copy = power.copy()
+
+    # Zero eye traces: constant eye columns dropped; recover K(tau) = 2 + tau to 1e-10.
+    zero_sent = {name: np.zeros((16, q.size), dtype=float) for name in C.SENTINEL_NAMES}
+    res_zero = tk.subject_token_kernels(
+        power, trials, events, eye_covariates=tk.prepare_eye_covariates(zero_sent, trials, events)
+    )
+    np.testing.assert_allclose(res_zero["betas"]["pre"][:, 0], planted_k, atol=1e-10)
+    np.testing.assert_array_equal(power, orig_copy)
+
+    # Non-zero eye traces independent of focal direction: leave K(tau) unchanged (with or without
+    # an added eye confound). Within each 4-trial cell, weights sum to 0 on identical-dir trials.
+    heog_w = np.tile([1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0], 2)
+    veog_w = np.tile([1.0, -0.5, -0.5, 0.0, 0.0, 1.0, -0.5, -0.5], 2)
+    heog = np.outer(heog_w, np.cos(2.0 * np.pi * q))
+    veog = np.outer(veog_w, np.sin(2.0 * np.pi * q))
+    sent_nz = {
+        "veog": veog,
+        "heog": heog,
+        "rim_65_100": zero_sent["veog"],
+        "rim_110_140": zero_sent["veog"],
+    }
+    eye_cov = tk.prepare_eye_covariates(sent_nz, trials, events)
+    res_indep = tk.subject_token_kernels(power, trials, events, eye_covariates=eye_cov)
+    np.testing.assert_allclose(res_indep["betas"]["pre"][:, 0], planted_k, atol=1e-10)
+    power_eye = power.copy()
+    power_eye[:, :, 0] += 3.0 * heog + 1.5 * veog
+    res_eye = tk.subject_token_kernels(power_eye, trials, events, eye_covariates=eye_cov)
+    np.testing.assert_allclose(res_eye["betas"]["pre"][:, 0], planted_k, atol=1e-10)
+
+    # Clock sign q = t - m + delta and C2 original curves preserved.
+    assert np.isclose((-0.30) - 0.40 + 0.0, e_tok, atol=1e-12)
+    c2_curves = ct.participant_timing_curves(np.swapaxes(power, 1, 2), trials)
+    assert np.isclose(c2_curves["region_360"][0, 0, 0], 5.0 + 3.0 * q[0] + 0.2, atol=1e-5)
+
+
+def test_token_kernels_and_commitment_timing_tables_exact():
+    tbls = regional_tables()
+    # C1: 0-0.5 s drop summary, clusters, participant_kernel_drop, and sentinels.
+    tk_sum = tbls["token_kernels/regional_kernels_summary"]
+    drop_roi = tk_sum.query(
+        "representation == 'roi_pair' and target == 'M1_S1' and contrast == 'pre_minus_post_premove' "
+        "and window_start_s == 0.0"
+    ).iloc[0]
+    exp_drop = float((1.5 + 0.05 * S).mean())
+    assert drop_roi["mean_beta"] == pytest.approx(exp_drop, abs=1e-9)
+    assert drop_roi["q_fdr"] < 0.05
+    p_drop = tbls["token_kernels/participant_kernel_drop"].query(
+        "representation == 'roi_pair' and target == 'M1_S1'"
+    )
+    assert set(p_drop.columns) == {
+        "subject",
+        "band",
+        "representation",
+        "target",
+        "value",
+        "n_pre",
+        "n_post",
+        "window_start_s",
+        "window_end_s",
+    }
+    assert p_drop["value"].to_numpy() == pytest.approx(1.5 + 0.05 * S, abs=1e-9)
+    assert not tbls["token_kernels/sentinel_kernels"].empty
+    assert not tbls["token_kernels/pc_kernels_clusters"].empty
+
+    # C1 event design: Fast-burst net sum, shift reassignment, and >3 following-token cap check.
+    q = np.round(np.arange(-1.5, 2.001, 0.01), 6)
+    tr_ev = pd.DataFrame(
+        {
+            "condition": [C.FAST_CONDITION, C.SLOW_CONDITION],
+            "run": [1, 1],
+            "nTrialIndex": [1, 1],
+            "choice_side": [1, 1],
+            "primary_analysis_eligible": [True, True],
+            "design_time_alignment_valid": [True, True],
+            "token_log_short": [False, False],
+            "motor_baseline_ms": [400.0, 400.0],
+            "token_directions": ["111111111111111", "111111111111111"],
+        }
+    )
+    t_fast = [1000.0 + 200.0 * k for k in range(6)] + [2020.0 + 20.0 * k for k in range(9)]
+    t_slow = [1000.0 + 200.0 * k for k in range(6)] + [2170.0 + 170.0 * k for k in range(9)]
+    beh_ev = {
+        (C.FAST_CONDITION, 1): pd.DataFrame(
+            {"nTrialIndex": [1], "tTime": [t_fast], "tEnterTarget": [2000.0]}
+        ),
+        (C.SLOW_CONDITION, 1): pd.DataFrame(
+            {"nTrialIndex": [1], "tTime": [t_slow], "tEnterTarget": [2000.0]}
+        ),
+    }
+    ev0 = tk.prepare_token_events(tr_ev, beh_ev, q, shift_s=0.0)
+    ev1 = tk.prepare_token_events(tr_ev, beh_ev, q, shift_s=0.1)
+    assert ev0["design"][:, -1].max() == 9.0
+    assert ev1["periods"]["pre"].sum() > ev0["periods"]["pre"].sum()
+    t_bad = [1500.0 + 100.0 * k for k in range(15)]
+    beh_bad = {
+        (C.SLOW_CONDITION, 1): pd.DataFrame(
+            {"nTrialIndex": [1], "tTime": [t_bad], "tEnterTarget": [3500.0]}
+        )
+    }
+    with pytest.raises(ValueError, match="cap"):
+        tk.prepare_token_events(tr_ev.iloc[[1]], beh_bad, q)
+
+    # C2: planted enter (-1 / 0) and decision (0 / +1) slopes, descriptive check & DP4 rule.
+    ct_reg = tbls["commitment_timing/lag_regression_regional"]
+    m1_en0 = ct_reg.query(
+        "representation == 'roi_pair' and target == 'M1_S1' and lock == 'enter' "
+        "and hand == 'right' and null_slope == 0.0"
+    ).iloc[0]
+    m1_enm1 = ct_reg.query(
+        "representation == 'roi_pair' and target == 'M1_S1' and lock == 'enter' "
+        "and hand == 'right' and null_slope == -1.0"
+    ).iloc[0]
+    m1_dec = ct_reg.query(
+        "representation == 'roi_pair' and target == 'M1_S1' and lock == 'decision' "
+        "and hand == 'right' and null_slope == 0.0"
+    ).iloc[0]
+    fop_dec = ct_reg.query(
+        "representation == 'roi_pair' and target == 'operculum_control' and lock == 'decision' "
+        "and hand == 'right' and null_slope == 1.0"
+    ).iloc[0]
+    m1_rl = ct_reg.query(
+        "representation == 'roi_pair' and target == 'M1_S1' and lock == 'enter' "
+        "and hand == 'right_minus_left'"
+    ).iloc[0]
+    assert m1_en0["slope"] == pytest.approx(-1.0, abs=0.15) and m1_en0["p"] < 1e-3
+    assert m1_enm1["p"] > 0.2
+    assert m1_dec["slope"] == pytest.approx(0.0, abs=0.15) and np.isnan(m1_dec["q_fdr"])
+    assert fop_dec["slope"] == pytest.approx(1.0, abs=0.15) and np.isnan(fop_dec["q_fdr"])
+    assert np.isnan(m1_rl["q_fdr"]) and m1_rl["n_valid"] == N_SUB
+    assert {"median_peak_correlation", "n_valid", "n_edge", "n_tied", "reliable"} <= set(
+        ct_reg.columns
+    )
+    # Default DP4 min_valid=24 marks N=8 targets unreliable with NaN slope/p.
+    t_ct = np.round(np.arange(-1.20, 0.801, 0.01), 6)
+    flat_c = np.zeros((N_SUB, 2, t_ct.size, 4))
+    dp4_out = ct.commitment_timing_tables(
+        {("beta", "enter"): {"region_360": flat_c, "pair_180": flat_c[..., :2]}},
+        {"enter": t_ct},
+        np.column_stack([np.linspace(0.36, 0.52, N_SUB)] * 2),
+        [f"H{s + 1:02d}" for s in S],
+        ["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"],
+        ["4", "FOP4"],
+        sparse.eye(4, format="csr"),
+        sparse.eye(2, format="csr"),
+        n_permutations=20,
+    )
+    assert not dp4_out["lag_regression_regional"]["reliable"].any()
+    assert dp4_out["lag_regression_regional"]["slope"].isna().all()

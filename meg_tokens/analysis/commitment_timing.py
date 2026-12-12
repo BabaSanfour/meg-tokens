@@ -364,7 +364,11 @@ def commitment_timing_tables(
 ) -> dict[str, pd.DataFrame]:
     """Lag-vs-baseline regressions, primary spatial clusters, and participant lags."""
     seed_seq = np.random.SeedSequence(seed)
-    rois = roi_columns(stems, const.REGIONAL_ROI_STEMS)
+    rois = {
+        name: cols
+        for name, cols in roi_columns(stems, const.REGIONAL_ROI_STEMS).items()
+        if cols.size
+    }
     roi_names = list(rois)
     bands = list(dict.fromkeys(band for band, _ in regional_curves))
     reg_rows: list[dict[str, Any]] = []

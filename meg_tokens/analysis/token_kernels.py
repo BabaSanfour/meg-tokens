@@ -431,7 +431,11 @@ def token_kernel_tables(
         "n_permutations": n_permutations,
     }
     drop_mask = window_mask(lags, const.TOKEN_KERNEL_DROP_WINDOW_S, tol=const.WINDOW_TOL_S)
-    rois = roi_columns(stems, const.REGIONAL_ROI_STEMS)
+    rois = {
+        name: cols
+        for name, cols in roi_columns(stems, const.REGIONAL_ROI_STEMS).items()
+        if cols.size
+    }
     roi_names, half = list(rois), len(sources) // 2
     reg_clusters: list[dict[str, Any]] = []
     curves: list[pd.DataFrame] = []

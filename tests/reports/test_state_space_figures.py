@@ -47,6 +47,11 @@ EXPECTED_PDF_STEMS = {
     "feedback_planned_rois",
     "prepress_dt_regional",
     "decisive_token_slow_errors",
+    "motor_visual_token_kernels",
+    "wholecortex_kernel_drop",
+    "sentinel_token_kernels",
+    "commitment_timing_scatter",
+    "wholecortex_timing_slopes",
 }
 
 
