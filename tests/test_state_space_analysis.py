@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from coco_pipe.dim_reduction import grouped_p_adjust
 import numpy as np
 import pandas as pd
 import pytest
@@ -16,7 +17,9 @@ from scipy import sparse, stats
 from meg_tokens.analysis import (
     commitment_timing as ct,
     evidence_regressors as ev,
+    individual_diffs as ind,
     lateralization as lat,
+    pretrial_history as pt,
     state_space_regional as reg,
     state_space_stats as ss,
     token_kernels as tk,
@@ -25,6 +28,7 @@ from meg_tokens.analysis import (
 from meg_tokens.behavior.features import design_spd_at_decision
 from meg_tokens.behavior.math.inference import ols_slope_summary
 from meg_tokens.behavior.math.probability import decisive_token_index
+from meg_tokens.behavior.math.regression import firth_logistic
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
 from meg_tokens.meg.band_power import decimate_complete
@@ -586,6 +590,185 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
     }
 
 
+def _synthetic_individual_diffs_inputs(
+    subs: list[str], *, perturb_last: float = 0.0, boundary_hit_first: bool = False
+) -> tuple[Any, ...]:
+    """Shared synthetic behavioural profiles, SSM fits, projections, baselines, and kernel drops."""
+    srcs, stems = SOURCES["beta"], ["4", "V1"]
+    adj4, adj2 = sparse.eye(4, format="csr"), sparse.eye(2, format="csr")
+    dt_ms = np.linspace(500.0, 1200.0, N_SUB)
+    sat_ms = np.array([100.0, 150.0, 120.0, 200.0, 180.0, 250.0, 220.0, 300.0])
+    prof_beh = pd.DataFrame({"subject": subs, "mean_dt_ms": dt_ms, "sat_adjustment_ms": sat_ms})
+    ssm_orig = {
+        sub: pd.DataFrame(
+            {
+                "model": ["urgency", "urgency"],
+                "condition": ["fast", "slow"],
+                "converged": [True, True],
+                "urgency_scale": [0.5 + 0.1 * i, 1.0 + 0.2 * i],
+                "boundary_parameters": ["", ""],
+            }
+        )
+        for i, sub in enumerate(subs)
+    }
+    ssm_exp = {
+        sub: df.assign(
+            configuration=C.INDIVIDUAL_DIFFS_EXPANDED_CONFIG,
+            urgency_scale=df["urgency_scale"] + 0.15,
+            boundary_parameters=["urgency_scale" if (boundary_hit_first and i == 0) else "", ""],
+        )
+        for i, (sub, df) in enumerate(ssm_orig.items())
+    }
+    t_dec = np.linspace(-0.5, 0.0, 6)
+    u_true = 2.0 + 0.005 * dt_ms
+    u_true[-1] += perturb_last
+    s_true = 1.0 + 0.01 * sat_ms
+    fit_scores = np.zeros((N_SUB, 4, t_dec.size, 3), dtype=float)
+    for i in range(N_SUB):
+        fit_scores[i, :, :, 1] = u_true[i] * t_dec[None, :]
+        fit_scores[i, [0, 2], :, 0] = 0.5 * s_true[i]
+        fit_scores[i, [1, 3], :, 0] = -0.5 * s_true[i]
+    projs = {
+        "beta": {"times": t_dec, "fit_names": list(C.FIT_GROUP_QUERIES), "fit_scores": fit_scores}
+    }
+    naming = pd.DataFrame(
+        [
+            {
+                "band": "beta",
+                "component": 2,
+                "gate_status": "primary",
+                "candidate_label": "urgency",
+                "display_sign": 1.0,
+            },
+            {
+                "band": "beta",
+                "component": 1,
+                "gate_status": "primary",
+                "candidate_label": "choice",
+                "display_sign": 1.0,
+            },
+        ]
+    )
+    t_true = 0.2 + 0.001 * dt_ms
+    run_base = {
+        "b_run_linear": np.power(
+            10.0,
+            np.concatenate(
+                [
+                    np.stack([np.full((1, 4), 1.0 + t_true[i]) for i in range(N_SUB)]),
+                    np.stack([np.full((1, 4), 1.0) for _ in range(N_SUB)]),
+                ]
+            ),
+        ),
+        "subject": subs + subs,
+        "condition": [C.FAST_CONDITION] * N_SUB + [C.SLOW_CONDITION] * N_SUB,
+        "bands": ["beta"],
+        "sources": srcs,
+    }
+    k_true = 0.5 + 0.003 * dt_ms
+    k_df = pd.DataFrame(
+        [
+            {
+                "subject": subs[i],
+                "band": "beta",
+                "representation": "roi_pair",
+                "target": "M1_S1",
+                "value": k_true[i],
+            }
+            for i in range(N_SUB)
+        ]
+        + [
+            {
+                "subject": subs[i],
+                "band": "beta",
+                "representation": "pair_180",
+                "target": st,
+                "value": k_true[i],
+            }
+            for i in range(N_SUB)
+            for st in stems
+        ]
+    )
+    inputs = ind.IndividualDiffsInputs(
+        subjects=subs,
+        sources=srcs,
+        stems=stems,
+        adj_360=adj4,
+        adj_180=adj2,
+        measure="db_run",
+        n_permutations=40,
+    )
+    return dt_ms, u_true, prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, inputs
+
+
+def _pretrial_and_individual_diffs_fixture_tables(subs: list[str]) -> dict[str, Any]:
+    """Planted pretrial history and individual-difference tables for figure and group tests."""
+    srcs, stems = SOURCES["beta"], ["4", "V1"]
+    adj4, adj2 = sparse.eye(4, format="csr"), sparse.eye(2, format="csr")
+    w_prim = C.PRETRIAL_PRIMARY_WINDOW_S
+    pt_subs = [
+        {
+            "windows": {
+                w_prim: {
+                    "post_error_360": np.array([1.2, -0.4, 1.2, -0.4]) + 0.05 * s,
+                    "error_neighbors_360": np.array([0.8, -0.2, 0.8, -0.2]) + 0.04 * s,
+                    "prev_hand_180": np.array([0.9, -0.3]) + 0.03 * s,
+                    "post_error_pc": np.array([1.0, -0.5, 0.2]) + 0.05 * s,
+                    "error_neighbors_pc": np.array([0.6, -0.3, 0.1]) + 0.03 * s,
+                }
+            },
+            "choice": {
+                w_prim: {
+                    "all": {"beta": 0.4 + 0.02 * s, "converged": True, "n_trials": 400},
+                    "ambiguous": {"beta": 0.5 + 0.03 * s, "converged": True, "n_trials": 100},
+                }
+            },
+        }
+        for s in S
+    ]
+    pt_sents = [
+        {
+            "effects": {
+                (w_prim, c): np.linspace(0.1, 0.5, len(C.PRETRIAL_SENTINEL_NAMES)) + 0.01 * s
+                for c in ("post_error", "error_neighbors", "prev_hand")
+            },
+            "counts": {
+                "n_linked": 400,
+                "n_post_error": 70,
+                "n_post_correct": 330,
+                "local_candidates": 68,
+                "local_run_start": 1,
+                "local_e2_error": 10,
+                "local_e2_invalid": 0,
+                "local_retained": 57,
+                "local_meg_usable": 55,
+            },
+        }
+        for s in S
+    ]
+    pt_in = pt.PretrialInputs(
+        sources=srcs,
+        stems=stems,
+        adj_360=adj4,
+        adj_180=adj2,
+        windows=(w_prim,),
+        replicated=REPLICATED,
+        display_signs={("beta", c): 1.0 for c in (1, 2, 3)},
+        n_permutations=40,
+    )
+    pt_tbls = pt.pretrial_history_tables({"beta": pt_subs}, pt_sents, pt_in)
+    _, _, prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ind_in = (
+        _synthetic_individual_diffs_inputs(subs)
+    )
+    ind_tbls = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ["beta"], ind_in
+    )
+    return {
+        **{f"post_error_pretrial/{k}": v for k, v in pt_tbls.items()},
+        **{f"individual_diffs/{k}": v for k, v in ind_tbls.items()},
+    }
+
+
 def regional_tables() -> dict[str, Any]:
     """Planted geometry, tonic, feedback, pre-press, decisive, kernel, and timing tables."""
     subs = [f"H{s + 1:02d}" for s in S]
@@ -593,6 +776,7 @@ def regional_tables() -> dict[str, Any]:
         **_geometry_fixture_tables(subs),
         **_regional_power_fixture_tables(subs),
         **_kernels_and_timing_fixture_tables(subs),
+        **_pretrial_and_individual_diffs_fixture_tables(subs),
     }
 
 
@@ -1259,3 +1443,200 @@ def test_choice_versus_evidence_four_planted_types_exact():
     pc3 = cr_curves.query("component == 3").set_index("t_s")["mean_score"]
     assert pc3.loc[-0.32] == pytest.approx(-scales.mean(), abs=1e-9)
     assert pc3.loc[-0.12] == pytest.approx(scales.mean(), abs=1e-9)
+
+
+def _synthetic_pretrial_features() -> pd.DataFrame:
+    """Two-run synthetic trial features covering all four classes and exact local exclusions."""
+    rng = np.random.default_rng(19)
+    rows: list[dict[str, Any]] = []
+    # Fast run 1 (24 trials): error at idx=2 (run-start E-2), idx=6 (E-2=idx4 error),
+    # idx=10 (E-2=idx8 invalid), and clean errors at idx=14, 18, 22 -> 3 retained triplets.
+    fast_err = {2, 4, 6, 10, 14, 18, 22}
+    slow_err = {5, 11, 17, 21}
+    tid = 0
+    for cond, err_set in ((C.FAST_CONDITION, fast_err), (C.SLOW_CONDITION, slow_err)):
+        prev_corr: Any = np.nan
+        prev_side: Any = np.nan
+        prev_dt: Any = np.nan
+        prev_cls: Any = np.nan
+        for idx in range(1, 25):
+            is_err = idx in err_set
+            elig = not (cond == C.FAST_CONDITION and idx == 8)
+            cls = 2 if idx % 3 == 0 else (idx % 4)
+            side = 1 if (idx + idx // 3 + (1 if cond == C.SLOW_CONDITION else 0)) % 2 == 0 else 2
+            dt = float(600.0 + 35.0 * idx + rng.uniform(-20.0, 20.0))
+            tok = "1" * 10 + "2" * 5 if (idx % 4) < 2 else "2" * 10 + "1" * 5
+            rows.append(
+                {
+                    "subject": "H01",
+                    "trial_id": f"t{tid}",
+                    "condition": cond,
+                    "run": 1,
+                    "run_trial_index": idx,
+                    "primary_analysis_eligible": elig,
+                    "is_correct": not is_err,
+                    "side": side,
+                    "dt": dt,
+                    "trial_class": cls,
+                    "initial_time_ms": float(1000.0 * idx),
+                    "token_directions": tok,
+                    "previous_is_correct": prev_corr,
+                    "previous_side": prev_side,
+                    "previous_dt": prev_dt,
+                    "previous_trial_class": prev_cls,
+                }
+            )
+            prev_corr, prev_side, prev_dt, prev_cls = (not is_err), side, dt, cls
+            tid += 1
+    return pd.DataFrame(rows)
+
+
+def test_pretrial_history_designs_and_firth_exact():
+    feats = _synthetic_pretrial_features()
+    meg_tr = feats[["trial_id"]].copy()
+    hist = pt.prepare_pretrial_history(meg_tr, feats, "H01")
+    # Fast errors at 2 (run-start), 4 (E-2=2 err), 6 (E-2=4 err), 10 (E-2=8 invalid),
+    # 14/18/22 (clean), Slow errors at 5/11/17/21 (all clean) -> 11 candidates, 7 retained.
+    assert hist["counts"]["local_candidates"] == 11
+    assert hist["counts"]["local_run_start"] == 1
+    assert hist["counts"]["local_e2_error"] == 2
+    assert hist["counts"]["local_e2_invalid"] == 1
+    assert hist["counts"]["local_retained"] == 7
+    assert hist["counts"]["local_meg_usable"] == 7
+
+    times = np.round(np.arange(-0.5, 0.01, 0.05), 4)
+    win = C.PRETRIAL_PRIMARY_WINDOW_S
+    n_tr, rng = len(feats), np.random.default_rng(23)
+    veog = rng.normal(0.0, 0.5, (n_tr, times.size))
+    # Build signed HEOG orthogonal to [1, c3a_base, eye_rms] on reg_rows so both post_error
+    # and prev_hand recover planted slopes simultaneously to machine precision.
+    reg_rows = hist["reg_rows"]
+    raw_heog = rng.normal(0.0, 0.4, n_tr)
+    rms_v = np.sqrt(np.mean(veog[:, (times >= -0.5) & (times <= -0.2)] ** 2, axis=1))
+    heog_c = raw_heog.copy()
+    x_orth = np.column_stack([np.ones(reg_rows.size), hist["c3a_base"], rms_v[reg_rows]])
+    q_orth, _ = np.linalg.qr(x_orth)
+    heog_c[reg_rows] -= q_orth @ (q_orth.T @ heog_c[reg_rows])
+    heog = np.broadcast_to(heog_c[:, None], (n_tr, times.size)).copy()
+    z = np.zeros_like(veog)
+    sents = {"veog": veog, "heog": heog, "rim_65_100": z, "rim_110_140": z}
+    eye_by_w, sent_res = pt.subject_pretrial_sentinels(sents, hist, times, (win,))
+    eye_rms = eye_by_w[win]["rms"]
+    heog_s = eye_by_w[win]["heog_signed"]
+    # Re-orthogonalize heog_s against actual combined RMS so post_error_360 is exact.
+    x_orth2 = np.column_stack([np.ones(reg_rows.size), hist["c3a_base"], eye_rms[reg_rows]])
+    q2, _ = np.linalg.qr(x_orth2)
+    h_eff = heog_s.copy()
+    h_eff[reg_rows] -= q2 @ (q2.T @ h_eff[reg_rows])
+    z_indep = rng.normal(0.0, 0.5, n_tr)
+    q3, _ = np.linalg.qr(np.column_stack([x_orth2, h_eff[reg_rows]]))
+    z_indep[reg_rows] -= q3 @ (q3.T @ z_indep[reg_rows])
+
+    prev_err = np.zeros(n_tr)
+    prev_right = np.zeros(n_tr)
+    prev_err[reg_rows] = hist["c3a_base"][:, 0]
+    prev_right[reg_rows] = hist["c3b_base"][:, 0]
+    y_360 = np.zeros((n_tr, 4), dtype=float)
+    y_360[:, 0] = 1.5 * prev_err + 1.2 * prev_right + 2.0 * eye_rms + 3.0 * h_eff + z_indep
+    y_360[:, 2] = 1.5 * prev_err + 2.0 * eye_rms
+    y_360[hist["local_next_rows"], 1] = (
+        y_360[hist["local_prev_rows"], 1]
+        + 0.8
+        + 1.5 * (eye_rms[hist["local_next_rows"]] - eye_rms[hist["local_prev_rows"]])
+    )
+    raw_db = np.broadcast_to(y_360[:, :, None], (n_tr, 4, times.size)).copy()
+    rois_180 = {"M1_S1": np.array([0]), "operculum_control": np.array([1])}
+    band_out = pt.subject_pretrial_band(
+        raw_db,
+        hist,
+        {win: {"rms": eye_rms, "heog_signed": h_eff}},
+        times,
+        (win,),
+        rois_180,
+        pca_weights=np.array([[1.0, 0.0, 0.0, 0.0]]),
+        pca_col_order=[0, 1, 2, 3],
+        fit_choice=True,
+    )
+    w_out = band_out["windows"][win]
+    assert w_out["post_error_360"][0] == pytest.approx(1.5, abs=1e-5)
+    assert w_out["post_error_360"][2] == pytest.approx(1.5, abs=1e-5)
+    assert w_out["post_error_pc"][0] == pytest.approx(1.5, abs=1e-5)
+    assert w_out["error_neighbors_360"][1] == pytest.approx(0.8, abs=1e-5)
+    assert w_out["prev_hand_180"][0] == pytest.approx(1.2, abs=1e-5)
+    # Firth choice logistic regression matches direct firth_logistic on both all and ambiguous.
+    m1_lr = y_360[:, 0] - y_360[:, 2]
+    f_rows = hist["firth_rows"]
+    x_all = np.column_stack([m1_lr[f_rows], hist["firth_covs"], eye_rms[f_rows], h_eff[f_rows]])
+    keep_all = np.array([np.ptp(x_all[:, j]) > 0 for j in range(x_all.shape[1])])
+    exp_all = firth_logistic(hist["firth_choice_right"], x_all[:, keep_all])
+    assert band_out["choice"][win]["all"]["converged"]
+    assert band_out["choice"][win]["all"]["beta"] == pytest.approx(exp_all["coef"][1], abs=1e-9)
+    assert band_out["choice"][win]["ambiguous"]["converged"]
+    assert sent_res["effects"][win, "prev_hand"].shape == (len(C.PRETRIAL_SENTINEL_NAMES),)
+
+
+def test_individual_diffs_tables_exact():
+    subs = [f"H{s + 1:02d}" for s in S]
+    dt_ms, u_true, prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, inputs = (
+        _synthetic_individual_diffs_inputs(subs, perturb_last=1.5, boundary_hit_first=True)
+    )
+    out = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ["beta"], inputs
+    )
+    conf = out["confirmatory_correlations"].set_index(["fit_configuration", "predictor", "target"])
+    # Exact OLS slope & leave-one-out influence on (mean_dt_ms, U).
+    full_u = ols_slope_summary(dt_ms, u_true, null_slope=0.0)
+    loo_u = ols_slope_summary(dt_ms[:-1], u_true[:-1], null_slope=0.0)
+    row_u = conf.loc[("original", "mean_dt_ms", "U")]
+    assert row_u["slope"] == pytest.approx(full_u["slope"], abs=1e-12)
+    assert row_u["loo_influence_subject"] == "H08"
+    assert row_u["max_abs_loo_slope_change"] == pytest.approx(
+        abs(full_u["slope"] - loo_u["slope"]), abs=1e-10
+    )
+    # Exact T and K recovery, plus expanded-bounds boundary-hit count & unchanged non-urgency rows.
+    assert conf.loc[("original", "mean_dt_ms", "T"), "slope"] == pytest.approx(0.001, abs=1e-10)
+    assert conf.loc[("original", "mean_dt_ms", "K"), "slope"] == pytest.approx(0.003, abs=1e-10)
+    assert conf.loc[("original", "sat_adjustment_ms", "S"), "slope"] == pytest.approx(
+        0.01, abs=1e-10
+    )
+    exp_cfg = C.INDIVIDUAL_DIFFS_EXPANDED_CONFIG
+    assert conf.loc[(exp_cfg, "mean_dt_ms", "T"), "slope"] == pytest.approx(0.001, abs=1e-10)
+    assert (
+        conf.loc[(exp_cfg, "urgency_rate", "T"), "slope"]
+        != conf.loc[("original", "urgency_rate", "T"), "slope"]
+    )
+    prof_out = out["individual_neural_profile"]
+    exp_hits = prof_out.query("fit_configuration == @exp_cfg and measure == 'urgency_rate'")
+    assert int(exp_hits["n_urgency_boundary_hits"].iloc[0]) == 1
+
+    # Fallback from missing primary choice to primary evidence for S.
+    naming_ev = naming.replace({"choice": "evidence"})
+    out_ev = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, None, naming_ev, projs, run_base, k_df, ["beta"], inputs
+    )
+    s_ev = (
+        out_ev["confirmatory_correlations"]
+        .query("predictor == 'sat_adjustment_ms' and target == 'S'")
+        .iloc[0]
+    )
+    assert s_ev["source_label"] == "evidence" and s_ev["slope"] == pytest.approx(0.01, abs=1e-10)
+
+    # log10 cell: U and T unavailable, NaN p/q, stricter 12-slot BH padding with p=1.
+    in_log = dataclasses.replace(inputs, measure="log10")
+    out_log = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, None, naming, projs, None, k_df, ["beta"], in_log
+    )
+    c_log = out_log["confirmatory_correlations"]
+    ut = c_log.loc[c_log["target"].isin(("U", "T"))]
+    assert (~ut["available"]).all()
+    assert (ut["unavailable_reason"] == "unavailable_in_log10_cell").all()
+    assert ut["p"].isna().all() and ut["q_fdr"].isna().all()
+    pad_p = np.where(c_log["available"], c_log["p"].to_numpy(float), 1.0)
+    exp_q = grouped_p_adjust(pd.DataFrame({"p": pad_p}), (), q_col="q")["q"].to_numpy()
+    np.testing.assert_allclose(
+        c_log.loc[c_log["available"], "q_fdr"].to_numpy(float),
+        exp_q[c_log["available"].to_numpy(bool)],
+        atol=1e-12,
+    )
+    assert "region_360" not in set(out_log["regional_pretrial_correlations"]["representation"])
+    assert "region_360" in set(out["regional_pretrial_correlations"]["representation"])

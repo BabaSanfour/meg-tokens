@@ -61,6 +61,10 @@ EXPECTED_PDF_STEMS = {
     "choice_evidence_tests",
     "commitment_timing_scatter",
     "wholecortex_timing_slopes",
+    "post_error_pretrial",
+    "previous_hand_carryover",
+    "responder_associations",
+    "pretrial_responder_maps",
 }
 
 
@@ -314,5 +318,38 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
         "choice_evidence_tests",
         "commitment_timing_scatter",
         "wholecortex_timing_slopes",
+    }
+    assert all(p.is_file() for p in written)
+
+
+def test_pretrial_and_individual_diffs_figures_draw_without_warnings(tmp_path: Path) -> None:
+    analysis_root = tmp_path / "analysis"
+    layout = StateSpaceAnalysisLayout(analysis_root)
+    for path, val in {**analysis_tables(), **regional_tables()}.items():
+        if path.startswith("_") or (isinstance(val, pd.DataFrame) and val.empty):
+            continue
+        if isinstance(val, pd.DataFrame):
+            save_table(layout.table(*f"{path}.tsv".split("/")), val)
+    rr_lh = np.array([[-2.0, 0, 0], [-1.0, 1, 0], [-1.0, 0, 1], [-2.0, 1, 1]])
+    tris = np.array([[0, 1, 2], [1, 2, 3]], np.int32)
+    sulc = np.array([1.0, 1, -1, -1])
+    lh = (rr_lh, tris, np.array([0, 0, 0, 1], np.int32), sulc)
+    rh = (rr_lh + [3.0, 0, 0], tris, np.array([2, 2, 2, 3], np.int32), sulc)
+    surfaces = (lh, rh)
+    out = tmp_path / "figures"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        written = [
+            *reg_fig.post_error_pretrial_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.previous_hand_carryover_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.responder_associations_figure(layout, out),
+            *reg_fig.pretrial_responder_maps_figure(layout, out, surfaces, SOURCES["beta"]),
+        ]
+    stems = {p.stem for p in written if p.suffix == ".pdf"}
+    assert stems == {
+        "post_error_pretrial",
+        "previous_hand_carryover",
+        "responder_associations",
+        "pretrial_responder_maps",
     }
     assert all(p.is_file() for p in written)
