@@ -267,6 +267,43 @@ FEEDBACK_TEST_LABELS: Final[Mapping[str, str]] = {
     "error_minus_correct": "Error − Correct",
     "beta_spd": "Slope on success prob.",
 }
+TOKEN_PERIOD_COLORS: Final[Mapping[str, str]] = {
+    "pre": "#0072b2",
+    "post": "#52514e",
+    "post_premove": "#d55e00",
+    "after_press_slow": "#009e73",
+}
+TOKEN_PERIOD_LABELS: Final[Mapping[str, str]] = {
+    "pre": "Before commitment",
+    "post": "After commitment",
+    "post_premove": "After commitment (≥150 ms pre-press)",
+    "after_press_slow": "After press (Slow)",
+}
+HAND_COLORS: Final[Mapping[str, str]] = {
+    "right": "#0072b2",
+    "left": "#d55e00",
+    "right_minus_left": "#52514e",
+}
+HAND_LABELS: Final[Mapping[str, str]] = {
+    "right": "Right hand",
+    "left": "Left hand",
+    "right_minus_left": "Right − Left",
+}
+REPRESENTATION_LABELS: Final[Mapping[str, str]] = {
+    "region_360": "Cortical parcels",
+    "pair_180": "Left − Right pairs",
+    "pair_180_ci": "Contra − ipsi pairs",
+}
+TOKEN_KERNEL_EXAMPLE_PANELS: Final[tuple[tuple[str, str], ...]] = (
+    ("beta", "M1_S1"),
+    ("beta", "PMd"),
+    ("alpha", "visual"),
+)
+TIMING_SCATTER_PANELS: Final[tuple[tuple[str, str], ...]] = (
+    ("beta", "M1_S1"),
+    ("beta", "PMd"),
+    ("alpha", "visual"),
+)
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "theta": "θ",
