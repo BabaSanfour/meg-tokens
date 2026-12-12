@@ -883,52 +883,144 @@ def _primary_pretrial_window(df: pd.DataFrame) -> pd.DataFrame:
     ]
 
 
-def _draw_pretrial_forest(
+def _plot_grouped_forest(
     ax,
     df: pd.DataFrame,
-    labels: Sequence[str],
-    xlabel: str,
-    title: str,
+    y_keys: Sequence[str],
+    y_labels: Sequence[str],
+    key_col: str,
+    contrasts: Sequence[str],
     *,
-    colors: Sequence[str] | None = None,
+    val_col: str = "mean_beta",
+    ci: bool = True,
+    show_ylabels: bool = True,
+    show_legend: bool = False,
 ) -> None:
-    """Draw a pretrial-history forest panel when rows are available."""
-    if not df.empty:
-        ss_plot.plot_forest(ax, df, list(labels), "mean_beta", colors=colors)
+    """Plot horizontal dot/whisker (or Cohen's dz stem) rows grouped by contrast color."""
+    ax.axvline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
+    offsets = np.linspace(-0.16, 0.16, len(contrasts)) if len(contrasts) > 1 else [0.0]
+    for contrast, off in zip(contrasts, offsets, strict=True):
+        color = style.PRETRIAL_CONTRAST_COLORS[contrast]
+        sub = ss_plot.filter_rows(df, contrast=contrast) if "contrast" in df else df
+        by_key = sub.set_index(key_col) if not sub.empty else pd.DataFrame()
+        labeled = False
+        for idx, key in enumerate(y_keys):
+            if key not in by_key.index:
+                continue
+            row = by_key.loc[key]
+            if isinstance(row, pd.DataFrame):
+                row = row.iloc[0]
+            val = float(row[val_col])
+            if not np.isfinite(val):
+                continue
+            y = idx + off
+            if ci:
+                ax.hlines(y, float(row["ci95_low"]), float(row["ci95_high"]), color=color, lw=0.9)
+            else:
+                ax.hlines(y, 0.0, val, color=color, lw=0.9, alpha=0.65)
+            sig = np.isfinite(row["q_fdr"]) and float(row["q_fdr"]) < 0.05
+            lbl = (
+                style.PRETRIAL_CONTRAST_LABELS[contrast] if (show_legend and not labeled) else None
+            )
+            labeled = labeled or (lbl is not None)
+            ax.scatter(
+                [val],
+                [y],
+                s=14,
+                facecolors=color if sig else "white",
+                edgecolors=color,
+                lw=0.8,
+                zorder=3,
+                label=lbl,
+            )
+    ax.set_yticks(range(len(y_keys)))
+    if show_ylabels:
+        ax.set_yticklabels(list(y_labels))
     else:
-        ax.axvline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
-    ax.set(xlabel=xlabel, title=title)
+        ax.tick_params(axis="y", labelleft=False)
+    ax.set_ylim(-0.55, max(len(y_keys) - 0.45, 0.55))
+    ax.invert_yaxis()
+    if show_legend and ax.get_legend_handles_labels()[0]:
+        ax.legend(frameon=False, fontsize=4.8, loc="upper right")
 
 
-def _pretrial_map_and_forests(
+def _pretrial_composite_figure(
     maps: pd.DataFrame,
+    rois: pd.DataFrame,
+    mid_df: pd.DataFrame,
+    sent: pd.DataFrame,
+    *,
     map_label: str,
-    panels: Sequence[tuple[pd.DataFrame, Sequence[str], str, str, Sequence[str]]],
+    contrasts: Sequence[str],
+    roi_xlabel: str,
+    mid_spec: tuple[Sequence[str], Sequence[str], str, str, str, Sequence[str]],
+    sent_title: str,
     out: Path,
     stem: str,
     surfaces,
     sources,
-    *,
-    height_in: float = 6.6,
 ) -> tuple[Path, Path]:
-    """Shared 5-band surface map + full-width ROI forest + two half-width bottom forests."""
+    """One-GridSpec pretrial figure: 5-band maps, region x band grid, mid forest, dz sentinels."""
     n_bands, n_views = len(const.BAND_NAMES), len(style.CORTICAL_VIEWS)
+    roi_keys = [r for r in const.REGIONAL_ROI_STEMS if r in set(rois.get("target", ()))] or list(
+        const.REGIONAL_ROI_STEMS
+    )
+    sent_keys = [
+        s for s in const.PRETRIAL_SENTINEL_NAMES if s in set(sent.get("sentinel", ()))
+    ] or list(const.PRETRIAL_SENTINEL_NAMES)
+    mid_keys, mid_labels, mid_key_col, mid_xlabel, mid_title, mid_contrasts = mid_spec
+    h_map = 0.62
+    h_roi = max(1.8, 0.28 * len(roi_keys) + 0.55)
+    h_mid = max(1.15, 0.25 * max(len(mid_keys), 1) + 0.55)
+    h_sent = max(1.55, 0.26 * len(sent_keys) + 0.55)
+    ratios = [*([h_map] * n_bands), h_roi, h_mid, h_sent]
     with style.apply_paper_panel_style():
-        fig = plt.figure(figsize=(7.2, height_in))
-        gs = fig.add_gridspec(n_bands + 2, n_views, height_ratios=[*([0.55] * n_bands), 1.4, 1.25])
+        fig = plt.figure(figsize=(7.2, sum(ratios)))
+        gs = fig.add_gridspec(n_bands + 3, 20, height_ratios=ratios)
         views = np.array(
-            [[fig.add_subplot(gs[r, c]) for c in range(n_views)] for r in range(n_bands)]
+            [
+                [fig.add_subplot(gs[r, 5 * c : 5 * c + 5]) for c in range(n_views)]
+                for r in range(n_bands)
+            ]
         )
         rows = ss_plot.cluster_map_rows(maps, "target", "mean_beta", _band_groups())
         surface.render_surface_rows(fig, views, rows, surfaces, sources, map_label)
         style.panel_label(views[0, 0], "a", offset_points=(-20.0, 6.0))
-        slots = (gs[-2, :], gs[-1, 0:2], gs[-1, 2:4])
-        for letter, slot, (df, labels, xlabel, title, colors) in zip(
-            ("b", "c", "d"), slots, panels, strict=True
-        ):
-            ax = fig.add_subplot(slot)
-            _draw_pretrial_forest(ax, df, labels, xlabel, title, colors=colors)
-            style.panel_label(ax, letter, offset_points=(-20.0, 6.0))
+        roi_labels = [style.ROI_LABELS[r] for r in roi_keys]
+        for b_i, band in enumerate(const.BAND_NAMES):
+            ax_b = fig.add_subplot(gs[n_bands, 4 * b_i : 4 * b_i + 4])
+            _plot_grouped_forest(
+                ax_b,
+                ss_plot.filter_rows(rois, band=band),
+                roi_keys,
+                roi_labels,
+                "target",
+                contrasts,
+                show_ylabels=b_i == 0,
+            )
+            ax_b.set_title(style.BAND_SYMBOLS[band])
+            if b_i == 2:
+                ax_b.set_xlabel(roi_xlabel)
+            if b_i == 0:
+                style.panel_label(ax_b, "b", offset_points=(-20.0, 6.0))
+        ax_mid = fig.add_subplot(gs[n_bands + 1, :])
+        _plot_grouped_forest(ax_mid, mid_df, mid_keys, mid_labels, mid_key_col, mid_contrasts)
+        ax_mid.set(xlabel=mid_xlabel, title=mid_title)
+        style.panel_label(ax_mid, "c", offset_points=(-20.0, 6.0))
+        ax_sent = fig.add_subplot(gs[n_bands + 2, :])
+        _plot_grouped_forest(
+            ax_sent,
+            sent,
+            sent_keys,
+            [style.PRETRIAL_SENTINEL_LABELS[s] for s in sent_keys],
+            "sentinel",
+            contrasts,
+            val_col="cohens_dz",
+            ci=False,
+            show_legend=len(contrasts) > 1,
+        )
+        ax_sent.set(xlabel=r"Effect size (Cohen's $d_z$)", title=sent_title)
+        style.panel_label(ax_sent, "d", offset_points=(-20.0, 6.0))
         return style.save_panel(fig, out, stem)
 
 
@@ -943,47 +1035,45 @@ def post_error_pretrial_figure(layout: Layout, out: Path, surfaces, sources) -> 
     sent = _primary_pretrial_window(
         ss_plot.load_rows(layout.table("post_error_pretrial", "post_error_pretrial_sentinels.tsv"))
     )
+    contrasts = ("post_error", "error_neighbors")
     maps = reg.loc[reg["representation"].eq("region_360") & reg["contrast"].eq("post_error")]
-    rois = reg.loc[
-        reg["representation"].eq("roi_360")
-        & reg["contrast"].isin(("post_error", "error_neighbors"))
-    ]
-    sent_pe = sent.loc[sent["contrast"].isin(("post_error", "error_neighbors"))]
-    c_lbl, c_col = style.PRETRIAL_CONTRAST_LABELS, style.PRETRIAL_CONTRAST_COLORS
-    panels = (
-        (
-            rois,
-            [
-                f"{style.BAND_SYMBOLS[r.band]} {style.ROI_LABELS[r.target]} ({c_lbl[r.contrast]})"
-                for r in rois.itertuples()
-            ],
-            "Pretrial power difference, −0.5 to −0.2 s (dB)",
-            "Cortical regions",
-            [c_col[c] for c in rois["contrast"]],
-        ),
-        (
-            pcs,
-            [
-                f"{style.BAND_SYMBOLS[r.band]} PC{int(r.component)} ({c_lbl[r.contrast]})"
-                for r in pcs.itertuples()
-            ],
-            "PC score difference (a.u.)",
-            "Replicated PCs",
-            [c_col[c] for c in pcs["contrast"]],
-        ),
-        (
-            sent_pe,
-            [
-                f"{style.PRETRIAL_SENTINEL_LABELS[r.sentinel]} ({c_lbl[r.contrast]})"
-                for r in sent_pe.itertuples()
-            ],
-            "Sentinel difference",
-            "Ocular & rim sentinels",
-            [c_col[c] for c in sent_pe["contrast"]],
-        ),
+    rois = reg.loc[reg["representation"].eq("roi_360") & reg["contrast"].isin(contrasts)]
+    sent_pe = sent.loc[sent["contrast"].isin(contrasts)]
+    band_ord = {b: i for i, b in enumerate(const.BAND_NAMES)}
+    if not pcs.empty:
+        pcs = pcs.assign(
+            pc_key=pcs["band"].astype(str) + ":" + pcs["component"].astype(int).astype(str)
+        )
+        pairs = sorted(
+            {(str(r.band), int(r.component)) for r in pcs.itertuples()},
+            key=lambda bc: (band_ord.get(bc[0], 99), bc[1]),
+        )
+    else:
+        pairs = []
+    pc_keys = [f"{b}:{c}" for b, c in pairs]
+    pc_labels = [f"{style.BAND_SYMBOLS[b]} PC{c}" for b, c in pairs]
+    mid_spec = (
+        pc_keys,
+        pc_labels,
+        "pc_key",
+        "PC score difference (a.u.)",
+        "Replicated PCs",
+        contrasts,
     )
-    return _pretrial_map_and_forests(
-        maps, "Post-error power (dB)", panels, out, "post_error_pretrial", surfaces, sources
+    return _pretrial_composite_figure(
+        maps,
+        rois,
+        pcs,
+        sent_pe,
+        map_label="Post-error power (dB)",
+        contrasts=contrasts,
+        roi_xlabel="Pretrial power difference, −0.5 to −0.2 s (dB)",
+        mid_spec=mid_spec,
+        sent_title="Ocular & rim sentinels",
+        out=out,
+        stem="post_error_pretrial",
+        surfaces=surfaces,
+        sources=sources,
     )
 
 
@@ -1003,42 +1093,30 @@ def previous_hand_carryover_figure(
     maps = tbl.loc[tbl["representation"].eq("pair_180")]
     rois = tbl.loc[tbl["representation"].eq("roi_pair")]
     choice = tbl.loc[tbl["representation"].eq("choice_firth")]
-    hand_col = style.PRETRIAL_CONTRAST_COLORS["prev_hand"]
-    panels = (
-        (
-            rois,
-            [
-                f"{style.BAND_SYMBOLS[r.band]} {style.ROI_LABELS[r.target]}"
-                for r in rois.itertuples()
-            ],
-            "Previous Right − Left hand, L − R power (dB)",
-            "Cortical regions (L − R pairs)",
-            [hand_col] * len(rois),
-        ),
-        (
-            choice,
-            [style.CHOICE_SUBSET_LABELS[str(r.subset)] for r in choice.itertuples()],
-            "Log-odds slope on M1/S1 β (L − R)",
-            "Next-trial Right choice (Firth)",
-            [style.CHOICE_CONTRAST_COLOR] * len(choice),
-        ),
-        (
-            sent,
-            [style.PRETRIAL_SENTINEL_LABELS[r.sentinel] for r in sent.itertuples()],
-            "Previous Right − Left sentinel effect",
-            "Ocular & rim sentinels",
-            [hand_col] * len(sent),
-        ),
+    sub_keys = list(const.PRETRIAL_CHOICE_SUBSETS)
+    sub_labels = [style.CHOICE_SUBSET_LABELS[s] for s in sub_keys]
+    mid_spec = (
+        sub_keys,
+        sub_labels,
+        "subset",
+        "Log-odds slope on M1/S1 β (L − R)",
+        "Next-trial Right choice (Firth)",
+        ("next_right_choice",),
     )
-    return _pretrial_map_and_forests(
+    return _pretrial_composite_figure(
         maps,
-        "Previous-hand carryover (dB)",
-        panels,
-        out,
-        "previous_hand_carryover",
-        surfaces,
-        sources,
-        height_in=6.4,
+        rois,
+        choice,
+        sent,
+        map_label="Previous-hand carryover (dB)",
+        contrasts=("prev_hand",),
+        roi_xlabel="Previous Right − Left hand, L − R power (dB)",
+        mid_spec=mid_spec,
+        sent_title="Ocular & rim sentinels",
+        out=out,
+        stem="previous_hand_carryover",
+        surfaces=surfaces,
+        sources=sources,
     )
 
 

@@ -296,13 +296,15 @@ REPRESENTATION_LABELS: Final[Mapping[str, str]] = {
 }
 PRETRIAL_CONTRAST_LABELS: Final[Mapping[str, str]] = {
     "post_error": "Post-error − post-correct",
-    "error_neighbors": "Error neighbors (E+1 − E−1)",
+    "error_neighbors": "After − before error",
     "prev_hand": "Previous Right − Left hand",
+    "next_right_choice": "Next-trial Right choice",
 }
 PRETRIAL_CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "post_error": OUTCOME_COLORS["error"],
     "error_neighbors": "#5c2d91",
     "prev_hand": HAND_COLORS["right"],
+    "next_right_choice": CHOICE_CONTRAST_COLOR,
 }
 PRETRIAL_SENTINEL_LABELS: Final[Mapping[str, str]] = {
     **SENTINEL_LABELS,
@@ -315,7 +317,7 @@ CHOICE_SUBSET_LABELS: Final[Mapping[str, str]] = {
 INDIVIDUAL_PREDICTOR_LABELS: Final[Mapping[str, str]] = {
     "mean_dt_ms": "Mean decision time (ms)",
     "sat_adjustment_ms": "Speed–accuracy adjustment (ms)",
-    "urgency_rate": "Model urgency rate (s⁻¹)",
+    "urgency_rate": r"Model urgency rate (s$^{-1}$)",
 }
 INDIVIDUAL_PREDICTOR_SHORT: Final[Mapping[str, str]] = {
     "mean_dt_ms": "Mean DT",
@@ -330,12 +332,12 @@ INDIVIDUAL_TARGET_LABELS: Final[Mapping[str, str]] = {
 }
 INDIVIDUAL_TARGET_UNITS: Final[Mapping[str, str]] = {
     "U": "Rise slope (a.u./s)",
-    "T": "Fast − Slow (log₁₀)",
+    "T": r"Fast − Slow ($\log_{10}$)",
     "K": "Kernel drop (dB)",
     "S": "Right − Left (a.u.)",
 }
 INDIVIDUAL_UNAVAILABLE_LABELS: Final[Mapping[str, str]] = {
-    "unavailable_in_log10_cell": "Unavailable in log₁₀ cell",
+    "unavailable_in_log10_cell": r"Unavailable in $\log_{10}$ cell",
     "no_primary_urgency_component": "No primary urgency PC",
     "no_primary_choice_or_evidence_component": "No primary choice/evidence PC",
     "missing_run_baselines": "Run baselines unavailable",
