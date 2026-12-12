@@ -31,6 +31,7 @@ from meg_tokens.behavior.math.inference import (
     group_adjusted_mean,
     label_permutation_p,
     ols_beta,
+    root_mean_square,
     within_participant_ci95,
 )
 from meg_tokens.behavior.math.probability import decisive_token_index
@@ -50,11 +51,6 @@ def _region_roi_groups(sources: Sequence[str]) -> list[str]:
     """Planned cortical region (or operculum control) of each parcel; empty for the others."""
     groups = {stem: name for name, stems in const.REGIONAL_ROI_STEMS.items() for stem in stems}
     return [groups.get(source.split("_")[1], "") for source in sources]
-
-
-def _root_mean_square(traces: Sequence[np.ndarray], window: np.ndarray) -> np.ndarray:
-    """Root mean square of each trace over ``window``: trials x traces."""
-    return np.column_stack([np.sqrt(finite_mean(tr[:, window] ** 2, axis=1)) for tr in traces])
 
 
 def regional_effect_tables(
@@ -227,7 +223,7 @@ def subject_feedback_prep(
         )
     )
     eye = [sentinels["veog"], sentinels["heog"]]
-    eye_power = _root_mean_square(eye, cluster)
+    eye_power = root_mean_square(eye, cluster)
     in_task = trials["condition"].isin(const.TASK_CONDITIONS).to_numpy(dtype=bool)
     eligible = trials.eval(const.ELIGIBLE_QUERY).to_numpy(dtype=bool) & in_task
     eligible &= trials["isCorrect"].notna().to_numpy(dtype=bool)
@@ -242,7 +238,7 @@ def subject_feedback_prep(
         error_term = is_error[eligible].astype(float)[:, None]
         designs = {"error_minus_correct": (eligible, error_term), **designs}
     rim = [finite_mean(sentinels[name][:, scalar], axis=1) for name in const.SENTINEL_RIM_BANDS_HZ]
-    sentinel_values = np.column_stack([_root_mean_square(eye, scalar), *rim])
+    sentinel_values = np.column_stack([root_mean_square(eye, scalar), *rim])
     return {
         "curve": curve,
         "times": times[curve],
@@ -464,7 +460,7 @@ def subject_decisive_prep(
     used = trials.iloc[rows]
     is_error = (~used["isCorrect"].astype(bool)).to_numpy(dtype=float)
     eye = [nearest_samples(sentinels[name][rows], **sampling) for name in ("veog", "heog")]
-    eye_power = _root_mean_square(eye, window)
+    eye_power = root_mean_square(eye, window)
     recorded = np.isfinite(eye_power).all(axis=1)
     n_error = int((is_error[recorded] == 1).sum())
     n_correct = int((is_error[recorded] == 0).sum())

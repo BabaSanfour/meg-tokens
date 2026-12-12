@@ -460,6 +460,12 @@ def finite_mean(values: np.ndarray, axis: int = 0) -> np.ndarray:
     return np.nansum(arr, axis=axis) / np.where(count > 0, count, np.nan)
 
 
+def root_mean_square(traces: Sequence[np.ndarray], window: np.ndarray | None = None) -> np.ndarray:
+    """Root mean square of each trace over ``window`` (all samples if ``None``): trials x traces."""
+    cols = slice(None) if window is None else window
+    return np.column_stack([np.sqrt(finite_mean(tr[:, cols] ** 2, axis=1)) for tr in traces])
+
+
 def _solve_ols_slope(
     design: np.ndarray,
     predictors: np.ndarray,
@@ -532,6 +538,7 @@ __all__ = [
     "one_sample_statistics",
     "paired_subject_statistics",
     "repeated_measures_anova",
+    "root_mean_square",
     "subject_summary_row",
     "t_confidence_interval",
     "within_participant_ci95",
