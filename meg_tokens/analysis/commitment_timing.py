@@ -150,26 +150,6 @@ def _lag_diagnostics(
     }
 
 
-def _nan_slope_row(n_subjects: int, null_slope: float) -> dict[str, float]:
-    """Build an empty OLS slope summary row for unreliable targets."""
-    keys = (
-        "slope",
-        "intercept",
-        "slope_ci95_low",
-        "slope_ci95_high",
-        "intercept_ci95_low",
-        "intercept_ci95_high",
-        "r_value",
-        "t",
-        "p",
-    )
-    return {
-        "n_subjects": n_subjects,
-        "null_slope": float(null_slope),
-        **dict.fromkeys(keys, np.nan),
-    }
-
-
 def _participant_lag_rows(
     subjects: Sequence[str],
     baselines_s: np.ndarray,
@@ -219,7 +199,7 @@ def _regression_rows_for_targets(
         fit = (
             ols_slope_summary(x, col, null_slope=null_slope)
             if reliable[u]
-            else _nan_slope_row(n_ok, null_slope)
+            else {**ols_slope_summary(x[:0], col[:0], null_slope=null_slope), "n_subjects": n_ok}
         )
         mean_x = float(np.mean(x[ok])) if n_ok else np.nan
         mean_y = float(np.mean(col[ok])) if n_ok else np.nan
@@ -307,31 +287,25 @@ def _resolve_shared_mask(
     inputs: TimingInputs,
     group: _TargetGroup,
 ) -> dict[str, np.ndarray]:
-    """Enter-lock reliability mask per hand (from shift-0 lookup when enter is absent)."""
+    """Enter-lock reliability mask per hand; the shifted pass reads it from the shift-0 run."""
     primary = const.COMMITMENT_TIMING_PRIMARY_LOCK
     if primary in locks:
         shared = {
             hand: diag_store[primary, hand]["reliable"] for hand in const.COMMITMENT_TIMING_HANDS
         }
     else:
-        lookup = (
-            inputs.pc_enter_reliability
-            if group.target_col == "component"
-            else inputs.enter_reliability
-        )
-        if lookup is not None:
-            shared = {}
-            for hand in const.COMMITMENT_TIMING_HANDS:
-                if group.target_col == "component":
-                    keys = [(group.band, int(t), hand) for t in group.targets]
-                else:
-                    keys = [(group.band, group.representation, str(t), hand) for t in group.targets]
-                shared[hand] = np.array([bool(lookup.get(k, False)) for k in keys], dtype=bool)
-        else:
-            shared = {
-                hand: diag_store[locks[0], hand]["reliable"]
-                for hand in const.COMMITMENT_TIMING_HANDS
-            }
+        is_pc = group.target_col == "component"
+        lookup = inputs.pc_enter_reliability if is_pc else inputs.enter_reliability
+        if lookup is None:
+            raise ValueError(f"No shift-0 {primary}-lock reliability for {group.band} targets.")
+        shared = {}
+        for hand in const.COMMITMENT_TIMING_HANDS:
+            head = (group.band,) if is_pc else (group.band, group.representation)
+            keys = [(*head, int(t) if is_pc else str(t), hand) for t in group.targets]
+            missing = [k for k in keys if k not in lookup]
+            if missing:
+                raise KeyError(f"Shift-0 reliability table lacks targets {missing[:3]}.")
+            shared[hand] = np.array([lookup[k] for k in keys], dtype=bool)
     shared["right_minus_left"] = shared["right"] & shared["left"]
     return shared
 

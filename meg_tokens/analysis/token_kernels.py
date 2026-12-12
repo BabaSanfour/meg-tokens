@@ -22,7 +22,7 @@ from meg_tokens.analysis.lateralization import (
     roi_columns,
     roi_means,
 )
-from meg_tokens.analysis.trials import join_stage1_token_times, nearest_samples
+from meg_tokens.analysis.trials import full_token_sequence, nearest_samples, token_event_trials
 from meg_tokens.behavior.math.evidence import token_lead_profile
 from meg_tokens.behavior.math.inference import (
     finite_mean,
@@ -32,7 +32,6 @@ from meg_tokens.behavior.math.inference import (
     within_participant_ci95,
 )
 from meg_tokens.behavior.math.probability import TOTAL_TOKENS
-from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
 
 
@@ -82,12 +81,7 @@ def prepare_token_events(
     shift_s: float = 0.0,
 ) -> dict[str, Any]:
     """Build focal token events, periods, and following-token design on the press clock."""
-    joined = join_stage1_token_times(trials, behavior_by_run)
-    usable = (
-        joined.eval(const.TOKEN_KERNEL_TRIAL_QUERY).to_numpy(dtype=bool)
-        & joined["tTime"].notna().to_numpy(dtype=bool)
-        & np.isfinite(joined["tEnterTarget"].to_numpy(dtype=float))
-    )
+    joined, usable_rows = token_event_trials(trials, behavior_by_run)
     step = float(np.median(np.diff(times)))
     start = const.TOKEN_KERNEL_WINDOW_S[0]
     end = const.TOKEN_KERNEL_WINDOW_S[1]
@@ -101,16 +95,16 @@ def prepare_token_events(
     design_rows: list[list[float]] = []
     period_flags: dict[str, list[bool]] = {p: [] for p in const.TOKEN_KERNEL_PERIODS}
     n_epoch_excluded = 0
-    for row_idx in np.flatnonzero(usable):
+    for row_idx in usable_rows:
         row = joined.iloc[row_idx]
-        dirs_raw = parse_token_directions(row["token_directions"])
-        t_time = row["tTime"]
-        if len(dirs_raw) != TOTAL_TOKENS or len(t_time) != TOTAL_TOKENS:
+        seq = full_token_sequence(row)
+        if seq is None:
             continue
+        dirs_raw, t_tok = seq
         profile = token_lead_profile(dirs_raw, target=1)
         lead_before = np.array([0, *profile[:-1]], dtype=float)
         d_signed = np.diff([0, *profile]).astype(float)
-        e_all = (np.asarray(t_time, dtype=float) - float(row["tEnterTarget"])) / 1000.0
+        e_all = (t_tok - float(row["tEnterTarget"])) / 1000.0
         is_fast = str(row["condition"]) == const.FAST_CONDITION
         hand_sign = 1.0 if int(row["choice_side"]) == 1 else -1.0
         commit_rel = -float(row["motor_baseline_ms"]) / 1000.0 + float(shift_s)

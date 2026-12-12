@@ -26,9 +26,10 @@ import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import cluster_rows, fit_log_dt_slope
 from meg_tokens.analysis.trials import (
-    join_stage1_token_times,
+    full_token_sequence,
     nearest_samples,
     shift_time_window,
+    token_event_trials,
 )
 from meg_tokens.behavior.math.evidence import token_lead_profile
 from meg_tokens.behavior.math.inference import (
@@ -40,8 +41,6 @@ from meg_tokens.behavior.math.inference import (
     subject_summary_row,
     t_confidence_interval,
 )
-from meg_tokens.behavior.math.probability import TOTAL_TOKENS
-from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
 
@@ -905,27 +904,20 @@ def _crossing_token_times_s(
     shift_s: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Eligible trial rows, crossing subset indices, and crossing times on the decision clock."""
-    joined = join_stage1_token_times(trials, behavior_by_run)
-    usable = (
-        joined.eval(const.TOKEN_KERNEL_TRIAL_QUERY).to_numpy(dtype=bool)
-        & joined["tTime"].notna().to_numpy(dtype=bool)
-        & np.isfinite(joined["tEnterTarget"].to_numpy(dtype=float))
-    )
-    el_rows = np.flatnonzero(usable)
+    joined, el_rows = token_event_trials(trials, behavior_by_run)
     cross_pos: list[int] = []
     cross_times_s: list[float] = []
     shift_ms = 1000.0 * float(shift_s)
     min_margin = const.CROSSING_MIN_LEAD_MARGIN_S - const.WINDOW_TOL_S
     for pos, row_idx in enumerate(el_rows):
         row = joined.iloc[row_idx]
-        dirs_raw = parse_token_directions(row["token_directions"])
-        t_time = row["tTime"]
-        if len(dirs_raw) != TOTAL_TOKENS or len(t_time) != TOTAL_TOKENS:
+        seq = full_token_sequence(row)
+        if seq is None:
             continue
+        dirs_raw, t_tok = seq
         enter_ms = float(row["tEnterTarget"])
         motor_ms = float(row["motor_baseline_ms"])
         commit_ms = enter_ms - motor_ms + shift_ms
-        t_tok = np.asarray(t_time, dtype=float)
         pre_k = np.flatnonzero(t_tok < commit_ms)
         if pre_k.size == 0:
             continue
