@@ -191,19 +191,57 @@ def plot_paired_slopes(ax: Axes, slopes: pd.DataFrame, tests: pd.DataFrame) -> N
     ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
 
 
-def plot_forest(ax: Axes, table: pd.DataFrame, labels: Sequence[str], value: str) -> None:
+def plot_period_curves(
+    ax: Axes,
+    table: pd.DataFrame,
+    periods: Sequence[str],
+    *,
+    x_col: str = "lag_s",
+    y_col: str = "mean_beta",
+    lw: float = 1.0,
+    show_legend: bool = False,
+) -> None:
+    """Plot group-mean period curves with 95% CI bands and zero reference lines."""
+    for period in periods:
+        rows = filter_rows(table, period=period).sort_values(x_col)
+        if rows.empty:
+            continue
+        plot_mean_ci(
+            ax,
+            rows[x_col].to_numpy(dtype=float),
+            rows[y_col].to_numpy(dtype=float),
+            rows["ci95_low"].to_numpy(dtype=float),
+            rows["ci95_high"].to_numpy(dtype=float),
+            color=style.TOKEN_PERIOD_COLORS[period],
+            lw=lw,
+            label=style.TOKEN_PERIOD_LABELS[period] if show_legend else None,
+        )
+    ax.axhline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
+    ax.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
+
+
+def plot_forest(
+    ax: Axes,
+    table: pd.DataFrame,
+    labels: Sequence[str],
+    value: str,
+    *,
+    low_col: str = "ci95_low",
+    high_col: str = "ci95_high",
+    colors: Sequence[str] | None = None,
+    ref_lines: Sequence[tuple[float, str, str]] = ((0.0, style.INK_MUTED, "--"),),
+) -> None:
     """Means with their Student-t 95% CIs, one row each; filled markers where q < 0.05."""
+    for x_val, col, ls in ref_lines:
+        ax.axvline(x_val, color=col, ls=ls, lw=0.75)
+    if table.empty:
+        return
     y = np.arange(len(table))
-    ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
-    ax.hlines(y, table["ci95_low"], table["ci95_high"], color=style.INK)
-    ax.scatter(
-        table[value],
-        y,
-        facecolor=np.where(table["q_fdr"].lt(const.FDR_ALPHA), style.INK, style.SURFACE),
-        edgecolor=style.INK,
-        s=14,
-        zorder=3,
-    )
+    row_colors = [style.INK] * len(table) if colors is None else list(colors)
+    ax.hlines(y, table[low_col], table[high_col], color=row_colors, lw=1.0)
+    filled = table["q_fdr"].lt(const.FDR_ALPHA).fillna(False).to_numpy(dtype=bool)
+    faces = [c if ok else style.SURFACE for c, ok in zip(row_colors, filled, strict=True)]
+    ax.scatter(table[value], y, facecolor=faces, edgecolor=row_colors, s=14, zorder=3)
     ax.set(yticks=y, yticklabels=labels, ylim=(len(table) - 0.5, -0.5))
 
 
@@ -219,6 +257,7 @@ __all__ = [
     "plot_mean_ci",
     "plot_mean_ci_point",
     "plot_paired_slopes",
+    "plot_period_curves",
     "replicated_pairs",
     "speed_legend_entries",
 ]

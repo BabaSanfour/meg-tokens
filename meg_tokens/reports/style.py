@@ -276,7 +276,7 @@ TOKEN_PERIOD_COLORS: Final[Mapping[str, str]] = {
 TOKEN_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "pre": "Before commitment",
     "post": "After commitment",
-    "post_premove": "After commitment (≥150 ms pre-press)",
+    "post_premove": "After commitment, until 150 ms before the press",
     "after_press_slow": "After press (Slow)",
 }
 HAND_COLORS: Final[Mapping[str, str]] = {
@@ -294,12 +294,7 @@ REPRESENTATION_LABELS: Final[Mapping[str, str]] = {
     "pair_180": "Left − Right pairs",
     "pair_180_ci": "Contra − ipsi pairs",
 }
-TOKEN_KERNEL_EXAMPLE_PANELS: Final[tuple[tuple[str, str], ...]] = (
-    ("beta", "M1_S1"),
-    ("beta", "PMd"),
-    ("alpha", "visual"),
-)
-TIMING_SCATTER_PANELS: Final[tuple[tuple[str, str], ...]] = (
+REGIONAL_EXAMPLE_PANELS: Final[tuple[tuple[str, str], ...]] = (
     ("beta", "M1_S1"),
     ("beta", "PMd"),
     ("alpha", "visual"),
