@@ -283,7 +283,7 @@ def _prepare_lock_context(
         tr.iloc[rows], dec_times[keep], press_s, evidence=lock != "feedback"
     )
     fb_prep = dec_prep = tk_events = tk_eye = pt_hist = pt_eye = None
-    if lock == "go" and ctx.pretrial_windows and ctx.trial_features is not None:
+    if lock == "go" and ctx.pretrial_windows:
         s_go = read_sentinel_signals(inputs["sent_path"], "go", tr["trial_id"].astype(str))
         pt_hist = pretrial.prepare_pretrial_history(tr, ctx.trial_features, subject)
         pt_eye, acc["pretrial_sentinels"] = pretrial.subject_pretrial_sentinels(
@@ -437,7 +437,7 @@ def _subject_band_power(
         else inputs["centers"][band]
     )
     linear = read_band_power(path, band_idx, cortex)
-    if lock == "go" and ctx.pretrial_windows and lk["pt_hist"] is not None:
+    if lk["pt_hist"] is not None:
         _subject_band_pretrial(linear, band, dec_times, lk, ctx, acc)
     container, _ = band_measure(
         linear,

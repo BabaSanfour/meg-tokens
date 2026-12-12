@@ -349,8 +349,8 @@ def subject_pretrial_band(
     windows: Sequence[tuple[float, float]],
     rois_180: Mapping[str, np.ndarray],
     *,
-    pca_weights: np.ndarray | None = None,
-    pca_col_order: Sequence[int] | None = None,
+    pca_weights: np.ndarray,
+    pca_col_order: Sequence[int],
     fit_choice: bool = False,
 ) -> dict[str, Any]:
     """One participant and band's eye-adjusted pretrial post-error, carryover, and choice fits."""
@@ -367,27 +367,22 @@ def subject_pretrial_band(
         x_post_error = np.column_stack([history["reg_base"], eye_rms[reg_rows]])
         x_prev_hand = np.column_stack([x_post_error, heog_signed[reg_rows]])
         diff_eye = eye_rms[next_rows] - eye_rms[prev_rows]
-
-        win_out: dict[str, np.ndarray] = {
+        pc_y = project_basis(
+            y_360[:, list(pca_col_order)],
+            np.asarray(pca_weights, dtype=float),
+            np.zeros(len(pca_col_order), dtype=float),
+        )
+        out["windows"][win] = {
             "post_error_360": ols_beta(y_360[reg_rows], x_post_error, column=0).astype(np.float32),
             "error_neighbors_360": _ols_intercept(
                 y_360[next_rows] - y_360[prev_rows], diff_eye
             ).astype(np.float32),
             "prev_hand_180": ols_beta(y_180[reg_rows], x_prev_hand, column=1).astype(np.float32),
-        }
-        if pca_weights is not None and pca_col_order is not None:
-            pc_y = project_basis(
-                y_360[:, list(pca_col_order)],
-                np.asarray(pca_weights, dtype=float),
-                np.zeros(len(pca_col_order), dtype=float),
-            )
-            win_out["post_error_pc"] = ols_beta(pc_y[reg_rows], x_post_error, column=0).astype(
-                np.float32
-            )
-            win_out["error_neighbors_pc"] = _ols_intercept(
+            "post_error_pc": ols_beta(pc_y[reg_rows], x_post_error, column=0).astype(np.float32),
+            "error_neighbors_pc": _ols_intercept(
                 pc_y[next_rows] - pc_y[prev_rows], diff_eye
-            ).astype(np.float32)
-        out["windows"][win] = win_out
+            ).astype(np.float32),
+        }
         if fit_choice:
             m1_lr = roi_means(y_180, {"M1_S1": rois_180["M1_S1"]})[:, 0]
             out["choice"][win] = {
@@ -429,7 +424,7 @@ def _choice_summary_rows(
             "band": "beta",
             "representation": "choice_firth",
             "target": "M1_S1",
-            "contrast": "next_right_choice",
+            "contrast": "right_choice",
             "window_start_s": win[0],
             "window_end_s": win[1],
         }
@@ -575,7 +570,7 @@ def _collect_band_window_rows(
                     roi_means(arr_360, rois_bi), list(rois_bi), head_roi, "mean_beta", "target"
                 )
             )
-        if comps and f"{contrast}_pc" in sub_list[0]["windows"][win]:
+        if comps:
             arr_pc = (
                 np.stack([r["windows"][win][f"{contrast}_pc"] for r in sub_list])[
                     :, [c - 1 for c in comps]

@@ -113,8 +113,6 @@ def _select_primary_target(
     shift_s: float,
 ) -> dict[str, Any] | None:
     """Look up the single primary component for ``(band, candidate_label)``."""
-    if naming_df.empty or band not in projections:
-        return None
     match = naming_df.loc[
         naming_df["band"].eq(band)
         & naming_df["gate_status"].eq("primary")
@@ -151,23 +149,18 @@ def _tonic_baseline_maps(
     n_src = len(target_sources)
     mean_maps = {b: np.full((n_sub, n_src), np.nan, dtype=float) for b in bands}
     t_vals = np.full(n_sub, np.nan, dtype=float)
-    beta_idx = (
-        bands.index(const.INDIVIDUAL_DIFFS_T_BAND) if const.INDIVIDUAL_DIFFS_T_BAND in bands else -1
-    )
-    m1_cols = rois_360(target_sources).get(const.INDIVIDUAL_DIFFS_T_ROI, np.array([], dtype=int))
+    t_band = bands.index(const.INDIVIDUAL_DIFFS_T_BAND)
+    t_cols = rois_360(target_sources)[const.INDIVIDUAL_DIFFS_T_ROI]
     for s_i, sub in enumerate(subjects):
         fast_m = (sub_arr == sub) & (cond_arr == const.FAST_CONDITION)
         slow_m = (sub_arr == sub) & (cond_arr == const.SLOW_CONDITION)
         if not (fast_m.any() and slow_m.any()):
-            continue
+            raise ValueError(f"{sub} has no Fast or no Slow run baselines")
         fast_mean = finite_mean(log_p[fast_m], axis=0)
         slow_mean = finite_mean(log_p[slow_m], axis=0)
         for b_i, band in enumerate(bands):
             mean_maps[band][s_i] = 0.5 * (fast_mean[b_i] + slow_mean[b_i])
-        if beta_idx >= 0 and m1_cols.size:
-            t_vals[s_i] = float(
-                finite_mean(fast_mean[beta_idx, m1_cols] - slow_mean[beta_idx, m1_cols])
-            )
+        t_vals[s_i] = float(finite_mean(fast_mean[t_band, t_cols] - slow_mean[t_band, t_cols]))
     return mean_maps, t_vals
 
 
@@ -183,10 +176,8 @@ def _kernel_drop_values(
     sub = kernel_drops.loc[
         kernel_drops["band"].eq(band) & kernel_drops["representation"].eq(representation)
     ]
-    if sub.empty:
-        return np.full((len(subjects), len(targets)), np.nan, dtype=float)
     piv = sub.pivot(index="subject", columns="target", values="value")
-    return piv.reindex(index=list(subjects), columns=list(targets)).to_numpy(dtype=float)
+    return piv.loc[list(subjects), list(targets)].to_numpy(dtype=float)
 
 
 def _select_choice_or_evidence(
@@ -418,8 +409,6 @@ def _responder_map_tables(
         for pred in const.INDIVIDUAL_DIFFS_PREDICTORS:
             x = predictors[pred]
             for band in bands:
-                if band not in by_band:
-                    continue
                 y = by_band[band]
                 for col_i, label in enumerate(labels):
                     fit = ols_slope_summary(x, y[:, col_i], null_slope=0.0)
@@ -453,8 +442,6 @@ def _responder_map_tables(
                     "window_end_s": win[1],
                 }
                 cl_rows += [{**head, **r} for r in cl_df.to_dict("records")]
-    if not map_rows:
-        return pd.DataFrame(), pd.DataFrame()
     clusters_df = cluster_p_adjust(pd.DataFrame(cl_rows), ["band"], ["predictor", "representation"])
     maps_df = grouped_p_adjust(
         pd.DataFrame(map_rows), ["predictor", "representation", "band"], q_col="q_fdr"
