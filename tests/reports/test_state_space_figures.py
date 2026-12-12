@@ -62,7 +62,10 @@ EXPECTED_PDF_STEMS = {
     "sentinel_token_kernels",
     "choice_evidence_tests",
     "commitment_timing_scatter",
-    "wholecortex_timing_slopes",
+    "wholecortex_timing_slopes_parcels_press",
+    "wholecortex_timing_slopes_parcels_commitment",
+    "wholecortex_timing_slopes_pairs_press",
+    "wholecortex_timing_slopes_pairs_commitment",
     "post_error_pretrial",
     "previous_hand_carryover",
     "responder_associations",
@@ -311,7 +314,7 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
             *reg_fig.sentinel_token_kernels_figure(layout, out),
             *reg_fig.choice_evidence_tests_figure(layout, naming, out),
             *reg_fig.commitment_timing_scatter_figure(layout, out),
-            *reg_fig.wholecortex_timing_slopes_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.wholecortex_timing_slopes_figures(layout, out, surfaces, SOURCES["beta"]),
         ]
     stems = {p.stem for p in written if p.suffix == ".pdf"}
     assert stems == {
@@ -320,7 +323,10 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
         "sentinel_token_kernels",
         "choice_evidence_tests",
         "commitment_timing_scatter",
-        "wholecortex_timing_slopes",
+        "wholecortex_timing_slopes_parcels_press",
+        "wholecortex_timing_slopes_parcels_commitment",
+        "wholecortex_timing_slopes_pairs_press",
+        "wholecortex_timing_slopes_pairs_commitment",
     }
     assert all(p.is_file() for p in written)
 

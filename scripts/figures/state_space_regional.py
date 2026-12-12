@@ -718,52 +718,39 @@ def commitment_timing_scatter_figure(layout: Layout, out: Path) -> tuple[Path, P
         return style.save_panel(fig, out, "commitment_timing_scatter")
 
 
-def wholecortex_timing_slopes_figure(
-    layout: Layout, out: Path, surfaces, sources
-) -> tuple[Path, Path]:
-    """Whole-cortex press-lock lag-vs-baseline slopes separated by primary null (0 vs -1)."""
+def wholecortex_timing_slopes_figures(layout: Layout, out: Path, surfaces, sources) -> list[Path]:
+    """Whole-cortex press-lock lag-vs-baseline slopes, one figure per representation and null."""
     reg = ss_plot.load_rows(
         layout.table("commitment_timing", "lag_regression_regional.tsv"),
         lock=const.COMMITMENT_TIMING_PRIMARY_LOCK,
     )
-    maps = reg.loc[
-        reg["representation"].isin(("region_360", "pair_180"))
-        & reg["hand"].isin(const.COMMITMENT_TIMING_HANDS)
-        & reg["reliable"].astype(bool)
-    ]
-    rep_lbl = {
-        "region_360": style.REPRESENTATION_LABELS["region_360"],
-        "pair_180": style.REPRESENTATION_LABELS["pair_180_ci"],
-    }
-    null_lbl = {
-        0.0: "Differs from press timing (null 0)",
-        -1.0: "Differs from commitment timing (null −1)",
-    }
-    primary_nulls = const.COMMITMENT_TIMING_NULL_SLOPES[const.COMMITMENT_TIMING_PRIMARY_LOCK]
+    maps = reg.loc[reg["reliable"].astype(bool)]
     groups = {
-        (
-            f"{style.BAND_SYMBOLS[band]} · {rep_lbl[rep]}\n"
-            f"{style.HAND_LABELS[hand]} · {null_lbl[null]}"
-        ): {
-            "band": band,
-            "representation": rep,
-            "hand": hand,
-            "null_slope": null,
-        }
-        for null in primary_nulls
-        for band in const.BAND_NAMES
-        for rep in ("region_360", "pair_180")
+        f"{style.BAND_SYMBOLS[band]}\n{style.HAND_LABELS[hand]}": {"band": band, "hand": hand}
         for hand in const.COMMITMENT_TIMING_HANDS
+        for band in const.BAND_NAMES
     }
-    rows = ss_plot.cluster_map_rows(maps, "target", "slope", groups)
-    return surface.save_surface_map(
-        out,
-        "wholecortex_timing_slopes",
-        rows,
-        surfaces,
-        sources,
-        "Press-lock lag vs baseline slope (s/s)",
-    )
+    written: list[Path] = []
+    for rep, rep_stem in (("region_360", "parcels"), ("pair_180", "pairs")):
+        for null, null_stem, null_label in (
+            (0.0, "press", "0 (press timing)"),
+            (-1.0, "commitment", "−1 (commitment timing)"),
+        ):
+            rows = ss_plot.cluster_map_rows(
+                ss_plot.filter_rows(maps, representation=rep, null_slope=null),
+                "target",
+                "slope",
+                groups,
+            )
+            written += surface.save_surface_map(
+                out,
+                f"wholecortex_timing_slopes_{rep_stem}_{null_stem}",
+                rows,
+                surfaces,
+                sources,
+                f"Press-lock lag slope (s/s), tested against {null_label}",
+            )
+    return written
 
 
 def _draw_lead_period_panel(ax, table: pd.DataFrame, *, show_xlabels: bool) -> None:
@@ -1296,7 +1283,7 @@ def render_regional_figures(
         written += list(choice_evidence_tests_figure(layout, naming, out))
     if layout.table("commitment_timing", "lag_regression_regional.tsv").exists():
         written += list(commitment_timing_scatter_figure(layout, out))
-        written += list(wholecortex_timing_slopes_figure(layout, out, surfaces, sources))
+        written += wholecortex_timing_slopes_figures(layout, out, surfaces, sources)
     if layout.table("post_error_pretrial", "post_error_pretrial_regions.tsv").exists():
         written += list(post_error_pretrial_figure(layout, out, surfaces, sources))
     if layout.table("post_error_pretrial", "prev_hand_carryover_and_choice.tsv").exists():
