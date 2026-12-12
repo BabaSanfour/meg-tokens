@@ -19,7 +19,7 @@ import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import roi_tags
 from meg_tokens.analysis.state_space_regional import rois_360
-from meg_tokens.behavior.math.inference import ols_slope_summary, one_sample_statistics
+from meg_tokens.behavior.math.inference import ols_slope_summary
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
 
@@ -109,42 +109,31 @@ def _choice_sep_values(
 def _select_primary_target(
     naming_df: pd.DataFrame,
     projections: Mapping[str, Mapping[str, Any]],
+    band: str,
     candidate_label: str,
     score_fn: Callable[[Mapping[str, Any], int, float, float], np.ndarray],
     shift_s: float,
 ) -> dict[str, Any] | None:
-    """Select one primary component for ``candidate_label`` without hardcoding band or index."""
-    if naming_df.empty:
+    """Look up the single primary component for ``(band, candidate_label)``."""
+    if naming_df.empty or band not in projections:
         return None
-    primary = naming_df.loc[
-        naming_df["gate_status"].eq("primary") & naming_df["candidate_label"].eq(candidate_label)
+    match = naming_df.loc[
+        naming_df["band"].eq(band)
+        & naming_df["gate_status"].eq("primary")
+        & naming_df["candidate_label"].eq(candidate_label)
     ]
-    if primary.empty:
+    if match.empty:
         return None
-    band_order = {b: i for i, b in enumerate(const.BAND_NAMES)}
-    best: tuple[tuple[float, int, int], dict[str, Any]] | None = None
-    for row in primary.itertuples(index=False):
-        band = str(row.band)
-        comp = int(row.component)
-        if band not in projections:
-            continue
-        sign = float(row.display_sign)
-        vals = score_fn(projections[band], comp, sign, shift_s)
-        t_abs = abs(one_sample_statistics(vals)["t"])
-        rank_key = (
-            -(t_abs if np.isfinite(t_abs) else -1.0),
-            band_order.get(band, 99),
-            comp,
-        )
-        payload = {
-            "values": vals,
-            "band": band,
-            "component": comp,
-            "source_label": candidate_label,
-        }
-        if best is None or rank_key < best[0]:
-            best = (rank_key, payload)
-    return None if best is None else best[1]
+    if len(match) > 1:
+        raise ValueError(f"Expected at most one primary row for {(band, candidate_label)}")
+    row = match.iloc[0]
+    comp = int(row["component"])
+    return {
+        "values": score_fn(projections[band], comp, float(row["display_sign"]), shift_s),
+        "band": band,
+        "component": comp,
+        "source_label": candidate_label,
+    }
 
 
 def _tonic_baseline_maps(
@@ -236,16 +225,25 @@ def _assemble_targets(
     baseline_maps: dict[str, np.ndarray] = {}
     t_meta = {"band": const.INDIVIDUAL_DIFFS_T_BAND, "source_label": const.INDIVIDUAL_DIFFS_T_ROI}
     if inputs.measure == "log10":
-        targets["U"] = _unavailable_target(n_sub, "unavailable_in_log10_cell")
+        targets["U"] = _unavailable_target(
+            n_sub, "unavailable_in_log10_cell", band=const.INDIVIDUAL_DIFFS_U_BAND
+        )
         targets["T"] = _unavailable_target(n_sub, "unavailable_in_log10_cell", **t_meta)
     else:
         u_sel = _select_primary_target(
-            naming_df, decision_projections, "urgency", _urgency_rise_values, inputs.shift_s
+            naming_df,
+            decision_projections,
+            const.INDIVIDUAL_DIFFS_U_BAND,
+            "urgency",
+            _urgency_rise_values,
+            inputs.shift_s,
         )
         targets["U"] = (
             {**u_sel, "available": True, "reason": ""}
             if u_sel is not None
-            else _unavailable_target(n_sub, "no_primary_urgency_component")
+            else _unavailable_target(
+                n_sub, "no_primary_urgency_component", band=const.INDIVIDUAL_DIFFS_U_BAND
+            )
         )
         if run_baselines is not None:
             baseline_maps, t_vec = _tonic_baseline_maps(
@@ -278,17 +276,18 @@ def _assemble_targets(
         "available": has_k,
         "reason": "" if has_k else "missing_kernel_drop",
     }
+    s_band = const.INDIVIDUAL_DIFFS_S_BAND
     s_sel = _select_primary_target(
-        naming_df, decision_projections, "choice", _choice_sep_values, inputs.shift_s
+        naming_df, decision_projections, s_band, "choice", _choice_sep_values, inputs.shift_s
     )
     if s_sel is None:
         s_sel = _select_primary_target(
-            naming_df, decision_projections, "evidence", _choice_sep_values, inputs.shift_s
+            naming_df, decision_projections, s_band, "evidence", _choice_sep_values, inputs.shift_s
         )
     targets["S"] = (
         {**s_sel, "available": True, "reason": ""}
         if s_sel is not None
-        else _unavailable_target(n_sub, "no_primary_choice_or_evidence_component")
+        else _unavailable_target(n_sub, "no_primary_choice_or_evidence_component", band=s_band)
     )
     return targets, baseline_maps
 
