@@ -1476,7 +1476,7 @@ def test_pretrial_history_designs_and_firth_exact():
         {"veog": veog, "heog": heog, "rim_65_100": z, "rim_110_140": z}, hist, times, (win,)
     )
     eye_rms, heog_s = eye_by_w[win]["rms"], eye_by_w[win]["heog_signed"]
-    x_pe = np.column_stack([np.ones(reg_rows.size), hist["post_error_base"], eye_rms[reg_rows]])
+    x_pe = np.column_stack([np.ones(reg_rows.size), hist["reg_base"], eye_rms[reg_rows]])
     q_pe, _ = np.linalg.qr(x_pe)
     h_eff = heog_s.copy()
     h_eff[reg_rows] -= q_pe @ (q_pe.T @ h_eff[reg_rows])
@@ -1485,8 +1485,8 @@ def test_pretrial_history_designs_and_firth_exact():
     z_indep[reg_rows] -= q_ph @ (q_ph.T @ z_indep[reg_rows])
 
     prev_err, prev_right = np.zeros(n_tr), np.zeros(n_tr)
-    prev_err[reg_rows] = hist["post_error_base"][:, 0]
-    prev_right[reg_rows] = hist["prev_hand_base"][:, 0]
+    prev_err[reg_rows] = hist["reg_base"][:, 0]
+    prev_right[reg_rows] = hist["reg_base"][:, 1]
     eye_conf = 2.0e5 * eye_rms[:, 0] + 1.5e5 * eye_rms[:, 1]
     y_360 = np.zeros((n_tr, 4), dtype=float)
     y_360[:, 0] = 1.5 * prev_err + 1.2 * prev_right + eye_conf + 3.0e5 * h_eff + z_indep
@@ -1563,7 +1563,8 @@ def test_individual_diffs_tables_exact():
     )
     prof_out = out["individual_neural_profile"]
     exp_hits = prof_out.query("fit_configuration == @exp_cfg and measure == 'urgency_rate'")
-    assert int(exp_hits["n_urgency_boundary_hits"].iloc[0]) == 1
+    assert exp_hits["n_urgency_boundary_hits"].tolist() == [1] + [0] * (N_SUB - 1)
+    assert out["exploratory_correlations"].empty
 
     # Fallback from missing primary choice to primary evidence for S.
     naming_ev = naming.replace({"choice": "evidence"})
@@ -1596,3 +1597,41 @@ def test_individual_diffs_tables_exact():
     )
     assert "region_360" not in set(out_log["regional_pretrial_correlations"]["representation"])
     assert "region_360" in set(out["regional_pretrial_correlations"]["representation"])
+
+
+def test_individual_diffs_exploratory_alpha_exact():
+    subs = [f"H{s + 1:02d}" for s in S]
+    _, _, prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, inputs = (
+        _synthetic_individual_diffs_inputs(subs)
+    )
+    out_base = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ["beta"], inputs
+    )
+    in_alpha = dataclasses.replace(inputs, include_alpha_exploratory=True)
+    out_alpha = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ["beta"], in_alpha
+    )
+    expl = out_alpha["exploratory_correlations"]
+    assert list(expl.columns) == list(out_alpha["confirmatory_correlations"].columns)
+    assert len(expl) == len(C.INDIVIDUAL_DIFFS_PREDICTORS)
+    assert (expl["band"] == "alpha").all() and (expl["component"] == 3).all()
+    assert expl.loc[expl["predictor"].eq("mean_dt_ms"), "slope"].iloc[0] == pytest.approx(
+        0.05, abs=1e-10
+    )
+    # Beta S reads beta (slope 0.01 on sat_adjustment_ms), and the 12 confirmatory q_fdr values
+    # are identical with and without the 3 exploratory alpha tests.
+    s_beta = out_alpha["confirmatory_correlations"].query(
+        "fit_configuration == 'original' and predictor == 'sat_adjustment_ms' and target == 'S'"
+    )
+    assert s_beta["band"].iloc[0] == "beta" and s_beta["slope"].iloc[0] == pytest.approx(
+        0.01, abs=1e-10
+    )
+    np.testing.assert_allclose(
+        out_alpha["confirmatory_correlations"]["q_fdr"].to_numpy(float),
+        out_base["confirmatory_correlations"]["q_fdr"].to_numpy(float),
+        atol=1e-12,
+    )
+    prof_alpha = out_alpha["individual_neural_profile"].query(
+        "measure_kind == 'target' and measure == @C.INDIVIDUAL_DIFFS_ALPHA_TARGET"
+    )
+    assert len(prof_alpha) == N_SUB and (prof_alpha["band"] == "alpha").all()
