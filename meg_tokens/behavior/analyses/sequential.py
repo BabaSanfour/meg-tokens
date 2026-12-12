@@ -18,7 +18,7 @@ from meg_tokens.core.constants import (
 )
 
 
-def _ordered_task_runs(features: pd.DataFrame) -> pd.DataFrame:
+def ordered_task_runs(features: pd.DataFrame) -> pd.DataFrame:
     """Attach adjacent previous/next trial values within contiguous task runs.
 
     Neighbours are linked only when ``run_trial_index`` differs by 1 within
@@ -76,7 +76,7 @@ def robust_post_error_slowing(features: pd.DataFrame) -> pd.DataFrame:
     trials whose immediately preceding contiguous trial has a finite DT and
     known correctness.
     """
-    trials = _ordered_task_runs(features)
+    trials = ordered_task_runs(features)
     is_error = trials["is_correct"] == False  # noqa: E712 - keeps NaN out of the mask
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
@@ -206,7 +206,7 @@ def choice_history(features: pd.DataFrame) -> pd.DataFrame:
     target 1 as ``+1`` and target 2 as ``-1`` and requires at least three
     linked trials with variation in both vectors.
     """
-    trials = _ordered_task_runs(features)
+    trials = ordered_task_runs(features)
     rows = []
     for subject, subject_trials in trials.groupby("subject", sort=True):
         for name in BEHAVIOR_ANALYSIS_CONDITIONS:
