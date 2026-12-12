@@ -12,6 +12,7 @@ from coco_pipe.dim_reduction import (
     leave_one_out_lag,
     ols_slope_summary,
     permutation_covariate_cluster_table,
+    window_mask,
 )
 import numpy as np
 import pandas as pd
@@ -67,6 +68,8 @@ def pc_timing_curves(
     projections: Mapping[str, Mapping[str, Mapping[str, Any]]],
     bands: Sequence[str],
     locks: Sequence[str],
+    *,
+    shift_s: float = 0.0,
 ) -> dict[tuple[str, str], np.ndarray]:
     """Decimated Fast/Slow-balanced Step 2 component curves by hand: ``(N, 2, T, K)``."""
     out: dict[tuple[str, str], np.ndarray] = {}
@@ -86,9 +89,12 @@ def pc_timing_curves(
                 ],
                 axis=1,
             )
-            out[band, lock] = decimate_complete(hand_curves, axis=2, item_axes=(0, 1))[0].astype(
-                np.float32
-            )
+            dec = decimate_complete(hand_curves, axis=2, item_axes=(0, 1))[0].astype(np.float32)
+            if shift_s and lock == "decision":
+                rel = entry["times"][:: const.LATERALIZATION_DECIMATE_FACTOR] - shift_s
+                keep = window_mask(rel, const.COMMITMENT_SHIFT_WINDOW_S, tol=const.WINDOW_TOL_S)
+                dec = dec[:, :, keep, :]
+            out[band, lock] = dec
     return out
 
 

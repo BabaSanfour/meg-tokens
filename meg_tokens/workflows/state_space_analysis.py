@@ -15,9 +15,14 @@ from coco_pipe.utils import resolve_n_jobs, run_task_batch
 import numpy as np
 import pandas as pd
 
-from meg_tokens.analysis import evidence_regressors as evidence
-from meg_tokens.analysis import lateralization, state_space_regional as regional
-from meg_tokens.analysis import state_space_stats as stats
+from meg_tokens.analysis import (
+    commitment_timing as timing,
+    evidence_regressors as evidence,
+    lateralization,
+    state_space_regional as regional,
+    state_space_stats as stats,
+    token_kernels as kernels,
+)
 from meg_tokens.analysis.adjacency import build_hcpmmp1_adjacency
 from meg_tokens.analysis.trials import spd_at_shift, trial_latent_time_courses
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
@@ -184,7 +189,9 @@ def _load_subject_inputs(subject: str, ctx: _SubjectContext) -> dict[str, Any]:
     meg = DerivativeLayout(cfg.bids_root, task=cfg.task)
     beh = DerivativeLayout(cfg.behavior_root, task=cfg.task)
     power_locks = (
-        tuple(dict.fromkeys((*ctx.locks, "feedback"))) if ctx.shift_s else tuple(ctx.locks)
+        tuple(dict.fromkeys((*ctx.locks, "feedback", const.TOKEN_KERNEL_LOCK)))
+        if ctx.shift_s
+        else tuple(ctx.locks)
     )
     needed_locks = tuple(dict.fromkeys((*power_locks, "enter", cfg.fit_lock)))
     score_locks = (
@@ -197,6 +204,7 @@ def _load_subject_inputs(subject: str, ctx: _SubjectContext) -> dict[str, Any]:
     }
     press = trials["enter"].set_index("trial_id")["model_time_at_lock_zero_s"]
     motor_ms = float(trials["enter"]["motor_baseline_ms"].dropna().iloc[0])
+    hand_baselines_s = timing.hand_motor_baselines_s(trials["enter"])
     refs: dict[str, np.ndarray] = {}
     centers: dict[str, np.ndarray] = {}
     if cfg.measure == "db_run":
@@ -220,13 +228,8 @@ def _load_subject_inputs(subject: str, ctx: _SubjectContext) -> dict[str, Any]:
             )[1]
             for band in cfg.bands
         }
-    beh_by_run = (
-        read_stage1_behavior(
-            beh, subject, [trials[lk] for lk in power_locks], const.TASK_CONDITIONS
-        )
-        if ctx.shift_s
-        else read_stage1_behavior(beh, subject, [trials["enter"]], (const.SLOW_CONDITION,))
-    )
+    beh_tables = [trials[lk] for lk in power_locks] if ctx.shift_s else [trials["enter"]]
+    beh_by_run = read_stage1_behavior(beh, subject, beh_tables, const.TASK_CONDITIONS)
     sent_path = StateSpaceLayout(ctx.sentinels_root).sentinels(subject=subject, stream=cfg.stream)
     return {
         "meg": meg,
@@ -236,6 +239,7 @@ def _load_subject_inputs(subject: str, ctx: _SubjectContext) -> dict[str, Any]:
         "trials": trials,
         "press": press,
         "motor_ms": motor_ms,
+        "hand_baselines_s": hand_baselines_s,
         "refs": refs,
         "centers": centers,
         "bands": bands,
@@ -268,7 +272,7 @@ def _prepare_lock_context(
     sides = lateralization.trial_sides(
         tr.iloc[rows], dec_times[keep], press_s, evidence=lock != "feedback"
     )
-    fb_prep = dec_prep = None
+    fb_prep = dec_prep = tk_events = tk_eye = None
     if lock == "feedback":
         spd = (
             spd_at_shift(tr, inputs["beh_by_run"], shift_s=ctx.shift_s)
@@ -279,13 +283,21 @@ def _prepare_lock_context(
         fb_prep = regional.subject_feedback_prep(tr, dec_times, s_fb, spd, shift_s=ctx.shift_s)
         acc["times"]["feedback_curve"] = fb_prep["times"]
         acc["feedback_sentinels"] = fb_prep["sentinels"]
-    if lock == "enter" and not ctx.shift_s:
-        w_dt = window_mask(dec_times, const.PREPRESS_DT_WINDOW_S, tol=const.WINDOW_TOL_S)
-        acc["times"]["prepress_dt"] = dec_times[w_dt]
+    if lock == "enter":
         s_en = read_sentinel_signals(inputs["sent_path"], "enter", tr["trial_id"].astype(str))
-        dec_prep = regional.subject_decisive_prep(tr, dec_times, s_en, inputs["beh_by_run"])
-        acc["times"]["decisive"] = dec_prep["times"]
-        acc["decisive_counts"] = dec_prep["counts"]
+        tk_events = kernels.prepare_token_events(
+            tr, inputs["beh_by_run"], dec_times, shift_s=ctx.shift_s
+        )
+        tk_eye = kernels.prepare_eye_covariates(s_en, tr, tk_events)
+        sent_arr = np.stack([s_en[name] for name in const.SENTINEL_NAMES], axis=-1)
+        acc["kernel_sentinels"] = kernels.subject_token_kernels(sent_arr, tr, tk_events)
+        acc["times"]["token_kernels"] = tk_events["lags"]
+        if not ctx.shift_s:
+            w_dt = window_mask(dec_times, const.PREPRESS_DT_WINDOW_S, tol=const.WINDOW_TOL_S)
+            acc["times"]["prepress_dt"] = dec_times[w_dt]
+            dec_prep = regional.subject_decisive_prep(tr, dec_times, s_en, inputs["beh_by_run"])
+            acc["times"]["decisive"] = dec_prep["times"]
+            acc["decisive_counts"] = dec_prep["counts"]
     meta = tr.query(const.SLOPE_TRIAL_QUERY) if fit_level else None
     return {
         "tr": tr,
@@ -308,6 +320,8 @@ def _prepare_lock_context(
         ),
         "fb_prep": fb_prep,
         "dec_prep": dec_prep,
+        "tk_events": tk_events,
+        "tk_eye": tk_eye,
     }
 
 
@@ -320,20 +334,35 @@ def _subject_band_regional(
     ctx: _SubjectContext,
     acc: dict[str, Any],
 ) -> None:
-    """One band's feedback, pre-press and decisive-token effects for one participant."""
+    """One band's feedback, pre-press, decisive-token, kernel, and timing effects."""
     if lock == "feedback":
         basis = ctx.feedback_basis.get(band) if ctx.feedback_basis else None
         acc["feedback"][band] = regional.subject_feedback_band(
             power, lk["fb_prep"], ctx.rois_fb, basis
         )
-    if lock == "enter" and not ctx.shift_s:
-        acc["prepress_dt"][band] = regional.subject_prepress_dt_band(
-            power, dec_times, lk["meta"], lk["rois_enter"]
+    if lock == "enter":
+        acc["token_kernels"][band] = kernels.subject_token_kernels(
+            np.swapaxes(power, 1, 2), lk["tr"], lk["tk_events"], eye_covariates=lk["tk_eye"]
         )
-        if lk["dec_prep"]["counts"]["usable"]:
-            acc["decisive"][band] = regional.subject_decisive_band(
-                power, lk["dec_prep"], lk["rois_enter"]
+        if lk["pc"] is not None:
+            acc["token_kernels_pc"][band] = kernels.subject_token_kernels(
+                lk["pc"][lk["pc_bands"][band]],
+                lk["tr"],
+                lk["tk_events"],
+                eye_covariates=lk["tk_eye"],
             )
+        if not ctx.shift_s:
+            acc["prepress_dt"][band] = regional.subject_prepress_dt_band(
+                power, dec_times, lk["meta"], lk["rois_enter"]
+            )
+            if lk["dec_prep"]["counts"]["usable"]:
+                acc["decisive"][band] = regional.subject_decisive_band(
+                    power, lk["dec_prep"], lk["rois_enter"]
+                )
+    if lock in const.COMMITMENT_TIMING_LOCKS and (not ctx.shift_s or lock == "decision"):
+        acc["timing"][band, lock] = timing.participant_timing_curves(
+            power[..., lk["keep"]], lk["tr"]
+        )
 
 
 def _subject_band_power(
@@ -427,7 +456,12 @@ def _subject_lock_power(
     band_pos = index_by_name(info["bands"])
     cortex = ~np.isin(info["sources"], VOLUME_LABELS)
     lk["pc"] = lk["pc_dropped"] = lk["pc_bands"] = lk["window"] = None
-    if lk["fit_evidence"] or lk["align_evidence"]:
+    need_pc = (
+        lk["fit_evidence"]
+        or lk["align_evidence"]
+        or (ctx.single_trials and lock == const.TOKEN_KERNEL_LOCK)
+    )
+    if need_pc:
         scores = inputs["scores"][lock]
         lk["pc"], lk["pc_dropped"] = decimate_complete(scores["scores"], axis=2, item_axes=(0, 1))
         lk["pc_bands"] = index_by_name(scores["bands"])
@@ -499,6 +533,10 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "prepress_dt": {},
         "decisive": {},
         "decisive_counts": {},
+        "token_kernels": {},
+        "token_kernels_pc": {},
+        "kernel_sentinels": {},
+        "timing": {},
         "dropped_trials": [],
         "targets": [],
         "evidence_scores": [],
@@ -521,11 +559,16 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "fit": fit,
         "targets": target_table,
         "motor_baseline_ms": inputs["motor_ms"],
+        "hand_baselines_s": inputs["hand_baselines_s"],
         "feedback": acc["feedback"],
         "feedback_sentinels": acc["feedback_sentinels"],
         "prepress_dt": acc["prepress_dt"],
         "decisive": acc["decisive"],
         "decisive_counts": acc["decisive_counts"],
+        "token_kernels": acc["token_kernels"],
+        "token_kernels_pc": acc["token_kernels_pc"],
+        "kernel_sentinels": acc["kernel_sentinels"],
+        "timing": acc["timing"],
         "dropped_trials": acc["dropped_trials"],
     }
 
@@ -1011,6 +1054,57 @@ def _cell_prepress_and_decisive(
         emitter.emit("prepress_dt", f"decisive_token_slow_errors_{key}.tsv", df)
 
 
+def _cell_kernels_and_timing(
+    ctx: _CellContext,
+    gates: dict[str, Any],
+    results: list[dict[str, Any]],
+    emitter: _TableEmitter,
+) -> None:
+    """Emit token-sensitivity kernel and commitment-timing lag regression tables."""
+    times = results[0]["times"]
+    tk_tables = kernels.token_kernel_tables(
+        by_band=_stack_results(results, "token_kernels"),
+        sentinel_res=_stack_results(results, "kernel_sentinels"),
+        lags=times["token_kernels"],
+        subjects=ctx.subjects,
+        sources=ctx.sources,
+        stems=ctx.stems,
+        adj_360=ctx.adj_360,
+        adj_180=ctx.adj_180,
+        stream=ctx.ss.stream,
+        pc_by_band=_stack_results(results, "token_kernels_pc") if ctx.full else None,
+        replicated=gates["replicated"] if ctx.full else None,
+        display_signs=gates["signs"],
+        n_jobs=ctx.workers,
+    )
+    for name, df in tk_tables.items():
+        emitter.emit("token_kernels", f"{name}.tsv", df)
+
+    timing_locks = [
+        lk
+        for lk in const.COMMITMENT_TIMING_LOCKS
+        if lk in times and (not ctx.shift_s or lk == "decision")
+    ]
+    pc_curves = timing.pc_timing_curves(
+        ctx.bundle["projections"], ctx.bands, timing_locks, shift_s=ctx.shift_s
+    )
+    ct_tables = timing.commitment_timing_tables(
+        regional_curves=_stack_results(results, "timing"),
+        times=times,
+        baselines_s=np.stack([r["hand_baselines_s"] for r in results]),
+        subjects=ctx.subjects,
+        sources=ctx.sources,
+        stems=ctx.stems,
+        adj_360=ctx.adj_360,
+        adj_180=ctx.adj_180,
+        pc_curves=pc_curves,
+        replicated=gates["replicated"],
+        display_signs=gates["signs"],
+    )
+    for name, df in ct_tables.items():
+        emitter.emit("commitment_timing", f"{name}.tsv", df)
+
+
 def _emit_dropped_trials(results: list[dict[str, Any]], emitter: _TableEmitter) -> dict[str, Any]:
     dropped_df = pd.DataFrame([row for res in results for row in res["dropped_trials"]])
     emitter.emit("decimation", "dropped_trial_bands.tsv", dropped_df)
@@ -1084,6 +1178,7 @@ def _run_cell(
     )
     if not ctx.shift_s:
         _cell_prepress_and_decisive(ctx, results, emitter)
+    _cell_kernels_and_timing(ctx, gates, results, emitter)
     return emitter.outputs, {
         "n_replicated": sum(len(v) for v in gates["replicated"].values()),
         "n_primary_by_label": primary["candidate_label"].value_counts().to_dict(),
@@ -1158,6 +1253,8 @@ def run_state_space_analysis(
                         "feedback": const.FEEDBACK_SEED,
                         "prepress_dt": const.PREPRESS_DT_SEED,
                         "decisive_token": const.DECISIVE_TOKEN_SEED,
+                        "token_kernels": const.TOKEN_KERNEL_SEED,
+                        "commitment_timing": const.COMMITMENT_TIMING_SEED,
                     },
                     **health,
                 },
