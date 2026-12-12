@@ -294,6 +294,55 @@ REPRESENTATION_LABELS: Final[Mapping[str, str]] = {
     "pair_180": "Left − Right pairs",
     "pair_180_ci": "Contra − ipsi pairs",
 }
+PRETRIAL_CONTRAST_LABELS: Final[Mapping[str, str]] = {
+    "post_error": "Post-error − post-correct",
+    "error_neighbors": "Error neighbors (E+1 − E−1)",
+    "prev_hand": "Previous Right − Left hand",
+}
+PRETRIAL_CONTRAST_COLORS: Final[Mapping[str, str]] = {
+    "post_error": OUTCOME_COLORS["error"],
+    "error_neighbors": "#5c2d91",
+    "prev_hand": HAND_COLORS["right"],
+}
+PRETRIAL_SENTINEL_LABELS: Final[Mapping[str, str]] = {
+    **SENTINEL_LABELS,
+    "heog_signed": "Signed horizontal EOG",
+}
+CHOICE_SUBSET_LABELS: Final[Mapping[str, str]] = {
+    "all": "All linked trials",
+    "ambiguous": "Ambiguous trials",
+}
+INDIVIDUAL_PREDICTOR_LABELS: Final[Mapping[str, str]] = {
+    "mean_dt_ms": "Mean decision time (ms)",
+    "sat_adjustment_ms": "Speed–accuracy adjustment (ms)",
+    "urgency_rate": "Model urgency rate (s⁻¹)",
+}
+INDIVIDUAL_PREDICTOR_SHORT: Final[Mapping[str, str]] = {
+    "mean_dt_ms": "Mean DT",
+    "sat_adjustment_ms": "SAT adjustment",
+    "urgency_rate": "Urgency rate",
+}
+INDIVIDUAL_TARGET_LABELS: Final[Mapping[str, str]] = {
+    "U": "Urgency rise (U)",
+    "T": "Tonic motor β (T)",
+    "K": "Token-kernel drop (K)",
+    "S": "Choice separation (S)",
+}
+INDIVIDUAL_TARGET_UNITS: Final[Mapping[str, str]] = {
+    "U": "Rise slope (a.u./s)",
+    "T": "Fast − Slow (log₁₀)",
+    "K": "Kernel drop (dB)",
+    "S": "Right − Left (a.u.)",
+}
+INDIVIDUAL_UNAVAILABLE_LABELS: Final[Mapping[str, str]] = {
+    "unavailable_in_log10_cell": "Unavailable in log₁₀ cell",
+    "no_primary_urgency_component": "No primary urgency PC",
+    "no_primary_choice_or_evidence_component": "No primary choice/evidence PC",
+    "missing_run_baselines": "Run baselines unavailable",
+    "missing_kernel_drop": "Kernel drop unavailable",
+    "insufficient_tonic_subjects": "Too few subjects",
+    "insufficient_valid_subjects": "Too few subjects",
+}
 REGIONAL_EXAMPLE_PANELS: Final[tuple[tuple[str, str], ...]] = (
     ("beta", "M1_S1"),
     ("beta", "PMd"),
