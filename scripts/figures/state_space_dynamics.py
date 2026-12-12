@@ -128,9 +128,9 @@ def separation_figure(
 def class_paths_figure(
     layout: Layout, out: Path, cell: str, *, smooth_s: float = const.CLASS_PATH_SMOOTH_S
 ) -> list[Path]:
-    axes = load_table(layout.table("trajectories", "class_paths_3d_axes.tsv", cell))
-    if axes.empty:
+    if not (path := layout.table("trajectories", "class_paths_3d_axes.tsv", cell)).is_file():
         return []
+    axes = load_table(path)
     written = []
     paths_by_band = read_class_paths_3d(layout.table("trajectories", "class_paths_3d.h5", cell))
     for row in axes.itertuples(index=False):
