@@ -6,6 +6,7 @@ from itertools import product
 from pathlib import Path
 import warnings
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
@@ -17,6 +18,7 @@ from meg_tokens.io import (
     save_table,
     write_h5,
 )
+from meg_tokens.reports.style import PNG_DPI
 from state_space import render_figures
 import state_space_regional as reg_fig
 from tests.test_state_space_analysis import SOURCES, analysis_tables, regional_tables
@@ -60,7 +62,15 @@ EXPECTED_PDF_STEMS = {
     "sentinel_token_kernels",
     "choice_evidence_tests",
     "commitment_timing_scatter",
-    "wholecortex_timing_slopes",
+    "wholecortex_timing_slopes_parcels_press",
+    "wholecortex_timing_slopes_parcels_commitment",
+    "wholecortex_timing_slopes_pairs_press",
+    "wholecortex_timing_slopes_pairs_commitment",
+    "post_error_pretrial",
+    "previous_hand_carryover",
+    "responder_associations",
+    "pretrial_responder_maps_baseline",
+    "pretrial_responder_maps_kernel_drop",
 }
 
 
@@ -304,7 +314,7 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
             *reg_fig.sentinel_token_kernels_figure(layout, out),
             *reg_fig.choice_evidence_tests_figure(layout, naming, out),
             *reg_fig.commitment_timing_scatter_figure(layout, out),
-            *reg_fig.wholecortex_timing_slopes_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.wholecortex_timing_slopes_figures(layout, out, surfaces, SOURCES["beta"]),
         ]
     stems = {p.stem for p in written if p.suffix == ".pdf"}
     assert stems == {
@@ -313,6 +323,176 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
         "sentinel_token_kernels",
         "choice_evidence_tests",
         "commitment_timing_scatter",
-        "wholecortex_timing_slopes",
+        "wholecortex_timing_slopes_parcels_press",
+        "wholecortex_timing_slopes_parcels_commitment",
+        "wholecortex_timing_slopes_pairs_press",
+        "wholecortex_timing_slopes_pairs_commitment",
     }
     assert all(p.is_file() for p in written)
+
+
+def _write_full_prego_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
+    """Populate 8 regions x 5 bands x 2 contrasts + 15 PCs + 5 sentinels for realistic B5 check."""
+    w0, w1 = C.PRETRIAL_PRIMARY_WINDOW_S
+    reg_cols = [
+        "band",
+        "window_start_s",
+        "window_end_s",
+        "representation",
+        "contrast",
+        "target",
+        "mean_beta",
+        "ci95_low",
+        "ci95_high",
+        "q_fdr",
+        "cluster_p",
+        "cluster_q_fdr",
+    ]
+    reg_rows = [
+        (b, w0, w1, "region_360", "post_error", src, 0.4, 0.1, 0.7, 0.01, 0.01, 0.01)
+        for b in C.BAND_NAMES
+        for src in SOURCES["beta"]
+    ] + [
+        (
+            b,
+            w0,
+            w1,
+            "roi_360",
+            c,
+            roi,
+            0.3 if c == "post_error" else -0.2,
+            0.1 if c == "post_error" else -0.4,
+            0.5 if c == "post_error" else 0.0,
+            0.02 if c == "post_error" else 0.2,
+            np.nan,
+            np.nan,
+        )
+        for b in C.BAND_NAMES
+        for roi in C.REGIONAL_ROI_STEMS
+        for c in ("post_error", "error_neighbors")
+    ]
+    pc_cols = [
+        "band",
+        "window_start_s",
+        "window_end_s",
+        "contrast",
+        "component",
+        "mean_beta",
+        "ci95_low",
+        "ci95_high",
+        "q_fdr",
+    ]
+    pc_rows = [
+        (b, w0, w1, c, comp, mean, mean - 0.2, mean + 0.2, 0.03)
+        for b in C.BAND_NAMES
+        for comp in (1, 2, 3)
+        for c, mean in (("post_error", 0.25), ("error_neighbors", -0.15))
+    ]
+    hand_cols = [*reg_cols[:6], "subset", *reg_cols[6:]]
+    hand_rows = (
+        [
+            (b, w0, w1, "pair_180", "prev_hand", st, "", 0.3, 0.1, 0.5, 0.02, 0.01, 0.01)
+            for b in C.BAND_NAMES
+            for st in ("4", "V1")
+        ]
+        + [
+            (b, w0, w1, "roi_pair", "prev_hand", r, "", 0.2, 0.0, 0.4, 0.04, np.nan, np.nan)
+            for b in C.BAND_NAMES
+            for r in C.REGIONAL_ROI_STEMS
+        ]
+        + [
+            (
+                "beta",
+                w0,
+                w1,
+                "choice_firth",
+                "right_choice",
+                "M1_S1",
+                s,
+                0.35,
+                0.1,
+                0.6,
+                0.03,
+                np.nan,
+                np.nan,
+            )
+            for s in C.PRETRIAL_CHOICE_SUBSETS
+        ]
+    )
+    sent_cols = [
+        "contrast",
+        "window_start_s",
+        "window_end_s",
+        "sentinel",
+        "mean_beta",
+        "ci95_low",
+        "ci95_high",
+        "cohens_dz",
+        "q_fdr",
+    ]
+    sent_rows = [
+        (
+            c,
+            w0,
+            w1,
+            s,
+            1e-5 if "eog" in s else 1e-24,
+            0.5e-5 if "eog" in s else 0.5e-24,
+            1.5e-5 if "eog" in s else 1.5e-24,
+            0.35 if c == "post_error" else -0.15,
+            0.04 if s == "heog_signed" else 0.3,
+        )
+        for c in ("post_error", "error_neighbors", "prev_hand")
+        for s in C.PRETRIAL_SENTINEL_NAMES
+    ]
+    for name, cols, rows in (
+        ("post_error_pretrial_regions.tsv", reg_cols, reg_rows),
+        ("post_error_pretrial_pcs.tsv", pc_cols, pc_rows),
+        ("prev_hand_carryover_and_choice.tsv", hand_cols, hand_rows),
+        ("post_error_pretrial_sentinels.tsv", sent_cols, sent_rows),
+    ):
+        save_table(layout.table("post_error_pretrial", name), pd.DataFrame(rows, columns=cols))
+
+
+def test_pretrial_and_individual_diffs_figures_draw_without_warnings(tmp_path: Path) -> None:
+    analysis_root = tmp_path / "analysis"
+    layout = StateSpaceAnalysisLayout(analysis_root)
+    for path, val in {**analysis_tables(), **regional_tables()}.items():
+        if path.startswith("_") or (isinstance(val, pd.DataFrame) and val.empty):
+            continue
+        if isinstance(val, pd.DataFrame):
+            save_table(layout.table(*f"{path}.tsv".split("/")), val)
+    rr_lh = np.array([[-2.0, 0, 0], [-1.0, 1, 0], [-1.0, 0, 1], [-2.0, 1, 1]])
+    tris = np.array([[0, 1, 2], [1, 2, 3]], np.int32)
+    sulc = np.array([1.0, 1, -1, -1])
+    lh = (rr_lh, tris, np.array([0, 0, 0, 1], np.int32), sulc)
+    rh = (rr_lh + [3.0, 0, 0], tris, np.array([2, 2, 2, 3], np.int32), sulc)
+    surfaces = (lh, rh)
+    out = tmp_path / "figures"
+    full_layout = StateSpaceAnalysisLayout(tmp_path / "analysis_full")
+    _write_full_prego_figure_tables(full_layout)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        written = [
+            *reg_fig.post_error_pretrial_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.previous_hand_carryover_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.responder_associations_figure(layout, out),
+            *reg_fig.pretrial_responder_maps_figures(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.post_error_pretrial_figure(
+                full_layout, tmp_path / "figures_full", surfaces, SOURCES["beta"]
+            ),
+            *reg_fig.previous_hand_carryover_figure(
+                full_layout, tmp_path / "figures_full", surfaces, SOURCES["beta"]
+            ),
+        ]
+    stems = {p.stem for p in written if p.suffix == ".pdf"}
+    assert stems == {
+        "post_error_pretrial",
+        "previous_hand_carryover",
+        "responder_associations",
+        "pretrial_responder_maps_baseline",
+        "pretrial_responder_maps_kernel_drop",
+    }
+    assert all(p.is_file() for p in written)
+    heights_in = [plt.imread(p).shape[0] / PNG_DPI for p in written if p.suffix == ".png"]
+    assert max(heights_in) <= 10.0

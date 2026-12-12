@@ -18,7 +18,9 @@ import pandas as pd
 from meg_tokens.analysis import (
     commitment_timing as timing,
     evidence_regressors as evidence,
+    individual_diffs as ind,
     lateralization,
+    pretrial_history as pretrial,
     state_space_regional as regional,
     state_space_stats as stats,
     token_kernels as kernels,
@@ -48,14 +50,18 @@ from meg_tokens.io import (
     read_band_power,
     read_band_power_meta,
     read_geometry_band,
+    read_individual_profile,
+    read_participant_kernel_drop,
     read_pca_band,
     read_run_baselines,
     read_sentinel_signals,
     read_single_trial_scores,
+    read_ssm_expanded_bounds,
     read_ssm_fits,
     read_stage1_behavior,
     read_subject_run_baselines,
     read_timing_reliability_mask,
+    read_trial_features,
     read_trial_table,
     require_file,
     runtime_provenance,
@@ -79,6 +85,8 @@ class _SubjectContext:
     rois_fb: Mapping[str, np.ndarray]
     single_trials: bool
     feedback_basis: Mapping[str, tuple[np.ndarray, np.ndarray, Sequence[int]]] | None
+    pretrial_windows: tuple[tuple[float, float], ...] = ()
+    trial_features: pd.DataFrame | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +110,7 @@ class _CellContext:
     adj_360: Any
     adj_180: Any
     stems: list[str]
+    pretrial_windows: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass
@@ -254,6 +263,7 @@ def _load_subject_inputs(subject: str, ctx: _SubjectContext) -> dict[str, Any]:
 
 
 def _prepare_lock_context(
+    subject: str,
     lock: str,
     dec_times: np.ndarray,
     inputs: dict[str, Any],
@@ -272,7 +282,13 @@ def _prepare_lock_context(
     sides = lateralization.trial_sides(
         tr.iloc[rows], dec_times[keep], press_s, evidence=lock != "feedback"
     )
-    fb_prep = dec_prep = tk_events = tk_eye = None
+    fb_prep = dec_prep = tk_events = tk_eye = pt_hist = pt_eye = None
+    if lock == "go" and ctx.pretrial_windows:
+        s_go = read_sentinel_signals(inputs["sent_path"], "go", tr["trial_id"].astype(str))
+        pt_hist = pretrial.prepare_pretrial_history(tr, ctx.trial_features, subject)
+        pt_eye, acc["pretrial_sentinels"] = pretrial.subject_pretrial_sentinels(
+            s_go, pt_hist, dec_times, ctx.pretrial_windows
+        )
     if lock == "feedback":
         spd = (
             spd_at_shift(tr, inputs["beh_by_run"], shift_s=ctx.shift_s)
@@ -322,6 +338,8 @@ def _prepare_lock_context(
         "dec_prep": dec_prep,
         "tk_events": tk_events,
         "tk_eye": tk_eye,
+        "pt_hist": pt_hist,
+        "pt_eye": pt_eye,
     }
 
 
@@ -366,6 +384,39 @@ def _subject_band_regional(
         )
 
 
+def _subject_band_pretrial(
+    linear: np.ndarray,
+    band: str,
+    dec_times: np.ndarray,
+    lk: dict[str, Any],
+    ctx: _SubjectContext,
+    acc: dict[str, Any],
+) -> None:
+    """Compute raw 10*log10(power) pretrial post-error, carryover, and choice fits for one band."""
+    raw_c, _ = band_measure(
+        linear,
+        lk["tr"]["trial_id"],
+        measure="log10",
+        reference=np.zeros(linear.shape[1], dtype=float),
+    )
+    raw_dec, _ = decimate_complete(raw_c.data.to_numpy())
+    del raw_c
+    raw_db = (10.0 * raw_dec).astype(np.float32)
+    del raw_dec
+    weights, _, col_order = ctx.feedback_basis[band]
+    acc["pretrial"][band] = pretrial.subject_pretrial_band(
+        raw_db,
+        lk["pt_hist"],
+        lk["pt_eye"],
+        dec_times,
+        ctx.pretrial_windows,
+        ctx.rois,
+        pca_weights=weights,
+        pca_col_order=col_order,
+        fit_choice=(band == "beta"),
+    )
+
+
 def _subject_band_power(
     subject: str,
     band: str,
@@ -385,12 +436,16 @@ def _subject_band_power(
         if inputs["refs"]
         else inputs["centers"][band]
     )
+    linear = read_band_power(path, band_idx, cortex)
+    if lk["pt_hist"] is not None:
+        _subject_band_pretrial(linear, band, dec_times, lk, ctx, acc)
     container, _ = band_measure(
-        read_band_power(path, band_idx, cortex),
+        linear,
         lk["tr"]["trial_id"],
         measure=ctx.config.measure,
         reference=ref,
     )
+    del linear
     power_dec, dropped = decimate_complete(container.data.to_numpy())
     power = power_dec.astype(np.float32)
     del container, power_dec
@@ -451,7 +506,7 @@ def _subject_lock_power(
     path = band_power_path(inputs["meg"], ctx.config, subject, lock)
     info = read_band_power_meta(path)
     dec_times = info["times"][:: const.LATERALIZATION_DECIMATE_FACTOR]
-    lk = _prepare_lock_context(lock, dec_times, inputs, ctx, acc)
+    lk = _prepare_lock_context(subject, lock, dec_times, inputs, ctx, acc)
     lk["motor"] = {name: ctx.rois[name] for name in const.MOTOR_BETA_ROIS}
     lk["rois_enter"] = {k: v for k, v in ctx.rois_fb.items() if k != "frontal_theta"}
     band_pos = index_by_name(info["bands"])
@@ -549,6 +604,8 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "kernel_sentinels": {},
         "crossing": {},
         "timing": {},
+        "pretrial": {},
+        "pretrial_sentinels": {},
         "dropped_trials": [],
         "targets": [],
         "evidence_scores": [],
@@ -582,6 +639,8 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "kernel_sentinels": acc["kernel_sentinels"],
         "crossing": acc["crossing"],
         "timing": acc["timing"],
+        "pretrial": acc["pretrial"],
+        "pretrial_sentinels": acc["pretrial_sentinels"],
         "dropped_trials": acc["dropped_trials"],
     }
 
@@ -685,6 +744,10 @@ def _cell_power_batch(ctx: _CellContext) -> list[dict[str, Any]]:
         fb_basis = {
             b: (ctx.bundle["components"][b], ctx.bundle["mean"][b], idx_b[b]) for b in ctx.bands
         }
+    trial_features: pd.DataFrame | None = None
+    if ctx.pretrial_windows:
+        beh = DerivativeLayout(ctx.ss.behavior_root, task=ctx.ss.task)
+        trial_features = read_trial_features(beh)
     sub_ctx = _SubjectContext(
         config=ctx.ss,
         steps=ctx.steps,
@@ -695,6 +758,8 @@ def _cell_power_batch(ctx: _CellContext) -> list[dict[str, Any]]:
         rois_fb=rois_fb,
         single_trials=ctx.full,
         feedback_basis=fb_basis,
+        pretrial_windows=ctx.pretrial_windows,
+        trial_features=trial_features,
     )
     return run_task_batch(ctx.subjects, partial(_subject_power, ctx=sub_ctx), ctx.workers)
 
@@ -1153,6 +1218,68 @@ def _cell_kernels_and_timing(
         emitter.emit("commitment_timing", f"{name}.tsv", df)
 
 
+def _cell_pretrial_and_individual_diffs(
+    ctx: _CellContext,
+    naming_df: pd.DataFrame,
+    gates: dict[str, Any],
+    results: list[dict[str, Any]],
+    emitter: _TableEmitter,
+) -> None:
+    """Emit pretrial post-error/carryover/choice tables and individual-difference tables."""
+    if ctx.pretrial_windows:
+        pt_inputs = pretrial.PretrialInputs(
+            sources=ctx.sources,
+            stems=ctx.stems,
+            adj_360=ctx.adj_360,
+            adj_180=ctx.adj_180,
+            windows=ctx.pretrial_windows,
+            replicated=gates["replicated"],
+            display_signs=gates["signs"],
+            n_jobs=ctx.workers,
+        )
+        by_band = {band: [r["pretrial"][band] for r in results] for band in ctx.bands}
+        pt_tables = pretrial.pretrial_history_tables(
+            by_band, [r["pretrial_sentinels"] for r in results], pt_inputs
+        )
+        for name, df in pt_tables.items():
+            emitter.emit("post_error_pretrial", f"{name}.tsv", df)
+
+    beh = DerivativeLayout(ctx.ss.behavior_root, task=ctx.ss.task)
+    profile_beh = read_individual_profile(beh)
+    ssm_fits = {sub: read_ssm_fits(beh, sub) for sub in ctx.subjects}
+    ssm_expanded = {sub: read_ssm_expanded_bounds(beh, sub) for sub in ctx.subjects}
+    run_baselines = read_run_baselines(ctx.steps) if ctx.ss.measure == "db_run" else None
+    drop_path = ctx.layout.table(
+        "token_kernels", "participant_kernel_drop.tsv", ctx.cell, shift_s=ctx.shift_s
+    )
+    kernel_drops = read_participant_kernel_drop(drop_path)
+    ind_inputs = ind.IndividualDiffsInputs(
+        subjects=ctx.subjects,
+        sources=ctx.sources,
+        stems=ctx.stems,
+        adj_360=ctx.adj_360,
+        adj_180=ctx.adj_180,
+        measure=ctx.ss.measure,
+        shift_s=ctx.shift_s,
+        include_alpha_exploratory=(
+            ctx.cell == const.DEFAULT_STATE_SPACE_CELL and ctx.shift_s == 0.0
+        ),
+    )
+    ind_tables = ind.individual_diffs_tables(
+        profile_beh,
+        ssm_fits,
+        ssm_expanded,
+        naming_df,
+        ctx.bundle["projections"]["decision"],
+        run_baselines,
+        kernel_drops,
+        ctx.bands,
+        ind_inputs,
+    )
+    for name, df in ind_tables.items():
+        emitter.emit("individual_diffs", f"{name}.tsv", df)
+
+
 def _emit_dropped_trials(results: list[dict[str, Any]], emitter: _TableEmitter) -> dict[str, Any]:
     dropped_df = pd.DataFrame([row for res in results for row in res["dropped_trials"]])
     emitter.emit("decimation", "dropped_trial_bands.tsv", dropped_df)
@@ -1187,6 +1314,15 @@ def _run_cell(
     subjects = bundle["subjects"]
     if ss.subjects and list(ss.subjects) != subjects:
         raise ValueError(f"config subjects {list(ss.subjects)} differ from Step 2 {subjects}")
+    pretrial_windows = (
+        (const.PRETRIAL_PRIMARY_WINDOW_S, const.PRETRIAL_SUPP_WINDOW_S)
+        if not shift_s and cell == const.DEFAULT_STATE_SPACE_CELL
+        else (
+            (const.PRETRIAL_PRIMARY_WINDOW_S,)
+            if not shift_s and cell in const.PRETRIAL_CELLS
+            else ()
+        )
+    )
     ctx = _CellContext(
         **_cortical_parcels(ss, subjects[0]),
         config=config,
@@ -1204,6 +1340,7 @@ def _run_cell(
         subjects=subjects,
         ref_components=ref_components,
         ref_sources=ref_sources,
+        pretrial_windows=pretrial_windows,
     )
     emitter = _TableEmitter(layout=layout, cell=cell, shift_s=shift_s)
     gates = _cell_component_gates(ctx, emitter)
@@ -1227,6 +1364,7 @@ def _run_cell(
     if not ctx.shift_s:
         _cell_prepress_and_decisive(ctx, results, emitter)
     _cell_kernels_and_timing(ctx, gates, results, emitter)
+    _cell_pretrial_and_individual_diffs(ctx, naming_df, gates, results, emitter)
     return emitter.outputs, {
         "n_replicated": sum(len(v) for v in gates["replicated"].values()),
         "n_primary_by_label": primary["candidate_label"].value_counts().to_dict(),
@@ -1304,6 +1442,8 @@ def run_state_space_analysis(
                         "token_kernels": const.TOKEN_KERNEL_SEED,
                         "crossing": const.CROSSING_SEED,
                         "commitment_timing": const.COMMITMENT_TIMING_SEED,
+                        "pretrial_history": const.PRETRIAL_HISTORY_SEED,
+                        "individual_diffs": const.INDIVIDUAL_DIFFS_SEED,
                     },
                     **health,
                 },
