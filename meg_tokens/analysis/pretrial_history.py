@@ -29,7 +29,6 @@ from meg_tokens.behavior.analyses.sequential import ordered_task_runs
 from meg_tokens.behavior.math.inference import (
     finite_mean,
     ols_beta,
-    one_sample_statistics,
     root_mean_square,
 )
 from meg_tokens.behavior.math.probability import TOTAL_TOKENS
@@ -150,17 +149,16 @@ def _fit_firth_choice(
     )
     y = history["firth_choice_right"][ok]
     n_ok = int(ok.sum())
-    if n_ok < const.PRETRIAL_CHOICE_MIN_TRIALS or y.sum() in (0.0, float(n_ok)):
+    if n_ok < 2 or y.sum() in (0.0, float(n_ok)):
         return {"beta": np.nan, "n_trials": n_ok, "converged": False}
-    sd = float(np.std(power[ok], ddof=0))
-    if sd <= 0.0:
+    z_pow = _standardize(power[ok])
+    if np.ptp(z_pow) == 0.0:
         return {"beta": np.nan, "n_trials": n_ok, "converged": False}
-    z_pow = (power[ok] - float(np.mean(power[ok]))) / sd
     core = np.column_stack([np.ones(n_ok, dtype=float), z_pow])
-    if np.linalg.matrix_rank(core) < 2:
-        return {"beta": np.nan, "n_trials": n_ok, "converged": False}
     z_eye = np.column_stack([_standardize(eye[ok, j]) for j in range(eye.shape[1])])
     design = _full_rank_nuisance(core, np.column_stack([base_covs[ok], z_eye]))
+    if n_ok <= design.shape[1]:
+        return {"beta": np.nan, "n_trials": n_ok, "converged": False}
     res = firth_logistic(design, y)
     converged = bool(res["converged"])
     beta = float(res["params"][1]) if converged else np.nan
@@ -295,19 +293,15 @@ def prepare_pretrial_history(
     reg_pclass = _class_indicators(prev_class.loc[reg_mask].to_numpy(dtype=int))
     reg_time = _standardize(init_ms.loc[reg_mask].to_numpy(dtype=float))
     reg_runs = _run_indicators(reg_df["condition"], reg_df["run"])
-    post_error_base = np.column_stack(
-        [reg_prev_err, reg_z_dt, reg_prev_right, reg_pclass, reg_time, reg_runs]
-    )
-    prev_hand_base = np.column_stack(
-        [reg_prev_right, reg_prev_err, reg_z_dt, reg_pclass, reg_time, reg_runs]
+    reg_base = np.column_stack(
+        [reg_prev_err, reg_prev_right, reg_z_dt, reg_pclass, reg_time, reg_runs]
     )
     local_prev, local_next, local_counts = _local_control_triplets(
         ordered, prev_ok, next_ok, meg_pos
     )
     return {
         "reg_rows": meg_idx.loc[reg_mask].to_numpy(dtype=int),
-        "post_error_base": post_error_base,
-        "prev_hand_base": prev_hand_base,
+        "reg_base": reg_base,
         "local_prev_rows": local_prev,
         "local_next_rows": local_next,
         **_firth_history_design(ordered, elig_cur, prev_ok, class_code, init_ms, meg_idx),
@@ -341,8 +335,8 @@ def subject_pretrial_sentinels(
         )
         y_sent = np.column_stack([eye_rms, rim, heog_signed])
         eye_by_win[win] = {"rms": eye_rms, "heog_signed": heog_signed}
-        effects[win, "post_error"] = ols_beta(y_sent[reg_rows], history["post_error_base"])
-        effects[win, "prev_hand"] = ols_beta(y_sent[reg_rows], history["prev_hand_base"])
+        effects[win, "post_error"] = ols_beta(y_sent[reg_rows], history["reg_base"], column=0)
+        effects[win, "prev_hand"] = ols_beta(y_sent[reg_rows], history["reg_base"], column=1)
         effects[win, "error_neighbors"] = _ols_intercept(y_sent[next_rows] - y_sent[prev_rows])
     return eye_by_win, {"effects": effects, "counts": history["counts"]}
 
@@ -370,18 +364,16 @@ def subject_pretrial_band(
         y_180 = pair_difference(y_360, axis=-1)
         eye_rms = eye_by_window[win]["rms"]
         heog_signed = eye_by_window[win]["heog_signed"]
-        x_post_error = np.column_stack([history["post_error_base"], eye_rms[reg_rows]])
-        x_prev_hand = np.column_stack(
-            [history["prev_hand_base"], eye_rms[reg_rows], heog_signed[reg_rows]]
-        )
+        x_post_error = np.column_stack([history["reg_base"], eye_rms[reg_rows]])
+        x_prev_hand = np.column_stack([x_post_error, heog_signed[reg_rows]])
         diff_eye = eye_rms[next_rows] - eye_rms[prev_rows]
 
         win_out: dict[str, np.ndarray] = {
-            "post_error_360": ols_beta(y_360[reg_rows], x_post_error).astype(np.float32),
+            "post_error_360": ols_beta(y_360[reg_rows], x_post_error, column=0).astype(np.float32),
             "error_neighbors_360": _ols_intercept(
                 y_360[next_rows] - y_360[prev_rows], diff_eye
             ).astype(np.float32),
-            "prev_hand_180": ols_beta(y_180[reg_rows], x_prev_hand).astype(np.float32),
+            "prev_hand_180": ols_beta(y_180[reg_rows], x_prev_hand, column=1).astype(np.float32),
         }
         if pca_weights is not None and pca_col_order is not None:
             pc_y = project_basis(
@@ -389,12 +381,14 @@ def subject_pretrial_band(
                 np.asarray(pca_weights, dtype=float),
                 np.zeros(len(pca_col_order), dtype=float),
             )
-            win_out["post_error_pc"] = ols_beta(pc_y[reg_rows], x_post_error).astype(np.float32)
+            win_out["post_error_pc"] = ols_beta(pc_y[reg_rows], x_post_error, column=0).astype(
+                np.float32
+            )
             win_out["error_neighbors_pc"] = _ols_intercept(
                 pc_y[next_rows] - pc_y[prev_rows], diff_eye
             ).astype(np.float32)
         out["windows"][win] = win_out
-        if fit_choice and "M1_S1" in rois_180 and rois_180["M1_S1"].size:
+        if fit_choice:
             m1_lr = roi_means(y_180, {"M1_S1": rois_180["M1_S1"]})[:, 0]
             out["choice"][win] = {
                 subset: _fit_firth_choice(m1_lr, history, eye_rms, heog_signed, subset)
@@ -424,39 +418,30 @@ def _choice_summary_rows(
     windows: Sequence[tuple[float, float]],
 ) -> pd.DataFrame:
     """Group Student-t and BH summary of M1/S1 beta Firth choice-carryover log-odds slopes."""
-    rows: list[dict[str, Any]] = []
+    subsets = const.PRETRIAL_CHOICE_SUBSETS
+    frames: list[pd.DataFrame] = []
     for win in windows:
         entries = choice_by_win.get(win, ())
         if not entries:
             continue
-        for subset in const.PRETRIAL_CHOICE_SUBSETS:
-            betas = np.array([e[subset]["beta"] for e in entries], dtype=float)
-            n_nonconv = int(sum(not e[subset]["converged"] for e in entries))
-            mean_n = float(np.mean([e[subset]["n_trials"] for e in entries]))
-            st = one_sample_statistics(betas)
-            rows.append(
-                {
-                    "band": "beta",
-                    "representation": "choice_firth",
-                    "target": "M1_S1",
-                    "contrast": "next_right_choice",
-                    "subset": subset,
-                    "window_start_s": win[0],
-                    "window_end_s": win[1],
-                    "n_subjects": st["n_subjects"],
-                    "n_nonconverged": n_nonconv,
-                    "mean_n_trials": mean_n,
-                    "mean_beta": st["mean"],
-                    "ci95_low": st["ci95_low"],
-                    "ci95_high": st["ci95_high"],
-                    "t": st["t"],
-                    "p": st["p"],
-                    "cohens_dz": st["cohens_dz"],
-                }
-            )
-    if not rows:
+        betas = np.array([[e[s]["beta"] for s in subsets] for e in entries], dtype=float)
+        head = {
+            "band": "beta",
+            "representation": "choice_firth",
+            "target": "M1_S1",
+            "contrast": "next_right_choice",
+            "window_start_s": win[0],
+            "window_end_s": win[1],
+        }
+        df = one_sample_table(betas, subsets, head, "mean_beta", "subset")
+        df["n_nonconverged"] = [int(sum(not e[s]["converged"] for e in entries)) for s in subsets]
+        df["mean_n_trials"] = [float(np.mean([e[s]["n_trials"] for e in entries])) for s in subsets]
+        frames.append(df)
+    if not frames:
         return pd.DataFrame()
-    return grouped_p_adjust(pd.DataFrame(rows), ["window_start_s", "window_end_s"], q_col="q_fdr")
+    return grouped_p_adjust(
+        pd.concat(frames, ignore_index=True), ["window_start_s", "window_end_s"], q_col="q_fdr"
+    )
 
 
 def _sentinel_summary_table(

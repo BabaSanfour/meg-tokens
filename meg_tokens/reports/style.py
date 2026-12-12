@@ -340,8 +340,6 @@ INDIVIDUAL_UNAVAILABLE_LABELS: Final[Mapping[str, str]] = {
     "unavailable_in_log10_cell": r"Unavailable in $\log_{10}$ cell",
     "no_primary_urgency_component": "No primary urgency PC",
     "no_primary_choice_or_evidence_component": "No primary choice/evidence PC",
-    "missing_run_baselines": "Run baselines unavailable",
-    "missing_kernel_drop": "Kernel drop unavailable",
     "insufficient_tonic_subjects": "Too few subjects",
     "insufficient_valid_subjects": "Too few subjects",
 }
