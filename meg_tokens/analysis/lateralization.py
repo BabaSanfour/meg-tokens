@@ -50,6 +50,19 @@ def roi_means(values: np.ndarray, rois: Mapping[str, np.ndarray], *, axis: int =
     return np.stack([np.take(values, cols, axis).mean(axis) for cols in rois.values()], axis=-1)
 
 
+def roi_tags(regions: Sequence[str]) -> list[str]:
+    """Cortical regions from ``PLANNED_ROI_STEMS`` touched by each cluster's labels."""
+    return [
+        ";".join(
+            r
+            for r, group in const.PLANNED_ROI_STEMS.items()
+            if {m.split("_")[1] if m.startswith(("L_", "R_")) else m for m in members.split(";")}
+            & set(group)
+        )
+        for members in regions
+    ]
+
+
 def cluster_rows(
     data: np.ndarray,
     times: np.ndarray | None,
@@ -83,17 +96,7 @@ def cluster_rows(
         **space,
     )
     if "regions" in table:
-        table["roi_tags"] = [
-            ";".join(
-                r
-                for r, group in const.PLANNED_ROI_STEMS.items()
-                if {
-                    m.split("_")[1] if m.startswith(("L_", "R_")) else m for m in members.split(";")
-                }
-                & set(group)
-            )
-            for members in table["regions"]
-        ]
+        table["roi_tags"] = roi_tags(table["regions"])
     return [{**prefix, **row} for row in table.to_dict("records")]
 
 
@@ -589,9 +592,10 @@ __all__ = [
     "pair_difference",
     "pc_alignment_table",
     "roi_columns",
-    "roi_means",
     "roi_curve_table",
+    "roi_means",
     "roi_summary_table",
+    "roi_tags",
     "subject_commit_dt_effects",
     "token_sides",
     "trial_sides",

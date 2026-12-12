@@ -720,7 +720,7 @@ def test_evidence_slopes_and_pre_movement_choice_exact():
 
 
 def test_token_kernel_press_correction_and_eye_fixture_exact():
-    # Exact fixture (map §5): 4 trials per speed x hand, Right +++-, Left +--- (r(d, h) = 0.5),
+    # Exact press-correction fixture: 4 trials per speed x hand, Right +++-, Left +--- (r=0.5),
     # fixed token latency -0.70 s, planted K(tau) = 2 + tau, H_R(q) = 5 + 3q, H_L(q) = -4 + q^2.
     q = np.round(np.arange(-1.5, 2.001, 0.01), 6)
     lags = np.round(np.arange(-0.10, 0.601, 0.01), 6)
@@ -803,7 +803,7 @@ def test_token_kernel_press_correction_and_eye_fixture_exact():
     res_eye = tk.subject_token_kernels(power_eye, trials, events, eye_covariates=eye_cov)
     np.testing.assert_allclose(res_eye["betas"]["pre"][:, 0], planted_k, atol=1e-10)
 
-    # Clock sign q = t - m + delta and C2 original curves preserved.
+    # Clock sign q = t - m + delta and original curves preserved for timing.
     assert np.isclose((-0.30) - 0.40 + 0.0, e_tok, atol=1e-12)
     c2_curves = ct.participant_timing_curves(np.swapaxes(power, 1, 2), trials)
     assert np.isclose(c2_curves["region_360"][0, 0, 0], 5.0 + 3.0 * q[0] + 0.2, atol=1e-5)
@@ -811,7 +811,7 @@ def test_token_kernel_press_correction_and_eye_fixture_exact():
 
 def test_token_kernels_and_commitment_timing_tables_exact():
     tbls = regional_tables()
-    # C1: 0-0.5 s drop summary, clusters, participant_kernel_drop, and sentinels.
+    # 0-0.5 s drop summary, clusters, participant_kernel_drop, and sentinels.
     tk_sum = tbls["token_kernels/regional_kernels_summary"]
     drop_roi = tk_sum.query(
         "representation == 'roi_pair' and target == 'M1_S1' and contrast == 'pre_minus_post_premove' "
@@ -838,7 +838,7 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     assert not tbls["token_kernels/sentinel_kernels"].empty
     assert not tbls["token_kernels/pc_kernels_clusters"].empty
 
-    # C1 event design: Fast-burst net sum, shift reassignment, and >3 following-token cap check.
+    # Event design: Fast-burst net sum, shift reassignment, and >3 following-token cap check.
     q = np.round(np.arange(-1.5, 2.001, 0.01), 6)
     tr_ev = pd.DataFrame(
         {
@@ -876,7 +876,7 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     with pytest.raises(ValueError, match="cap"):
         tk.prepare_token_events(tr_ev.iloc[[1]], beh_bad, q)
 
-    # C2: planted enter (-1 / 0) and decision (0 / +1) slopes, descriptive check & DP4 rule.
+    # Planted enter (-1 / 0) and decision (0 / +1) slopes, descriptive checks & reliability rule.
     ct_reg = tbls["commitment_timing/lag_regression_regional"]
     m1_en0 = ct_reg.query(
         "representation == 'roi_pair' and target == 'M1_S1' and lock == 'enter' "
@@ -906,7 +906,7 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     assert {"median_peak_correlation", "n_valid", "n_edge", "n_tied", "reliable"} <= set(
         ct_reg.columns
     )
-    # Default DP4 min_valid=24 marks N=8 targets unreliable with NaN slope/p.
+    # Default min_valid=24 marks N=8 targets unreliable with NaN slope/p.
     t_ct = np.round(np.arange(-1.20, 0.801, 0.01), 6)
     flat_c = np.zeros((N_SUB, 2, t_ct.size, 4))
     dp4_out = ct.commitment_timing_tables(

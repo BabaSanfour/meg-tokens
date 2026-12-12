@@ -17,7 +17,7 @@ from coco_pipe.dim_reduction import (
 import numpy as np
 import pandas as pd
 
-from meg_tokens.analysis.lateralization import roi_columns, roi_means
+from meg_tokens.analysis.lateralization import roi_columns, roi_means, roi_tags
 from meg_tokens.behavior.math.inference import finite_mean
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
@@ -101,7 +101,7 @@ def pc_timing_curves(
 def _lag_diagnostics(
     lag_res: Mapping[str, np.ndarray], min_valid: int, min_median_r: float
 ) -> dict[str, np.ndarray]:
-    """Per-target DP4 validity counts, median peak correlation, and reliability mask."""
+    """Per-target validity counts, median peak correlation, and reliability mask."""
     peak_r = lag_res["peak_correlation"]
     n_targets = peak_r.shape[1]
     med_r = np.full(n_targets, np.nan, dtype=float)
@@ -118,19 +118,6 @@ def _lag_diagnostics(
         "median_peak_correlation": med_r,
         "reliable": reliable,
     }
-
-
-def _roi_tags_for_clusters(regions: Sequence[str]) -> list[str]:
-    """Planned cortical regions touched by each cluster's member labels."""
-    return [
-        ";".join(
-            roi
-            for roi, group in const.PLANNED_ROI_STEMS.items()
-            if {m.split("_")[1] if m.startswith(("L_", "R_")) else m for m in members.split(";")}
-            & set(group)
-        )
-        for members in regions
-    ]
 
 
 def _participant_lag_rows(
@@ -170,7 +157,7 @@ def _regression_rows_for_targets(
     prefix: Mapping[str, Any],
     null_slope: float,
 ) -> list[dict[str, Any]]:
-    """OLS slope summaries across targets; unreliable targets keep DP4 counts with NaN stats."""
+    """OLS slope summaries across targets; unreliable targets keep counts with NaN stats."""
     w0, w1 = const.COMMITMENT_TIMING_WINDOW_S
     rows: list[dict[str, Any]] = []
     for u, target in enumerate(targets):
@@ -196,6 +183,70 @@ def _regression_rows_for_targets(
     return rows
 
 
+def _hand_diff_rows(
+    lock: str,
+    lag_store: Mapping[tuple[str, str], Mapping[str, np.ndarray]],
+    diag_store: Mapping[tuple[str, str], Mapping[str, np.ndarray]],
+    baselines_s: np.ndarray,
+    reliable: np.ndarray,
+    targets: Sequence[Any],
+    target_col: str,
+    band: str,
+    representation: str,
+) -> list[dict[str, Any]]:
+    """Descriptive Right minus Left lag on Right minus Left baseline regression rows."""
+    r_res, l_res = lag_store[lock, "right"], lag_store[lock, "left"]
+    both_ok = r_res["valid"] & l_res["valid"]
+    y_diff = np.where(both_ok, r_res["lags"] - l_res["lags"], np.nan)
+    x_diff = baselines_s[:, 0] - baselines_s[:, 1]
+    diff_diag = {
+        "median_peak_correlation": np.minimum(
+            diag_store[lock, "right"]["median_peak_correlation"],
+            diag_store[lock, "left"]["median_peak_correlation"],
+        ),
+        "n_valid": both_ok.sum(axis=0).astype(int),
+        "n_edge": (r_res["at_edge"] | l_res["at_edge"]).sum(axis=0).astype(int),
+        "n_tied": (r_res["tied"] | l_res["tied"]).sum(axis=0).astype(int),
+    }
+    prefix = {
+        "band": band,
+        "lock": lock,
+        "hand": "right_minus_left",
+        **({} if target_col == "component" else {"representation": representation}),
+    }
+    return _regression_rows_for_targets(
+        x_diff, y_diff, diff_diag, reliable, targets, target_col, prefix, 0.0
+    )
+
+
+def _spatial_covariate_clusters(
+    y_valid: np.ndarray,
+    x_hand: np.ndarray,
+    adjacency: Any,
+    targets: Sequence[Any],
+    null_slope: float,
+    reliable: np.ndarray,
+    prefix: Mapping[str, Any],
+    seed_seq: np.random.SeedSequence,
+    n_permutations: int,
+) -> list[dict[str, Any]]:
+    """Run primary spatial covariate-cluster permutation and attach ``roi_tags``."""
+    cl_df = permutation_covariate_cluster_table(
+        y_valid,
+        x_hand,
+        adjacency=adjacency,
+        space_labels=[str(t) for t in targets],
+        null_slope=null_slope,
+        valid_mask=reliable,
+        cluster_forming_p=const.CLUSTER_FORMING_ALPHA,
+        n_permutations=n_permutations,
+        random_state=int(seed_seq.spawn(1)[0].generate_state(1)[0]),
+    )
+    cl_df["roi_tags"] = roi_tags(cl_df["regions"])
+    head_cl = {**prefix, "null_slope": float(null_slope)}
+    return [{**head_cl, **row} for row in cl_df.to_dict("records")]
+
+
 def _fit_target_group(
     curves_by_lock: Mapping[str, np.ndarray],
     times: Mapping[str, np.ndarray],
@@ -213,7 +264,7 @@ def _fit_target_group(
     min_median_r: float,
     save_participant_lags: bool,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[pd.DataFrame]]:
-    """Compute lags, shared DP4 mask, regressions, and primary spatial clusters for one group."""
+    """Compute lags, shared reliability mask, regressions, and primary spatial clusters."""
     locks = [lk for lk in const.COMMITMENT_TIMING_LOCKS if lk in curves_by_lock]
     ref_lock = (
         const.COMMITMENT_TIMING_PRIMARY_LOCK
@@ -243,8 +294,7 @@ def _fit_target_group(
     for lock in locks:
         is_primary = lock == const.COMMITMENT_TIMING_PRIMARY_LOCK
         for h_i, hand in enumerate(const.COMMITMENT_TIMING_HANDS):
-            res, diag = lag_store[lock, hand], diag_store[lock, hand]
-            rel = shared_mask[hand]
+            res, diag, rel = lag_store[lock, hand], diag_store[lock, hand], shared_mask[hand]
             y_valid = np.where(res["valid"], res["lags"], np.nan)
             x_hand = baselines_s[:, h_i]
             if save_participant_lags:
@@ -261,49 +311,27 @@ def _fit_target_group(
                     x_hand, y_valid, diag, rel, targets, target_col, prefix, null_slope
                 )
                 if is_primary and adjacency is not None:
-                    cl_df = permutation_covariate_cluster_table(
+                    cl_rows += _spatial_covariate_clusters(
                         y_valid,
                         x_hand,
-                        adjacency=adjacency,
-                        space_labels=[str(t) for t in targets],
-                        null_slope=null_slope,
-                        valid_mask=rel,
-                        cluster_forming_p=const.CLUSTER_FORMING_ALPHA,
-                        n_permutations=n_permutations,
-                        random_state=int(seed_seq.spawn(1)[0].generate_state(1)[0]),
+                        adjacency,
+                        targets,
+                        null_slope,
+                        rel,
+                        prefix,
+                        seed_seq,
+                        n_permutations,
                     )
-                    cl_df["roi_tags"] = _roi_tags_for_clusters(cl_df["regions"])
-                    head_cl = {**prefix, "null_slope": float(null_slope)}
-                    cl_rows += [{**head_cl, **row} for row in cl_df.to_dict("records")]
-
-        r_res, l_res = lag_store[lock, "right"], lag_store[lock, "left"]
-        both_ok = r_res["valid"] & l_res["valid"]
-        y_diff = np.where(both_ok, r_res["lags"] - l_res["lags"], np.nan)
-        x_diff = baselines_s[:, 0] - baselines_s[:, 1]
-        diff_diag = {
-            "median_peak_correlation": np.minimum(
-                diag_store[lock, "right"]["median_peak_correlation"],
-                diag_store[lock, "left"]["median_peak_correlation"],
-            ),
-            "n_valid": both_ok.sum(axis=0).astype(int),
-            "n_edge": (r_res["at_edge"] | l_res["at_edge"]).sum(axis=0).astype(int),
-            "n_tied": (r_res["tied"] | l_res["tied"]).sum(axis=0).astype(int),
-        }
-        diff_prefix = {
-            "band": band,
-            "lock": lock,
-            "hand": "right_minus_left",
-            **({} if target_col == "component" else {"representation": representation}),
-        }
-        reg_rows += _regression_rows_for_targets(
-            x_diff,
-            y_diff,
-            diff_diag,
+        reg_rows += _hand_diff_rows(
+            lock,
+            lag_store,
+            diag_store,
+            baselines_s,
             shared_mask["right_minus_left"],
             targets,
             target_col,
-            diff_prefix,
-            0.0,
+            band,
+            representation,
         )
     return reg_rows, cl_rows, part_frames
 
@@ -344,6 +372,56 @@ def _adjust_regional_timing(
     return pd.concat(parts, ignore_index=True), clusters_df
 
 
+def _pc_timing_outputs(
+    pc_curves: Mapping[tuple[str, str], np.ndarray],
+    times: Mapping[str, np.ndarray],
+    baselines_s: np.ndarray,
+    subjects: Sequence[str],
+    replicated: Mapping[str, Sequence[int]],
+    display_signs: Mapping[tuple[str, int], float],
+    common: Mapping[str, Any],
+) -> tuple[pd.DataFrame, list[pd.DataFrame]]:
+    """Replicated component lag regressions with primary BH adjustment and participant lags."""
+    pc_rows: list[dict[str, Any]] = []
+    part_frames: list[pd.DataFrame] = []
+    for band, comps in replicated.items():
+        if not comps:
+            continue
+        locks = [lk for lk in const.COMMITMENT_TIMING_LOCKS if (band, lk) in pc_curves]
+        if not locks:
+            continue
+        idx = [c - 1 for c in comps]
+        s_vec = np.array([display_signs.get((band, c), 1.0) for c in comps], dtype=float)
+        by_lk = {lk: pc_curves[band, lk][..., idx] * s_vec for lk in locks}
+        r_list, _, p_list = _fit_target_group(
+            by_lk,
+            times,
+            baselines_s,
+            subjects,
+            [int(c) for c in comps],
+            band=band,
+            representation="pc",
+            target_col="component",
+            adjacency=None,
+            save_participant_lags=True,
+            **common,
+        )
+        pc_rows += r_list
+        part_frames += [df.assign(target=df["target"].map(lambda c: f"PC{c}")) for df in p_list]
+    if not pc_rows:
+        return pd.DataFrame(), part_frames
+    raw = pd.DataFrame(pc_rows)
+    pri = raw["lock"].eq(const.COMMITMENT_TIMING_PRIMARY_LOCK) & raw["hand"].isin(
+        const.COMMITMENT_TIMING_HANDS
+    )
+    parts = []
+    if pri.any():
+        parts.append(grouped_p_adjust(raw.loc[pri], ["hand", "null_slope"], q_col="q_fdr"))
+    if (~pri).any():
+        parts.append(raw.loc[~pri].assign(q_fdr=np.nan))
+    return pd.concat(parts, ignore_index=True), part_frames
+
+
 def commitment_timing_tables(
     regional_curves: Mapping[tuple[str, str], Mapping[str, np.ndarray]],
     times: Mapping[str, np.ndarray],
@@ -363,24 +441,18 @@ def commitment_timing_tables(
     min_median_r: float = const.COMMITMENT_TIMING_MIN_MEDIAN_R,
 ) -> dict[str, pd.DataFrame]:
     """Lag-vs-baseline regressions, primary spatial clusters, and participant lags."""
-    seed_seq = np.random.SeedSequence(seed)
-    rois = {
-        name: cols
-        for name, cols in roi_columns(stems, const.REGIONAL_ROI_STEMS).items()
-        if cols.size
-    }
+    rois = {k: v for k, v in roi_columns(stems, const.REGIONAL_ROI_STEMS).items() if v.size}
     roi_names = list(rois)
-    bands = list(dict.fromkeys(band for band, _ in regional_curves))
     reg_rows: list[dict[str, Any]] = []
     cl_rows: list[dict[str, Any]] = []
     part_frames: list[pd.DataFrame] = []
     common = {
-        "seed_seq": seed_seq,
+        "seed_seq": np.random.SeedSequence(seed),
         "n_permutations": n_permutations,
         "min_valid": min_valid,
         "min_median_r": min_median_r,
     }
-    for band in bands:
+    for band in dict.fromkeys(band for band, _ in regional_curves):
         locks = [lk for lk in const.COMMITMENT_TIMING_LOCKS if (band, lk) in regional_curves]
         by_rep = {
             "region_360": {lk: regional_curves[band, lk]["region_360"] for lk in locks},
@@ -389,12 +461,11 @@ def commitment_timing_tables(
                 lk: roi_means(regional_curves[band, lk]["pair_180"], rois) for lk in locks
             },
         }
-        specs = (
+        for rep, labels, adj, save_lags in (
             ("region_360", sources, adj_360, False),
             ("pair_180", stems, adj_180, False),
             ("roi_pair", roi_names, None, True),
-        )
-        for rep, labels, adj, save_lags in specs:
+        ):
             r_list, c_list, p_list = _fit_target_group(
                 by_rep[rep],
                 times,
@@ -412,50 +483,13 @@ def commitment_timing_tables(
             cl_rows += c_list
             part_frames += p_list
 
-    pc_rows: list[dict[str, Any]] = []
-    if pc_curves and replicated:
-        signs = display_signs or {}
-        for band, comps in replicated.items():
-            if not comps:
-                continue
-            locks = [lk for lk in const.COMMITMENT_TIMING_LOCKS if (band, lk) in pc_curves]
-            if not locks:
-                continue
-            idx = [c - 1 for c in comps]
-            s_vec = np.array([signs.get((band, c), 1.0) for c in comps], dtype=float)
-            by_lk = {lk: pc_curves[band, lk][..., idx] * s_vec for lk in locks}
-            r_list, _, p_list = _fit_target_group(
-                by_lk,
-                times,
-                baselines_s,
-                subjects,
-                [int(c) for c in comps],
-                band=band,
-                representation="pc",
-                target_col="component",
-                adjacency=None,
-                save_participant_lags=True,
-                **common,
-            )
-            pc_rows += r_list
-            part_frames += [df.assign(target=df["target"].map(lambda c: f"PC{c}")) for df in p_list]
-
-    regional_df, clusters_df = _adjust_regional_timing(pd.DataFrame(reg_rows), cl_rows)
     pcs_df = pd.DataFrame()
-    if pc_rows:
-        raw_pcs = pd.DataFrame(pc_rows)
-        pri_pc = raw_pcs["lock"].eq(const.COMMITMENT_TIMING_PRIMARY_LOCK) & raw_pcs["hand"].isin(
-            const.COMMITMENT_TIMING_HANDS
+    if pc_curves and replicated:
+        pcs_df, pc_parts = _pc_timing_outputs(
+            pc_curves, times, baselines_s, subjects, replicated, display_signs or {}, common
         )
-        pc_parts = []
-        if pri_pc.any():
-            pc_parts.append(
-                grouped_p_adjust(raw_pcs.loc[pri_pc], ["hand", "null_slope"], q_col="q_fdr")
-            )
-        if (~pri_pc).any():
-            pc_parts.append(raw_pcs.loc[~pri_pc].assign(q_fdr=np.nan))
-        pcs_df = pd.concat(pc_parts, ignore_index=True)
-
+        part_frames += pc_parts
+    regional_df, clusters_df = _adjust_regional_timing(pd.DataFrame(reg_rows), cl_rows)
     return {
         "lag_regression_regional": regional_df,
         "lag_regression_clusters": clusters_df,
