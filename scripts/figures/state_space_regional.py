@@ -1125,9 +1125,13 @@ def _draw_responder_cell(
         )
     if pred == "urgency_rate":
         _overlay_expanded_bounds(ax, prof, conf, py, pred, tgt)
-    annot = f"r={row['r']:.2f}, q={row['q_fdr']:.2g}\nmax Δβ={row['max_abs_loo_slope_change']:.2g}"
+    annot = (
+        f"slope = {row['slope']:.2g} "
+        f"[{row['slope_ci95_low']:.2g}, {row['slope_ci95_high']:.2g}]\n"
+        f"q = {row['q_fdr']:.2g}"
+    )
     ax.text(
-        0.04, 0.96, annot, transform=ax.transAxes, ha="left", va="top", fontsize=5.2, color=color
+        0.04, 0.96, annot, transform=ax.transAxes, ha="left", va="top", fontsize=4.8, color=color
     )
     if is_bottom:
         ax.set_xlabel(style.INDIVIDUAL_PREDICTOR_LABELS[pred])
@@ -1187,14 +1191,14 @@ def pretrial_responder_maps_figure(
         for pred in const.INDIVIDUAL_DIFFS_PREDICTORS
         for band in const.BAND_NAMES
     }
-    rows = ss_plot.cluster_map_rows(maps, "target", "r", groups)
+    rows = ss_plot.cluster_map_rows(maps, "target", "t", groups)
     return surface.save_surface_map(
         out,
         "pretrial_responder_maps",
         rows,
         surfaces,
         sources,
-        "Pearson correlation (r)",
+        "Slope t statistic",
     )
 
 
