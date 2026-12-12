@@ -166,7 +166,9 @@ def read_stage1_behavior(
     out: dict[tuple[str, int], pd.DataFrame] = {}
     for cond, run in sorted(pairs):
         table = load_table(
-            beh_layout.behavior(subject, run=f"{run:02d}", condition=const.CONDITION_KEYS[cond]),
+            beh_layout.behavior(
+                subject=subject, run=f"{run:02d}", condition=const.CONDITION_KEYS[cond]
+            ),
             converters=converters,
         )
         validate_behavior_table(table)
