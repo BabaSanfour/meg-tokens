@@ -140,8 +140,14 @@ def _fit_firth_choice(
     rows = history["firth_rows"]
     sub_mask = history["firth_ambiguous"] if subset == "ambiguous" else np.ones(rows.size, bool)
     power = m1_lr[rows]
-    covs = np.column_stack([history["firth_covs"], eye_rms[rows], heog_mean[rows]])
-    ok = sub_mask & np.isfinite(power) & np.isfinite(covs).all(axis=1)
+    base_covs = history["firth_covs"]
+    eye = np.column_stack([eye_rms[rows], heog_mean[rows]])
+    ok = (
+        sub_mask
+        & np.isfinite(power)
+        & np.isfinite(base_covs).all(axis=1)
+        & np.isfinite(eye).all(axis=1)
+    )
     y = history["firth_choice_right"][ok]
     n_ok = int(ok.sum())
     if n_ok < const.PRETRIAL_CHOICE_MIN_TRIALS or y.sum() in (0.0, float(n_ok)):
@@ -153,7 +159,8 @@ def _fit_firth_choice(
     core = np.column_stack([np.ones(n_ok, dtype=float), z_pow])
     if np.linalg.matrix_rank(core) < 2:
         return {"beta": np.nan, "n_trials": n_ok, "converged": False}
-    design = _full_rank_nuisance(core, covs[ok])
+    z_eye = np.column_stack([_standardize(eye[ok, j]) for j in range(eye.shape[1])])
+    design = _full_rank_nuisance(core, np.column_stack([base_covs[ok], z_eye]))
     res = firth_logistic(design, y)
     converged = bool(res["converged"])
     beta = float(res["params"][1]) if converged else np.nan
