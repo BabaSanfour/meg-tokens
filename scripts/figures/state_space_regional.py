@@ -617,41 +617,28 @@ def sentinel_token_kernels_figure(layout: Layout, out: Path) -> tuple[Path, Path
 def _draw_timing_scatter_panel(
     ax, lags_df: pd.DataFrame, rois_df: pd.DataFrame, band: str, roi: str, *, show_legend: bool
 ) -> None:
-    """Participant lag vs motor baseline scatter with OLS fits and 0/-1 reference lines."""
+    """Participant lag vs motor baseline per hand: OLS fit and 0/-1 lines through the hand mean."""
     sub_lags = ss_plot.filter_rows(lags_df, band=band, representation="roi_pair", target=roi)
-    valid_x: list[np.ndarray] = []
     for hand in const.COMMITMENT_TIMING_HANDS:
         pts = ss_plot.filter_rows(sub_lags, hand=hand)
         ok = pts["is_valid"].astype(bool) if not pts.empty else pd.Series(dtype=bool)
         if not ok.any():
             continue
+        color = style.HAND_COLORS[hand]
         xv = pts.loc[ok, "motor_baseline_s"].to_numpy(dtype=float)
         yv = pts.loc[ok, "lag_s"].to_numpy(dtype=float)
-        valid_x.append(xv)
-        ax.scatter(
-            xv,
-            yv,
-            s=10,
-            color=style.HAND_COLORS[hand],
-            alpha=0.8,
-            label=style.HAND_LABELS[hand] if show_legend else None,
-        )
+        label = style.HAND_LABELS[hand] if show_legend else None
+        ax.scatter(xv, yv, s=10, color=color, alpha=0.8, label=label)
         fit = ss_plot.filter_rows(rois_df, band=band, target=roi, hand=hand)
-        if not fit.empty and np.isfinite(fit["slope"].iloc[0]):
-            grid = np.linspace(float(xv.min()), float(xv.max()), 20)
-            line = float(fit["intercept"].iloc[0]) + float(fit["slope"].iloc[0]) * grid
-            ax.plot(grid, line, color=style.HAND_COLORS[hand], lw=1.0)
-    ref_row = ss_plot.filter_rows(rois_df, band=band, target=roi, hand="right")
-    if ref_row.empty or not np.isfinite(ref_row["mean_baseline_s"].iloc[0]):
-        ref_row = ss_plot.filter_rows(rois_df, band=band, target=roi, hand="left")
-    if valid_x and not ref_row.empty and np.isfinite(ref_row["mean_baseline_s"].iloc[0]):
-        x_lo = min(float(vals.min()) for vals in valid_x)
-        x_hi = max(float(vals.max()) for vals in valid_x)
-        grid = np.linspace(x_lo, x_hi, 20)
-        mx = float(ref_row["mean_baseline_s"].iloc[0])
-        my = float(ref_row["mean_lag_s"].iloc[0])
-        ax.plot(grid, np.full_like(grid, my), color=style.INK_MUTED, ls="--", lw=0.7)
-        ax.plot(grid, my - (grid - mx), color=style.INK_GREY, ls=":", lw=0.8)
+        if fit.empty or not np.isfinite(fit["slope"].iloc[0]):
+            continue
+        row = fit.iloc[0]
+        grid = np.linspace(float(xv.min()), float(xv.max()), 20)
+        ax.plot(grid, float(row["intercept"]) + float(row["slope"]) * grid, color=color, lw=1.0)
+        mx = float(row["mean_baseline_s"])
+        my = float(row["mean_lag_s"])
+        ax.plot(grid, np.full_like(grid, my), color=color, ls="--", lw=0.6, alpha=0.7)
+        ax.plot(grid, my - (grid - mx), color=color, ls=":", lw=0.7, alpha=0.7)
     ax.set(
         title=f"{style.BAND_SYMBOLS[band]} {style.ROI_LABELS[roi]}",
         xlabel="Motor baseline (s)",
@@ -802,13 +789,16 @@ def _draw_lead_period_panel(ax, table: pd.DataFrame, *, show_xlabels: bool) -> N
 
 def choice_evidence_tests_figure(
     layout: Layout, naming: pd.DataFrame, out: Path
-) -> tuple[Path, Path]:
-    """Focal kernels, lead-state coefficients, and crossing curves for choice/evidence PCs."""
+) -> tuple[Path, ...]:
+    """Focal kernels, lead coefficients, and crossing curves for components named choice/evidence.
+
+    Draws nothing when no component carries either name.
+    """
     named = ss_plot.filter_rows(naming, gate_status="primary")
     ce_named = named.loc[named["assigned_quoted_label"].isin(("choice", "evidence"))]
     pairs = ss_plot.replicated_pairs(ce_named) if not ce_named.empty else []
     if not pairs:
-        pairs = ss_plot.replicated_pairs(naming)
+        return ()
     k_curves = ss_plot.load_rows(
         layout.table("token_kernels", "regional_kernels_summary.tsv"),
         representation="pc",
@@ -821,7 +811,7 @@ def choice_evidence_tests_figure(
     )
     cr_curves = ss_plot.load_rows(layout.table("token_kernels", "crossing_curves.tsv"))
     cr_summary = ss_plot.load_rows(layout.table("token_kernels", "crossing_summary.tsv"))
-    n_rows = max(len(pairs), 1)
+    n_rows = len(pairs)
     period_bars = {p: style.TOKEN_PERIOD_COLORS[p] for p in const.CHOICE_EVIDENCE_PERIODS}
     with style.apply_paper_panel_style():
         fig, axes = plt.subplots(n_rows, 3, figsize=(7.2, max(2.2, 1.85 * n_rows)), squeeze=False)
