@@ -623,15 +623,28 @@ def _synthetic_individual_diffs_inputs(
     u_true[-1] += perturb_last
     s_true = 1.0 + 0.01 * sat_ms
     fit_scores = np.zeros((N_SUB, 4, t_dec.size, 3), dtype=float)
+    alpha_scores = np.zeros((N_SUB, 4, t_dec.size, 3), dtype=float)
     for i in range(N_SUB):
         fit_scores[i, :, :, 1] = u_true[i] * t_dec[None, :]
         fit_scores[i, [0, 2], :, 0] = 0.5 * s_true[i]
         fit_scores[i, [1, 3], :, 0] = -0.5 * s_true[i]
+        alpha_sep = 50.0 + 0.05 * dt_ms[i]
+        alpha_scores[i, [0, 2], :, 2] = 0.5 * alpha_sep
+        alpha_scores[i, [1, 3], :, 2] = -0.5 * alpha_sep
     projs = {
-        "beta": {"times": t_dec, "fit_names": list(C.FIT_GROUP_QUERIES), "fit_scores": fit_scores}
+        "beta": {"times": t_dec, "fit_names": list(C.FIT_GROUP_QUERIES), "fit_scores": fit_scores},
+        "alpha": {
+            "times": t_dec,
+            "fit_names": list(C.FIT_GROUP_QUERIES),
+            "fit_scores": alpha_scores,
+        },
     }
     naming = pd.DataFrame(
-        [("beta", 2, "primary", "urgency", 1.0), ("beta", 1, "primary", "choice", 1.0)],
+        [
+            ("beta", 2, "primary", "urgency", 1.0),
+            ("beta", 1, "primary", "choice", 1.0),
+            ("alpha", 3, "primary", "choice", 1.0),
+        ],
         columns=["band", "component", "gate_status", "candidate_label", "display_sign"],
     )
     t_true, k_true = 0.2 + 0.001 * dt_ms, 0.5 + 0.003 * dt_ms
@@ -1405,23 +1418,18 @@ def test_choice_versus_evidence_four_planted_types_exact():
 
 
 def _synthetic_pretrial_features() -> pd.DataFrame:
-    """Two-run synthetic trial features covering all four classes and exact local exclusions."""
+    """Two-run synthetic raw trial features covering all four classes and exact local exclusions."""
     rng = np.random.default_rng(19)
     rows: list[dict[str, Any]] = []
-    # Fast run 1 (24 trials): error at idx=2 (run-start E-2), idx=6 (E-2=idx4 error),
-    # idx=10 (E-2=idx8 invalid), and clean errors at idx=14, 18, 22 -> 3 retained triplets.
+    # Fast run 1 (24 trials): error at idx=2 (run-start E-2), idx=4/6 (E-2 error),
+    # idx=10 (E-2=idx8 invalid dt), and clean errors at idx=14, 18, 22 -> 3 retained triplets.
     fast_err = {2, 4, 6, 10, 14, 18, 22}
     slow_err = {5, 11, 17, 21}
     tid = 0
     for cond, err_set in ((C.FAST_CONDITION, fast_err), (C.SLOW_CONDITION, slow_err)):
-        prev_corr: Any = np.nan
-        prev_side: Any = np.nan
-        prev_dt: Any = np.nan
-        prev_cls: Any = np.nan
         for idx in range(1, 25):
             is_err = idx in err_set
             invalid_e2 = cond == C.FAST_CONDITION and idx == 8
-            elig = not invalid_e2
             cls = 2 if idx % 3 == 0 else (idx % 4)
             side = 1 if (idx + idx // 3 + (1 if cond == C.SLOW_CONDITION else 0)) % 2 == 0 else 2
             dt = np.nan if invalid_e2 else float(600.0 + 35.0 * idx + rng.uniform(-20.0, 20.0))
@@ -1433,20 +1441,16 @@ def _synthetic_pretrial_features() -> pd.DataFrame:
                     "condition": cond,
                     "run": 1,
                     "run_trial_index": idx,
-                    "primary_analysis_eligible": elig,
-                    "is_correct": not is_err,
-                    "side": side,
-                    "dt": dt,
+                    "is_started": True,
+                    "primary_analysis_eligible": not invalid_e2,
+                    "isCorrect": not is_err,
+                    "choice_side": side,
+                    "dt_ms": dt,
                     "trial_class": cls,
                     "initial_time_ms": float(1000.0 * idx),
                     "token_directions": tok,
-                    "previous_is_correct": prev_corr,
-                    "previous_side": prev_side,
-                    "previous_dt": prev_dt,
-                    "previous_trial_class": prev_cls,
                 }
             )
-            prev_corr, prev_side, prev_dt, prev_cls = (not is_err), side, dt, cls
             tid += 1
     return pd.DataFrame(rows)
 
@@ -1457,23 +1461,16 @@ def test_pretrial_history_designs_and_firth_exact():
     # Fast errors: 2 (run-start), 4/6 (E-2 err), 10 (E-2 invalid), 14/18/22 + Slow 5/11/17/21 clean.
     assert [
         hist["counts"][k] for k in ("local_candidates", "local_run_start", "local_e2_error")
-    ] == [
-        11,
-        1,
-        2,
-    ]
+    ] == [11, 1, 2]
     assert [
         hist["counts"][k] for k in ("local_e2_invalid", "local_retained", "local_meg_usable")
-    ] == [
-        1,
-        7,
-        7,
-    ]
+    ] == [1, 7, 7]
 
     times, win = np.round(np.arange(-0.5, 0.01, 0.05), 4), C.PRETRIAL_PRIMARY_WINDOW_S
     n_tr, rng, reg_rows = len(feats), np.random.default_rng(23), hist["reg_rows"]
-    veog = rng.normal(0.0, 0.5, (n_tr, times.size))
-    heog = np.broadcast_to(rng.normal(0.0, 0.4, n_tr)[:, None], (n_tr, times.size)).copy()
+    # Realistic MEG volt-scale EOG (~1e-5 V) to verify Firth standardization and convergence.
+    veog = rng.normal(0.0, 1.5e-5, (n_tr, times.size))
+    heog = np.broadcast_to(rng.normal(0.0, 1.2e-5, n_tr)[:, None], (n_tr, times.size)).copy()
     z = np.zeros_like(veog)
     eye_by_w, sent_res = pt.subject_pretrial_sentinels(
         {"veog": veog, "heog": heog, "rim_65_100": z, "rim_110_140": z}, hist, times, (win,)
@@ -1490,11 +1487,17 @@ def test_pretrial_history_designs_and_firth_exact():
     prev_err, prev_right = np.zeros(n_tr), np.zeros(n_tr)
     prev_err[reg_rows] = hist["post_error_base"][:, 0]
     prev_right[reg_rows] = hist["prev_hand_base"][:, 0]
+    eye_conf = 2.0e5 * eye_rms[:, 0] + 1.5e5 * eye_rms[:, 1]
     y_360 = np.zeros((n_tr, 4), dtype=float)
-    y_360[:, 0] = 1.5 * prev_err + 1.2 * prev_right + 2.0 * eye_rms + 3.0 * h_eff + z_indep
-    y_360[:, 2] = 1.5 * prev_err + 2.0 * eye_rms
+    y_360[:, 0] = 1.5 * prev_err + 1.2 * prev_right + eye_conf + 3.0e5 * h_eff + z_indep
+    y_360[:, 2] = 1.5 * prev_err + eye_conf
     p_r, n_r = hist["local_prev_rows"], hist["local_next_rows"]
-    y_360[n_r, 1] = y_360[p_r, 1] + 0.8 + 1.5 * (eye_rms[n_r] - eye_rms[p_r])
+    y_360[n_r, 1] = (
+        y_360[p_r, 1]
+        + 0.8
+        + 1.5e5 * (eye_rms[n_r, 0] - eye_rms[p_r, 0])
+        - 1.0e5 * (eye_rms[n_r, 1] - eye_rms[p_r, 1])
+    )
     band_out = pt.subject_pretrial_band(
         np.broadcast_to(y_360[:, :, None], (n_tr, 4, times.size)).copy(),
         hist,
@@ -1514,9 +1517,13 @@ def test_pretrial_history_designs_and_firth_exact():
     f_rows = hist["firth_rows"]
     p_f = (y_360[:, 0] - y_360[:, 2])[f_rows]
     z_p = (p_f - p_f.mean()) / p_f.std(ddof=0)
-    x_all = np.column_stack(
-        [np.ones(f_rows.size), z_p, hist["firth_covs"], eye_rms[f_rows], h_eff[f_rows]]
+    z_eye = np.column_stack(
+        [
+            (col - col.mean()) / col.std(ddof=0)
+            for col in (eye_rms[f_rows, 0], eye_rms[f_rows, 1], h_eff[f_rows])
+        ]
     )
+    x_all = np.column_stack([np.ones(f_rows.size), z_p, hist["firth_covs"], z_eye])
     exp_all = firth_logistic(x_all, hist["firth_choice_right"])
     assert band_out["choice"][win]["all"]["converged"]
     assert band_out["choice"][win]["all"]["beta"] == pytest.approx(exp_all["params"][1], abs=1e-9)
@@ -1545,9 +1552,9 @@ def test_individual_diffs_tables_exact():
     # Exact T and K recovery, plus expanded-bounds boundary-hit count & unchanged non-urgency rows.
     assert conf.loc[("original", "mean_dt_ms", "T"), "slope"] == pytest.approx(0.001, abs=1e-10)
     assert conf.loc[("original", "mean_dt_ms", "K"), "slope"] == pytest.approx(0.003, abs=1e-10)
-    assert conf.loc[("original", "sat_adjustment_ms", "S"), "slope"] == pytest.approx(
-        0.01, abs=1e-10
-    )
+    s_orig = conf.loc[("original", "sat_adjustment_ms", "S")]
+    assert s_orig["band"] == "beta" and int(s_orig["component"]) == 1
+    assert s_orig["slope"] == pytest.approx(0.01, abs=1e-10)
     exp_cfg = C.INDIVIDUAL_DIFFS_EXPANDED_CONFIG
     assert conf.loc[(exp_cfg, "mean_dt_ms", "T"), "slope"] == pytest.approx(0.001, abs=1e-10)
     assert (
