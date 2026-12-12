@@ -24,7 +24,11 @@ from meg_tokens.analysis import (
     token_kernels as kernels,
 )
 from meg_tokens.analysis.adjacency import build_hcpmmp1_adjacency
-from meg_tokens.analysis.trials import spd_at_shift, trial_latent_time_courses
+from meg_tokens.analysis.trials import (
+    shift_time_window,
+    spd_at_shift,
+    trial_latent_time_courses,
+)
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
 from meg_tokens.core import (
     ProjectConfig,
@@ -51,6 +55,7 @@ from meg_tokens.io import (
     read_ssm_fits,
     read_stage1_behavior,
     read_subject_run_baselines,
+    read_timing_reliability_mask,
     read_trial_table,
     require_file,
     runtime_provenance,
@@ -228,7 +233,7 @@ def _load_subject_inputs(subject: str, ctx: _SubjectContext) -> dict[str, Any]:
             )[1]
             for band in cfg.bands
         }
-    beh_tables = [trials[lk] for lk in power_locks] if ctx.shift_s else [trials["enter"]]
+    beh_tables = [trials[lk] for lk in power_locks if lk in ("enter", "decision", "feedback")]
     beh_by_run = read_stage1_behavior(beh, subject, beh_tables, const.TASK_CONDITIONS)
     sent_path = StateSpaceLayout(ctx.sentinels_root).sentinels(subject=subject, stream=cfg.stream)
     return {
@@ -261,12 +266,7 @@ def _prepare_lock_context(
     fit_level = in_locks and lock in const.LEVEL_LOCKS
     eligible = tr.eval(const.ELIGIBLE_QUERY) & tr["condition"].isin(const.TASK_CONDITIONS)
     rows = np.flatnonzero(eligible)
-    relative = dec_times - ctx.shift_s if lock == "decision" else dec_times
-    keep = (
-        window_mask(relative, const.COMMITMENT_SHIFT_WINDOW_S, tol=const.WINDOW_TOL_S)
-        if ctx.shift_s and lock == "decision"
-        else np.ones(relative.size, dtype=bool)
-    )
+    relative, keep = shift_time_window(dec_times, ctx.shift_s if lock == "decision" else 0.0)
     acc["times"][lock] = relative[keep]
     press_s = tr.loc[eligible, "trial_id"].map(inputs["press"]).to_numpy(dtype=float)
     sides = lateralization.trial_sides(
@@ -350,6 +350,7 @@ def _subject_band_regional(
                 lk["tr"],
                 lk["tk_events"],
                 eye_covariates=lk["tk_eye"],
+                include_lead=True,
             )
         if not ctx.shift_s:
             acc["prepress_dt"][band] = regional.subject_prepress_dt_band(
@@ -465,6 +466,16 @@ def _subject_lock_power(
         scores = inputs["scores"][lock]
         lk["pc"], lk["pc_dropped"] = decimate_complete(scores["scores"], axis=2, item_axes=(0, 1))
         lk["pc_bands"] = index_by_name(scores["bands"])
+    if ctx.single_trials and lock == const.CROSSING_LOCK and lk["pc"] is not None:
+        acc["crossing"] = stats.subject_crossing_curves(
+            lk["pc"],
+            lk["pc_bands"],
+            lk["tr"],
+            inputs["beh_by_run"],
+            dec_times,
+            shift_s=ctx.shift_s,
+        )
+        acc["times"]["crossing"] = acc["crossing"]["times"]
     if lk["fit_evidence"]:
         lk["window"] = window_mask(lk["relative"], const.EVIDENCE_WINDOW_S, tol=const.WINDOW_TOL_S)
         acc["evidence_times"] = lk["relative"][lk["window"]]
@@ -536,6 +547,7 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "token_kernels": {},
         "token_kernels_pc": {},
         "kernel_sentinels": {},
+        "crossing": {},
         "timing": {},
         "dropped_trials": [],
         "targets": [],
@@ -568,6 +580,7 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "token_kernels": acc["token_kernels"],
         "token_kernels_pc": acc["token_kernels_pc"],
         "kernel_sentinels": acc["kernel_sentinels"],
+        "crossing": acc["crossing"],
         "timing": acc["timing"],
         "dropped_trials": acc["dropped_trials"],
     }
@@ -1060,25 +1073,39 @@ def _cell_kernels_and_timing(
     results: list[dict[str, Any]],
     emitter: _TableEmitter,
 ) -> None:
-    """Emit token-sensitivity kernel and commitment-timing lag regression tables."""
+    """Emit token-kernel, choice-vs-evidence, crossing, and commitment-timing tables."""
     times = results[0]["times"]
-    tk_tables = kernels.token_kernel_tables(
-        by_band=_stack_results(results, "token_kernels"),
-        sentinel_res=_stack_results(results, "kernel_sentinels"),
-        lags=times["token_kernels"],
+    tk_inputs = kernels.KernelInputs(
         subjects=ctx.subjects,
         sources=ctx.sources,
         stems=ctx.stems,
         adj_360=ctx.adj_360,
         adj_180=ctx.adj_180,
         stream=ctx.ss.stream,
-        pc_by_band=_stack_results(results, "token_kernels_pc") if ctx.full else None,
-        replicated=gates["replicated"] if ctx.full else None,
+        replicated=gates["replicated"] if ctx.full else {},
         display_signs=gates["signs"],
         n_jobs=ctx.workers,
     )
+    tk_tables = kernels.token_kernel_tables(
+        by_band=_stack_results(results, "token_kernels"),
+        sentinel_res=_stack_results(results, "kernel_sentinels"),
+        lags=times["token_kernels"],
+        inputs=tk_inputs,
+        pc_by_band=_stack_results(results, "token_kernels_pc") if ctx.full else None,
+    )
     for name, df in tk_tables.items():
         emitter.emit("token_kernels", f"{name}.tsv", df)
+
+    if ctx.full and "crossing" in times:
+        cr_tables = stats.crossing_test_tables(
+            [r["crossing"] for r in results],
+            times["crossing"],
+            gates["replicated"],
+            gates["signs"],
+            n_jobs=ctx.workers,
+        )
+        for name, df in cr_tables.items():
+            emitter.emit("token_kernels", f"{name}.tsv", df)
 
     timing_locks = [
         lk
@@ -1088,18 +1115,39 @@ def _cell_kernels_and_timing(
     pc_curves = timing.pc_timing_curves(
         ctx.bundle["projections"], ctx.bands, timing_locks, shift_s=ctx.shift_s
     )
-    ct_tables = timing.commitment_timing_tables(
-        regional_curves=_stack_results(results, "timing"),
-        times=times,
-        baselines_s=np.stack([r["hand_baselines_s"] for r in results]),
+    enter_rel = None
+    pc_enter_rel = None
+    if ctx.shift_s != 0.0:
+        enter_rel = read_timing_reliability_mask(
+            ctx.layout.table(
+                "commitment_timing", "lag_regression_regional.tsv", ctx.cell, shift_s=0.0
+            ),
+            ("band", "representation", "target", "hand"),
+        )
+        if any(gates["replicated"].values()):
+            pc_enter_rel = read_timing_reliability_mask(
+                ctx.layout.table(
+                    "commitment_timing", "lag_regression_pcs.tsv", ctx.cell, shift_s=0.0
+                ),
+                ("band", "component", "hand"),
+            )
+    ct_inputs = timing.TimingInputs(
         subjects=ctx.subjects,
         sources=ctx.sources,
         stems=ctx.stems,
         adj_360=ctx.adj_360,
         adj_180=ctx.adj_180,
-        pc_curves=pc_curves,
         replicated=gates["replicated"],
         display_signs=gates["signs"],
+        enter_reliability=enter_rel,
+        pc_enter_reliability=pc_enter_rel,
+    )
+    ct_tables = timing.commitment_timing_tables(
+        regional_curves=_stack_results(results, "timing"),
+        times=times,
+        baselines_s=np.stack([r["hand_baselines_s"] for r in results]),
+        inputs=ct_inputs,
+        pc_curves=pc_curves,
     )
     for name, df in ct_tables.items():
         emitter.emit("commitment_timing", f"{name}.tsv", df)
@@ -1254,6 +1302,7 @@ def run_state_space_analysis(
                         "prepress_dt": const.PREPRESS_DT_SEED,
                         "decisive_token": const.DECISIVE_TOKEN_SEED,
                         "token_kernels": const.TOKEN_KERNEL_SEED,
+                        "crossing": const.CROSSING_SEED,
                         "commitment_timing": const.COMMITMENT_TIMING_SEED,
                     },
                     **health,

@@ -25,15 +25,23 @@ from scipy import stats
 import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import cluster_rows, fit_log_dt_slope
-from meg_tokens.analysis.trials import shift_time_window
+from meg_tokens.analysis.trials import (
+    join_stage1_token_times,
+    nearest_samples,
+    shift_time_window,
+)
+from meg_tokens.behavior.math.evidence import token_lead_profile
 from meg_tokens.behavior.math.inference import (
     finite_mean,
     group_adjusted_mean,
+    one_sample_array_statistics,
     one_sample_statistics,
     paired_subject_statistics,
     subject_summary_row,
     t_confidence_interval,
 )
+from meg_tokens.behavior.math.probability import TOTAL_TOKENS
+from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
 
@@ -890,6 +898,202 @@ def compute_toward_chosen_errors(
     return table, datasets
 
 
+def _crossing_token_times_s(
+    trials: pd.DataFrame,
+    behavior_by_run: Mapping[tuple[str, int], pd.DataFrame],
+    *,
+    shift_s: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Eligible trial rows, crossing subset indices, and crossing times on the decision clock."""
+    joined = join_stage1_token_times(trials, behavior_by_run)
+    usable = (
+        joined.eval(const.TOKEN_KERNEL_TRIAL_QUERY).to_numpy(dtype=bool)
+        & joined["tTime"].notna().to_numpy(dtype=bool)
+        & np.isfinite(joined["tEnterTarget"].to_numpy(dtype=float))
+    )
+    el_rows = np.flatnonzero(usable)
+    cross_pos: list[int] = []
+    cross_times_s: list[float] = []
+    shift_ms = 1000.0 * float(shift_s)
+    min_margin = const.CROSSING_MIN_LEAD_MARGIN_S - const.WINDOW_TOL_S
+    for pos, row_idx in enumerate(el_rows):
+        row = joined.iloc[row_idx]
+        dirs_raw = parse_token_directions(row["token_directions"])
+        t_time = row["tTime"]
+        if len(dirs_raw) != TOTAL_TOKENS or len(t_time) != TOTAL_TOKENS:
+            continue
+        enter_ms = float(row["tEnterTarget"])
+        motor_ms = float(row["motor_baseline_ms"])
+        commit_ms = enter_ms - motor_ms + shift_ms
+        t_tok = np.asarray(t_time, dtype=float)
+        pre_k = np.flatnonzero(t_tok < commit_ms)
+        if pre_k.size == 0:
+            continue
+        profile = token_lead_profile(dirs_raw, target=int(row["choice_side"]))
+        lead_pre = np.asarray(profile, dtype=int)[pre_k]
+        if lead_pre[-1] < 1 or not (lead_pre <= -1).any():
+            continue
+        nonpos = np.flatnonzero(lead_pre <= 0)
+        k_cross = int(pre_k[int(nonpos[-1]) + 1])
+        if (commit_ms - float(t_tok[k_cross])) / 1000.0 < min_margin:
+            continue
+        cross_pos.append(pos)
+        cross_times_s.append((float(t_tok[k_cross]) - (enter_ms - motor_ms)) / 1000.0)
+    return el_rows, np.asarray(cross_pos, dtype=int), np.asarray(cross_times_s, dtype=float)
+
+
+def subject_crossing_curves(
+    pc_scores: np.ndarray,
+    pc_bands: Mapping[str, int],
+    trials: pd.DataFrame,
+    behavior_by_run: Mapping[tuple[str, int], pd.DataFrame],
+    dec_times: np.ndarray,
+    *,
+    shift_s: float = 0.0,
+) -> dict[str, Any]:
+    """Participant mean toward-chosen component curves aligned to the final evidence crossing."""
+    step = float(np.median(np.diff(dec_times)))
+    w0 = const.CROSSING_WINDOW_S[0]
+    w1 = const.CROSSING_WINDOW_S[1]
+    grid = np.round(w0 + np.arange(round((w1 - w0) / step) + 1) * step, 6)
+    el_rows, cross_pos, cross_t = _crossing_token_times_s(trials, behavior_by_run, shift_s=shift_s)
+    wanted_s = cross_t[:, None] + grid[None, :]
+    wanted_s = np.where(wanted_s >= float(shift_s) - const.WINDOW_TOL_S, np.nan, wanted_s)
+    n_comp = pc_scores.shape[3]
+    curves: dict[str, np.ndarray] = {}
+    n_trials: dict[str, int] = {}
+    sub_trials = trials.iloc[el_rows].reset_index(drop=True)
+    for band, band_idx in pc_bands.items():
+        if cross_pos.size == 0:
+            curves[band] = np.full((grid.size, n_comp), np.nan, dtype=float)
+            n_trials[band] = 0
+            continue
+        raw = np.asarray(pc_scores[band_idx, el_rows], dtype=float)
+        flat = raw.reshape(len(el_rows), -1)
+        tw = (
+            _toward_chosen(pd.DataFrame(flat), sub_trials["condition"], sub_trials["choice_side"])
+            .to_numpy()
+            .reshape(raw.shape)
+        )
+        aligned = nearest_samples(
+            tw[cross_pos], float(dec_times[0]), step, wanted_s, edge=const.WINDOW_TOL_S / step
+        )
+        n_ok = int(np.isfinite(aligned).any(axis=(1, 2)).sum())
+        n_trials[band] = n_ok
+        if n_ok >= const.CROSSING_MIN_TRIALS:
+            curves[band] = finite_mean(aligned, axis=0)
+        else:
+            curves[band] = np.full((grid.size, n_comp), np.nan, dtype=float)
+    return {"times": grid, "curves": curves, "n_trials": n_trials}
+
+
+def _crossing_placeholder_row(prefix: Mapping[str, Any], n_subjects: int) -> dict[str, Any]:
+    """Build a ``cluster_idx=0`` row when too few participants remain for cluster testing."""
+    return {
+        **prefix,
+        "n_subjects": n_subjects,
+        "cluster_forming_p": const.CLUSTER_FORMING_ALPHA,
+        "cluster_forming_t": np.nan,
+        "cluster_idx": 0,
+        "t_start_s": np.nan,
+        "t_end_s": np.nan,
+        "peak_t_s": np.nan,
+        "mean_diff": np.nan,
+        "ci95_low": np.nan,
+        "ci95_high": np.nan,
+        "cohens_dz": np.nan,
+        "cluster_mass": np.nan,
+        "p_cluster": np.nan,
+    }
+
+
+def crossing_test_tables(
+    subject_results: Sequence[Mapping[str, Any]],
+    times: np.ndarray,
+    replicated: Mapping[str, Sequence[int]],
+    display_signs: Mapping[tuple[str, int], float],
+    *,
+    seed: int = const.CROSSING_SEED,
+    n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
+    n_jobs: int = 1,
+) -> dict[str, pd.DataFrame]:
+    """Group crossing-aligned curves, pre-crossing scalar summary, and temporal clusters."""
+    pre_mask = window_mask(times, const.CROSSING_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
+    seed_seq = np.random.SeedSequence(seed)
+    curve_frames: list[pd.DataFrame] = []
+    summary_rows: list[dict[str, Any]] = []
+    n_total = len(subject_results)
+    pre_w0 = const.CROSSING_SCALAR_WINDOW_S[0]
+    pre_w1 = const.CROSSING_SCALAR_WINDOW_S[1]
+    for band, comps in replicated.items():
+        if not comps or not subject_results or band not in subject_results[0]["curves"]:
+            continue
+        counts = np.array([int(r["n_trials"].get(band, 0)) for r in subject_results], dtype=int)
+        stack = np.stack([r["curves"][band] for r in subject_results], axis=0)
+        included = counts >= const.CROSSING_MIN_TRIALS
+        n_inc = int(included.sum())
+        n_exc = n_total - n_inc
+        mean_n = float(np.mean(counts[included])) if n_inc else np.nan
+        for comp in comps:
+            sign = display_signs.get((band, comp), 1.0)
+            data = sign * stack[included, :, comp - 1]
+            if n_inc:
+                curve_st = one_sample_array_statistics(data)
+                pre_st = one_sample_statistics(finite_mean(data[:, pre_mask], axis=1))
+            else:
+                nan_t = np.full(times.size, np.nan, dtype=float)
+                curve_st = {
+                    "n_subjects": np.zeros(times.size, dtype=int),
+                    "mean": nan_t,
+                    "ci95_low": nan_t,
+                    "ci95_high": nan_t,
+                }
+                pre_st = dict.fromkeys(
+                    ("mean", "ci95_low", "ci95_high", "t", "p", "cohens_dz"), np.nan
+                )
+            curve_frames.append(
+                pd.DataFrame(
+                    {
+                        "band": band,
+                        "component": int(comp),
+                        "t_s": times,
+                        "n_subjects": curve_st["n_subjects"],
+                        "n_subjects_excluded": n_exc,
+                        "mean_n_trials": mean_n,
+                        "mean_score": curve_st["mean"],
+                        "ci95_low": curve_st["ci95_low"],
+                        "ci95_high": curve_st["ci95_high"],
+                    }
+                )
+            )
+            prefix = {
+                "band": band,
+                "component": int(comp),
+                "contrast": "crossing",
+                "n_subjects_excluded": n_exc,
+                "mean_n_trials": mean_n,
+                "pre_window_start_s": pre_w0,
+                "pre_window_end_s": pre_w1,
+                "pre_mean": float(pre_st["mean"]),
+                "pre_ci95_low": float(pre_st["ci95_low"]),
+                "pre_ci95_high": float(pre_st["ci95_high"]),
+                "pre_t": float(pre_st["t"]),
+                "pre_p": float(pre_st["p"]),
+                "pre_cohens_dz": float(pre_st["cohens_dz"]),
+            }
+            cl_rows = cluster_rows(
+                data, times, prefix, seed_seq, n_jobs, n_permutations=n_permutations
+            )
+            summary_rows += cl_rows or [_crossing_placeholder_row(prefix, n_inc)]
+    curves_df = pd.concat(curve_frames, ignore_index=True) if curve_frames else pd.DataFrame()
+    summary_df = (
+        cluster_p_adjust(pd.DataFrame(summary_rows), ["band", "component"], ["contrast"])
+        if summary_rows
+        else pd.DataFrame()
+    )
+    return {"crossing_curves": curves_df, "crossing_summary": summary_df}
+
+
 def toward_chosen_fifths(trials: pd.DataFrame) -> pd.DataFrame:
     """Participant means of toward-chosen level by block and decision-time fifth."""
     df = trials.assign(bin=trials["fifth"], speed=trials["condition"], dt_s=trials["dt_ms"] / 1000)
@@ -1729,11 +1933,13 @@ __all__ = [
     "compute_separation_scaling",
     "compute_shared_quintile_fast_vs_slow",
     "compute_toward_chosen_errors",
+    "crossing_test_tables",
     "dt_quintile_bins",
     "evaluate_choice_gate_terms",
     "evaluate_choice_pre_movement_terms",
     "evaluate_urgency_gate",
     "fit_contrasts",
+    "subject_crossing_curves",
     "summarize_projected_variance",
     "summarize_replication",
     "toward_chosen_fifths",
