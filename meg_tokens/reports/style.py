@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import math
 from pathlib import Path
 from typing import Final, Iterator, Literal, Mapping, Sequence
 
 from matplotlib.axes import Axes
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
 import numpy as np
+
+from meg_tokens.core import constants as const
 
 STREAM_COLORS: Final[Mapping[str, str]] = {
     "dss": "#6250d6",  # violet
@@ -58,8 +64,23 @@ GLASSER_SECTION_LABELS: Final[Mapping[str, str]] = {
 
 INK: Final[str] = "#0b0b0b"
 INK_SECONDARY: Final[str] = "#52514e"
+INK_GREY: Final[str] = "#6b6a66"
 INK_MUTED: Final[str] = "#9a9992"
+INK_LIGHT: Final[str] = "#bdbcb6"
+ZERO_LINE_COLOR: Final[str] = "#cccccc"
+COMMIT_SPAN_SHADE: Final[str] = "#e6e5e1"
 SURFACE: Final[str] = "#ffffff"
+CI_BAND_ALPHA: Final[float] = 0.15
+LOADING_CMAP: Final = LinearSegmentedColormap.from_list(
+    "loading_div", ["#2a78d6", "#f0efec", "#e34948"]
+)
+# (hemisphere, medial) of each cortical view, in drawing order.
+CORTICAL_VIEWS: Final[tuple[tuple[Literal["lh", "rh"], bool], ...]] = (
+    ("lh", False),
+    ("rh", False),
+    ("lh", True),
+    ("rh", True),
+)
 
 WIDTH_SINGLE_IN: Final[float] = 3.42  # 87 mm, single column
 WIDTH_DOUBLE_IN: Final[float] = 7.09  # 180 mm, double column
@@ -151,6 +172,101 @@ def panel_label(
 
 
 SPEED_COLORS: Final[Mapping[str, str]] = {"Fast": "#e34948", "Slow": "#4a3aa7"}
+COND_COLORS: Final[Mapping[str, str]] = {
+    "fast": SPEED_COLORS["Fast"],
+    "slow": SPEED_COLORS["Slow"],
+}
+TRIAL_CLASS_COLORS: Final[Mapping[str, str]] = {
+    "easy": "#1baf7a",
+    "ambiguous": "#2a78d6",
+    "misleading": "#eb6834",
+}
+SSM_RULE_COLORS: Final[Mapping[str, str]] = {
+    "urgency": "#00666e",
+    "urgency_free_tau": "#2f9ca4",
+    "additive_urgency": "#7cc4c9",
+    "collapsing": "#8c5a2b",
+    "filtered_fixed": "#c99a06",
+    "ddm": INK_GREY,
+}
+TASK_FEEDBACK_COLORS: Final[Mapping[str, str]] = {"correct": "#3a9a3a", "incorrect": "#c62828"}
+CHOICE_CONTRAST_COLOR: Final[str] = "#009e73"  # teal, distinct from Fast (red) and Slow (indigo)
+CONTRAST_COLORS: Final[Mapping[str, str]] = {
+    "fast_minus_slow": SPEED_COLORS["Fast"],
+    "right_minus_left": CHOICE_CONTRAST_COLOR,
+    "fast_vs_slow": SPEED_COLORS["Fast"],
+    "right_vs_left": CHOICE_CONTRAST_COLOR,
+}
+REGRESSOR_COLORS: Final[Mapping[str, str]] = {
+    "spd_spatial": SSM_RULE_COLORS["collapsing"],
+    "e_filt_spatial": SSM_RULE_COLORS["urgency"],
+}
+HEMISPHERE_COLORS: Final[Mapping[str, str]] = {
+    "contra": SSM_RULE_COLORS["urgency"],
+    "ipsi": INK_GREY,
+}
+ERROR_CURVE_COLORS: Final[tuple[str, str, str]] = ("black", "0.5", "0.72")
+OUTCOME_COLORS: Final[Mapping[str, str]] = {"error": "#b2182b", "correct": "#2166ac"}
+FIT_LINE_COLOR: Final[str] = "#b2182b"
+BLOCK_ORDER_COLOR: Final[str] = "#b2182b"
+ROI_COLORS: Final[Mapping[str, str]] = {
+    "frontal_theta": "#b2182b",
+    "M1_S1": "#0072b2",
+    "PMd": "#009e73",
+    "pre_SMA": "#d55e00",
+    "mid_cingulate": "#cc79a7",
+    "ACC": "#e34948",
+    "anterior_insula": "#5c2d91",
+    "visual": "#c98500",
+    "operculum_control": "#52514e",
+}
+ROI_LABELS: Final[Mapping[str, str]] = {
+    "M1_S1": "M1/S1",
+    "PMd": "PMd",
+    "pre_SMA": "Pre-SMA",
+    "mid_cingulate": "Mid cingulate",
+    "ACC": "ACC",
+    "anterior_insula": "Anterior insula",
+    "visual": "Visual cortex",
+    "operculum_control": "Operculum control",
+    "frontal_theta": "Frontal theta",
+}
+LOCK_LABELS: Final[Mapping[str, str]] = {
+    "decision": "Commitment",
+    "enter": "Press",
+    "decision_minus_enter": "Difference",
+}
+REGRESSOR_LABELS: Final[Mapping[str, str]] = {
+    "spd_spatial": "Success probability",
+    "e_filt_spatial": "Low-pass filtered evidence",
+}
+FRAME_LABELS: Final[Mapping[str, str]] = {
+    "evidence_window": "Side leading at commitment",
+    "leading_timevarying": "Side leading at each sample",
+    "token_by_token": "Current token side",
+}
+HEMISPHERE_LABELS: Final[Mapping[str, str]] = {
+    "unflipped": "Cortical parcels",
+    "contra": "Contralateral",
+    "ipsi": "Ipsilateral",
+    "contra_minus_ipsi": "Contralateral − ipsilateral",
+    "bilateral": "Bilateral",
+}
+EVIDENCE_CONTRAST_LABELS: Final[Mapping[tuple[str, str], str]] = {
+    ("e_filt", "spd"): "Low-pass filtered evidence − success probability",
+    ("e_filt", "e_logodds"): "Low-pass filtered evidence − log-odds evidence",
+    ("e_filt+u+dv", "e_filt+u"): "Filtered evidence + urgency + decision variable − additive",
+}
+SENTINEL_LABELS: Final[Mapping[str, str]] = {
+    "veog": "Vertical EOG",
+    "heog": "Horizontal EOG",
+    "rim_65_100": "Occipital rim 65–100 Hz",
+    "rim_110_140": "Occipital rim 110–140 Hz",
+}
+FEEDBACK_TEST_LABELS: Final[Mapping[str, str]] = {
+    "error_minus_correct": "Error − Correct",
+    "beta_spd": "Slope on success prob.",
+}
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "theta": "θ",
@@ -160,6 +276,133 @@ BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "highgamma": "high-γ",
 }
 PNG_DPI: Final[int] = 220
+NATURE_WIDTH_IN: Final[float] = 183 / 25.4
+NATURE_MAX_HEIGHT_IN: Final[float] = 170 / 25.4
+AXIS_PT: Final[float] = 7.0
+MARK_PT: Final[float] = 7.0
+LABEL_PT: Final[float] = 6.0
+
+PAPER_RC: Final[dict[str, object]] = {
+    **PUBLICATION_RC,
+    "figure.constrained_layout.use": False,
+    "savefig.bbox": "standard",
+    "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+    "font.size": 6.5,
+    "axes.labelsize": 7,
+    "axes.titlesize": 7,
+    "axes.titlelocation": "left",
+    "axes.titlecolor": INK_GREY,
+    "axes.titleweight": "normal",
+    "axes.titlepad": 5,
+    "xtick.labelsize": 7,
+    "ytick.labelsize": 7,
+    "legend.fontsize": 6.5,
+    "axes.linewidth": 0.6,
+    "lines.linewidth": 1.1,
+    "lines.markersize": 3,
+}
+
+
+@contextmanager
+def paper_style() -> Iterator[None]:
+    """Scoped Nature-style rcParams with manual axes placement."""
+    with plt.rc_context(PAPER_RC):
+        yield
+
+
+def _is_mark(label: str) -> bool:
+    return label in ("n.s.", "n.s") or set(label) <= {"*"} or label.startswith("Δ")
+
+
+def harmonize_text(fig: Figure) -> None:
+    """Apply the Nature text scale to every axes of ``fig``."""
+    for ax in fig.axes:
+        heatmap = bool(ax.images)
+        ax.tick_params(labelsize=LABEL_PT if heatmap else AXIS_PT)
+        ax.xaxis.label.set_fontsize(AXIS_PT)
+        ax.yaxis.label.set_fontsize(AXIS_PT)
+        for title in (ax.title, ax._left_title, ax._right_title):
+            title.set_fontsize(LABEL_PT)
+        for text in ax.texts:
+            text.set_fontsize(MARK_PT if _is_mark(text.get_text().strip()) else LABEL_PT)
+
+
+def letter(ax: Axes, text: str, top_ax: Axes | None = None) -> None:
+    """Nature panel letter: 7 pt bold lowercase, outside the top-left corner."""
+    anchor = top_ax if top_ax is not None else ax
+    x0 = ax.get_position().x0
+    y1 = anchor.get_position().y1
+    ax.figure.text(
+        x0 - 0.06, y1 + 0.022, text.lower(), fontsize=7, fontweight="bold", va="bottom", ha="left"
+    )
+
+
+def legend_row(fig: Figure, blocks, y: float = 0.012, x: float = 0.09) -> float | None:
+    """Draw a one-line colour key at the foot of ``fig``."""
+    renderer = FigureCanvasAgg(fig).get_renderer()
+    width_px = fig.get_figwidth() * fig.dpi
+    first_sample = None
+    for heading, entries in blocks:
+        if heading:
+            text = fig.text(
+                x, y, " ".join(heading.upper()), fontsize=6, color=INK_GREY, va="center"
+            )
+            x += text.get_window_extent(renderer).width / width_px + 0.02
+        first_sample = x if first_sample is None else first_sample
+        for sample, label in entries:
+            xs = [x + 0.011] if sample.get("lw", 1) == 0 else [x, x + 0.025]
+            fig.add_artist(Line2D(xs, [y, y], transform=fig.transFigure, **sample))
+            text = fig.text(x + 0.031, y, label, fontsize=7, va="center")
+            x += 0.031 + text.get_window_extent(renderer).width / width_px + 0.016
+        x += 0.02
+    return first_sample
+
+
+def significance_marker(p: float | None) -> str:
+    """'***' p < .001 | '**' p < .01 | '*' p < .05 | 'n.s.' otherwise | '' when non-finite."""
+    if p is None or not math.isfinite(p):
+        return ""
+    if p < 0.001:
+        return "***"
+    if p < 0.01:
+        return "**"
+    if p < 0.05:
+        return "*"
+    return "n.s."
+
+
+def format_window_label(
+    window: tuple[float, float], *, template: str = "Over {:g} to {:g} s"
+) -> str:
+    """Format a time-window label using typographic minus signs."""
+    return template.format(*window).replace("-", "−")
+
+
+_MAIN, _LEVEL = const.EVIDENCE_MAIN_WINDOW, const.EVIDENCE_LEVEL_WINDOW
+_MAIN_TEXT = format_window_label(const.EVIDENCE_WINDOW_S)
+_LEVEL_TEXT = format_window_label(const.LEVEL_WINDOW_S)
+_COMMIT_TEXT = format_window_label(
+    const.LEVEL_WINDOW_S, template="Commitment window ({:g} to {:g} s)"
+)
+# (model a, model b, averaging window, legend text, colour, marker) per evidence check panel.
+EVIDENCE_CHECK_SPECS: Final = (
+    (
+        ("e_filt", "spd", _MAIN, _MAIN_TEXT, INK, "o"),
+        ("e_filt", "spd", _LEVEL, _LEVEL_TEXT, INK_SECONDARY, "D"),
+        ("e_filt_at_commit", "spd_at_commit", _LEVEL, _COMMIT_TEXT, INK_MUTED, "o"),
+        ("e_filt_unit_gain", "spd_pooled", _MAIN, "Unit gain, pooled", INK_MUTED, "s"),
+    ),
+    (
+        ("e_filt", "e_logodds", _MAIN, _MAIN_TEXT, INK, "o"),
+        ("e_filt", "e_logodds", _LEVEL, _LEVEL_TEXT, INK_SECONDARY, "D"),
+        ("e_filt_at_commit", "e_logodds_at_commit", _LEVEL, _COMMIT_TEXT, INK_MUTED, "o"),
+    ),
+    (
+        ("e_filt+u+dv", "e_filt+u", _MAIN, _MAIN_TEXT, INK, "o"),
+        ("e_filt+u+dv", "e_filt+u", _LEVEL, _LEVEL_TEXT, INK_SECONDARY, "D"),
+    ),
+)
+
 
 PAPER_PANEL_RC: Final[dict[str, object]] = {
     **PUBLICATION_RC,

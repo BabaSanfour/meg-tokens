@@ -9,20 +9,16 @@ from typing import Literal
 from matplotlib.axes import Axes
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import LinearSegmentedColormap, Normalize
+import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
+
+from meg_tokens.reports import style
 
 # Vertex coordinates, triangles, parcel index of each vertex (-1: none), sulcal depth.
 SurfaceMesh = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 # Left and right hemisphere meshes.
 CorticalSurfaces = tuple[SurfaceMesh, SurfaceMesh]
-LOADING_CMAP = LinearSegmentedColormap.from_list("loading_div", ["#2a78d6", "#f0efec", "#e34948"])
-# (hemisphere, medial) of each view, in drawing order.
-VIEWS: tuple[tuple[Literal["lh", "rh"], bool], ...] = (
-    ("lh", False),
-    ("rh", False),
-    ("lh", True),
-    ("rh", True),
-)
 
 
 def load_fsaverage_surfaces(
@@ -57,7 +53,7 @@ def top_signed(
     values: Sequence[float] | np.ndarray,
     *,
     top_fraction: float = 0.10,
-    cmap: LinearSegmentedColormap = LOADING_CMAP,
+    cmap: LinearSegmentedColormap = style.LOADING_CMAP,
 ) -> np.ndarray:
     """Map top ``top_fraction`` entries by ``|value|`` to diverging RGB (NaN elsewhere)."""
     vals = np.asarray(values, dtype=float)
@@ -120,21 +116,62 @@ def render_loading_views(
     *,
     top_fraction: float = 0.10,
 ) -> list[PolyCollection]:
-    """Render the top-fraction signed loading map in each of VIEWS, one per Axes."""
+    """Render the top-fraction signed loading map in each cortical view, one per Axes."""
     rgb = top_signed(values, top_fraction=top_fraction)
     return [
         side_view(ax, surfaces, rgb, hemi, medial=medial)
-        for ax, (hemi, medial) in zip(axes, VIEWS, strict=True)
+        for ax, (hemi, medial) in zip(axes, style.CORTICAL_VIEWS, strict=True)
     ]
+
+
+def render_surface_rows(
+    fig,
+    axes,
+    rows: Sequence[tuple[str, pd.Series]],
+    surfaces: CorticalSurfaces,
+    sources: Sequence[str],
+    label: str,
+) -> None:
+    """Render four cortical views per row with a common symmetric colour scale."""
+    stems = pd.Index(sources).str.extract(r"^[LR]_(.+)_ROI-[lr]h$", expand=False)
+    values = [
+        vals.reindex(sources).fillna(pd.Series(vals.reindex(stems).to_numpy(), index=sources))
+        for _, vals in rows
+    ]
+    colors = np.asarray(values, dtype=float)
+    lim = np.max(np.abs(colors), where=np.isfinite(colors), initial=0.0) or 1.0
+    scale = plt.cm.ScalarMappable(norm=Normalize(-lim, lim), cmap=style.LOADING_CMAP)
+    for view_axes, (title, _), vals in zip(axes, rows, colors, strict=True):
+        rgb = scale.to_rgba(vals)[..., :3]
+        rgb[~np.isfinite(vals)] = np.nan
+        for ax, (hemi, medial) in zip(view_axes, style.CORTICAL_VIEWS, strict=True):
+            side_view(ax, surfaces, rgb, hemi, medial=medial)
+        view_axes[0].text(0, 0.5, title, ha="right", va="center", transform=view_axes[0].transAxes)
+    fig.colorbar(scale, ax=axes.ravel().tolist(), label=label, shrink=0.65)
+
+
+def save_surface_map(
+    out: Path,
+    stem: str,
+    rows: Sequence[tuple[str, pd.Series]],
+    surfaces: CorticalSurfaces,
+    sources: Sequence[str],
+    label: str,
+) -> tuple[Path, Path]:
+    """Create a multi-row cortical map figure and save as PDF and PNG."""
+    with style.apply_paper_panel_style():
+        fig, axes = style.figure_grid(len(rows), len(style.CORTICAL_VIEWS), panel_height_in=0.62)
+        render_surface_rows(fig, axes, rows, surfaces, sources, label)
+        return style.save_panel(fig, out, stem)
 
 
 __all__ = [
     "CorticalSurfaces",
-    "LOADING_CMAP",
     "SurfaceMesh",
-    "VIEWS",
     "load_fsaverage_surfaces",
     "render_loading_views",
+    "render_surface_rows",
+    "save_surface_map",
     "side_view",
     "top_signed",
 ]

@@ -37,33 +37,35 @@ from meg_tokens.core.constants import (
 )
 from meg_tokens.io import DerivativeLayout
 from meg_tokens.reports import style
-from behavior_figure1 import (
-    CLASS,
-    CLASS_NAME,
-    COND,
-    COND_NAME,
-    HELDOUT_SCORE,
+from meg_tokens.reports.style import (
+    COND_COLORS as COND,
     INK,
+    INK_LIGHT as LIGHT,
     LABEL_PT,
-    LIGHT,
-    LOGODDS_SUFFIX,
     MARK_PT,
-    MODEL_ORDER,
     NATURE_MAX_HEIGHT_IN,
     NATURE_WIDTH_IN,
+    SSM_RULE_COLORS as RULE_COLOR,
+    TRIAL_CLASS_COLORS as CLASS,
+    legend_row,
+    letter,
+    paper_style,
+    significance_marker,
+)
+from behavior_figure1 import (
+    CLASS_NAME,
+    COND_NAME,
+    HELDOUT_SCORE,
+    LOGODDS_SUFFIX,
+    MODEL_ORDER,
     PREDICTED,
-    RULE_COLOR,
     RULE_NAME,
     RULES,
     VARIANT_NAME,
     BehaviorTableSet,
     build_figure1,
-    legend_row,
-    letter,
     model_name,
-    paper_style,
     save,
-    significance_marker,
 )
 
 URGENCY_SCALE = "urgency_scale"

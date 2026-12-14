@@ -7,17 +7,33 @@ from itertools import combinations
 from typing import Any
 import warnings
 
+from coco_pipe.utils import permute_labels_within_strata
 import numpy as np
 from scipy import stats
+import statsmodels.api as sm
+
+
+def _column_sd(
+    clean: np.ndarray, finite: np.ndarray, mean: np.ndarray, n: np.ndarray
+) -> np.ndarray:
+    """Column-wise sample SD: 0.0 if values agree within 10*eps*|mean|, NaN if n < 2."""
+    centered = np.where(finite, clean - mean[None, :], 0.0)
+    deviation = np.max(np.abs(centered), axis=0, initial=0.0)
+    near_const = (deviation == 0.0) | (deviation < 10.0 * np.finfo(float).eps * np.abs(mean))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        raw_sd = np.sqrt(np.sum(centered * centered, axis=0) / np.where(n > 1, n - 1.0, np.nan))
+    return np.where(n > 1, np.where(near_const, 0.0, raw_sd), np.nan)
 
 
 def _spread(values: np.ndarray) -> float:
     """Sample SD, returning 0.0 when all values agree within 10*eps*|mean|."""
-    mean = float(np.mean(values))
-    deviation = float(np.max(np.abs(values - mean)))
-    if deviation == 0 or deviation < 10 * np.finfo(float).eps * abs(mean):
-        return 0.0
-    return float(np.std(values, ddof=1))
+    col = np.asarray(values, dtype=float).reshape(-1, 1)
+    finite = np.isfinite(col)
+    clean = np.where(finite, col, np.nan)
+    n = finite.sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.nansum(clean, axis=0) / np.where(n > 0, n, np.nan)
+    return float(_column_sd(clean, finite, mean, n)[0])
 
 
 def t_confidence_interval(values, coverage: float = 0.95) -> tuple[float, float]:
@@ -25,14 +41,10 @@ def t_confidence_interval(values, coverage: float = 0.95) -> tuple[float, float]
 
     Non-finite values are dropped; NaN bounds with fewer than two values.
     """
-    array = np.asarray(values, dtype=float)
-    array = array[np.isfinite(array)]
-    if array.size < 2:
-        return float("nan"), float("nan")
-    standard_error = _spread(array) / np.sqrt(array.size)
-    half_width = float(stats.t.ppf(0.5 + coverage / 2, array.size - 1)) * abs(float(standard_error))
-    center = float(np.mean(array))
-    return center - half_width, center + half_width
+    col = one_sample_array_statistics(
+        np.asarray(values, dtype=float).reshape(-1, 1), coverage=coverage
+    )
+    return float(col["ci95_low"][0]), float(col["ci95_high"][0])
 
 
 def within_participant_ci95(values) -> np.ndarray:
@@ -107,25 +119,53 @@ def paired_subject_statistics(
 
 def one_sample_statistics(values: Sequence[float]) -> dict[str, float]:
     """Two-sided one-sample t-test against zero with 95% CI and Cohen's dz."""
-    array = np.asarray(list(values), dtype=float)
-    array = array[np.isfinite(array)]
-    n_subjects = int(array.size)
-    mean = float(np.mean(array)) if n_subjects else float("nan")
-    standard_deviation = _spread(array) if n_subjects > 1 else float("nan")
-    t_stat = p_value = float("nan")
-    if standard_deviation > 0:
-        result = stats.ttest_1samp(array, 0.0)
-        t_stat, p_value = float(result.statistic), float(result.pvalue)
-    ci95_low, ci95_high = t_confidence_interval(array)
+    col = one_sample_array_statistics(np.asarray(list(values), dtype=float).reshape(-1, 1))
     return {
-        "n_subjects": n_subjects,
+        key: (int(val[0]) if key == "n_subjects" else float(val[0])) for key, val in col.items()
+    }
+
+
+def one_sample_array_statistics(
+    values: np.ndarray, *, coverage: float = 0.95
+) -> dict[str, np.ndarray]:
+    """Column-wise one-sample Student-t statistics across axis 0 of ``(n_subjects, n_units)``.
+
+    Each column uses its own finite participants and applies the same spread rule as
+    :func:`one_sample_statistics`: columns with ``n < 2`` have ``NaN`` for CI, ``t``,
+    ``p``, ``df``, and ``cohens_dz``; constant or near-constant columns with ``n >= 2``
+    have ``ci95_low == ci95_high == mean`` and ``NaN`` for ``t``, ``p``, and ``cohens_dz``.
+    """
+    arr = np.asarray(values, dtype=float)
+    finite = np.isfinite(arr)
+    clean = np.where(finite, arr, np.nan)
+    n = finite.sum(axis=0).astype(int)
+    has_two = n > 1
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.nansum(clean, axis=0) / np.where(n > 0, n, np.nan)
+        sd = _column_sd(clean, finite, mean, n)
+        df = np.where(has_two, n - 1.0, np.nan)
+        positive_sd = sd > 0.0
+        cohens_dz = np.where(positive_sd, mean / sd, np.nan)
+    ci_low = np.where(has_two, mean, np.nan)
+    ci_high = np.where(has_two, mean, np.nan)
+    t_stat = np.full(arr.shape[1], np.nan, dtype=float)
+    p_val = np.full(arr.shape[1], np.nan, dtype=float)
+    if positive_sd.any():
+        result = stats.ttest_1samp(clean[:, positive_sd], 0.0, axis=0, nan_policy="omit")
+        ci = result.confidence_interval(coverage)
+        t_stat[positive_sd] = np.asarray(result.statistic, dtype=float)
+        p_val[positive_sd] = np.asarray(result.pvalue, dtype=float)
+        ci_low[positive_sd] = np.asarray(ci.low, dtype=float)
+        ci_high[positive_sd] = np.asarray(ci.high, dtype=float)
+    return {
+        "n_subjects": n,
         "mean": mean,
-        "ci95_low": ci95_low,
-        "ci95_high": ci95_high,
+        "ci95_low": ci_low,
+        "ci95_high": ci_high,
         "t": t_stat,
-        "p": p_value,
-        "df": float(n_subjects - 1) if n_subjects > 1 else float("nan"),
-        "cohens_dz": (mean / standard_deviation if standard_deviation > 0 else float("nan")),
+        "p": p_val,
+        "df": df,
+        "cohens_dz": cohens_dz,
     }
 
 
@@ -347,9 +387,148 @@ def subject_summary_row(
     return row
 
 
+def group_adjusted_mean(values: np.ndarray, in_group: np.ndarray) -> dict[str, float]:
+    """Mean of ``values`` adjusted for a two-group factor of the participants.
+
+    Intercept, 95% interval, t and p of the least-squares fit of ``values`` on the group coded
+    +1/2 (``in_group``) and -1/2. Non-finite values are dropped; ``NaN`` with fewer than two
+    participants in either group.
+    """
+    finite = np.isfinite(values)
+    kept, group = values[finite], in_group[finite]
+    out = dict.fromkeys(("mean", "ci95_low", "ci95_high", "t", "p"), np.nan)
+    if min(group.sum(), (~group).sum()) >= 2:
+        fit = sm.OLS(kept, sm.add_constant(np.where(group, 0.5, -0.5))).fit()
+        low, high = fit.conf_int()[0]
+        estimates = (fit.params[0], low, high, fit.tvalues[0], fit.pvalues[0])
+        out = dict(zip(out, map(float, estimates), strict=True))
+    return {"n_subjects": kept.size, **out}
+
+
+def label_permutation_p(
+    values: np.ndarray,
+    splits: Sequence[tuple[np.ndarray, np.ndarray]],
+    n_permutations: int,
+    seed_seq: np.random.SeedSequence,
+) -> np.ndarray:
+    """Two-sided permutation p of the mean participant difference, for each column of ``values``.
+
+    ``splits`` holds each participant's rows of the two labels. The statistic is the one-sample
+    t across participants of the difference between label means; each permutation shuffles the
+    labels of the rows within every participant (``permute_labels_within_strata``).
+    """
+    diffs = np.stack([values[a].mean(axis=0) - values[b].mean(axis=0) for a, b in splits])
+    n_valid = np.isfinite(diffs).sum(axis=0)
+    valid = n_valid >= 2
+    if not valid.any():
+        return np.full(values.shape[1], np.nan)
+    rows = [np.r_[a, b] for a, b in splits]
+    in_a = np.concatenate([np.arange(r.size) < len(a) for r, (a, _) in zip(rows, splits)])
+    strata = np.repeat(np.arange(len(rows)), [r.size for r in rows])
+    labels = permute_labels_within_strata(
+        in_a,
+        strata,
+        random_state=np.random.default_rng(seed_seq.spawn(1)[0]),
+        n_permutations=n_permutations,
+    )
+    total = np.zeros((n_permutations, values.shape[1]))
+    squares = np.zeros_like(total)
+    for i, (diff, row, (rows_a, rows_b)) in enumerate(zip(diffs, rows, splits)):
+        drawn = labels[:, strata == i]
+        weights = np.where(drawn, 1.0 / len(rows_a), -1.0 / len(rows_b))
+        draws = weights @ np.where(np.isfinite(diff), values[row], 0.0)
+        total += draws
+        squares += draws * draws
+    n = np.where(valid, n_valid, np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = total / n
+        variance = np.maximum((squares - n * mean**2) / (n - 1.0), 0.0)
+        t_permuted = np.where(
+            variance > 0, mean / np.sqrt(variance / n), np.where(mean == 0, 0.0, np.inf)
+        )
+        sd = np.full(values.shape[1], np.nan)
+        sd[valid] = np.nanstd(diffs[:, valid], axis=0, ddof=1)
+        t_observed = finite_mean(diffs, axis=0) / (sd / np.sqrt(n))
+    hits = np.sum(np.abs(t_permuted) >= np.abs(t_observed), axis=0)
+    return np.where(valid & np.isfinite(t_observed), (1.0 + hits) / (n_permutations + 1.0), np.nan)
+
+
+def finite_mean(values: np.ndarray, axis: int = 0) -> np.ndarray:
+    """Mean along ``axis`` over finite entries, returning ``NaN`` on empty slices without warning."""
+    arr = np.asarray(values, dtype=float)
+    count = np.isfinite(arr).sum(axis=axis)
+    return np.nansum(arr, axis=axis) / np.where(count > 0, count, np.nan)
+
+
+def _solve_ols_slope(
+    design: np.ndarray,
+    predictors: np.ndarray,
+    mask: np.ndarray,
+    target: np.ndarray,
+    *,
+    min_grp: int = 0,
+) -> np.ndarray:
+    """Return the first predictor's OLS slope on ``target`` for rows in ``mask``."""
+    n_obs = int(mask.sum())
+    design_sub = design[mask]
+    if min_grp:
+        n_zero = int((predictors[mask, 0] == 0).sum())
+        n_one = int((predictors[mask, 0] == 1).sum())
+        if min(n_zero, n_one) < min_grp:
+            return np.full(target.shape[1:], np.nan)
+    if n_obs <= design_sub.shape[1] + 1:
+        return np.full(target.shape[1:], np.nan)
+    rank_full = np.linalg.matrix_rank(design_sub)
+    rank_reduced = np.linalg.matrix_rank(np.delete(design_sub, 1, axis=1))
+    if rank_full == rank_reduced:
+        return np.full(target.shape[1:], np.nan)
+    flat_target = target.reshape(n_obs, -1)
+    coef = np.linalg.lstsq(design_sub, flat_target, rcond=None)[0][1]
+    return coef.reshape(target.shape[1:])
+
+
+def ols_beta(y: np.ndarray, x: np.ndarray, *, min_grp: int = 0) -> np.ndarray:
+    """Fit OLS with intercept on ``y`` (2D or 3D) and return the first predictor's slope.
+
+    ``x`` may be ``(n,)`` or ``(n, p)`` (shared across time) or ``(n, T, p)`` (per sample).
+    """
+    is_2d = y.ndim == 2
+    y3 = y[:, None, :] if is_2d else y
+    ones = np.ones(len(y3))
+    if x.ndim == 3:
+        rows = []
+        for t_idx in range(y3.shape[1]):
+            pred_t = x[:, t_idx, :]
+            design_t = np.column_stack([ones, pred_t])
+            mask = np.isfinite(pred_t).all(axis=1) & np.isfinite(y3[:, t_idx]).all(axis=1)
+            rows.append(_solve_ols_slope(design_t, pred_t, mask, y3[mask, t_idx], min_grp=min_grp))
+        out = np.stack(rows)
+        return out[0] if is_2d else out
+    predictors = x[:, None] if x.ndim == 1 else x
+    x_ok = np.isfinite(predictors).all(axis=1)
+    design = np.column_stack([ones, predictors])
+    all_finite = x_ok & np.isfinite(y3).all(axis=(1, 2))
+    if all_finite.sum() == x_ok.sum():
+        out = _solve_ols_slope(design, predictors, all_finite, y3[all_finite], min_grp=min_grp)
+    else:
+        rows = []
+        for t_idx in range(y3.shape[1]):
+            mask = x_ok & np.isfinite(y3[:, t_idx]).all(axis=1)
+            rows.append(
+                _solve_ols_slope(design, predictors, mask, y3[mask, t_idx], min_grp=min_grp)
+            )
+        out = np.stack(rows)
+    return out[0] if is_2d else out
+
+
 __all__ = [
     "departure_from_linearity",
     "equivalence_bound",
+    "finite_mean",
+    "group_adjusted_mean",
+    "label_permutation_p",
+    "ols_beta",
+    "one_sample_array_statistics",
     "one_sample_statistics",
     "paired_subject_statistics",
     "repeated_measures_anova",
