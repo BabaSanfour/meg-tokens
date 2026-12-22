@@ -8,19 +8,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from typing import Any
+import warnings
 
-from coco_pipe.dim_reduction import (
-    attach_cluster_p,
-    cluster_p_adjust,
-    grouped_p_adjust,
-    permutation_cluster_1samp_table,
-)
+import mne
 import numpy as np
 import pandas as pd
 from scipy import stats
 
 from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
+    adjust_p,
     finite_mean,
     ols_beta,
     one_sample_array_statistics,
@@ -59,12 +56,16 @@ def cluster_rows(
     *,
     tail: int = 0,
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
-    **space: Any,
+    adjacency: Any = None,
+    space_labels: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
-    """Cluster rows over participants with data and the samples all of them have.
+    """One row per cluster of a sign-flip test over participants (axis 0) against zero.
 
-    ``space`` passes ``adjacency`` and ``space_labels``; rows with member labels get the
-    cortical regions they touch (``roi_tags``).
+    ``data`` is participants x times, x space (``times`` None) or x times x space; a space axis
+    needs ``adjacency`` and ``space_labels``. The test uses the participants with data and the
+    samples all of them have. A test without a cluster gives one row with ``cluster_idx`` 0 and
+    p 1; p is missing with fewer than two participants. ``roi_tags`` names the cortical regions
+    a cluster touches.
     """
     data = data[np.isfinite(data).any(axis=tuple(range(1, data.ndim)))]
     if times is not None:
@@ -72,29 +73,75 @@ def cluster_rows(
         data, times = data[:, full], times[full]
     if data.shape[0] == 0 or data.shape[1] == 0:
         return []
-    table = permutation_cluster_1samp_table(
-        data,
-        times,
-        cluster_forming_p=const.CLUSTER_FORMING_ALPHA,
-        n_permutations=n_permutations,
-        tail=tail,
-        random_state=int(seed_seq.spawn(1)[0].generate_state(1)[0]),
-        n_jobs=n_jobs,
-        **space,
+    data = data[np.isfinite(data).all(axis=tuple(range(1, data.ndim)))]
+    n = len(data)
+    alpha = const.CLUSTER_FORMING_ALPHA / (1 if tail else 2)
+    threshold = float(stats.t.isf(alpha, n - 1)) * (tail or 1)
+    seed = int(seed_seq.spawn(1)[0].generate_state(1)[0])
+    test = (
+        mne.stats.permutation_cluster_1samp_test
+        if data.ndim == 2
+        else mne.stats.spatio_temporal_cluster_1samp_test
     )
-    if "regions" in table:
-        table["roi_tags"] = [
-            ";".join(
-                r
-                for r, group in const.PLANNED_ROI_STEMS.items()
-                if {
-                    m.split("_")[1] if m.startswith(("L_", "R_")) else m for m in members.split(";")
-                }
-                & set(group)
+    t_obs, clusters, p_values = np.empty(0), [], []
+    if n > 1:
+        with warnings.catch_warnings():
+            # A test without a cluster is an expected result: it gets the cluster_idx 0 row.
+            warnings.filterwarnings("ignore", message="No clusters found")
+            t_obs, clusters, p_values, _ = test(
+                data,
+                threshold=threshold,
+                n_permutations=n_permutations,
+                tail=tail,
+                adjacency=adjacency,
+                n_jobs=n_jobs,
+                out_type="indices",
+                rng=np.random.default_rng(seed),
+                verbose=False,
             )
-            for members in table["regions"]
-        ]
-    return [{**prefix, **row} for row in table.to_dict("records")]
+    head = {**prefix, "n_subjects": n, "cluster_forming_p": const.CLUSTER_FORMING_ALPHA}
+    head["cluster_forming_t"] = threshold
+    if len(clusters) == 0:
+        row = {**head, "cluster_idx": 0}
+        if adjacency is not None:
+            row |= {"n_regions": 0, "peak_region": "", "regions": ""}
+        if times is not None:
+            row |= dict.fromkeys(("t_start_s", "t_end_s", "peak_t_s"), np.nan)
+        row |= {"mean_diff": np.nan, "cluster_mass": np.nan, "p_cluster": 1.0 if n > 1 else np.nan}
+        return [row | ({} if adjacency is None else {"roi_tags": ""})]
+    rows = []
+    for idx, (cluster, p) in enumerate(zip(clusters, p_values, strict=True), start=1):
+        t_values = t_obs[cluster]
+        peak = np.argmax(np.abs(t_values))
+        row = {**head, "cluster_idx": idx}
+        if adjacency is not None:
+            members = [space_labels[i] for i in np.unique(cluster[-1])]
+            row |= {"n_regions": len(members), "peak_region": space_labels[cluster[-1][peak]]}
+            row["regions"] = ";".join(members)
+        if times is not None:
+            t = times[cluster[0]]
+            row |= {"t_start_s": t.min(), "t_end_s": t.max(), "peak_t_s": t[peak]}
+        row["mean_diff"] = data[(slice(None), *cluster)].mean()
+        row |= {"cluster_mass": t_values.sum(), "p_cluster": p}
+        if adjacency is not None:
+            stems = {m.split("_")[1] if m.startswith(("L_", "R_")) else m for m in members}
+            tags = [roi for roi, group in const.PLANNED_ROI_STEMS.items() if stems & set(group)]
+            row["roi_tags"] = ";".join(tags)
+        rows.append(row)
+    return rows
+
+
+def attach_cluster_p(
+    table: pd.DataFrame, clusters: pd.DataFrame, unit_col: str, family: Sequence[str]
+) -> pd.DataFrame:
+    """``table`` with the smallest p, and its adjusted p, of the clusters holding each unit."""
+    keys = [*family, unit_col]
+    hits = clusters.loc[clusters["cluster_idx"].gt(0), [*family, "regions", "p_cluster", "q_fdr"]]
+    hits = hits.assign(regions=hits["regions"].str.split(";")).explode("regions")
+    hits = hits.sort_values("p_cluster", kind="stable").set_axis(
+        [*keys, "cluster_p", "cluster_q_fdr"], axis=1
+    )
+    return table.merge(hits.drop_duplicates(keys), on=keys, how="left")
 
 
 def pair_difference(power: np.ndarray) -> np.ndarray:
@@ -198,7 +245,7 @@ def frame_cluster_table(
             )
     pair_names = {"n_regions": "n_pairs", "peak_region": "peak_pair", "regions": "pairs"}
     table = pd.DataFrame(rows).rename(columns={**pair_names, "mean_diff": "mean_diff_db"})
-    return cluster_p_adjust(table, ["band"], ["lock", "frame", "contrast"])
+    return adjust_p(table, ["lock", "frame", "contrast"], ["band"], p_col="p_cluster")
 
 
 def roi_summary_table(
@@ -258,7 +305,9 @@ def roi_summary_table(
                 }
                 rows += cluster_rows(data, t, prefix, seed_seq, n_jobs)
     table = pd.DataFrame(rows).rename(columns={"mean_diff": "mean_diff_db"})
-    summary = cluster_p_adjust(table, ["band", "roi_group", "lock"], ["frame", "contrast"])
+    summary = adjust_p(
+        table, ["frame", "contrast"], ["band", "roi_group", "lock"], p_col="p_cluster"
+    )
     return summary, pd.concat(half_rows, ignore_index=True)
 
 
@@ -357,7 +406,7 @@ def pc_alignment_table(
                 )
     if not rows:
         return pd.DataFrame()
-    return grouped_p_adjust(pd.DataFrame(rows), ["roi_band", "roi_group", "frame"], q_col="q_fdr")
+    return adjust_p(pd.DataFrame(rows), ["roi_band", "roi_group", "frame"])
 
 
 def _commit_dt_paired_rois(
@@ -457,12 +506,15 @@ def commit_dt_tables(
     rois = pd.concat(
         [rois, pd.DataFrame(_commit_dt_paired_rois(rois, slopes, labels["roi"]))], ignore_index=True
     )
-    rois = grouped_p_adjust(rois, ["band", "lock"], q_col="q_fdr")
-    clusters = cluster_p_adjust(
-        pd.DataFrame(cl_rows), ["band"], ["map_space", "hemisphere_measure", "lock"]
+    rois = adjust_p(rois, ["band", "lock"])
+    clusters = adjust_p(
+        pd.DataFrame(cl_rows),
+        ["map_space", "hemisphere_measure", "lock"],
+        ["band"],
+        p_col="p_cluster",
     )
     keys = ["band", "map_space", "hemisphere_measure", "lock"]
-    maps_df = grouped_p_adjust(pd.concat(maps, ignore_index=True), keys, q_col="q_fdr")
+    maps_df = adjust_p(pd.concat(maps, ignore_index=True), keys)
     maps_df = attach_cluster_p(maps_df, clusters, "unit_name", keys)
     return {"rois": rois, "quintiles": _commit_dt_quintiles(quintiles), "maps": maps_df}
 
@@ -578,6 +630,7 @@ def alignment_curves(
 
 __all__ = [
     "alignment_curves",
+    "attach_cluster_p",
     "cluster_rows",
     "commit_dt_tables",
     "curve_table",

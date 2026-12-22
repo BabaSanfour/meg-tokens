@@ -7,14 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
 from typing import Any
 
-from coco_pipe.dim_reduction import (
-    cluster_p_adjust,
-    cluster_passes,
-    grouped_p_adjust,
-    match_components,
-    permutation_cluster_1samp_table,
-    window_mask,
-)
+from coco_pipe.dim_reduction import match_components, window_mask
 from coco_pipe.dim_reduction.evaluation import (
     TrajectoryResult,
     permutation_familywise_separation_auc,
@@ -26,6 +19,7 @@ import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import cluster_rows, fit_log_dt_slope
 from meg_tokens.behavior.math.inference import (
+    adjust_p,
     finite_mean,
     group_adjusted_mean,
     one_sample_statistics,
@@ -254,7 +248,7 @@ def _urgency_class_rise(
         return pd.DataFrame(), comp_keys
     rise_df = pd.DataFrame(rise_rows)
     mask = rise_df["test_type"] == "class_rise"
-    rise_df.loc[mask, "q_fdr"] = grouped_p_adjust(rise_df.loc[mask], q_col="q_fdr")["q_fdr"]
+    rise_df.loc[mask, "q_fdr"] = adjust_p(rise_df.loc[mask])["q_fdr"]
     rise_df["passed"] = np.isfinite(rise_df["q_fdr"]) & (rise_df["q_fdr"] < const.FDR_ALPHA)
     return rise_df, comp_keys
 
@@ -396,7 +390,7 @@ def _choice_terms_for_window(
     if out.empty:
         return out
     for term in terms:
-        out = grouped_p_adjust(out, p_col=f"{term}_p", q_col=f"{term}_q_fdr")
+        out = adjust_p(out, p_col=f"{term}_p", q_col=f"{term}_q_fdr")
         out[f"{term}_pass"] = out[f"{term}_q_fdr"].lt(const.FDR_ALPHA)
     out["choice_err_ch_pass"] &= (out["choice_rl_mean"] * out["choice_err_ch_mean"]).gt(0)
     return out
@@ -691,22 +685,20 @@ def compute_lock_timecourse_clusters(
         contrasts = _lock_contrasts(lock, proj, t_mask, times[t_mask], eval_windows_s)
         for comp in comps:
             sign = 1.0 if display_signs is None else display_signs.get((band, comp), 1.0)
-            prefix = {"band": band, "component": comp, "lock": lock}
             for c_name, (arr, t_seg) in contrasts.items():
-                table = permutation_cluster_1samp_table(
-                    sign * arr[:, :, comp - 1],
+                scores = sign * arr[:, :, comp - 1]
+                rows += cluster_rows(
+                    scores[np.isfinite(scores).all(axis=1)],
                     t_seg,
-                    cluster_forming_p=const.CLUSTER_FORMING_ALPHA,
+                    {"band": band, "component": comp, "lock": lock, "contrast": c_name},
+                    seed_seq,
+                    n_jobs,
                     n_permutations=n_permutations,
-                    tail=0,
-                    random_state=int(seed_seq.spawn(1)[0].generate_state(1)[0]),
-                    n_jobs=n_jobs,
                 )
-                rows.extend({**prefix, "contrast": c_name, **r} for r in table.to_dict("records"))
     df = pd.DataFrame(rows)
     if df.empty:
         return df
-    return cluster_p_adjust(df, ["band", "component"], ["lock", "contrast"])
+    return adjust_p(df, ["lock", "contrast"], ["band", "component"], p_col="p_cluster")
 
 
 def _speed_bins(trials: pd.DataFrame, query: str) -> np.ndarray:
@@ -890,7 +882,7 @@ def compute_toward_chosen_errors(
             pay = {k: np.stack([e[k] for e in entries]) for k in entries[0] if k != "subject"}
             subs = np.array([e["subject"] for e in entries], dtype="S")
             datasets[f"{band}/pc{comp}"] = {"times": curve_times, "subjects": subs, **pay}
-    table = grouped_p_adjust(pd.DataFrame(rows), ["set_or_contrast"], method="holm", q_col="p_holm")
+    table = adjust_p(pd.DataFrame(rows), ["set_or_contrast"], method="holm", q_col="p_holm")
     return table, datasets
 
 
@@ -961,7 +953,7 @@ def compute_shared_quintile_fast_vs_slow(trials: pd.DataFrame) -> pd.DataFrame:
                 "n_subjects_excluded": len(n_bins) - len(values),
             }
         )
-    return grouped_p_adjust(pd.DataFrame(rows), method="holm", q_col="p_holm")
+    return adjust_p(pd.DataFrame(rows), method="holm", q_col="p_holm")
 
 
 def compute_fast_slow_bins(trials: pd.DataFrame) -> pd.DataFrame:
@@ -1193,7 +1185,7 @@ def compute_commitment_dt_regression(
     )
     slopes = _commit_dt_subject_slopes(cell, trials, levels, scopes, outcome_meta)
     reg_rows = _commit_dt_group_rows(cell, trials, slopes, levels, scopes, outcome_meta)
-    reg = grouped_p_adjust(
+    reg = adjust_p(
         pd.DataFrame(reg_rows), ["outcome", "speed_scope"], method="holm", q_col="p_holm"
     )
     return reg, slopes
@@ -1221,7 +1213,7 @@ def compute_separation_scaling(
             sl = [stats.linregress(x, y).slope for x, y in zip(lv[k], gp[k])]
             st = subject_summary_row(sl, mean_key="mean_slope", include_q_fdr=False)
             rows.append({**dict(zip(cols, (*lk, *gk))), **st})
-    return grouped_p_adjust(pd.DataFrame(rows), q_col="q_fdr") if rows else pd.DataFrame()
+    return adjust_p(pd.DataFrame(rows)) if rows else pd.DataFrame()
 
 
 def build_class_paths_3d(
@@ -1258,7 +1250,7 @@ def build_class_paths_3d(
         if not other:
             continue
         q = "band == @band and contrast in ('fast_minus_slow', 'right_minus_left')"
-        sig = clusters.loc[cluster_passes(clusters)].query(q).sort_values("t_start_s")
+        sig = clusters.loc[clusters["passed"]].query(q).sort_values("t_start_s")
         durs = {}
         for comp in other:
             sub = sig.loc[sig["component"].eq(comp), ["t_start_s", "t_end_s"]]
@@ -1567,13 +1559,13 @@ def _adjusted_geometry_tables(
         "separation_scalars": ["comparison", "scalar_metric"],
     }
     for name, family in families.items():
-        tables[name] = grouped_p_adjust(tables[name], family, q_col="q_fdr")
+        tables[name] = adjust_p(tables[name], family)
     cluster_families = {
         "speed_clusters": ["contrast", "sigma_ms"],
         "separation_clusters": ["pair", "metric", "tail"],
     }
     for name, family in cluster_families.items():
-        tables[name] = cluster_p_adjust(tables[name], ["band", "space"], family)
+        tables[name] = adjust_p(tables[name], family, ["band", "space"], p_col="p_cluster")
     return tables
 
 
