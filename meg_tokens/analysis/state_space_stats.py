@@ -1640,7 +1640,6 @@ def compute_familywise_separation_auc(
     *,
     seed: int = const.FAMILYWISE_AUC_SEED,
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
-    n_jobs: int = 1,
 ) -> pd.DataFrame:
     """Familywise permutation test of single-trial separation AUC across bands and contrasts.
 
@@ -1699,7 +1698,6 @@ def compute_familywise_separation_auc(
         n_perm=n_permutations,
         rng=rng,
         per_subject=True,
-        n_jobs=n_jobs,
         blocks=blocks_rows,
     )
     c_map = {f"{'+'.join(a)}_vs_{'+'.join(b)}": n for n, a, b in specs}
