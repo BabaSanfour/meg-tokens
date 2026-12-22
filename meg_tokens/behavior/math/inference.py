@@ -9,8 +9,12 @@ import warnings
 
 from coco_pipe.utils import permute_labels_within_strata
 import numpy as np
+import pandas as pd
 from scipy import stats
 import statsmodels.api as sm
+from statsmodels.stats.multitest import multipletests
+
+from meg_tokens.core import constants as const
 
 
 def _column_sd(
@@ -496,6 +500,39 @@ def label_permutation_p(
     return np.where(valid & np.isfinite(t_observed), (1.0 + hits) / (n_permutations + 1.0), np.nan)
 
 
+def adjust_p(
+    table: pd.DataFrame,
+    family: Sequence[str] = (),
+    unit: Sequence[str] = (),
+    *,
+    p_col: str = "p",
+    q_col: str = "q_fdr",
+    method: str = "fdr_bh",
+) -> pd.DataFrame:
+    """``table`` with ``q_col``: ``p_col`` adjusted across the tests of each ``family``.
+
+    ``method`` is a :func:`statsmodels.stats.multitest.multipletests` name. Missing p-values are
+    not counted and stay missing. Each row is one test, unless ``unit`` names the columns of a
+    tested unit with several rows (the clusters of a component): the unit then counts once, with
+    its smallest p, and ``passed`` marks the rows with both p and ``q_col`` below ``FDR_ALPHA``.
+    """
+    keys = [*family, *unit]
+    p = table[p_col]
+    if unit:
+        smallest = table.groupby(keys, dropna=False)[p_col].transform("min")
+        p = smallest.where(~table.duplicated(keys))
+    p = p.dropna()
+    groups = [table.loc[p.index, col] for col in family] or np.zeros(len(p))
+    adjusted = p.groupby(groups, dropna=False).transform(
+        lambda values: multipletests(values, method=method)[1]
+    )
+    out = table.assign(**{q_col: adjusted})
+    if unit:
+        out[q_col] = out.groupby(keys, dropna=False)[q_col].transform("max")
+        out["passed"] = out[p_col].lt(const.FDR_ALPHA) & out[q_col].lt(const.FDR_ALPHA)
+    return out
+
+
 def finite_mean(values: np.ndarray, axis: int = 0) -> np.ndarray:
     """Mean along ``axis`` over finite entries, returning ``NaN`` on empty slices without warning."""
     arr = np.asarray(values, dtype=float)
@@ -605,6 +642,7 @@ def ols_beta(
 
 
 __all__ = [
+    "adjust_p",
     "departure_from_linearity",
     "equivalence_bound",
     "finite_mean",

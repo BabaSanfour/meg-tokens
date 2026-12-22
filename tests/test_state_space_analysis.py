@@ -1259,3 +1259,53 @@ def test_choice_versus_evidence_four_planted_types_exact():
     pc3 = cr_curves.query("component == 3").set_index("t_s")["mean_score"]
     assert pc3.loc[-0.32] == pytest.approx(-scales.mean(), abs=1e-9)
     assert pc3.loc[-0.12] == pytest.approx(scales.mean(), abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("tail", "shift", "sign", "alpha"),
+    [(0, 3.0, 1, 0.025), (1, 3.0, 1, 0.05), (-1, -3.0, -1, 0.05)],
+)
+def test_cluster_rows_over_time_exact(tail: int, shift: float, sign: int, alpha: float):
+    offsets, times = np.linspace(-0.35, 0.35, 8), np.arange(8) / 10
+    data = offsets[:, None] + np.zeros((8, 8))
+    data[:, 2:5] += shift
+    data[:, 3] += sign
+    data = np.vstack([data, np.full(8, np.nan)])
+    rows = lat.cluster_rows(
+        data, times, {"band": "beta"}, np.random.SeedSequence(0), 1, tail=tail, n_permutations=200
+    )
+    sem = offsets.std(ddof=1) / np.sqrt(8)
+    expected = {
+        "band": "beta",
+        "n_subjects": 8,
+        "cluster_forming_t": (tail or 1) * stats.t.isf(alpha, 7),
+        "cluster_idx": 1,
+        "t_start_s": 0.2,
+        "t_end_s": 0.4,
+        "peak_t_s": 0.3,
+        "mean_diff": sign * 10 / 3,
+        "cluster_mass": sign * 10 / sem,
+    }
+    assert len(rows) == 1 and rows[0]["p_cluster"] <= 0.02
+    assert {key: rows[0][key] for key in expected} == pytest.approx(expected)
+
+
+def test_cluster_rows_over_space_and_without_cluster():
+    offsets, labels = np.linspace(-0.35, 0.35, 8), ["L_4_ROI", "L_1_ROI", "R_4_ROI"]
+    adjacency = sparse.csr_array([[0, 1, 0], [1, 0, 0], [0, 0, 0]])
+    space = {"adjacency": adjacency, "space_labels": labels, "n_permutations": 200}
+    data = offsets[:, None, None] + np.zeros((8, 4, 3))
+    data[:, 1:3, :2] += 3.0
+    data[:, 2, 1] += 1.0
+    seed, times = np.random.SeedSequence(0), np.arange(4) / 10
+    (row,) = lat.cluster_rows(data, times, {}, seed, 1, **space)
+    assert (row["n_regions"], row["peak_region"], row["regions"]) == (
+        2,
+        "L_1_ROI",
+        "L_4_ROI;L_1_ROI",
+    )
+    assert (row["t_start_s"], row["t_end_s"], row["peak_t_s"]) == (0.1, 0.2, 0.2)
+    (row,) = lat.cluster_rows(data[:, 0], None, {}, seed, 1, **space)
+    assert (row["cluster_idx"], row["n_regions"], row["p_cluster"]) == (0, 0, 1.0)
+    (row,) = lat.cluster_rows(data[:1, 0], None, {}, seed, 1, **space)
+    assert row["n_subjects"] == 1 and np.isnan(row["p_cluster"])

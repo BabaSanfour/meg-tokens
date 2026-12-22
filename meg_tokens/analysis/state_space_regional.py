@@ -6,17 +6,12 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from coco_pipe.dim_reduction import (
-    attach_cluster_p,
-    cluster_p_adjust,
-    grouped_p_adjust,
-    project_basis,
-    window_mask,
-)
+from coco_pipe.dim_reduction import project_basis, window_mask
 import numpy as np
 import pandas as pd
 
 from meg_tokens.analysis.lateralization import (
+    attach_cluster_p,
     cluster_rows,
     curve_table,
     fit_log_dt_slope,
@@ -27,6 +22,7 @@ from meg_tokens.analysis.lateralization import (
 )
 from meg_tokens.analysis.trials import join_stage1_token_times, nearest_samples
 from meg_tokens.behavior.math.inference import (
+    adjust_p,
     finite_mean,
     group_adjusted_mean,
     label_permutation_p,
@@ -101,10 +97,10 @@ def regional_effect_tables(
         ]
     tables = {name: pd.concat(parts, ignore_index=True) for name, parts in frames.items()}
     clusters = pd.DataFrame(cluster_list).rename(columns={"mean_diff": mean_col})
-    tables["clusters"] = cluster_p_adjust(clusters, ["band"])
-    maps = grouped_p_adjust(tables["maps"], ["band"], q_col="q_fdr")
+    tables["clusters"] = adjust_p(clusters, unit=["band"], p_col="p_cluster")
+    maps = adjust_p(tables["maps"], ["band"])
     tables["maps"] = attach_cluster_p(maps, tables["clusters"], "region_name", ["band"])
-    tables["rois"] = grouped_p_adjust(tables["rois"], q_col="q_fdr")
+    tables["rois"] = adjust_p(tables["rois"])
     return tables
 
 
@@ -190,10 +186,10 @@ def tonic_baseline_tables(
     for name, parts in frames.items():
         family = () if name == "pcs" else ("band",)
         table = pd.concat(parts, ignore_index=True)
-        table = grouped_p_adjust(table, family, p_col="p_run_perm", q_col="q_fdr")
-        tables[name] = grouped_p_adjust(table, family, p_col="order_adj_p", q_col="order_adj_q_fdr")
+        table = adjust_p(table, family, p_col="p_run_perm")
+        tables[name] = adjust_p(table, family, p_col="order_adj_p", q_col="order_adj_q_fdr")
     clusters = pd.DataFrame(cluster_list).rename(columns={"mean_diff": "mean_diff_log10"})
-    tables["clusters"] = cluster_p_adjust(clusters, ["band"])
+    tables["clusters"] = adjust_p(clusters, unit=["band"], p_col="p_cluster")
     tables["regions"] = attach_cluster_p(
         tables["regions"], tables["clusters"], "region_name", ["band"]
     )
@@ -324,8 +320,8 @@ def _feedback_pc_tables(
         theta_rois = by_band["theta"]["error_minus_correct"]["rois"]
         theta["error_minus_correct", "theta", "frontal_theta"] = theta_rois[:, cluster, 0]
     return {
-        "pc_error_vs_correct_clusters": cluster_p_adjust(
-            pd.DataFrame(cluster_list), ["band", "component"]
+        "pc_error_vs_correct_clusters": adjust_p(
+            pd.DataFrame(cluster_list), unit=["band", "component"], p_col="p_cluster"
         ),
         "pc_error_vs_correct_curves": pd.concat(curves, ignore_index=True),
         "frontal_theta_vs_pc_corr": pc_alignment_table(
@@ -362,7 +358,7 @@ def feedback_tables(
         head = {"stream": stream, "test_name": name}
         head |= {"window_start_s": window_s[0], "window_end_s": window_s[1]}
         table = one_sample_table(values, const.SENTINEL_NAMES, head, "mean_val", "sentinel")
-        parts["sentinel_feedback_summary"].append(grouped_p_adjust(table, q_col="q_fdr"))
+        parts["sentinel_feedback_summary"].append(adjust_p(table))
         tables = regional_effect_tables(
             {band: data[name] for band, data in by_band.items()},
             times[cluster],

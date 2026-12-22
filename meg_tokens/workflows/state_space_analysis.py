@@ -993,9 +993,7 @@ def _cell_geometry_and_regional(
             emitter.emit("geometry_stats", f"{name}.tsv", df)
         if ctx.full:
             ent_it = _iter_subject_locks(ctx.steps, ctx.subjects, ("enter",), ctx.ss.top_k)
-            fw = stats.compute_familywise_separation_auc(
-                ent_it, ctx.bands, replicated, n_jobs=ctx.workers
-            )
+            fw = stats.compute_familywise_separation_auc(ent_it, ctx.bands, replicated)
             emitter.emit("geometry_stats", "familywise_separation_auc.tsv", fw)
     if not ctx.shift_s and ctx.ss.measure == "db_run":
         tonic_tables = regional.tonic_baseline_tables(
