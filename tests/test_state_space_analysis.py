@@ -8,7 +8,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from coco_pipe.dim_reduction import grouped_p_adjust
 import numpy as np
 import pandas as pd
 import pytest
@@ -1589,7 +1588,7 @@ def test_individual_diffs_tables_exact():
     assert (ut["unavailable_reason"] == "unavailable_in_log10_cell").all()
     assert ut["p"].isna().all() and ut["q_fdr"].isna().all()
     pad_p = np.where(c_log["available"], c_log["p"].to_numpy(float), 1.0)
-    exp_q = grouped_p_adjust(pd.DataFrame({"p": pad_p}), (), q_col="q")["q"].to_numpy()
+    exp_q = stats.false_discovery_control(pad_p)
     np.testing.assert_allclose(
         c_log.loc[c_log["available"], "q_fdr"].to_numpy(float),
         exp_q[c_log["available"].to_numpy(bool)],

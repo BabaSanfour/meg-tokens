@@ -6,18 +6,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from coco_pipe.dim_reduction import (
-    attach_cluster_p,
-    cluster_p_adjust,
-    grouped_p_adjust,
-    project_basis,
-    window_mask,
-)
+from coco_pipe.dim_reduction import project_basis, window_mask
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import (
+    attach_cluster_p,
     cluster_rows,
     one_sample_table,
     pair_difference,
@@ -27,6 +22,7 @@ from meg_tokens.analysis.lateralization import (
 from meg_tokens.analysis.state_space_regional import rois_360
 from meg_tokens.behavior.analyses.sequential import ordered_task_runs
 from meg_tokens.behavior.math.inference import (
+    adjust_p,
     finite_mean,
     ols_beta,
     root_mean_square,
@@ -434,9 +430,7 @@ def _choice_summary_rows(
         frames.append(df)
     if not frames:
         return pd.DataFrame()
-    return grouped_p_adjust(
-        pd.concat(frames, ignore_index=True), ["window_start_s", "window_end_s"], q_col="q_fdr"
-    )
+    return adjust_p(pd.concat(frames, ignore_index=True), ["window_start_s", "window_end_s"])
 
 
 def _sentinel_summary_table(
@@ -455,10 +449,8 @@ def _sentinel_summary_table(
             frames.append(df.assign(**count_cols))
     if not frames:
         return pd.DataFrame()
-    return grouped_p_adjust(
-        pd.concat(frames, ignore_index=True),
-        ["contrast", "window_start_s", "window_end_s"],
-        q_col="q_fdr",
+    return adjust_p(
+        pd.concat(frames, ignore_index=True), ["contrast", "window_start_s", "window_end_s"]
     )
 
 
@@ -473,49 +465,45 @@ def _adjust_pretrial_outputs(
     windows: Sequence[tuple[float, float]],
 ) -> dict[str, pd.DataFrame]:
     """Apply BH families and attach spatial cluster p-values across pretrial-history tables."""
-    clusters_df = cluster_p_adjust(
+    clusters_df = adjust_p(
         pd.DataFrame(cluster_rows_all).rename(columns={"mean_diff": "mean_beta"}),
-        ["band"],
         ["representation", "contrast", "window_start_s", "window_end_s"],
+        ["band"],
+        p_col="p_cluster",
     )
     reg_df = pd.concat(reg_frames, ignore_index=True)
     is_360 = reg_df["representation"].eq("region_360")
-    reg_360 = grouped_p_adjust(
-        reg_df.loc[is_360], ["band", "contrast", "window_start_s", "window_end_s"], q_col="q_fdr"
-    )
+    reg_360 = adjust_p(reg_df.loc[is_360], ["band", "contrast", "window_start_s", "window_end_s"])
     reg_360 = attach_cluster_p(
         reg_360,
         clusters_df.loc[clusters_df["representation"].eq("region_360")],
         "target",
         ["band", "contrast", "window_start_s", "window_end_s"],
     )
-    reg_roi = grouped_p_adjust(
-        reg_df.loc[~is_360], ["contrast", "window_start_s", "window_end_s"], q_col="q_fdr"
-    ).assign(cluster_p=np.nan, cluster_q_fdr=np.nan)
+    reg_roi = adjust_p(reg_df.loc[~is_360], ["contrast", "window_start_s", "window_end_s"]).assign(
+        cluster_p=np.nan, cluster_q_fdr=np.nan
+    )
     regions_out = pd.concat([reg_360, reg_roi], ignore_index=True).assign(**count_cols)
     pcs_out = (
-        grouped_p_adjust(
+        adjust_p(
             pd.concat(pc_frames, ignore_index=True),
             ["contrast", "window_start_s", "window_end_s"],
-            q_col="q_fdr",
         )
         if pc_frames
         else pd.DataFrame()
     )
     hand_df = pd.concat(hand_frames, ignore_index=True)
     is_180 = hand_df["representation"].eq("pair_180")
-    h_180 = grouped_p_adjust(
-        hand_df.loc[is_180], ["band", "window_start_s", "window_end_s"], q_col="q_fdr"
-    )
+    h_180 = adjust_p(hand_df.loc[is_180], ["band", "window_start_s", "window_end_s"])
     h_180 = attach_cluster_p(
         h_180,
         clusters_df.loc[clusters_df["representation"].eq("pair_180")],
         "target",
         ["band", "window_start_s", "window_end_s"],
     )
-    h_roi = grouped_p_adjust(
-        hand_df.loc[~is_180], ["window_start_s", "window_end_s"], q_col="q_fdr"
-    ).assign(cluster_p=np.nan, cluster_q_fdr=np.nan)
+    h_roi = adjust_p(hand_df.loc[~is_180], ["window_start_s", "window_end_s"]).assign(
+        cluster_p=np.nan, cluster_q_fdr=np.nan
+    )
     choice_df = _choice_summary_rows(choice_by_win, windows)
     carryover_out = pd.concat(
         [part for part in (h_180, h_roi, choice_df) if not part.empty], ignore_index=True

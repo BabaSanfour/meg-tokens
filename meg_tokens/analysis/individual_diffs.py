@@ -6,20 +6,14 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from coco_pipe.dim_reduction import (
-    attach_cluster_p,
-    cluster_p_adjust,
-    grouped_p_adjust,
-    permutation_covariate_cluster_table,
-    window_mask,
-)
+from coco_pipe.dim_reduction import window_mask
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 
-from meg_tokens.analysis.lateralization import roi_tags
+from meg_tokens.analysis.lateralization import attach_cluster_p, covariate_cluster_table
 from meg_tokens.analysis.state_space_regional import rois_360
-from meg_tokens.behavior.math.inference import finite_mean, ols_slope_summary
+from meg_tokens.behavior.math.inference import adjust_p, finite_mean, ols_slope_summary
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
 
@@ -370,7 +364,7 @@ def _association_rows(
 
 def _adjust_association_family(raw_df: pd.DataFrame) -> pd.DataFrame:
     """Apply BH across all slots in ``raw_df`` (unavailable -> p=1 internally, NaN in output)."""
-    df = grouped_p_adjust(raw_df, ["fit_configuration"], p_col="_p_bh", q_col="q_fdr")
+    df = adjust_p(raw_df, ["fit_configuration"], p_col="_p_bh")
     df.loc[~df["available"].astype(bool), ["p", "q_fdr"]] = np.nan
     df["component"] = df["component"].astype("Int64")
     return df.drop(columns=["_p_bh"])
@@ -423,17 +417,14 @@ def _responder_map_tables(
                             "window_end_s": win[1],
                         }
                     )
-                cl_df = permutation_covariate_cluster_table(
+                cl_df = covariate_cluster_table(
                     y,
                     x,
+                    seed_seq,
                     adjacency=adj,
                     space_labels=labels,
-                    null_slope=0.0,
-                    cluster_forming_p=const.CLUSTER_FORMING_ALPHA,
                     n_permutations=inputs.n_permutations,
-                    random_state=int(seed_seq.spawn(1)[0].generate_state(1)[0]),
                 )
-                cl_df["roi_tags"] = roi_tags(cl_df["regions"])
                 head = {
                     "predictor": pred,
                     "representation": rep,
@@ -442,14 +433,12 @@ def _responder_map_tables(
                     "window_end_s": win[1],
                 }
                 cl_rows += [{**head, **r} for r in cl_df.to_dict("records")]
-    clusters_df = cluster_p_adjust(pd.DataFrame(cl_rows), ["band"], ["predictor", "representation"])
-    maps_df = grouped_p_adjust(
-        pd.DataFrame(map_rows), ["predictor", "representation", "band"], q_col="q_fdr"
+    clusters_df = adjust_p(
+        pd.DataFrame(cl_rows), ["predictor", "representation"], ["band"], p_col="p_cluster"
     )
-    maps_df = attach_cluster_p(
-        maps_df, clusters_df, "target", ["predictor", "representation", "band"]
-    )
-    return maps_df, clusters_df
+    family = ["predictor", "representation", "band"]
+    maps_df = adjust_p(pd.DataFrame(map_rows), family)
+    return attach_cluster_p(maps_df, clusters_df, "target", family), clusters_df
 
 
 def _profile_rows(
