@@ -108,9 +108,7 @@ def _condition_curves(
 def _draw_cluster_bars(ax: Axes, clusters_df: DF, colors: dict[str, str]) -> None:
     if clusters_df.empty:
         return
-    sig = clusters_df.loc[
-        clusters_df["q_fdr"].lt(const.FDR_ALPHA) & clusters_df["p_cluster"].lt(const.FDR_ALPHA)
-    ]
+    sig = clusters_df.loc[clusters_df["passed"]]
     if sig.empty:
         return
     ymin, ymax = ax.get_ylim()

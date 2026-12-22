@@ -67,7 +67,7 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
         ("e_filt_at_commit", "e_logodds_at_commit"),
         ("e_filt_unit_gain", "spd_pooled"),
     )
-    roi_tail = ("balanced_vs_zero", -0.4, 0.0, 0.01, 0.01, 0.8, 0.02)
+    roi_tail = ("balanced_vs_zero", -0.4, 0.0, True, 0.8, 0.02)
     extra = {
         "evidence_regressors/single_regressor_decile_profiles": (
             "band component regressor mean_regressor_val mean_score",
@@ -89,15 +89,15 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
             [(s, c, lg, 1.5) for s, c, lg in product(C.TASK_CONDITIONS, C.TRIAL_CLASSES, (0, 50))],
         ),
         "evidence_regressors/regional_180pair_clusters": (
-            "band model_contrast p_cluster q_fdr pairs mean_delta_r2",
-            [("beta", f"{a}_vs_{b}", 0.01, 0.01, "4", 0.1) for a, b in C.EVIDENCE_CONTRASTS],
+            "band model_contrast p_cluster passed pairs mean_delta_r2",
+            [("beta", f"{a}_vs_{b}", 0.01, True, "4", 0.1) for a, b in C.EVIDENCE_CONTRASTS],
         ),
         "lateralization/planned_roi_curves": (
             "band frame roi_group lock time_s mean_diff_db ci95_low ci95_high",
             [(*sp, lk, t, -0.5, -0.7, -0.3) for (sp, lk), t in product(r_grid, (-0.5, 0.5))],
         ),
         "lateralization/planned_roi_summary": (
-            "band frame roi_group lock contrast t_start_s t_end_s p_cluster q_fdr "
+            "band frame roi_group lock contrast t_start_s t_end_s passed "
             "half_peak_dt_spearman_r half_peak_dt_p",
             [(*sp, lk, *roi_tail) for sp, lk in r_grid],
         ),
@@ -109,8 +109,8 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
             ],
         ),
         "lateralization/frame_choice_clusters": (
-            "band lock contrast p_cluster q_fdr pairs mean_diff_db",
-            [("beta", "enter", "balanced_vs_zero", 0.01, 0.01, "4", -1.5)],
+            "band lock contrast p_cluster passed pairs mean_diff_db",
+            [("beta", "enter", "balanced_vs_zero", 0.01, True, "4", -1.5)],
         ),
         "lateralization/commit_power_vs_dt_quintiles": (
             "band roi_group hemisphere_measure lock speed quintile mean_dt_s mean_value "

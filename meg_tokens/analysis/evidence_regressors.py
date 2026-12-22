@@ -9,15 +9,22 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from typing import Any
+import warnings
 
-from coco_pipe.dim_reduction import cluster_p_adjust, grouped_p_adjust, nested_cv_ols_r2
 import numpy as np
 import pandas as pd
 from scipy import stats
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import StratifiedKFold
 
 from meg_tokens.analysis.lateralization import SPATIAL_RENAME, cluster_rows
 from meg_tokens.behavior.analyses.sequential_sampling.models import SOLVER_STEP_S
-from meg_tokens.behavior.math.inference import one_sample_statistics, subject_summary_row
+from meg_tokens.behavior.math.inference import (
+    adjust_p,
+    finite_mean,
+    one_sample_statistics,
+    subject_summary_row,
+)
 from meg_tokens.core import constants as const
 
 
@@ -89,6 +96,58 @@ def decile_profile(reg: np.ndarray, y: np.ndarray) -> np.ndarray:
     return frame.to_numpy()
 
 
+def _ols_sums_of_squares(
+    x: np.ndarray, y: np.ndarray, train: np.ndarray, test: np.ndarray
+) -> np.ndarray:
+    """Test residual and total sums of squares ``(2, n_lags, T, q)`` of one fit per lag and sample.
+
+    Trials with a missing value are left out of their fit; the total is around the training mean.
+    """
+    ss = np.zeros((2, len(x), *y.shape[1:]))
+    usable = np.isfinite(x).all(axis=3) & np.isfinite(y).all(axis=2)
+    for lag, t in np.ndindex(len(x), y.shape[1]):
+        fit, held = train[usable[lag, train, t]], test[usable[lag, test, t]]
+        if fit.size and held.size:
+            model = LinearRegression().fit(x[lag, fit, t], y[fit, t])
+            ss[0, lag, t] = ((y[held, t] - model.predict(x[lag, held, t])) ** 2).sum(0)
+            ss[1, lag, t] = ((y[held, t] - y[fit, t].mean(0)) ** 2).sum(0)
+    return ss
+
+
+def _nested_cv_r2(
+    x: np.ndarray, y: np.ndarray, strata: np.ndarray, seed: int
+) -> dict[str, np.ndarray]:
+    """Held-out R2 pooled over folds: per lag (``fixed``) and at the lag picked in training folds.
+
+    The lag of each target has the best mean R2 over samples in the inner folds.
+    """
+    outer, inner = (
+        StratifiedKFold(k, shuffle=True, random_state=seed)
+        for k in (const.EVIDENCE_OUTER_FOLDS, const.EVIDENCE_INNER_FOLDS)
+    )
+    fixed = np.zeros((2, len(x), *y.shape[1:]))
+    nested = np.zeros((2, *y.shape[1:]))
+    with warnings.catch_warnings(), np.errstate(invalid="ignore", divide="ignore"):
+        # Trials of a stratum smaller than the number of folds still get distinct folds.
+        warnings.filterwarnings("ignore", message="The least populated class in y has only")
+        for train, test in outer.split(strata, strata):
+            best = np.zeros(y.shape[2], dtype=int)
+            if len(x) > 1:
+                res, tot = sum(
+                    _ols_sums_of_squares(x, y, train[fit], train[held])
+                    for fit, held in inner.split(train, strata[train])
+                )
+                score = finite_mean(np.where(tot > 0, 1 - res / tot, np.nan), axis=1)
+                best = np.argmax(np.nan_to_num(score, nan=-np.inf), axis=0)
+            ss = _ols_sums_of_squares(x, y, train, test)
+            fixed += ss
+            nested += np.stack([ss[:, lag, :, q] for q, lag in enumerate(best)], axis=-1)
+        return {
+            name: np.where(tot > 0, 1 - res / tot, np.nan)
+            for name, (res, tot) in (("nested", nested), ("fixed", fixed))
+        }
+
+
 def cv_r2_by_speed(
     y: np.ndarray,
     models: Mapping[str, np.ndarray],
@@ -119,17 +178,11 @@ def cv_r2_by_speed(
         if not valid.any():
             continue
         for name, x in models.items():
-            fit = nested_cv_ols_r2(
-                x[:, rows],
-                y[rows],
-                strata=strata[rows],
-                n_outer_splits=const.EVIDENCE_OUTER_FOLDS,
-                n_inner_splits=const.EVIDENCE_INNER_FOLDS,
-                selection_mask=valid,
-                random_state=seed,
-            )
-            out[name]["nested"].append(np.where(valid[:, None], fit["nested"], np.nan))
-            out[name]["fixed"].append(np.where(valid[None, :, None], fit["fixed"], np.nan))
+            fit = _nested_cv_r2(x[:, rows][:, :, valid], y[rows][:, valid], strata[rows], seed)
+            for key, r2 in fit.items():
+                full = np.full((*r2.shape[:-2], *y.shape[1:]), np.nan)
+                full[..., valid, :] = r2
+                out[name][key].append(full)
     return {
         name: {k: np.nanmean(np.stack(v), axis=0) for k, v in d.items()}
         for name, d in out.items()
@@ -263,8 +316,8 @@ def single_regressor_table(
     ).split()
     out = pd.DataFrame(rows, columns=columns)
     out["family"] = out["lag_mode"] + out["lag_ms"].astype(str) + out["window"]
-    out = grouped_p_adjust(out, ["family"], p_col="p_gt0", q_col="q_fdr_t")
-    out = grouped_p_adjust(out, ["family"], p_col="p_wilcoxon_gt0", q_col="q_fdr_wilcoxon")
+    out = adjust_p(out, ["family"], p_col="p_gt0", q_col="q_fdr_t")
+    out = adjust_p(out, ["family"], p_col="p_wilcoxon_gt0", q_col="q_fdr_wilcoxon")
     passed = out["mean_cv_r2"].gt(0) & out["q_fdr_t"].lt(const.FDR_ALPHA)
     out["passed"] = passed & out["q_fdr_wilcoxon"].lt(const.FDR_ALPHA)
     return out.drop(columns="family")
@@ -321,7 +374,7 @@ def comparison_table(r2: pd.DataFrame, replicated: Mapping[str, Sequence[int]]) 
                         **row,
                     }
                 )
-    out = grouped_p_adjust(pd.DataFrame(rows), ["family", "target_type"], q_col="q_fdr")
+    out = adjust_p(pd.DataFrame(rows), ["family", "target_type"])
     return out.drop(columns="family")
 
 
@@ -388,7 +441,7 @@ def regional_cluster_table(
                 data, times, prefix, seed_seq, n_jobs, adjacency=adj_180, space_labels=stems
             )
     table = pd.DataFrame(rows).rename(columns={**SPATIAL_RENAME, "mean_diff": "mean_delta_r2"})
-    return cluster_p_adjust(table, ["band", "model_contrast"])
+    return adjust_p(table, unit=["band", "model_contrast"], p_col="p_cluster")
 
 
 __all__ = [

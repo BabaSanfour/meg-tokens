@@ -123,9 +123,7 @@ def _forest(ax: Axes, table: DF, labels: Sequence[str], value: str, passed: pd.S
 
 def _cluster_values(table: DF, value: str) -> pd.Series:
     """Values for member pairs of clusters meeting both significance criteria."""
-    pairs = table.loc[
-        table["p_cluster"].lt(const.FDR_ALPHA) & table["q_fdr"].lt(const.FDR_ALPHA)
-    ].sort_values("p_cluster")
+    pairs = table.loc[table["passed"]].sort_values("p_cluster")
     pairs = pairs.assign(pairs=pairs["pairs"].astype("string").str.split(";")).explode("pairs")
     return pairs.drop_duplicates("pairs").set_index("pairs")[value]
 
