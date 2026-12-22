@@ -6,16 +6,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from coco_pipe.dim_reduction import (
-    attach_cluster_p,
-    cluster_p_adjust,
-    grouped_p_adjust,
-    window_mask,
-)
+from coco_pipe.dim_reduction import window_mask
 import numpy as np
 import pandas as pd
 
 from meg_tokens.analysis.lateralization import (
+    attach_cluster_p,
     cluster_rows,
     one_sample_table,
     pair_difference,
@@ -25,6 +21,7 @@ from meg_tokens.analysis.lateralization import (
 from meg_tokens.analysis.trials import full_token_sequence, nearest_samples, token_event_trials
 from meg_tokens.behavior.math.evidence import token_lead_profile
 from meg_tokens.behavior.math.inference import (
+    adjust_p,
     finite_mean,
     ols_beta,
     one_sample_array_statistics,
@@ -466,10 +463,11 @@ def _pc_kernel_outputs(
             }
         ce_rows += _pc_choice_evidence_rows(band, int_comps, coeff_betas, drop_mask)
     pc_clusters = (
-        cluster_p_adjust(
+        adjust_p(
             pd.DataFrame(cl_rows).rename(columns={"mean_diff": "mean_beta"}),
-            ["band", "component"],
             ["contrast"],
+            ["band", "component"],
+            p_col="p_cluster",
         )
         if cl_rows
         else pd.DataFrame()
@@ -567,17 +565,18 @@ def token_kernel_tables(
         curves.extend(pc_out["curves"])
         scalars.extend(pc_out["scalars"])
 
-    clusters_df = cluster_p_adjust(
+    clusters_df = adjust_p(
         pd.DataFrame(reg_clusters).rename(columns={"mean_diff": "mean_beta"}),
-        ["band"],
         ["representation", "contrast"],
+        ["band"],
+        p_col="p_cluster",
     )
     scalars_df = pd.concat(scalars, ignore_index=True)
     spatial = scalars_df["representation"].isin(("region_360", "pair_180"))
-    sp_df = grouped_p_adjust(scalars_df.loc[spatial], ["band", "representation"], q_col="q_fdr")
+    sp_df = adjust_p(scalars_df.loc[spatial], ["band", "representation"])
     drop_cl = clusters_df.loc[clusters_df["contrast"].eq("pre_minus_post_premove")]
     sp_df = attach_cluster_p(sp_df, drop_cl, "target", ["band", "representation"])
-    non_sp = grouped_p_adjust(scalars_df.loc[~spatial], ["representation"], q_col="q_fdr")
+    non_sp = adjust_p(scalars_df.loc[~spatial], ["representation"])
     summary_df = pd.concat([*curves, sp_df, non_sp], ignore_index=True)
     if "component" in summary_df:
         summary_df["component"] = summary_df["component"].astype("Int64")

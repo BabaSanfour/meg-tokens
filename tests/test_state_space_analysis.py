@@ -1309,3 +1309,86 @@ def test_cluster_rows_over_space_and_without_cluster():
     assert (row["cluster_idx"], row["n_regions"], row["p_cluster"]) == (0, 0, 1.0)
     (row,) = lat.cluster_rows(data[:1, 0], None, {}, seed, 1, **space)
     assert row["n_subjects"] == 1 and np.isnan(row["p_cluster"])
+
+
+LAG_TIMES = np.round(np.arange(-1.2, 0.801, 0.01), 6)
+
+
+def _bumps(shifts: np.ndarray) -> np.ndarray:
+    """One Gaussian bump per participant, centred on its shift in seconds."""
+    return np.exp(-(((LAG_TIMES - shifts[:, None]) / 0.12) ** 2))[..., None]
+
+
+def test_lag_recovers_each_shift_and_leaves_out_a_missing_curve():
+    shifts = np.r_[-0.08, -0.04, 0.0, 0.04, 0.08, np.zeros(15)]
+    curves = _bumps(shifts)
+    curves[-1] = np.nan
+    out = ct.leave_one_out_lag(curves, LAG_TIMES)
+    np.testing.assert_allclose(out["lags"][:-1, 0], shifts[:-1], atol=1e-9)
+    assert np.isnan([out["lags"][-1, 0], out["peak_correlation"][-1, 0]]).all()
+    np.testing.assert_array_equal(out["valid"][:, 0], np.arange(20) < 19)
+
+
+def test_lag_beyond_the_search_is_at_edge_and_not_valid():
+    shifts = np.r_[0.35, np.zeros(19)]
+    out = ct.leave_one_out_lag(_bumps(shifts), LAG_TIMES)
+    assert out["lags"][0, 0] == pytest.approx(C.COMMITMENT_TIMING_MAX_LAG_S)
+    np.testing.assert_array_equal(out["at_edge"][:, 0], shifts > 0)
+    np.testing.assert_array_equal(out["valid"][:, 0], shifts == 0)
+
+
+def test_lag_of_a_periodic_curve_is_tied_and_not_valid():
+    curves = np.repeat(np.cos(2 * np.pi * LAG_TIMES / 0.2)[None, :, None], 4, axis=0)
+    out = ct.leave_one_out_lag(curves, LAG_TIMES)
+    assert out["tied"].all()
+    assert not out["valid"].any()
+
+
+def _covariate_chain() -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Four targets in a chain with slopes -1, -1, 0, 0 and one missing value in ``r0``."""
+    x = np.linspace(0.35, 0.55, 16)
+    y = np.outer(x, [-1.0, -1.0, 0.0, 0.0]) + 0.002 * np.cos(np.arange(16) * 1.7)[:, None]
+    y[4, 0] = np.nan
+    adjacency = sparse.csr_array(np.eye(4, k=1) + np.eye(4, k=-1))
+    settings = {"adjacency": adjacency, "space_labels": ["r0", "r1", "r2", "r3"]}
+    return y, x, {**settings, "n_permutations": 200, "seed_seq": np.random.SeedSequence(3)}
+
+
+@pytest.mark.parametrize(("null_slope", "members"), [(0.0, [0, 1]), (-1.0, [2, 3])])
+def test_covariate_cluster_holds_the_targets_off_the_null_slope(null_slope, members):
+    y, x, settings = _covariate_chain()
+    table = lat.covariate_cluster_table(y, x, **settings, null_slope=null_slope)
+    (row,) = table.to_dict("records")
+    ok = np.isfinite(y)
+    fits = [stats.linregress(x[ok[:, m]], y[ok[:, m], m]) for m in members]
+    assert row["regions"] == ";".join(f"r{m}" for m in members)
+    assert row["n_regions"] == 2
+    assert row["mean_slope"] == pytest.approx(np.mean([fit.slope for fit in fits]))
+    mass = sum((fit.slope - null_slope) / fit.stderr for fit in fits)
+    assert row["cluster_mass"] == pytest.approx(mass)
+    assert row["p_cluster"] == pytest.approx(1 / 201)
+
+
+def test_opposite_slopes_and_untested_targets_separate_covariate_clusters():
+    y, x, settings = _covariate_chain()
+    y = y[:, [1, 1, 1, 1]] * [1, -1, -1, -1]
+    mask = np.array([True, True, False, True])
+    table = lat.covariate_cluster_table(y, x, **settings, valid_mask=mask)
+    assert table["regions"].tolist() == ["r1", "r3", "r0"]
+    assert table["cluster_idx"].tolist() == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    ("valid_mask", "forming_t", "p_cluster"),
+    [
+        pytest.param([False, False, True, True], stats.t.ppf(0.975, 14), 1.0, id="no cluster"),
+        pytest.param([False] * 4, np.nan, np.nan, id="no target to test"),
+    ],
+)
+def test_covariate_table_without_a_cluster_has_one_row(valid_mask, forming_t, p_cluster):
+    y, x, settings = _covariate_chain()
+    table = lat.covariate_cluster_table(y, x, **settings, valid_mask=np.array(valid_mask))
+    (row,) = table.to_dict("records")
+    assert (row["cluster_idx"], row["n_regions"], row["regions"]) == (0, 0, "")
+    values = [row["cluster_forming_t"], row["p_cluster"], row["cluster_mass"]]
+    np.testing.assert_allclose(values, [forming_t, p_cluster, np.nan])

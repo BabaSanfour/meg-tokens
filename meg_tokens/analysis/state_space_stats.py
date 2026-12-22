@@ -983,9 +983,6 @@ def _crossing_placeholder_row(prefix: Mapping[str, Any], n_subjects: int) -> dic
         "t_end_s": np.nan,
         "peak_t_s": np.nan,
         "mean_diff": np.nan,
-        "ci95_low": np.nan,
-        "ci95_high": np.nan,
-        "cohens_dz": np.nan,
         "cluster_mass": np.nan,
         "p_cluster": np.nan,
     }
@@ -1071,7 +1068,7 @@ def crossing_test_tables(
             summary_rows += cl_rows or [_crossing_placeholder_row(prefix, n_inc)]
     curves_df = pd.concat(curve_frames, ignore_index=True) if curve_frames else pd.DataFrame()
     summary_df = (
-        cluster_p_adjust(pd.DataFrame(summary_rows), ["band", "component"], ["contrast"])
+        adjust_p(pd.DataFrame(summary_rows), ["contrast"], ["band", "component"], p_col="p_cluster")
         if summary_rows
         else pd.DataFrame()
     )
