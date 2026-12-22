@@ -115,19 +115,26 @@ def join_trial_table(
 def trial_latent_time_courses(
     joined_trials: pd.DataFrame,
     ssm_fits: pd.DataFrame,
+    *,
+    extra_samples: int = 0,
 ) -> dict[str, np.ndarray]:
-    """Build post-commitment masked, chosen-frame latent trajectories on the model clock."""
+    """Build post-commitment masked, chosen-frame latent trajectories on the model clock.
+
+    ``extra_samples`` keeps that many model samples past the estimated commitment.
+    """
     correct_mask = joined_trials["isCorrect"].astype("boolean").fillna(False).to_numpy(dtype=bool)
     sign = np.where(correct_mask, 1.0, -1.0)
     out: dict[str, np.ndarray] = {}
-    commit_by_model: dict[str, np.ndarray] = {}
 
     for model_name in LATENT_MODELS:
         traj = trial_urgency_trajectories(joined_trials, ssm_fits, model=model_name)
         times_s = traj["times_s"]
         commit_idx = traj["commit_index"]
-        commit_by_model[model_name] = commit_idx
-        keep = np.arange(times_s.size)[None, :] <= commit_idx[:, None]
+        keep = (commit_idx[:, None] >= 0) & (
+            np.arange(times_s.size)[None, :] <= commit_idx[:, None] + extra_samples
+        )
+        if model_name == URGENCY_MODEL:
+            cutoff_idx, keep_urgency = commit_idx, keep
         ev = traj["filtered_evidence"]
         dv = traj["decision_variable"]
 
@@ -142,9 +149,6 @@ def trial_latent_time_courses(
         out[f"{model_name}_commit_index"] = commit_idx
 
     out["times_s"] = times_s
-
-    cutoff_idx = commit_by_model[URGENCY_MODEL]
-    keep_urgency = np.arange(times_s.size)[None, :] <= cutoff_idx[:, None]
     sp_raw = np.full((len(joined_trials), times_s.size), np.nan, dtype=np.float64)
     directions_col = joined_trials["token_directions"].astype(str).to_numpy()
     correct_target_col = pd.to_numeric(joined_trials["nCorrectChoice"], errors="coerce").to_numpy()

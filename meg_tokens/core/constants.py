@@ -194,7 +194,7 @@ FIGURE_FORMATS: Final[tuple[str, ...]] = (".pdf", ".png")
 # Robust dispersion scaling (Gaussian-consistent MAD factor)
 MAD_TO_SD: Final[float] = 1.4826
 
-# State-space analysis cells, stages, and Glasser (2016) 22-section cortical partition
+# State-space analysis cells and Glasser (2016) 22-section cortical partition
 DEFAULT_STATE_SPACE_CELL: Final[str] = "dss_sloreta"
 FULL_STATE_SPACE_CELLS: Final[tuple[str, ...]] = (
     DEFAULT_STATE_SPACE_CELL,
@@ -279,6 +279,13 @@ URGENCY_GATE_SECTIONS: Final[tuple[str, ...]] = (
     "Anterior Cingulate and Medial Prefrontal Cortex",
 )
 ANTERIOR_INSULA_STEMS: Final[tuple[str, ...]] = ("AVI", "AAIC", "MI")
+CHOICE_GATE_SECTIONS: Final[tuple[str, ...]] = (
+    "Somatosensory and Motor Cortex",
+    "Paracentral Lobular and Mid Cingulate Cortex",
+    "Premotor Cortex",
+    "Superior Parietal Cortex",
+)
+MIN_ERROR_TRIALS_PER_SIDE: Final[int] = 5
 
 # State-space statistical inference, naming gate, and evaluation windows
 CLUSTER_PERMUTATION_SEED: Final[int] = 20261409
@@ -304,7 +311,75 @@ LEVEL_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
 LEVEL_WINDOW: Final[str] = "pre_500ms"
 COMMITMENT_SHIFT_S: Final[float] = 0.1
 COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)
+FIRST_TOKEN_S: Final[float] = 0.214
+TOWARD_CHOSEN_SET_QUERIES: Final[dict[str, str]] = {
+    "evidence_against_choice": "isCorrect == False and token_lead_at_decision_chosen < 0",
+    "correct": "isCorrect == True",
+    "evidence_for_choice": "isCorrect == False and token_lead_at_decision_chosen > 0",
+}
+TOWARD_CHOSEN_MIN_TRIALS: Final[int] = 8
+TOWARD_CHOSEN_CURVE_WINDOW_S: Final[tuple[float, float]] = (-1.5, 0.5)
+VISUAL_CHECK_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.5)
+CLASS_PATH_SMOOTH_S: Final[float] = 0.2
 SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_post200": (-1.0, 0.2),
     "pre_only": (-1.25, 0.0),
 }
+
+# Lateralization: cortical regions (HCP-MMP1 stems) reported inside the parcel maps.
+LATERALIZATION_SEED: Final[int] = 20261909
+LATERALIZATION_DECIMATE_FACTOR: Final[int] = 6
+# Seed of the slopes of power at commitment on log decision time.
+LATERALIZATION_DT_SEED: Final[int] = 20261959
+PLANNED_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
+    "M1_S1": GLASSER_SECTIONS["Somatosensory and Motor Cortex"],
+    "PMd": ("6d", "6a", "6mp", "6ma", "6v", "6r"),
+    "pre_SMA": ("SCEF", "8BM"),
+    "mid_cingulate": ("24dv", "p24pr", "a24pr"),
+    "ACC": ("a24", "p32", "d32", "a32pr", "p32pr"),
+    "anterior_insula": ANTERIOR_INSULA_STEMS,
+    "visual": (
+        "V1", "V2", "V3", "V4", "V3A", "V3B", "V3CD", "V4t", "MT", "MST", "LO1", "LO2", "LO3",
+    ),
+}
+MOTOR_BETA_ROIS: Final[tuple[str, ...]] = ("M1_S1", "PMd")
+# (frame, band, cortical region) curves correlated with every replicated component; the first
+# decides the lateralization term of the "choice" naming test, the others are descriptive.
+ALIGNMENT_ROIS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("choice", "beta", "M1_S1"),
+    ("choice", "beta", "PMd"),
+    ("evidence_window", "alpha", "visual"),
+    ("token_by_token", "alpha", "visual"),
+)
+
+# "Evidence" naming test: cross-validated fit of single-trial scores by evidence-signal
+# regressors over a window before estimated commitment, at model-to-MEG lags.
+EVIDENCE_SEED: Final[int] = 20261709
+EVIDENCE_WINDOW_S: Final[tuple[float, float]] = (-0.8, 0.0)
+# Table labels of the windows the evidence-signal R2 is averaged over: the planned one and 0.5 s.
+EVIDENCE_MAIN_WINDOW: Final[str] = "{:+.1f},{:+.1f}".format(*EVIDENCE_WINDOW_S)
+EVIDENCE_LEVEL_WINDOW: Final[str] = "{:+.1f},{:+.1f}".format(*LEVEL_WINDOW_S)
+EVIDENCE_LAGS_MS: Final[tuple[int, ...]] = tuple(range(0, 501, 50))
+EVIDENCE_MIN_TRIALS: Final[int] = 30
+EVIDENCE_OUTER_FOLDS: Final[int] = 5
+EVIDENCE_INNER_FOLDS: Final[int] = 4
+EVIDENCE_MODELS: Final[dict[str, tuple[str, ...]]] = {
+    "spd": ("spd",),
+    "e_filt": ("e_filt",),
+    "e_logodds": ("e_logodds",),
+    "e_filt+u": ("e_filt", "u"),
+    "e_filt+u+dv": ("e_filt", "u", "dv"),
+}
+EVIDENCE_GATE_MODELS: Final[tuple[str, ...]] = ("spd", "e_filt")
+EVIDENCE_CONTRASTS: Final[tuple[tuple[str, str], ...]] = (
+    ("e_filt", "spd"),
+    ("e_filt", "e_logodds"),
+    ("e_filt+u+dv", "e_filt+u"),
+)
+# Trial-table values at estimated commitment for the commitment-window fit.
+COMMIT_SCALARS: Final[dict[str, str]] = {
+    "e_filt": "urgency_filtered_evidence_at_decision",
+    "e_logodds": "urgency_logodds_filtered_evidence_at_decision",
+    "spd": "spd",
+}
+DECILE_COUNT: Final[int] = 10

@@ -8,7 +8,11 @@ from typing import Any
 import warnings
 
 import numpy as np
+import pandas as pd
 from scipy import stats
+from statsmodels.stats.multitest import multipletests
+
+from meg_tokens.core import constants as const
 
 
 def _spread(values: np.ndarray) -> float:
@@ -347,9 +351,51 @@ def subject_summary_row(
     return row
 
 
+def adjust_p(
+    table: pd.DataFrame,
+    family: Sequence[str] = (),
+    unit: Sequence[str] = (),
+    *,
+    p_col: str = "p",
+    q_col: str = "q_fdr",
+    method: str = "fdr_bh",
+) -> pd.DataFrame:
+    """``table`` with ``q_col``: ``p_col`` adjusted across the tests of each ``family``.
+
+    ``method`` is a :func:`statsmodels.stats.multitest.multipletests` name. Missing p-values are
+    not counted and stay missing. Each row is one test, unless ``unit`` names the columns of a
+    tested unit with several rows (the clusters of a component): the unit then counts once, with
+    its smallest p, and ``passed`` marks the rows with both p and ``q_col`` below ``FDR_ALPHA``.
+    """
+    keys = [*family, *unit]
+    p = table[p_col]
+    if unit:
+        smallest = table.groupby(keys, dropna=False)[p_col].transform("min")
+        p = smallest.where(~table.duplicated(keys))
+    p = p.dropna()
+    groups = [table.loc[p.index, col] for col in family] or np.zeros(len(p))
+    adjusted = p.groupby(groups, dropna=False).transform(
+        lambda values: multipletests(values, method=method)[1]
+    )
+    out = table.assign(**{q_col: adjusted})
+    if unit:
+        out[q_col] = out.groupby(keys, dropna=False)[q_col].transform("max")
+        out["passed"] = out[p_col].lt(const.FDR_ALPHA) & out[q_col].lt(const.FDR_ALPHA)
+    return out
+
+
+def finite_mean(values: np.ndarray, axis: int = 0) -> np.ndarray:
+    """Mean along ``axis`` over finite entries, returning ``NaN`` on empty slices without warning."""
+    arr = np.asarray(values, dtype=float)
+    count = np.isfinite(arr).sum(axis=axis)
+    return np.nansum(arr, axis=axis) / np.where(count > 0, count, np.nan)
+
+
 __all__ = [
+    "adjust_p",
     "departure_from_linearity",
     "equivalence_bound",
+    "finite_mean",
     "one_sample_statistics",
     "paired_subject_statistics",
     "repeated_measures_anova",

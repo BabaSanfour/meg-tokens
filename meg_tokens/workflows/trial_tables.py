@@ -27,15 +27,9 @@ from meg_tokens.io.provenance import (
 from meg_tokens.meg.meg_bids import resolve_subjects
 
 
-def _trial_tables_subject_worker(
-    item: tuple[str, pd.DataFrame], *, config: StateSpaceConfig, locks: list[str]
-) -> tuple[list[Path], list[dict[str, Any]]]:
-    subject, subj_features = item
-    meg_layout = DerivativeLayout(config.bids_root, task=config.task)
-    beh_layout = DerivativeLayout(config.behavior_root, task=config.task)
-    run_layout = StateSpaceLayout(config.output_root)
-
-    ssm_fits = pd.concat(
+def read_ssm_fits(beh_layout: DerivativeLayout, subject: str) -> pd.DataFrame:
+    """One participant's Fast and Slow sequential-sampling model fits."""
+    return pd.concat(
         [
             pd.read_csv(
                 require_file(
@@ -48,6 +42,17 @@ def _trial_tables_subject_worker(
         ],
         ignore_index=True,
     )
+
+
+def _trial_tables_subject_worker(
+    item: tuple[str, pd.DataFrame], *, config: StateSpaceConfig, locks: list[str]
+) -> tuple[list[Path], list[dict[str, Any]]]:
+    subject, subj_features = item
+    meg_layout = DerivativeLayout(config.bids_root, task=config.task)
+    beh_layout = DerivativeLayout(config.behavior_root, task=config.task)
+    run_layout = StateSpaceLayout(config.output_root)
+
+    ssm_fits = read_ssm_fits(beh_layout, subject)
     ssm_preds = pd.concat(
         [
             pd.read_csv(
@@ -161,4 +166,4 @@ def build_trial_tables(
     return WorkflowResult(stage="trial_tables", outputs=tuple(outputs), settings=config.to_dict())
 
 
-__all__ = ["build_trial_tables"]
+__all__ = ["build_trial_tables", "read_ssm_fits"]

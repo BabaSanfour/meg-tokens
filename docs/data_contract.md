@@ -300,7 +300,11 @@ spectra).
 
 Configured by one TOML file (`config/state_space.toml.template`; default
 `output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`).
-Paths are built by `StateSpaceLayout` (`meg_tokens/io/layout.py`). When
+Paths are built by `StateSpaceLayout` (`meg_tokens/io/layout.py`). Robustness
+check cells (`ica_sloreta`, `dss_lcmv`, `ica_lcmv`, `dss_induced`,
+`dss_sloreta_log10`) store their Steps 1–3 outputs under
+`<output_root>/robustness/<cell>/` with the same layout and their own
+`config.toml` (resolved by `StateSpaceAnalysisLayout.steps_layout`). When
 `subjects` is omitted from the TOML file, Steps 1–3 discover participants with
 staged MEG via `meg_bids.staged_subjects`, which delegates to
 `mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom",`
@@ -340,6 +344,8 @@ choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
 <output_root>/pca/run_baselines.h5
 <output_root>/geometry/band-beta_geometry.h5
 <output_root>/geometry/summary.tsv
+<output_root>/robustness/<cell>/config.toml
+<output_root>/robustness/<cell>/{trial_tables,pca,geometry}/...
 ```
 
 - **Step 1 (`state-space trial-tables`).** Joins each participant's per-lock
