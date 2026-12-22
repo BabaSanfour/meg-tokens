@@ -6,6 +6,7 @@ import pytest
 from scipy import stats
 
 from meg_tokens.behavior.math.inference import (
+    adjust_p,
     one_sample_statistics,
     paired_subject_statistics,
     repeated_measures_anova,
@@ -237,3 +238,24 @@ def test_greenhouse_geisser_matches_abdi_2010_table_1_and_factorial_properties()
     [sph_row] = repeated_measures_anova(spherical, (3,))
     assert sph_row["gg_epsilon"] == pytest.approx(1.0)
     assert sph_row["p_gg"] == pytest.approx(sph_row["p"])
+
+
+@pytest.mark.parametrize(
+    ("family", "method", "expected"),
+    [
+        (["group"], "fdr_bh", [0.02, np.nan, 0.04, 0.06, 0.20]),
+        ([], "fdr_bh", [0.04, np.nan, 0.16 / 3, 0.16 / 3, 0.20]),
+        ([], "holm", [0.04, np.nan, 0.09, 0.09, 0.20]),
+    ],
+)
+def test_adjust_p_within_families(family, method, expected):
+    table = pd.DataFrame({"group": list("AAABB"), "p": [0.01, np.nan, 0.04, 0.03, 0.20]})
+    np.testing.assert_allclose(adjust_p(table, family, method=method)["q_fdr"], expected)
+
+
+def test_adjust_p_counts_each_unit_once():
+    # a: clusters at 0.04, 0.01 and 0.30; b: no cluster; c: not tested.
+    table = pd.DataFrame({"unit": list("aaabc"), "p": [0.04, 0.01, 0.30, 1.0, np.nan]})
+    out = adjust_p(table, unit=["unit"])
+    np.testing.assert_allclose(out["q_fdr"], [0.02, 0.02, 0.02, 1.0, np.nan])
+    assert out["passed"].tolist() == [True, True, False, False, False]

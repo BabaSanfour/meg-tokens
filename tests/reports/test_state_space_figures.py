@@ -196,7 +196,7 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
         ("alpha", f, "visual") for f in vis
     ]
     r_grid = list(product(rois, lks))
-    roi_tail = ("balanced_vs_zero", -0.4, 0.0, 0.01, 0.01, 0.8, 0.02)
+    roi_tail = ("balanced_vs_zero", -0.4, 0.0, True, 0.8, 0.02)
     tables = {
         "planned_roi_curves.tsv": (
             [*_LAT_BASE, "time_s", "mean_diff_db", "ci95_low", "ci95_high"],
@@ -208,8 +208,7 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
                 "contrast",
                 "t_start_s",
                 "t_end_s",
-                "p_cluster",
-                "q_fdr",
+                "passed",
                 "half_peak_dt_spearman_r",
                 "half_peak_dt_p",
             ],
@@ -223,8 +222,8 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
             ],
         ),
         "frame_choice_clusters.tsv": (
-            ["band", "lock", "contrast", "p_cluster", "q_fdr", "pairs", "mean_diff_db"],
-            [("beta", "enter", "balanced_vs_zero", 0.01, 0.01, "4", -1.5)],
+            ["band", "lock", "contrast", "p_cluster", "passed", "pairs", "mean_diff_db"],
+            [("beta", "enter", "balanced_vs_zero", 0.01, True, "4", -1.5)],
         ),
     }
     for filename, (cols, rows) in tables.items():

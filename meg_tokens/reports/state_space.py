@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from coco_pipe.dim_reduction import cluster_passes
 from matplotlib.axes import Axes
 from matplotlib.ticker import FormatStrFormatter, MaxNLocator, MultipleLocator
 import numpy as np
@@ -37,7 +36,7 @@ def cluster_map_rows(
     maps: pd.DataFrame, name_col: str, value: str, groups: Mapping[str, Mapping[str, Any]]
 ) -> list[tuple[str, pd.Series]]:
     """Parcel values inside the clusters that pass, for each labelled group of map rows."""
-    passed = maps.loc[cluster_passes(maps, p_col="cluster_p", q_col="cluster_q_fdr")]
+    passed = maps.loc[maps[["cluster_p", "cluster_q_fdr"]].lt(const.FDR_ALPHA).all(axis=1)]
     return [
         (label, filter_rows(passed, **eq).set_index(name_col)[value])
         for label, eq in groups.items()
@@ -93,7 +92,7 @@ def draw_cluster_bars(ax: Axes, clusters_df: pd.DataFrame, colors: dict[str, str
     """Draw horizontal significance bars along the axes bottom for FDR-passing clusters."""
     if clusters_df.empty:
         return
-    sig = clusters_df.loc[cluster_passes(clusters_df)]
+    sig = clusters_df.loc[clusters_df["passed"]]
     ymin, ymax = ax.get_ylim()
     span = ymax - ymin if ymax > ymin else 1.0
     for row_i, (contrast, col) in enumerate(colors.items()):

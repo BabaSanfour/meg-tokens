@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from coco_pipe.dim_reduction import apply_pca_score_baseline, cluster_passes, window_mask
+from coco_pipe.dim_reduction import apply_pca_score_baseline, window_mask
 from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
@@ -32,7 +32,7 @@ from meg_tokens.reports import state_space as ss_plot, style, surface
 
 def _cluster_values(table: pd.DataFrame, value: str) -> pd.Series:
     """Values for member pairs of clusters meeting both significance criteria."""
-    pairs = table.loc[cluster_passes(table)].sort_values("p_cluster")
+    pairs = table.loc[table["passed"]].sort_values("p_cluster")
     pairs = pairs.assign(pairs=pairs["pairs"].astype("string").str.split(";")).explode("pairs")
     return pairs.drop_duplicates("pairs").set_index("pairs")[value]
 
