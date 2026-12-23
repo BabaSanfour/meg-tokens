@@ -44,18 +44,20 @@ def cluster_map_rows(
 
 
 def component_label(naming_df: pd.DataFrame, band: str, comp: int) -> tuple[str, float]:
-    """Return formatted title (e.g. ``'β PC1 "urgency"'``) and display sign."""
+    """Return formatted title (e.g. ``'β PC2 "choice/evidence"'``) and display sign."""
     sub = filter_rows(naming_df, band=band, component=comp)
     labels = [
-        f'"{lbl}"'
+        lbl
         for lbl in filter_rows(sub, gate_status="primary")["assigned_quoted_label"]
         .dropna()
         .astype(str)
         if lbl
     ]
-    title = " ".join([f"{style.BAND_SYMBOLS.get(band, band)} PC{comp}", " / ".join(labels)])
+    title = f"{style.BAND_SYMBOLS.get(band, band)} PC{comp}"
+    if labels:
+        title += f' "{"/".join(labels)}"'
     sign = float(sub["display_sign"].iloc[0]) if not sub.empty else 1.0
-    return title.strip(), sign
+    return title, sign
 
 
 def replicated_pairs(naming_df: pd.DataFrame) -> list[tuple[str, int]]:
