@@ -661,6 +661,7 @@ def _cell_component_gates(ctx: _CellContext, emitter: _TableEmitter) -> dict[str
         "parcel_df": parcel_df,
         "urg_df": urg_df,
         "choice_df": choice_df,
+        "choice_pre_df": choice_pre_df,
     }
 
 
@@ -828,6 +829,7 @@ def _cell_evidence_and_naming(
         gate,
         evidence_slopes,
         gates["signs"],
+        gates["choice_pre_df"],
         reference_naming=reference_naming,
     )
     emitter.emit("components", "naming_criteria.tsv", naming_df)
