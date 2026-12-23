@@ -795,7 +795,7 @@ def choice_evidence_tests_figure(
     Draws nothing when no component carries either name.
     """
     named = ss_plot.filter_rows(naming, gate_status="primary")
-    ce_named = named.loc[named["assigned_quoted_label"].isin(("choice", "evidence"))]
+    ce_named = named.loc[named["candidate_label"].isin(("choice", "evidence"))]
     pairs = ss_plot.replicated_pairs(ce_named) if not ce_named.empty else []
     if not pairs:
         return ()
