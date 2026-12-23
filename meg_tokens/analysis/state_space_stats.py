@@ -517,10 +517,14 @@ def build_naming_criteria(
     alignment: pd.DataFrame,
     evidence: pd.DataFrame | None,
     display_signs: Mapping[tuple[str, int], float],
+    pre_movement: pd.DataFrame,
     *,
     reference_naming: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Name the highest-ranked passer of each test within each band."""
+    """Name the highest-ranked passer of each test within each band.
+
+    A "choice" passer whose Right minus Left does not pass before commitment is named "movement".
+    """
     anat_s = anat_df.sort_values(["weight_sq_share", "region_group"], ascending=[False, True])
     top3_by = anat_s.groupby(["band", "component"])["region_group"].apply(
         lambda s: set(s.head(const.TOP_ANAT_SECTIONS_K))
@@ -583,6 +587,14 @@ def build_naming_criteria(
         df.loc[rk.index, "rank_among_passers"] = np.arange(1, len(rk) + 1)
         df.loc[rk.index, "gate_status"] = "secondary_passer"
         df.loc[rk.index[0], ["gate_status", "assigned_quoted_label"]] = ["primary", label]
+    if not pre_movement.empty:
+        late = pre_movement.query("lock == 'decision' and not choice_rl_pass")
+        is_late = pd.MultiIndex.from_frame(df[["band", "component"]]).isin(
+            pd.MultiIndex.from_frame(late[["band", "component"]])
+        )
+        df.loc[is_late & df["assigned_quoted_label"].eq("choice"), "assigned_quoted_label"] = (
+            "movement"
+        )
     return df.drop(columns=["evr", "rank_t"])
 
 

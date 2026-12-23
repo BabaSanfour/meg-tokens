@@ -31,6 +31,7 @@ from meg_tokens.behavior.math.regression import firth_logistic
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
 from meg_tokens.meg.band_power import decimate_complete
+from meg_tokens.reports import state_space as ss_plot
 
 N_SUB, S, CELL, REPLICATED = 8, np.arange(8), "dss_sloreta", {"beta": [1, 2, 3]}
 TIMES = {"enter": np.linspace(-1.0, 0.0, 21), "decision": np.linspace(-0.8, 0.2, 11)}
@@ -139,7 +140,7 @@ def _synthetic_evidence_tables(
     return ev_cv, ev_slopes, ev_curves
 
 
-def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
+def analysis_tables(rl_shift: float = 0.0, *, late_choice: bool = False) -> dict[str, Any]:
     """Tables and HDF5 payloads for PC1 ("choice"), PC2 ("urgency") and PC3 ("evidence")."""
     recs = records(rl_shift)
     tr, projs = recs[0]["enter_trials"], _synthetic_lock_projections(recs)
@@ -148,6 +149,9 @@ def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
     c12["times"] = TIMES["enter"]
     urg = ss.evaluate_urgency_gate(CELL, {"beta": c12}, single_lock(recs, "enter"), REPLICATED)
     choice = ss.evaluate_choice_gate_terms({"beta": ent}, REPLICATED)
+    pre_ch = ss.evaluate_choice_pre_movement_terms({"beta": ent}, {"beta": dec}, REPLICATED, choice)
+    if late_choice:
+        pre_ch.loc[pre_ch["lock"].eq("decision"), "choice_rl_pass"] = False
     signs = ss.compute_display_signs(urg, choice)
     cols = [
         "band",
@@ -167,7 +171,9 @@ def analysis_tables(rl_shift: float = 0.0) -> dict[str, Any]:
     t_cols = ["band", "target_type", "target"]
     tgts = pd.DataFrame([("beta", "component", c) for c in (1, 2, 3)], columns=t_cols)
     ev_cv, ev_slopes, ev_curves = _synthetic_evidence_tables(recs, tr, tgts, signs)
-    naming = ss.build_naming_criteria(CELL, rep, anat, parcel, urg, choice, align, ev_slopes, signs)
+    naming = ss.build_naming_criteria(
+        CELL, rep, anat, parcel, urg, choice, align, ev_slopes, signs, pre_ch
+    )
     trials = ss.trial_scores(recs, {"beta": [2]}, signs, choice_components={"beta": [1]})
     urg_tr, ch_tr = trials.loc[trials["urgency"]], trials.loc[trials["choice"]]
     commit_reg, slopes = ss.compute_commitment_dt_regression(CELL, urg_tr)
@@ -233,6 +239,13 @@ def test_naming_assigns_planted_passers(rl_shift: float, pc2_status: str):
         ("evidence", ["gate_unmet", "gate_unmet", "primary"]),
     ):
         assert naming.query("candidate_label == @label")["gate_status"].tolist() == expected
+    assert ss_plot.component_label(naming, "beta", 1)[0] == 'β PC1 "choice"'
+    late = analysis_tables(rl_shift, late_choice=True)["components/naming_criteria"]
+    assert ss_plot.component_label(late, "beta", 1)[0] == 'β PC1 "movement"'
+    changed = naming.compare(late)
+    assert list(changed.columns.get_level_values(0).unique()) == ["assigned_quoted_label"]
+    both = naming.assign(component=naming["component"].replace(3, 1))
+    assert ss_plot.component_label(both, "beta", 1)[0] == 'β PC1 "choice/evidence"'
 
 
 def test_fast_minus_slow_slopes_and_toward_chosen_exact():
