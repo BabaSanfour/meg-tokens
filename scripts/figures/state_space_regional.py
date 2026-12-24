@@ -809,14 +809,18 @@ def choice_evidence_tests_figure(
             row[1].sharey(row[0])
             for ax, period, label in zip(row, periods, labels):
                 curve = ss_plot.filter_rows(curves, period=period, **terms)
-                ax.axvspan(*const.TOKEN_RESPONSE_WINDOW_S, color=style.COMMIT_SPAN_SHADE, lw=0)
-                ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
                 plot_line(
                     curve["lag_s"],
                     curve["mean_beta"],
                     ss_plot.ci_errors(curve, "mean_beta"),
                     color=style.SPEED_COLORS["Slow"],
                     linewidth=1.2,
+                    reference_x=0.0,
+                    reference_y=0.0,
+                    reference_style=style.EVENT_LINE,
+                    reference_y_style=style.ZERO_LINE,
+                    span_x=const.TOKEN_RESPONSE_WINDOW_S,
+                    span_style={"color": style.COMMIT_SPAN_SHADE},
                     band_alpha=style.CI_BAND_ALPHA,
                     ax=ax,
                 )
@@ -832,8 +836,7 @@ def choice_evidence_tests_figure(
                 labels=tuple(label.capitalize().replace(" ", "\n") for label in labels),
                 p_col="p",
             )
-            for ax in row:
-                ax.axhline(0.0, color=style.ZERO_LINE_COLOR, lw=0.6, zorder=0)
+            row[2].axhline(0.0, zorder=0, **style.ZERO_LINE)
         for ax in axes[:, :2].flat:
             ax.set_xlabel("Time from token (s)")
         for ax, text in zip(axes.flat, "abcdef"):
@@ -892,10 +895,13 @@ def choice_evidence_periods_figure(
                     ss_plot.ci_errors(curve, "mean_beta"),
                     color=style.INK,
                     linewidth=None,
+                    reference_x=0.0,
+                    reference_y=0.0,
+                    reference_style=style.EVENT_LINE,
+                    reference_y_style=style.ZERO_LINE,
                     band_alpha=style.CI_BAND_ALPHA,
                     ax=ax,
                 )
-                ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
             # After every curve of the row, so that the bars share one height.
             for ax, period in zip(row, periods):
                 ss_plot.draw_cluster_bars(
@@ -912,8 +918,8 @@ def choice_evidence_periods_figure(
                 capsize=0,
                 ax=row[-1],
             )
+            row[-1].axhline(0.0, zorder=0, **style.ZERO_LINE)
             for ax in row:
-                ax.axhline(0.0, color=style.ZERO_LINE_COLOR, lw=0.6, zorder=0)
                 ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
             row[0].set_ylabel(f"{name}\ntoken slope (a.u.)")
             row[-1].set_ylabel(f"{name}\nlead slope (a.u.)")

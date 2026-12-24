@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import math
 from pathlib import Path
-from typing import Final, Iterator, Literal, Mapping, Sequence
+from typing import Any, Final, Iterator, Literal, Mapping, Sequence
 
 from coco_pipe.viz.base import panel_letter
 from matplotlib.axes import Axes
@@ -284,6 +284,12 @@ FEEDBACK_TEST_LABELS: Final[Mapping[str, str]] = {
     "beta_spd": "Slope on success prob.",
 }
 TOKEN_RESPONSE_LABELS: Final[tuple[str, str]] = ("before commitment", "after press")
+EVENT_LINE: Final[Mapping[str, Any]] = {"color": INK_MUTED, "linestyle": ":", "linewidth": 0.7}
+ZERO_LINE: Final[Mapping[str, Any]] = {
+    "color": ZERO_LINE_COLOR,
+    "linestyle": "-",
+    "linewidth": 0.6,
+}
 CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "pre": "Before\ncommitment",
     "post_premove": "Commitment\nto press",
