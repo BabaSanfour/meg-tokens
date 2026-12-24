@@ -8,6 +8,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from meg_tokens.core import constants as C
 from meg_tokens.io import (
@@ -17,6 +18,7 @@ from meg_tokens.io import (
     save_table,
     write_h5,
 )
+from meg_tokens.reports import surface
 from state_space import render_figures
 import state_space_regional as reg_fig
 from tests.test_state_space_analysis import SOURCES, analysis_tables, regional_tables
@@ -39,7 +41,6 @@ EXPECTED_PDF_STEMS = {
     "choice_commit_vs_dt",
     "secondary_passers",
     "visual_check_sheet",
-    "toward_chosen_errors",
     "evidence_lag_profiles",
     "visual_stimulus_lateralization",
     "lateralization_half_peak_vs_dt",
@@ -59,6 +60,7 @@ EXPECTED_PDF_STEMS = {
     "wholecortex_kernel_drop",
     "sentinel_token_kernels",
     "choice_evidence_tests",
+    "choice_evidence_periods",
     "commitment_timing_scatter",
     "wholecortex_timing_slopes",
 }
@@ -253,17 +255,26 @@ def _write_commit_dt_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
         save_table(layout.table("lateralization", filename), pd.DataFrame(rows, columns=cols))
 
 
-def test_every_figure_is_drawn(tmp_path: Path) -> None:
-    steps_root, analysis_root = tmp_path / "steps", tmp_path / "analysis"
-    steps, layout = StateSpaceLayout(steps_root), StateSpaceAnalysisLayout(analysis_root)
-    _write_synthetic_steps(steps, layout, steps_root)
-    for path, val in {**analysis_tables(), **regional_tables()}.items():
+def _write_analysis_tables(layout: StateSpaceAnalysisLayout) -> None:
+    tables = {**analysis_tables(), **regional_tables()}
+    naming = tables["components/naming_criteria"]
+    # PC1 carries both "choice" and "evidence", like the named components of the real data.
+    swap = naming["component"].where(naming["candidate_label"].ne("evidence"))
+    naming["component"] = swap.fillna(naming["component"].replace({1: 3, 3: 1})).astype(int)
+    for path, val in tables.items():
         if path.startswith("_") or (isinstance(val, pd.DataFrame) and val.empty):
             continue
         if isinstance(val, pd.DataFrame):
             save_table(layout.table(*f"{path}.tsv".split("/")), val)
         else:
             write_h5(layout.table(*path.split("/")), val, {"cell": "dss_sloreta"})
+
+
+def test_every_figure_is_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    steps_root, analysis_root = tmp_path / "steps", tmp_path / "analysis"
+    steps, layout = StateSpaceLayout(steps_root), StateSpaceAnalysisLayout(analysis_root)
+    _write_synthetic_steps(steps, layout, steps_root)
+    _write_analysis_tables(layout)
     _write_evidence_figure_tables(layout)
     _write_lateralization_figure_tables(layout)
     _write_commit_dt_figure_tables(layout)
@@ -272,7 +283,8 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
     lh = (rr_lh, tris, np.array([0, 0, 0, 1], np.int32), sulc)
     rh = (rr_lh + [3.0, 0, 0], tris, np.array([2, 2, 2, 3], np.int32), sulc)
 
-    written = render_figures(analysis_root, steps_root, surfaces=(lh, rh))
+    monkeypatch.setattr(surface, "load_fsaverage_surfaces", lambda *_: (lh, rh))
+    written = render_figures(analysis_root, steps_root, subjects_dir=tmp_path)
 
     assert {p.stem for p in written if p.suffix == ".pdf"} == EXPECTED_PDF_STEMS
     assert any(p.name == "visual_check_sheet.tsv" for p in written)
@@ -282,11 +294,7 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
 def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
     analysis_root = tmp_path / "analysis"
     layout = StateSpaceAnalysisLayout(analysis_root)
-    for path, val in {**analysis_tables(), **regional_tables()}.items():
-        if path.startswith("_") or (isinstance(val, pd.DataFrame) and val.empty):
-            continue
-        if isinstance(val, pd.DataFrame):
-            save_table(layout.table(*f"{path}.tsv".split("/")), val)
+    _write_analysis_tables(layout)
     naming = load_table(layout.table("components", "naming_criteria.tsv"))
     rr_lh = np.array([[-2.0, 0, 0], [-1.0, 1, 0], [-1.0, 0, 1], [-2.0, 1, 1]])
     tris = np.array([[0, 1, 2], [1, 2, 3]], np.int32)
@@ -302,6 +310,7 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
             *reg_fig.wholecortex_kernel_drop_figure(layout, out, surfaces, SOURCES["beta"]),
             *reg_fig.sentinel_token_kernels_figure(layout, out),
             *reg_fig.choice_evidence_tests_figure(layout, naming, out),
+            *reg_fig.choice_evidence_periods_figure(layout, naming, out),
             *reg_fig.commitment_timing_scatter_figure(layout, out),
             *reg_fig.wholecortex_timing_slopes_figure(layout, out, surfaces, SOURCES["beta"]),
         ]
@@ -311,6 +320,7 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
         "wholecortex_kernel_drop",
         "sentinel_token_kernels",
         "choice_evidence_tests",
+        "choice_evidence_periods",
         "commitment_timing_scatter",
         "wholecortex_timing_slopes",
     }

@@ -900,14 +900,25 @@ def _cell_commitment_dt(
     signs: dict[tuple[str, int], float],
     emitter: _TableEmitter,
 ) -> tuple[pd.DataFrame, dict[str, str]]:
-    """Emit urgency Fast-vs-Slow, commitment-DT slopes, and toward-chosen error tables."""
+    """Emit urgency Fast-vs-Slow and commitment-DT slope tables."""
     primary = naming_df.loc[naming_df["gate_status"].eq("primary")]
-    named = {
-        label: stats.components_by_band(primary.query("candidate_label == @label"), ctx.bands)
-        for label in ("urgency", "choice")
-    }
-    urgency_named = named["urgency"] if ctx.cell in const.FAST_SLOW_CELLS else {}
-    choice_named = named["choice"] if ctx.full else {}
+    urgency_named: dict[str, list[int]] = {}
+    if ctx.cell in const.FAST_SLOW_CELLS:
+        main_naming, matches = (
+            load_table(require_file(ctx.layout.table("components", name, cell), purpose=name))
+            for name, cell in (
+                ("naming_criteria.tsv", const.DEFAULT_STATE_SPACE_CELL),
+                ("replication_summary.tsv", ctx.cell),
+            )
+        )
+        urgency_named = stats.components_by_band(
+            stats.matched_components(main_naming, matches, "urgency"), ctx.bands
+        )
+    choice_named = (
+        stats.components_by_band(primary.query("candidate_label == 'choice'"), ctx.bands)
+        if ctx.full
+        else {}
+    )
     trials = pd.DataFrame()
     if any(urgency_named.values()) or any(choice_named.values()):
         trials = stats.trial_scores(
@@ -951,25 +962,12 @@ def _cell_commitment_dt(
         reg, slopes = stats.compute_commitment_dt_regression(
             ctx.cell, choice_trials, time_shift_s=ctx.shift_s, toward_chosen=True
         )
-        errors, curves = stats.compute_toward_chosen_errors(
-            choice_trials,
-            _iter_subject_locks(ctx.steps, ctx.subjects, ("decision",), ctx.ss.top_k),
-            signs,
-            time_shift_s=ctx.shift_s,
-        )
-        emitter.emit("timecourses", "toward_chosen_errors.tsv", errors)
         emitter.emit("timecourses", "toward_chosen_commit_vs_dt.tsv", reg)
         emitter.emit("timecourses", "toward_chosen_commit_vs_dt_slopes.tsv", slopes)
         emitter.emit(
             "timecourses",
             "toward_chosen_commit_dt_fifths.tsv",
             stats.toward_chosen_fifths(choice_trials),
-        )
-        emitter.emit_h5(
-            "timecourses",
-            "toward_chosen_error_curves.h5",
-            curves,
-            {"cell": ctx.cell, "time_shift_s": ctx.shift_s},
         )
     return primary, first_condition
 

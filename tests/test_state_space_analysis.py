@@ -175,7 +175,6 @@ def analysis_tables(rl_shift: float = 0.0, *, late_choice: bool = False) -> dict
     urg_tr, ch_tr = trials.loc[trials["urgency"]], trials.loc[trials["choice"]]
     commit_reg, slopes = ss.compute_commitment_dt_regression(CELL, urg_tr)
     ch_reg, ch_slopes = ss.compute_commitment_dt_regression(CELL, ch_tr, toward_chosen=True)
-    err_tbl, err_h5 = ss.compute_toward_chosen_errors(ch_tr, single_lock(recs, "decision"), signs)
     sep = ss.compute_separation_scaling({"beta": dec}, naming)
     # Fast and Slow condition means differ by 3 +/- 0.3 from 0 to 0.2 s only.
     t, fit = np.arange(-3, 5) / 10.0, np.zeros((12, 4, 8, 1))
@@ -201,8 +200,6 @@ def analysis_tables(rl_shift: float = 0.0, *, late_choice: bool = False) -> dict
         "timecourses/toward_chosen_commit_vs_dt": ch_reg,
         "timecourses/toward_chosen_commit_vs_dt_slopes": ch_slopes,
         "timecourses/toward_chosen_commit_dt_fifths": ss.toward_chosen_fifths(ch_tr),
-        "timecourses/toward_chosen_errors": err_tbl,
-        "timecourses/toward_chosen_error_curves.h5": err_h5,
         "timecourses/separation_scaling": sep,
         "trajectories/class_paths_3d_axes": paths_axes,
         "trajectories/class_paths_3d.h5": paths_h5,
@@ -263,15 +260,6 @@ def test_fast_minus_slow_slopes_and_toward_chosen_exact():
     ch, cb = ch.set_index("outcome"), (1.0 + 0.1 * S).mean()
     ch_out = ["commit_level", "press_level", "commit_minus_press"]
     assert ch.loc[ch_out, "mean_beta_log_dt"].tolist() == pytest.approx([cb, 0.0, cb], abs=1e-9)
-    err = tables["timecourses/toward_chosen_errors"].set_index("set_or_contrast")
-    diffs = -(0.8 + 0.02 * S)
-    row = err.loc["evidence_against_choice_minus_correct"]
-    p_err = stats.ttest_1samp(diffs, 0.0).pvalue
-    assert [row["mean"], row["p"]] == pytest.approx([diffs.mean(), p_err], rel=1e-6)
-    assert err.loc["evidence_against_choice", "median_dt_s"] == pytest.approx(0.85, abs=1e-9)
-    h5 = tables["timecourses/toward_chosen_error_curves.h5"]["beta/pc1"]
-    diff_c = h5["curve_evidence_against_choice"] - h5["curve_correct"]
-    np.testing.assert_allclose(diff_c, np.broadcast_to(diffs[:, None], diff_c.shape), atol=1e-9)
 
 
 def test_evidence_cv_r2_and_lateralization_exact():
@@ -515,6 +503,7 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
         "post": np.full((N_SUB, n_lag, 3), 0.5),
         "post_premove": np.full((N_SUB, n_lag, 3), 0.5),
         "after_press_slow": np.full((N_SUB, n_lag, 3), 0.1),
+        "pre_slow": np.full((N_SUB, n_lag, 3), 1.0) + 0.05 * S[:, None, None],
     }
     pc_lead = {
         "pre": np.full((N_SUB, n_lag, 3), 0.4) + 0.02 * S[:, None, None],
@@ -1150,7 +1139,7 @@ def test_choice_versus_evidence_four_planted_types_exact():
         for s in S
     ]
     pc_stacked = {
-        "betas": {p: np.stack([r["betas"][p] for r in pc_subs]) for p in C.TOKEN_KERNEL_PERIODS},
+        "betas": {p: np.stack([r["betas"][p] for r in pc_subs]) for p in events["periods"]},
         "lead_betas": {
             p: np.stack([r["lead_betas"][p] for r in pc_subs]) for p in C.TOKEN_KERNEL_PERIODS
         },

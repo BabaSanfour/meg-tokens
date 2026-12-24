@@ -26,6 +26,7 @@ from meg_tokens.behavior.math.inference import (
     ols_beta,
     one_sample_array_statistics,
     root_mean_square,
+    subject_summary_row,
     within_participant_ci95,
 )
 from meg_tokens.behavior.math.probability import TOTAL_TOKENS
@@ -90,7 +91,7 @@ def prepare_token_events(
     trial_rows: list[int] = []
     token_s: list[float] = []
     design_rows: list[list[float]] = []
-    period_flags: dict[str, list[bool]] = {p: [] for p in const.TOKEN_KERNEL_PERIODS}
+    period_flags: dict[str, list[bool]] = {p: [] for p in (*const.TOKEN_KERNEL_PERIODS, "pre_slow")}
     n_epoch_excluded = 0
     for row_idx in usable_rows:
         row = joined.iloc[row_idx]
@@ -119,6 +120,7 @@ def prepare_token_events(
                 [float(d_signed[k]), hand_sign, float(lead_before[k]), float(is_fast), *follow]
             )
             period_flags["pre"].append(e_k < commit_rel)
+            period_flags["pre_slow"].append((not is_fast) and e_k < commit_rel)
             period_flags["post"].append(e_k >= commit_rel)
             period_flags["post_premove"].append(
                 commit_rel <= e_k <= -const.TOKEN_KERNEL_PREMOVE_MARGIN_S
@@ -223,8 +225,7 @@ def subject_token_kernels(
     n_events: dict[str, int] = {}
     n_corr_excluded: dict[str, int] = {}
     columns: int | tuple[int, int] = (0, 2) if include_lead else 0
-    for period in const.TOKEN_KERNEL_PERIODS:
-        p_mask = events["periods"][period]
+    for period, p_mask in events["periods"].items():
         if not p_mask.any():
             betas[period] = np.full((n_lags, n_targets), np.nan, dtype=float)
             if include_lead:
@@ -421,6 +422,60 @@ def _pc_choice_evidence_rows(
     return rows
 
 
+def _pc_token_response_tables(
+    pc_by_band: Mapping[str, Mapping[str, Any]], lags: np.ndarray, inputs: KernelInputs
+) -> dict[str, pd.DataFrame]:
+    """Token slope in Slow blocks before estimated commitment and after the press.
+
+    Curves with within-participant 95% CIs over the two periods; each participant's mean over
+    ``TOKEN_RESPONSE_WINDOW_S``; and the group mean of each period and of their paired difference.
+    """
+    window = window_mask(lags, const.TOKEN_RESPONSE_WINDOW_S, tol=const.WINDOW_TOL_S)
+    before, after = const.TOKEN_RESPONSE_PERIODS
+    curves: list[pd.DataFrame] = []
+    participants: list[pd.DataFrame] = []
+    tests: list[dict[str, Any]] = []
+    for band, comps in inputs.replicated.items():
+        if band not in pc_by_band:
+            continue
+        for comp in map(int, comps):
+            head = {"band": band, "component": comp}
+            sign = inputs.display_signs.get((band, comp), 1.0)
+            betas = {
+                p: sign * pc_by_band[band]["betas"][p][..., comp - 1]
+                for p in const.TOKEN_RESPONSE_PERIODS
+            }
+            half = within_participant_ci95(np.stack(list(betas.values()), axis=1))
+            for (period, values), ci in zip(betas.items(), half, strict=True):
+                mean = finite_mean(values, axis=0)
+                curves.append(
+                    pd.DataFrame(
+                        {
+                            **head,
+                            "period": period,
+                            "lag_s": lags,
+                            "mean_beta": mean,
+                            "ci95_low": mean - ci,
+                            "ci95_high": mean + ci,
+                        }
+                    )
+                )
+            means = {p: finite_mean(values[:, window], axis=1) for p, values in betas.items()}
+            participants.append(pd.DataFrame({**head, "subject": inputs.subjects, **means}))
+            for name, arms in (
+                (before, (means[before],)),
+                (after, (means[after],)),
+                (f"{before}_minus_{after}", (means[before], means[after])),
+            ):
+                row = subject_summary_row(*arms, mean_key="mean", include_q_fdr=False)
+                tests.append({**head, "period_or_contrast": name, **row})
+    return {
+        "pc_token_response_curves": pd.concat(curves, ignore_index=True),
+        "pc_token_response_participants": pd.concat(participants, ignore_index=True),
+        "pc_token_response_tests": pd.DataFrame(tests),
+    }
+
+
 def _pc_kernel_outputs(
     pc_by_band: Mapping[str, Mapping[str, Any]],
     lags: np.ndarray,
@@ -558,10 +613,12 @@ def token_kernel_tables(
 
     pc_clusters = pd.DataFrame()
     ce_tests = pd.DataFrame()
+    response: dict[str, pd.DataFrame] = {}
     if pc_by_band and inputs.replicated:
         pc_out = _pc_kernel_outputs(pc_by_band, lags, drop_mask, inputs, cluster_kw)
         pc_clusters = pc_out["pc_clusters"]
         ce_tests = pc_out["choice_evidence"]
+        response = _pc_token_response_tables(pc_by_band, lags, inputs)
         curves.extend(pc_out["curves"])
         scalars.extend(pc_out["scalars"])
 
@@ -597,6 +654,7 @@ def token_kernel_tables(
         "participant_kernel_drop": pd.concat(drops, ignore_index=True),
         "sentinel_kernels": sentinel_df,
         "pc_choice_evidence_tests": ce_tests,
+        **response,
     }
 
 

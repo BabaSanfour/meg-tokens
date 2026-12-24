@@ -14,14 +14,14 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from coco_pipe.dim_reduction import window_mask
+from coco_pipe.dim_reduction import smooth_trajectory, window_mask
+from coco_pipe.viz.base import panel_letter, plot_heatmap, plot_line
 import matplotlib
 from matplotlib.axes import Axes
 from matplotlib.colors import LogNorm, Normalize
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import MaxNLocator
-from matplotlib.transforms import ScaledTranslation, blended_transform_factory
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -57,10 +57,11 @@ def _component_grid(
     draw: Any,
     key: Sequence[Any],
     *,
+    event: str,
     xticks: Sequence[float],
     press_s: float | None = None,
 ) -> tuple[Path, Path]:
-    """One small plot per replicated component, 5 per row, dotted line at time 0.
+    """One small plot per replicated component, 5 per row, dotted line at time 0 (``event``).
 
     press_s, when given, shades commitment to press (time 0 at estimated commitment).
     """
@@ -86,8 +87,8 @@ def _component_grid(
             ax.yaxis.set_major_locator(
                 MaxNLocator(nbins=5, steps=(1, 2, 5, 10), integer=True, min_n_ticks=3)
             )
-        fig.supxlabel("Time (s)", fontsize=plt.rcParams["axes.labelsize"])
-        fig.supylabel("Score (a.u.)", fontsize=plt.rcParams["axes.labelsize"])
+        fig.supxlabel(f"Time from {event} (s)")
+        fig.supylabel("Score (a.u.)")
         handles = list(key)
         if press_s is not None:
             handles.append(
@@ -97,35 +98,12 @@ def _component_grid(
         return style.save_panel(fig, out_dir, stem)
 
 
-def _letter(fig: Any, ax: Axes, text: str, x: float | None = None) -> None:
-    """7 pt bold lowercase panel letter, level with the axes top.
-
-    x=None puts the letter at the (sub)figure's left edge; a number is a fraction of the axes
-    width (negative: left of the axes).
-    """
-    x_transform = fig.transSubfigure if x is None else ax.transAxes
-    transform = blended_transform_factory(x_transform, ax.transAxes)
-    ann = fig.text(0.0 if x is None else x, 1.0, text, transform=transform)
-    ann.set(fontsize=7, fontweight="bold", va="bottom", ha="left", in_layout=False)
-
-
-def _row_colorbar(sub: Any, ax: Axes, im: Any, label: str) -> Any:
-    """Colour bar 0.08 in wide, 0.06 in right of ax, as tall as ax (same size for b and c)."""
-    fig = sub.figure
-    # x in inches from the axes' right edge, y in axes fractions.
-    x_inches = fig.dpi_scale_trans + ScaledTranslation(1, 0, ax.transAxes)
-    cax = ax.inset_axes(
-        (0.06, 0.0, 0.08, 1.0), transform=blended_transform_factory(x_inches, ax.transAxes)
-    )
-    return sub.colorbar(im, cax=cax, label=label)
-
-
 def _draw_replication(sub: Any, layout: Layout, steps_root: str | Path) -> np.ndarray:
     """Split-half replication (200 splits) per band (columns) for each 2 × 2 method (rows)."""
     cells, bands = const.FULL_STATE_SPACE_CELLS, const.BAND_NAMES
     gates = (const.SPLIT_HALF_MEDIAN_MIN, const.SPLIT_HALF_Q05_MIN)
     axes = sub.subplots(len(cells), len(bands), squeeze=False)
-    sub.supylabel("Split-half |cos|", fontsize=plt.rcParams["axes.labelsize"])
+    sub.supylabel("Split-half |cos|")
     for row_i, cell in enumerate(cells):
         steps = layout.steps_layout(cell, base_steps_root=steps_root)
         cell_sum = load_table(steps.pca_summary())
@@ -134,7 +112,7 @@ def _draw_replication(sub: Any, layout: Layout, steps_root: str | Path) -> np.nd
             arr = read_pca_replication(steps, band)
             ax = axes[row_i, col_i]
             for g_val in gates:
-                ax.axhline(g_val, color=style.INK_MUTED, ls="--", lw=0.6)
+                ax.axhline(g_val, color=style.INK, ls="--", lw=0.6)
             for pos, row in enumerate(b_df.itertuples(index=False), 1):
                 x_j = pos + np.linspace(-0.14, 0.14, arr.shape[0])
                 ax.scatter(x_j, arr[:, pos - 1], s=3, color=style.INK_MUTED, alpha=0.35, lw=0)
@@ -150,10 +128,9 @@ def _draw_replication(sub: Any, layout: Layout, steps_root: str | Path) -> np.nd
             ax.text(
                 0.03,
                 0.04,
-                f"PR {pr:.1f}",
+                f"Effective dim. {pr:.1f}",
                 ha="left",
                 va="bottom",
-                color=style.INK_SECONDARY,
                 transform=ax.transAxes,
             )
             if row_i == 0:
@@ -165,7 +142,6 @@ def _draw_replication(sub: Any, layout: Layout, steps_root: str | Path) -> np.nd
                     textcoords="offset points",
                     ha="center",
                     va="bottom",
-                    fontsize=plt.rcParams["axes.titlesize"],
                     fontweight="bold",
                 )
             ax.set(
@@ -179,78 +155,66 @@ def _draw_replication(sub: Any, layout: Layout, steps_root: str | Path) -> np.nd
     return axes
 
 
-def _agreement_matrix(
-    layout: Layout, pairs: Sequence[tuple[str, int]], cells: Sequence[str]
-) -> tuple[list[str], np.ndarray]:
-    """|cos| of each main-cell component (rows) with its match in every other cell (columns)."""
-    cell_frames = {
-        c: df
-        for c in cells
-        if c != const.DEFAULT_STATE_SPACE_CELL
-        and (p := layout.table("components", "replication_summary.tsv", c)).is_file()
-        and not (df := load_table(p)).empty
-    }
-    # The other 2 × 2 methods first, then the two checks (stable sort keeps the run order).
-    others = sorted(cell_frames, key=lambda c: c not in const.FULL_STATE_SPACE_CELLS)
-    mat = np.full((max(len(pairs), 1), max(len(others), 1)), np.nan, dtype=float)
-    for c_i, cell in enumerate(others):
-        for r_i, (band, comp) in enumerate(pairs):
-            match = ss_plot.filter_rows(cell_frames[cell], band=band, component=comp)
-            if not match.empty:
-                mat[r_i, c_i] = float(match["matched_abs_cos"].iloc[0])
-    return others, mat
-
-
 def _draw_agreement(
-    sub: Any,
-    ax: Axes,
-    naming_df: pd.DataFrame,
-    pairs: Sequence[tuple[str, int]],
-    others: Sequence[str],
-    mat: np.ndarray,
+    ax: Axes, layout: Layout, pairs: Sequence[tuple[str, int]], cells: Sequence[str]
 ) -> None:
-    """Agreement of the main analysis's components (rows) with each other analysis."""
-    im = ax.imshow(mat, aspect="auto", cmap="Blues", vmin=0.5, vmax=1.0)
-    for r_i, c_i in np.argwhere(np.isfinite(mat)):
-        # On "Blues", white text reads better than black above |cos| 0.85.
-        ax.text(
-            c_i,
-            r_i,
-            f"{mat[r_i, c_i]:.2f}",
-            ha="center",
-            va="center",
-            color=style.SURFACE if mat[r_i, c_i] > 0.85 else style.INK,
-        )
-    n_full = sum(c in const.FULL_STATE_SPACE_CELLS for c in others)
-    if 0 < n_full < len(others):
-        ax.axvline(n_full - 0.5, color=style.SURFACE, lw=3)
-    ax.set(
-        yticks=range(len(pairs)),
-        yticklabels=[ss_plot.component_label(naming_df, b, c)[0] for b, c in pairs],
-        xticks=range(len(others)),
-        title="Loading |cos| with the main analysis",
+    """|cos| of each main-cell component (rows) with its match in every other cell (columns)."""
+    tables = {
+        cell: ss_plot.load_rows(layout.table("components", "replication_summary.tsv", cell))
+        for cell in const.ROBUSTNESS_CELLS
+        if cell in cells
+    }
+    # Cells whose analysis has not run yet have no table.
+    matches = {
+        style.STATE_SPACE_CELL_LABELS[cell]: table.set_index(["band", "component"])[
+            "matched_abs_cos"
+        ].reindex(pairs)
+        for cell, table in tables.items()
+        if not table.empty
+    }
+    if not matches:
+        ax.set_axis_off()
+        return
+    plot_heatmap(
+        pd.DataFrame(matches),
+        y_labels=[ss_plot.component_name(*pair) for pair in pairs],
+        cmap="Blues",
+        vmin=0.5,
+        vmax=1.0,
+        colorbar_label="Loading |cos| with DSS × sLORETA",
+        ax=ax,
     )
-    ax.set_xticklabels(
-        [style.STATE_SPACE_CELL_LABELS[c] for c in others],
-        rotation=30,
-        ha="right",
-        rotation_mode="anchor",
+    # White line between the other 2 × 2 methods and the two checks of the main analysis.
+    n_checks = sum(
+        style.STATE_SPACE_CELL_LABELS[c] in matches for c in const.GROUP_STATE_SPACE_CELLS
     )
-    _row_colorbar(sub, ax, im, "|cos|")
+    ax.axvline(len(matches) - n_checks - 0.5, color=style.SURFACE, lw=3)
 
 
-def _draw_anatomy(sub: Any, ax: Axes, layout: Layout, pairs: Sequence[tuple[str, int]]) -> None:
+def _draw_anatomy(ax: Axes, layout: Layout, pairs: Sequence[tuple[str, int]]) -> None:
     """Weight per region of each Glasser section, relative to the cortex average."""
-    anat_df = load_table(layout.table("components", "anatomical_loadings.tsv"))
-    sections = list(const.GLASSER_SECTIONS)
-    n_parcels = np.array([len(const.GLASSER_SECTIONS[sec]) for sec in sections], dtype=float)
+    n_parcels = pd.Series({name: len(rois) for name, rois in const.GLASSER_SECTIONS.items()})
     # Rows: components, in the same order as the agreement matrix; columns: sections.
-    mat = np.zeros((max(len(pairs), 1), len(sections)), dtype=float)
-    for r_i, (band, comp) in enumerate(pairs):
-        sub_df = ss_plot.filter_rows(anat_df, band=band, component=comp)
-        shares = dict(zip(sub_df["region_group"], sub_df["weight_sq_share"], strict=False))
-        mat[r_i] = [float(shares.get(sec, 0.0)) for sec in sections]
-    mat /= n_parcels / n_parcels.sum()
+    shares = (
+        load_table(layout.table("components", "anatomical_loadings.tsv"))
+        .pivot(index=["band", "component"], columns="region_group", values="weight_sq_share")
+        .reindex(index=pairs, columns=n_parcels.index)
+    )
+    # Doubling scale from the cortex average (1, white) up; values below 1 stay white.
+    ratio = (shares / (n_parcels / n_parcels.sum())).clip(lower=1.0)
+    plot_heatmap(
+        ratio,
+        x_labels=[style.GLASSER_SECTION_LABELS[name] for name in n_parcels.index],
+        y_labels=[ss_plot.component_name(*pair) for pair in pairs],
+        cmap="Blues",
+        norm=LogNorm(vmin=1.0, vmax=ratio.to_numpy().max()),
+        colorbar_label="Squared loading (× cortex average)",
+        ax=ax,
+    )
+    ax.tick_params(axis="y", labelleft=False)
+    cbar = ax.images[0].colorbar
+    cbar.set_ticks([1, 2, 4, 8], labels=["1", "2", "4", "8"])
+    cbar.minorticks_off()
     # Five section groups, in the order of const.GLASSER_SECTIONS: (name, number of sections).
     groups = (
         ("Visual", 5),
@@ -260,22 +224,11 @@ def _draw_anatomy(sub: Any, ax: Axes, layout: Layout, pairs: Sequence[tuple[str,
         ("Prefrontal", 4),
     )
     ends = np.cumsum([n for _, n in groups])
-    # Doubling scale from the cortex average (1, white) up; values below 1 stay white.
-    norm = LogNorm(vmin=1.0, vmax=max(float(mat.max()), 2.0))
-    im = ax.imshow(mat, aspect="auto", cmap="Blues", norm=norm)
     for end in ends[:-1]:
-        ax.axvline(end - 0.5, color=style.INK_SECONDARY, lw=0.6, ls=":")
-    ax.set(xticks=range(len(sections)), title="Weight per region vs cortex average")
-    ax.set_xticklabels(
-        [style.GLASSER_SECTION_LABELS[sec] for sec in sections],
-        rotation=45,
-        ha="right",
-        rotation_mode="anchor",
-    )
-    ax.tick_params(axis="y", labelleft=False)
+        ax.axvline(end - 0.5, color=style.INK, lw=0.6, ls=":")
     # Group names go below the section names: offset by the height of the tick labels.
-    renderer = sub.figure.canvas.get_renderer()
-    below_pt = ax.xaxis.get_tightbbox(renderer).height * 72 / sub.figure.dpi + 4
+    dpi = ax.figure.dpi
+    below_pt = ax.xaxis.get_tightbbox(ax.figure.canvas.get_renderer()).height * 72 / dpi + 4
     for (name, n), end in zip(groups, ends, strict=True):
         ax.annotate(
             name,
@@ -285,12 +238,7 @@ def _draw_anatomy(sub: Any, ax: Axes, layout: Layout, pairs: Sequence[tuple[str,
             textcoords="offset points",
             ha="center",
             va="top",
-            color=style.INK_SECONDARY,
         )
-    cbar = _row_colorbar(sub, ax, im, "× cortex average")
-    ticks = [t for t in (1, 2, 4, 8, 16) if t <= norm.vmax]
-    cbar.set_ticks(ticks, labels=[str(t) for t in ticks])
-    cbar.minorticks_off()
 
 
 def components_figure(
@@ -302,7 +250,6 @@ def components_figure(
 ) -> tuple[Path, Path]:
     """Supplementary figure: (a) replication, (b) agreement across analyses, (c) anatomy."""
     pairs = ss_plot.replicated_pairs(naming_df)
-    others, cos_mat = _agreement_matrix(layout, pairs, cells)
     with style.apply_paper_panel_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 7.6))
         fig.get_layout_engine().set(w_pad=0.08, h_pad=0.1)
@@ -310,11 +257,11 @@ def components_figure(
         axes_a = _draw_replication(top, layout, steps_root)
         # b and c share their rows: one row per replicated component, in the same order.
         ax_b, ax_c = bottom.subplots(1, 2, sharey=True, width_ratios=(1.0, 3.0))
-        _draw_agreement(bottom, ax_b, naming_df, pairs, others, cos_mat)
-        _draw_anatomy(bottom, ax_c, layout, pairs)
-        _letter(fig, axes_a[0, 0], "a")
-        _letter(bottom, ax_b, "b")
-        _letter(bottom, ax_c, "c", x=-0.04)
+        _draw_agreement(ax_b, layout, pairs, cells)
+        _draw_anatomy(ax_c, layout, pairs)
+        panel_letter(axes_a[0, 0], "a", offset=(0, 0), at_figure_edge=True)
+        panel_letter(ax_b, "b", offset=(0, 0), at_figure_edge=True)
+        panel_letter(ax_c, "c", offset=(-12, 0))
         return style.save_panel(fig, out_dir, "components")
 
 
@@ -322,23 +269,17 @@ def loading_maps_figure(
     layout: Layout,
     naming_df: pd.DataFrame,
     out_dir: Path,
+    surfaces: surface.CorticalSurfaces,
+    sources: Sequence[str],
     *,
     cell: str = const.DEFAULT_STATE_SPACE_CELL,
-    surfaces: surface.CorticalSurfaces | None = None,
-    subjects_dir: str | Path | None = None,
 ) -> list[Path]:
     """Supplementary figure: top-10% loading maps of the replicated components, two columns."""
     parcel_df = load_table(layout.table("components", "parcel_loadings.tsv", cell))
     pairs = ss_plot.replicated_pairs(naming_df)
     if not pairs or parcel_df.empty:
         return []
-    sources = parcel_df["source"].astype(str).drop_duplicates().tolist()
-    if surfaces is None:
-        if subjects_dir is None or not Path(subjects_dir).is_dir():
-            raise FileNotFoundError(
-                f"The cortical maps need the fsaverage subjects directory: {subjects_dir}"
-            )
-        surfaces = surface.load_fsaverage_surfaces(subjects_dir, sources)
+    weights = parcel_df.set_index(["band", "component", "source"])["weight"].sort_index()
     # Left column one row longer than the right; the colour bar takes the right's free row.
     n_rows, n_views = len(pairs) // 2 + 1, len(style.CORTICAL_VIEWS)
     with style.apply_paper_panel_style():
@@ -355,24 +296,18 @@ def loading_maps_figure(
                 side = "Left" if hemi == "lh" else "Right"
                 ax.set_title(
                     f"{side} {'medial' if medial else 'lateral'}",
-                    color=style.INK,
                     fontweight="bold",
                 )
             for r_i, (band, comp) in enumerate(chunk):
-                sub_df = ss_plot.filter_rows(parcel_df, band=band, component=comp)
-                title, sign = ss_plot.component_label(naming_df, band, comp)
-                w_map = dict(
-                    zip(sub_df["source"].astype(str), sign * sub_df["weight"], strict=False)
-                )
-                vals = np.array([float(w_map.get(s, np.nan)) for s in sources], dtype=float)
+                _, sign = ss_plot.component_label(naming_df, band, comp)
+                vals = sign * weights.loc[band, comp].reindex(sources)
                 surface.render_loading_views(axes[r_i], surfaces, vals, top_fraction=0.10)
                 label = axes[r_i, 0].text(
                     -0.05,
                     0.5,
-                    title,
+                    ss_plot.component_name(band, comp),
                     ha="right",
                     va="center",
-                    fontsize=plt.rcParams["ytick.labelsize"],
                     transform=axes[r_i, 0].transAxes,
                 )
                 # Right-column labels sit in the middle grid column, outside the layout.
@@ -385,6 +320,19 @@ def loading_maps_figure(
         cbar = fig.colorbar(sm, cax=cax, orientation="horizontal", label="Scaled loading")
         cbar.set_ticks((-1.0, 0.0, 1.0))
         return list(style.save_panel(fig, out_dir, "loading_maps"))
+
+
+def _display_scores(scores: np.ndarray, times: np.ndarray, band: str) -> np.ndarray:
+    """Scores to plot: gamma and high-gamma smoothed; clusters were tested without smoothing."""
+    if band not in ("gamma", "highgamma"):
+        return scores
+    return smooth_trajectory(scores, const.SMOOTH_SIGMAS_MS[0] / 1000.0, time=times)
+
+
+def _read_bands(steps: Steps, naming_df: pd.DataFrame, lock: str) -> dict[str, dict[str, Any]]:
+    """Projections of one lock for each band with a replicated component."""
+    bands = dict.fromkeys(band for band, _ in ss_plot.replicated_pairs(naming_df))
+    return {b: read_pca_band(steps, b, locks=(lock,), load_basis=False) for b in bands}
 
 
 def _draw_timecourse_panel(
@@ -401,18 +349,18 @@ def _draw_timecourse_panel(
     pca = pca_by_band[band]
     grp = pca["projections"]["decision"]
     f_idx, times = index_by_name(pca["fit_groups"]), grp["times"]
-    sc = sign * grp["fit_scores"][:, :, :, comp - 1]
+    sc = sign * _display_scores(grp["fit_scores"], times, band)[..., comp - 1]
     curves = [
         (
             sc[:, f_idx[f"{key}-{side}"]],
-            {"color": style.SPEED_COLORS[label], "ls": style.SIDE_LINESTYLES[side]},
+            {"color": style.SPEED_COLORS[label], "linestyle": style.SIDE_LINESTYLES[side]},
         )
         for key, label, side in conditions
     ]
     ss_plot.plot_condition_curves(ax, times, curves)
-    sub = ss_plot.filter_rows(clusters, band=band, component=comp)
-    if not sub.empty:
-        ss_plot.draw_cluster_bars(ax, sub.loc[sub["contrast"].isin(bar_colors)], bar_colors)
+    ss_plot.draw_cluster_bars(
+        ax, ss_plot.filter_rows(clusters, band=band, component=comp), bar_colors
+    )
 
 
 def timecourses_figure(
@@ -426,13 +374,9 @@ def timecourses_figure(
         for key in const.TASK_CONDITION_KEYS
         for side in const.SIDE_LABELS
     ]
-    pca_by_band = {
-        band: read_pca_band(steps, band, locks=("decision",), load_basis=False)
-        for band in dict.fromkeys(b for b, _ in ss_plot.replicated_pairs(naming_df))
-    }
     draw = partial(
         _draw_timecourse_panel,
-        pca_by_band=pca_by_band,
+        pca_by_band=_read_bands(steps, naming_df, "decision"),
         conditions=conditions,
         clusters=clusters,
         bar_colors=bar_colors,
@@ -447,22 +391,11 @@ def timecourses_figure(
         )
         for _, label, side in conditions
     ] + [
-        Line2D(
-            [],
-            [],
-            color=bar_colors["fast_minus_slow"],
-            lw=3.5,
-            solid_capstyle="butt",
-            label="Fast − Slow",
-        ),
-        Line2D(
-            [],
-            [],
-            color=bar_colors["right_minus_left"],
-            lw=3.5,
-            solid_capstyle="butt",
-            label="Right − Left",
-        ),
+        ss_plot.cluster_bar_key(bar_colors[contrast], label)
+        for contrast, label in (
+            ("fast_minus_slow", "Fast − Slow"),
+            ("right_minus_left", "Right − Left"),
+        )
     ]
     return _component_grid(
         naming_df,
@@ -470,9 +403,20 @@ def timecourses_figure(
         "timecourses",
         draw,
         key,
+        event="commitment",
         xticks=(-1.0, 0.0, 1.0, 2.0),
         press_s=press_s,
     )
+
+
+def _fifth_means(values: np.ndarray, names: Sequence[str]) -> np.ndarray:
+    """Mean of the Fast and Slow blocks, fastest to slowest fifth on the second axis."""
+    idx = index_by_name(names)
+    fast, slow = (
+        values[:, [idx[f"{key}-q{k}"] for k in range(1, const.QUINTILE_COUNT + 1)]]
+        for key in const.TASK_CONDITION_KEYS
+    )
+    return 0.5 * (fast + slow)
 
 
 def _draw_fifths_panel(
@@ -484,18 +428,19 @@ def _draw_fifths_panel(
     pca_by_band: dict[str, dict[str, Any]],
     lock: str,
     window: tuple[float, float],
-    fifths: Sequence[int],
-    colors: Any,
+    colors: np.ndarray,
     clusters: pd.DataFrame,
     bar_colors: dict[str, str],
 ) -> None:
     grp = pca_by_band[band]["projections"][lock]
-    q_idx, times = index_by_name(grp["quintile_names"]), grp["times"]
-    sc = sign * grp["quintile_scores"][:, :, :, comp - 1]
+    times = grp["times"]
     keep = window_mask(times, window, tol=const.WINDOW_TOL_S)
-    for k, color in zip(fifths, colors, strict=True):
-        pooled = 0.5 * (sc[:, q_idx[f"fast-q{k}"], keep] + sc[:, q_idx[f"slow-q{k}"], keep])
-        ax.plot(times[keep], np.nanmean(pooled, axis=0), color=color)
+    scores = _fifth_means(
+        _display_scores(grp["quintile_scores"], times, band), grp["quintile_names"]
+    )
+    curves = sign * np.nanmean(scores[:, :, keep, comp - 1], axis=0)
+    for curve, color in zip(curves, colors, strict=True):
+        plot_line(times[keep], curve, color=color, linewidth=None, ax=ax)
     if lock == "go":
         ax.axvline(const.FIRST_TOKEN_S, color=style.INK_MUTED, lw=0.5)
     ss_plot.draw_cluster_bars(
@@ -509,206 +454,174 @@ def fifths_figure(
 ) -> tuple[Path, Path]:
     """Mean scores per fifth of decision time, time 0 at the go cue or at the press."""
     clusters = load_table(layout.table("timecourses", f"lock-{lock}_clusters.tsv"))
-    bar_colors = {"q5_minus_q1_pooled": style.INK}
-    stem, window, xticks = {
-        "go": ("fifths_go", const.WINDOWS["go"], (-0.5, 0.0, 0.5, 1.0)),
+    contrast = "q5_minus_q1_pooled"
+    bar_color = style.CONTRAST_COLORS[contrast]
+    stem, event, window, xticks = {
+        "go": ("fifths_go", "go cue", const.WINDOWS["go"], (-0.5, 0.0, 0.5, 1.0)),
         # Clusters are tested over the whole press window; the plot ends 0.5 s after the press.
-        "enter": ("fifths_press", (const.WINDOWS["enter"][0], 0.5), (-1.0, -0.5, 0.0, 0.5)),
+        "enter": (
+            "fifths_press",
+            "press",
+            (const.WINDOWS["enter"][0], 0.5),
+            (-1.0, -0.5, 0.0, 0.5),
+        ),
     }[lock]
-    fifths = tuple(range(1, const.QUINTILE_COUNT + 1))
-    colors = matplotlib.colormaps["Blues"](np.linspace(0.35, 1.0, const.QUINTILE_COUNT))
+    colors = matplotlib.colormaps["Greys"](np.linspace(0.3, 0.8, const.QUINTILE_COUNT))
+    pca_by_band = _read_bands(steps, naming_df, lock)
     # Decision time per fifth is the same in every band file.
-    needed_bands = list(
-        dict.fromkeys([const.BAND_NAMES[0], *(b for b, _ in ss_plot.replicated_pairs(naming_df))])
-    )
-    pca_by_band = {
-        band: read_pca_band(steps, band, locks=(lock,), load_basis=False) for band in needed_bands
-    }
-    first_grp = pca_by_band[const.BAND_NAMES[0]]["projections"][lock]
-    q_idx, dt_ms = index_by_name(first_grp["quintile_names"]), first_grp["quintile_dt_ms"]
-    dt_s = [
-        np.nanmean(0.5 * (dt_ms[:, q_idx[f"fast-q{k}"]] + dt_ms[:, q_idx[f"slow-q{k}"]])) / 1000
-        for k in fifths
-    ]
+    grp = next(iter(pca_by_band.values()))["projections"][lock]
+    dt_s = np.nanmean(_fifth_means(grp["quintile_dt_ms"], grp["quintile_names"]), axis=0) / 1000
     draw = partial(
         _draw_fifths_panel,
         pca_by_band=pca_by_band,
         lock=lock,
         window=window,
-        fifths=fifths,
         colors=colors,
         clusters=clusters,
-        bar_colors=bar_colors,
+        bar_colors={contrast: bar_color},
     )
     key = [
         Line2D([], [], color=color, label=f"Fifth {k}: {dt:.2f} s")
-        for k, color, dt in zip(fifths, colors, dt_s, strict=True)
-    ] + [
-        Line2D(
-            [],
-            [],
-            color=bar_colors["q5_minus_q1_pooled"],
-            lw=3.5,
-            solid_capstyle="butt",
-            label="Slowest − fastest fifth",
-        )
+        for k, (color, dt) in enumerate(zip(colors, dt_s, strict=True), 1)
     ]
-    return _component_grid(naming_df, out_dir, stem, draw, key, xticks=xticks)
+    key.append(ss_plot.cluster_bar_key(bar_color, f"Fifth {const.QUINTILE_COUNT} − Fifth 1"))
+    return _component_grid(naming_df, out_dir, stem, draw, key, event=event, xticks=xticks)
 
 
-def urgency_fast_slow_figure(layout: Layout, out_dir: Path, *, cell: str) -> list[Path]:
+def urgency_fast_slow_figure(layout: Layout, out_dir: Path) -> list[Path]:
     """The component named "urgency" before estimated commitment and before the press.
 
-    One figure per component named "urgency" in the cell; none when nothing is named.
-    (a) Fast and Slow per matched decision-time bin over the 0.5 s before estimated
-    commitment; (b) each participant's Fast - Slow and its test; (c) as (a) over the 0.5 s
-    before the press; (d) each participant's slope on log decision time at commitment and at
-    the press, their one-sample tests and the paired test.
+    One figure per component named "urgency" in the main analysis; none when nothing is named.
+    Fast and Slow per matched decision-time bin over the 0.5 s before (a) estimated commitment
+    and (b) the press; each participant's (c) Fast - Slow and (d) slope on log decision time at
+    both moments, with their one-sample tests and the paired test.
     """
-    if not (
-        path := layout.table("timecourses", "shared_quintile_fast_vs_slow.tsv", cell)
-    ).is_file():
+    if not (path := layout.table("timecourses", "shared_quintile_fast_vs_slow.tsv")).is_file():
         return []
-    test = load_table(path)
+    fast_slow = load_table(path)
     bins_df = ss_plot.filter_rows(
-        load_table(layout.table("timecourses", "shared_quintile_fast_vs_slow_bins.tsv", cell)),
+        load_table(layout.table("timecourses", "shared_quintile_fast_vs_slow_bins.tsv")),
         window=const.LEVEL_WINDOW,
     )
-    reg = ss_plot.filter_rows(
-        load_table(layout.table("timecourses", "commit_level_vs_dt.tsv", cell)), speed_scope="all"
-    )
-    slopes_df = ss_plot.filter_rows(
-        load_table(layout.table("timecourses", "commit_level_vs_dt_slopes.tsv", cell)),
-        speed_scope="all",
+    reg, slopes_df = (
+        ss_plot.filter_rows(load_table(layout.table("timecourses", name)), speed_scope="all")
+        for name in ("commit_level_vs_dt.tsv", "commit_level_vs_dt_slopes.tsv")
     )
     written: list[Path] = []
-    for row in test.itertuples(index=False):
-        band, comp = str(row.band), int(row.component)
+    named = fast_slow[["band", "component"]].drop_duplicates()
+    for band, comp in named.itertuples(index=False, name=None):
         sub = ss_plot.filter_rows(bins_df, band=band, component=comp)
-        tests = ss_plot.filter_rows(reg, band=band, component=comp).set_index("outcome")
-        wide = ss_plot.filter_rows(slopes_df, band=band, component=comp).pivot(
+        scores = sub.pivot(index=["subject", "lock"], columns=["speed", "bin"], values="mean_score")
+        means = scores.dropna().T.groupby("speed").mean().T
+        diffs = (means[const.FAST_CONDITION] - means[const.SLOW_CONDITION]).unstack("lock")
+        diffs = diffs.rename(columns={"decision": "commit_level", "enter": "press_level"})
+        slopes = ss_plot.filter_rows(slopes_df, band=band, component=comp).pivot(
             index="subject", columns="outcome", values="beta_log_dt"
         )
-        sym = style.BAND_SYMBOLS.get(band, band)
+        name = ss_plot.component_name(band, comp)
         with style.paper_style():
             fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 55 / 25.4))
-            ax_a = fig.add_axes((0.065, 0.27, 0.24, 0.66))
-            ax_b = fig.add_axes((0.36, 0.27, 0.05, 0.66))
-            ax_c = fig.add_axes((0.475, 0.27, 0.24, 0.66))
-            ax_d = fig.add_axes((0.80, 0.27, 0.18, 0.66))
-            stack = ss_plot.plot_matched_bin_lines(ax_a, ss_plot.filter_rows(sub, lock="decision"))
-            ss_plot.plot_matched_bin_lines(ax_c, ss_plot.filter_rows(sub, lock="enter"))
-            y_lim = (
-                min(ax_a.get_ylim()[0], ax_c.get_ylim()[0]),
-                max(ax_a.get_ylim()[1], ax_c.get_ylim()[1]),
-            )
-            for ax in (ax_a, ax_c):
-                ax.set(ylim=y_lim, ylabel=f"{sym} PC{comp} score (a.u.)")
-            diffs = stack[:, 0].mean(axis=1) - stack[:, 1].mean(axis=1)
-            x_jit = np.random.default_rng(0).uniform(-0.25, 0.25, diffs.size)
-            ax_b.axhline(0.0, color=style.ZERO_LINE_COLOR, lw=0.6)
-            ax_b.scatter(x_jit, diffs, s=5, color=style.INK_GREY, alpha=0.7, lw=0)
-            ss_plot.plot_mean_ci_point(
-                ax_b, 0.62, row.mean_diff, row.ci95_low, row.ci95_high, row.p_holm
-            )
-            ax_b.set(xlim=(-0.4, 0.9), xticks=[], ylabel="Fast − Slow (a.u.)")
-            ax_b.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
-            ax_b.spines["bottom"].set_visible(False)
-            ax_d.axhline(0.0, color=style.ZERO_LINE_COLOR, lw=0.6)
-            ss_plot.plot_paired_slopes(ax_d, wide, tests)
-            for ax, name in zip((ax_a, ax_b, ax_c, ax_d), "abcd"):
-                style.letter(ax, name)
-            style.legend_row(fig, [("Speed", ss_plot.speed_legend_entries())], y=0.04, x=0.065)
+            ax_a = fig.add_axes((0.065, 0.27, 0.22, 0.66))
+            ax_b = fig.add_axes((0.345, 0.27, 0.22, 0.66), sharey=ax_a)
+            ax_c = fig.add_axes((0.625, 0.27, 0.15, 0.66))
+            ax_d = fig.add_axes((0.845, 0.27, 0.15, 0.66))
+            for ax, lock, moment in ((ax_a, "decision", "commitment"), (ax_b, "enter", "press")):
+                ss_plot.plot_matched_bin_lines(ax, ss_plot.filter_rows(sub, lock=lock))
+                ax.set_ylabel(f"{name} {moment} (a.u.)")
+            for ax, values, table, mean, ylabel in (
+                (ax_c, diffs, fast_slow, "mean_diff", f"{name} Fast − Slow (a.u.)"),
+                (
+                    ax_d,
+                    slopes,
+                    reg,
+                    "mean_beta_log_dt",
+                    f"{name} slope on log\ndecision time (a.u.)",
+                ),
+            ):
+                tests = ss_plot.filter_rows(table, band=band, component=comp).set_index("outcome")
+                ax.axhline(0.0, color=style.ZERO_LINE_COLOR, lw=0.6)
+                ss_plot.plot_commit_vs_press(ax, values, tests, mean=mean, ylabel=ylabel)
+            for ax, text in zip((ax_a, ax_b, ax_c, ax_d), "abcd"):
+                style.letter(ax, text)
+            style.legend_row(fig, [("", ss_plot.speed_legend_entries())], y=0.04, x=0.065)
             style.harmonize_text(fig)
-        stem = "urgency_fast_slow" + (f"_{band}_pc{comp}" if len(test) > 1 else "")
+        stem = "urgency_fast_slow" + (f"_{band}_pc{comp}" if len(named) > 1 else "")
         written.extend(style.save_panel(fig, out_dir, stem))
     return written
 
 
-def _urgency_check_groups(
-    tables: dict[tuple[str, float], pd.DataFrame], base: str, band: str, comp: int
-) -> list[tuple[str, pd.DataFrame]]:
-    groups: list[tuple[str, pd.DataFrame]] = []
-    for (c, sh), df_c in tables.items():
-        pairs = df_c[["band", "component"]].drop_duplicates().itertuples(index=False)
-        for b_c, k_c in [(band, comp)] if c == base else pairs:
-            rows_c = ss_plot.filter_rows(df_c, band=b_c, component=k_c).set_index("outcome")
-            tag = f"{style.STATE_SPACE_CELL_LABELS[c]} {style.BAND_SYMBOLS.get(b_c, b_c)}"
-            tag = f"{tag} PC{k_c}" + (f"\ncommitment {sh:g} s later" if sh else "")
-            groups.append((tag, rows_c))
-    return groups
-
-
 def urgency_checks_figure(layout: Layout, out_dir: Path, cells: Sequence[str]) -> list[Path]:
-    """The component named "urgency": rise to estimated commitment, slopes in other analyses."""
-    base = const.DEFAULT_STATE_SPACE_CELL
-    if not (path := layout.table("timecourses", "commit_level_vs_dt.tsv", base)).is_file():
+    """Checks of the Fast - Slow and decision-time effects on the component named "urgency".
+
+    (a) Rise from before the go cue to estimated commitment, Fast and Slow per matched
+    decision-time bin; (b) Fast - Slow and (c) slope on log decision time before commitment, one
+    row per analysis. Other cells show the component whose loadings match the main one.
+    """
+    if not (path := layout.table("timecourses", "shared_quintile_fast_vs_slow.tsv")).is_file():
         return []
-    named = ss_plot.filter_rows(load_table(path), outcome="commit_level", speed_scope="all")
+    named = load_table(path)[["band", "component"]].drop_duplicates()
     rise = ss_plot.filter_rows(
-        load_table(layout.table("timecourses", "shared_quintile_fast_vs_slow_bins.tsv", base)),
+        load_table(layout.table("timecourses", "shared_quintile_fast_vs_slow_bins.tsv")),
         window=f"{const.LEVEL_WINDOW}_minus_pre_go",
     )
-    sources = [
-        (base, 0.0),
-        (base, const.COMMITMENT_SHIFT_S),
-        *((c, 0.0) for c in cells if c in const.FAST_SLOW_CELLS and c != base),
+    groups = [
+        {
+            key: label
+            for key, label in group.items()
+            if key[0] in cells
+            and layout.table("timecourses", path.name, key[0], shift_s=key[1]).is_file()
+        }
+        for group in style.URGENCY_CHECK_GROUPS
     ]
-    tables = {
-        (c, sh): ss_plot.filter_rows(load_table(path), speed_scope="all")
-        for c, sh in sources
-        if (path := layout.table("timecourses", "commit_level_vs_dt.tsv", c, shift_s=sh)).is_file()
-    }
-    measures = (
-        ("commit_level", style.LOCK_LABELS["decision"], style.INK),
-        ("press_level", style.LOCK_LABELS["enter"], style.INK_GREY),
-        ("commit_minus_press", "Commitment − press", style.SURFACE),
-    )
+    checks = {key: label for group in groups for key, label in group.items()}
+    # A line above the first row of every group but the first.
+    borders = np.unique(np.cumsum([len(group) for group in groups]))[:-1] - 0.5
     written: list[Path] = []
-    for row in named.itertuples(index=False):
-        band, comp = str(row.band), int(row.component)
-        sym = style.BAND_SYMBOLS.get(band, band)
-        groups = _urgency_check_groups(tables, base, band, comp)
+    for band, comp in named.itertuples(index=False, name=None):
+        name = ss_plot.component_name(band, comp)
         with style.paper_style():
             fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 70 / 25.4))
-            ax_a = fig.add_axes((0.07, 0.25, 0.30, 0.68))
-            ax_b = fig.add_axes((0.66, 0.25, 0.32, 0.68))
+            ax_a = fig.add_axes((0.065, 0.24, 0.20, 0.70))
+            ax_b = fig.add_axes((0.55, 0.24, 0.19, 0.70))
+            ax_c = fig.add_axes((0.805, 0.24, 0.19, 0.70))
             ss_plot.plot_matched_bin_lines(
                 ax_a, ss_plot.filter_rows(rise, band=band, component=comp)
             )
-            ax_a.set(ylabel=f"Rise in {sym} PC{comp} score (a.u.)")
-            ax_b.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.6)
-            for g_i, (_, rows_c) in enumerate(groups):
-                for m_i, (out_name, _, face) in enumerate(measures):
-                    y_m, r_m = g_i + 0.22 * (m_i - 1), rows_c.loc[out_name]
-                    ax_b.plot([r_m["ci95_low"], r_m["ci95_high"]], [y_m, y_m], color=style.INK)
-                    ax_b.plot(
-                        [r_m["mean_beta_log_dt"]],
-                        [y_m],
-                        marker="o",
-                        ms=3.5,
-                        mfc=face,
-                        mec=style.INK,
-                        lw=0,
+            ax_a.set_ylabel(f"{name} commitment − pre-go (a.u.)")
+            for ax, table, value, scope, xlabel in (
+                (
+                    ax_b,
+                    "shared_quintile_fast_vs_slow.tsv",
+                    "mean_diff",
+                    {},
+                    f"{name} Fast − Slow (a.u.)",
+                ),
+                (
+                    ax_c,
+                    "commit_level_vs_dt.tsv",
+                    "mean_beta_log_dt",
+                    {"speed_scope": "all"},
+                    f"{name} slope on log\ndecision time (a.u.)",
+                ),
+            ):
+                rows = pd.concat(
+                    ss_plot.filter_rows(
+                        load_table(layout.table("timecourses", table, cell, shift_s=shift)),
+                        band=band,
+                        outcome="commit_level",
+                        **scope,
                     )
-            ax_b.set(
-                yticks=np.arange(len(groups)),
-                yticklabels=[tag for tag, _ in groups],
-                ylim=(len(groups) - 0.5, -0.5),
-                xlabel="Slope on log decision time (a.u.)",
-            )
-            style.letter(ax_a, "a")
-            style.letter(ax_b, "b", top_ax=ax_a)
-            slope_key = [
-                ({"color": face, "mec": style.INK, "marker": "o", "ms": 3.5, "lw": 0}, label)
-                for _, label, face in measures
-            ]
-            style.legend_row(
-                fig,
-                [("Speed", ss_plot.speed_legend_entries()), ("Slope", slope_key)],
-                y=0.04,
-                x=0.07,
-            )
+                    for cell, shift in checks
+                )
+                ss_plot.plot_forest(ax, rows, list(checks.values()), value, p_col="p_holm")
+                ax.set_xlabel(xlabel)
+            for border in borders:
+                y = fig.transFigure.inverted().transform(ax_b.transData.transform((0.0, border)))[1]
+                fig.add_artist(Line2D([0.325, 0.995], [y, y], color=style.INK_MUTED, lw=0.5))
+            ax_c.tick_params(labelleft=False)
+            for ax, text in zip((ax_a, ax_b, ax_c), "abc"):
+                style.letter(ax, text)
+            style.legend_row(fig, [("", ss_plot.speed_legend_entries())], y=0.04, x=0.065)
             style.harmonize_text(fig)
         stem = "urgency_checks" + (f"_{band}_pc{comp}" if len(named) > 1 else "")
         written.extend(style.save_panel(fig, out_dir, stem))
@@ -719,8 +632,7 @@ def render_figures(
     analysis_root: str | Path,
     steps_root: str | Path,
     *,
-    subjects_dir: str | Path | None = None,
-    surfaces: surface.CorticalSurfaces | None = None,
+    subjects_dir: str | Path,
     cells: Sequence[str] | None = None,
     smooth_s: float = const.CLASS_PATH_SMOOTH_S,
     exclude_components: Sequence[tuple[str, int]] = (),
@@ -740,36 +652,31 @@ def render_figures(
         )
     )
     written: list[Path] = []
+    parcels = load_table(layout.table("components", "parcel_loadings.tsv", pool[0]))
+    sources = parcels["source"].drop_duplicates().tolist()
+    surfaces = surface.load_fsaverage_surfaces(subjects_dir, sources)
     if base in pool:
         naming = load_table(layout.table("components", "naming_criteria.tsv"))
         steps = layout.steps_layout(base, base_steps_root=steps_root)
         out = layout.cell_dir(base) / "figures"
         press_s = _commit_to_press_s(steps)
-        parcels = load_table(layout.table("components", "parcel_loadings.tsv"))
-        sources = parcels["source"].drop_duplicates().tolist()
-        base_surfaces = surfaces
-        if base_surfaces is None:
-            if subjects_dir is None:
-                raise FileNotFoundError("The cortical maps need the fsaverage subjects directory")
-            base_surfaces = surface.load_fsaverage_surfaces(subjects_dir, sources)
         comp_idx = pd.MultiIndex.from_frame(naming[["band", "component"]])
         shown = naming.loc[~comp_idx.isin(exclude_components)]
         named_choice = not ss_plot.filter_rows(
             naming, candidate_label="choice", gate_status="primary"
         ).empty
         written += components_figure(layout, steps_root, naming, out, pool)
-        written += loading_maps_figure(layout, shown, out, surfaces=base_surfaces)
+        written += loading_maps_figure(layout, shown, out, surfaces, sources)
         written += timecourses_figure(layout, steps, shown, out, press_s)
         for lock in const.QUINTILE_LOCKS:
             written += fifths_figure(layout, steps, naming, out, lock)
-        written += urgency_fast_slow_figure(layout, out, cell=base)
+        written += urgency_fast_slow_figure(layout, out)
         written += urgency_checks_figure(layout, out, pool)
         written += dyn.secondary_passers_figure(naming, out)
-        written += dyn.visual_check_figure(layout, steps, naming, out, base_surfaces, parcels)
+        written += dyn.visual_check_figure(layout, steps, naming, out, surfaces, parcels)
         written += dyn.separation_figure(layout, steps, naming, out, press_s)
         written += dyn.class_paths_figure(layout, out, base, smooth_s=smooth_s)
         if named_choice:
-            written += dyn.toward_chosen_errors_figure(layout, naming, out, press_s)
             written += dyn.choice_by_dt_figure(layout, naming, out)
         written += dyn.evidence_slopes_figure(layout, naming, out)
         written += dyn.evidence_comparison_figure(layout, naming, out)
@@ -777,20 +684,16 @@ def render_figures(
         written += dyn.roi_lateralization_figure(layout, naming, out, press_s, motor=True)
         written += dyn.roi_lateralization_figure(layout, naming, out, press_s, motor=False)
         written += dyn.half_peak_latency_figure(layout, out)
-        written += dyn.chosen_hand_lateralization_maps_figure(layout, out, base_surfaces, sources)
+        written += dyn.chosen_hand_lateralization_maps_figure(layout, out, surfaces, sources)
         written += dyn.motor_beta_by_dt_figure(layout, out)
-        written += dyn.commit_power_vs_dt_maps_figure(layout, out, base_surfaces, sources)
-        written += reg.render_regional_figures(layout, steps, naming, out, base_surfaces, sources)
+        written += dyn.commit_power_vs_dt_maps_figure(layout, out, surfaces, sources)
+        written += reg.render_regional_figures(layout, steps, naming, out, surfaces, sources)
     for cell in (c for c in pool if c != base):
         out = layout.cell_dir(cell) / "figures"
         if cell in const.FULL_STATE_SPACE_CELLS:
             naming = load_table(layout.table("components", "naming_criteria.tsv", cell))
-            written += loading_maps_figure(
-                layout, naming, out, cell=cell, surfaces=surfaces, subjects_dir=subjects_dir
-            )
+            written += loading_maps_figure(layout, naming, out, surfaces, sources, cell=cell)
             written += dyn.class_paths_figure(layout, out, cell, smooth_s=smooth_s)
-        if cell in const.FAST_SLOW_CELLS:
-            written += urgency_fast_slow_figure(layout, out, cell=cell)
     return written
 
 
