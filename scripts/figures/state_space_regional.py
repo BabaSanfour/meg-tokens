@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
+from coco_pipe.viz.base import plot_line
 from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
 import numpy as np
@@ -48,14 +49,14 @@ def _roi_curves_by_band(
         ax = fig.add_subplot(grid[0, col])
         for roi in rois:
             rows = ss_plot.filter_rows(curves, band=band, roi_group=roi).sort_values("time_s")
-            ss_plot.plot_mean_ci(
-                ax,
+            plot_line(
                 rows["time_s"],
                 rows[value],
-                rows["ci95_low"],
-                rows["ci95_high"],
+                ss_plot.ci_errors(rows, value),
+                band_alpha=style.CI_BAND_ALPHA,
+                ax=ax,
                 color=style.ROI_COLORS[roi],
-                lw=0.95,
+                linewidth=0.95,
                 label=style.ROI_LABELS[roi] if col == 0 else None,
             )
         ax.axhline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
@@ -100,7 +101,6 @@ def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Pa
                     ].mean(axis=1),
                     {
                         "color": style.SPEED_COLORS[condition],
-                        "lw": 1.1,
                         "label": condition.capitalize() if col == 0 else None,
                     },
                 )
@@ -176,7 +176,6 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
                     pair_metrics[pair]["cv_separation_sq"],
                     {
                         "color": style.CONTRAST_COLORS[pair],
-                        "lw": 1.1,
                         "label": label if col == 0 else None,
                     },
                 )
@@ -327,9 +326,7 @@ def tonic_baseline_figures(layout: Layout, out: Path, surfaces, sources) -> list
         axes[0].set(xlabel="Fast − Slow (log10)", title="Planned regions")
         style.letter(axes[0], "a")
         if not pcs.empty:
-            labels = [
-                f"{style.BAND_SYMBOLS[r.band]} PC{int(r.component)}" for r in pcs.itertuples()
-            ]
+            labels = [ss_plot.component_name(r.band, int(r.component)) for r in pcs.itertuples()]
             ss_plot.plot_forest(axes[1], pcs, labels, "mean_diff_db")
             axes[1].scatter(pcs["order_adj_mean"], np.arange(len(pcs)), **order)
         axes[1].set(xlabel="Fast − Slow (dB)", title="Replicated PCs")
@@ -353,15 +350,14 @@ def _feedback_components_figure(layout: Layout, naming: pd.DataFrame, out: Path)
                 rows = ss_plot.filter_rows(
                     curves, band=band, component=comp, condition_label=outcome
                 ).sort_values("time_s")
-                mean, half = rows["mean_score"], rows["within_ci95_half"]
-                ss_plot.plot_mean_ci(
-                    ax,
+                plot_line(
                     rows["time_s"],
-                    mean,
-                    mean - half,
-                    mean + half,
+                    rows["mean_score"],
+                    rows["within_ci95_half"],
+                    band_alpha=style.CI_BAND_ALPHA,
+                    ax=ax,
                     color=style.OUTCOME_COLORS[outcome],
-                    lw=1.1,
+                    linewidth=1.1,
                     label=outcome.capitalize() if col == 0 else None,
                 )
             ax.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
@@ -381,7 +377,7 @@ def _feedback_components_figure(layout: Layout, naming: pd.DataFrame, out: Path)
         ax_theta = axes[-1]
         if not theta.empty:
             labels = [
-                f"{style.BAND_SYMBOLS[r.pc_band]} PC{int(r.component)}" for r in theta.itertuples()
+                ss_plot.component_name(r.pc_band, int(r.component)) for r in theta.itertuples()
             ]
             ss_plot.plot_forest(ax_theta, theta, labels, "mean_r")
         ax_theta.set(xlabel="r with frontal θ", title="Frontal θ alignment")

@@ -262,17 +262,6 @@ def read_class_paths_3d(path: Path) -> dict[str, dict[str, Any]]:
         return _read_h5_tree(handle)
 
 
-def read_toward_chosen_error_curves(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
-    """Read ``toward_chosen_error_curves.h5`` by ``(band, component)``."""
-    with h5py.File(require_file(path, purpose="toward-chosen error curves"), "r") as handle:
-        by_band = _read_h5_tree(handle)
-    return {
-        (band, int(name.removeprefix("pc"))): curves
-        for band, components in by_band.items()
-        for name, curves in components.items()
-    }
-
-
 def read_sentinel_signals(
     path: str | Path, lock: str, trial_ids: Sequence[str]
 ) -> dict[str, np.ndarray]:
@@ -303,7 +292,6 @@ __all__ = [
     "read_ssm_fits",
     "read_stage1_behavior",
     "read_subject_run_baselines",
-    "read_toward_chosen_error_curves",
     "read_trial_table",
     "write_analysis_dataset_description",
     "write_h5",

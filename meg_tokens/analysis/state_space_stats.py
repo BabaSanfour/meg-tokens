@@ -37,6 +37,15 @@ def components_by_band(table: pd.DataFrame, bands: Sequence[str]) -> dict[str, l
     return {b: sorted(map(int, rows.loc[rows["band"].eq(b), "component"])) for b in bands}
 
 
+def matched_components(
+    reference_naming: pd.DataFrame, replication_df: pd.DataFrame, label: str
+) -> pd.DataFrame:
+    """Band and component of a cell that match the main components named ``label``."""
+    named = reference_naming.query("candidate_label == @label and gate_status == 'primary'")
+    matches = named[["band", "component"]].merge(replication_df, on=["band", "component"])
+    return matches[["band", "matched_idx"]].rename(columns={"matched_idx": "component"})
+
+
 def summarize_replication(
     cell: str,
     summary_df: pd.DataFrame,
@@ -534,10 +543,7 @@ def build_naming_criteria(
             main = evidence["window"].eq(const.EVIDENCE_MAIN_WINDOW) & evidence["scope"].eq("all")
             fitted = evidence.loc[main].set_index(["band", "component"])
         else:
-            ref = reference_naming.query(
-                "candidate_label == 'evidence' and gate_status == 'primary'"
-            )
-            m = ref.merge(replication_df, on=["band", "component"])[["band", "matched_idx"]]
+            m = matched_components(reference_naming, replication_df, "evidence")
             matched = set(m.itertuples(index=False, name=None))
     rows: list[dict[str, Any]] = []
     for rep in replication_df.itertuples(index=False):
@@ -747,13 +753,6 @@ def _toward_chosen(values: pd.DataFrame, block: pd.Series, side: pd.Series) -> p
     return (values - mid.reindex(block).to_numpy()).mul(flip, axis=0)
 
 
-def _side_balanced_mean(values: pd.DataFrame, block: pd.Series, side: pd.Series) -> np.ndarray:
-    """Per block, mean of Right and Left means, averaged across blocks with both sides."""
-    speeds = values.groupby([block, side]).mean().groupby(level=0)
-    both = speeds.sum(min_count=2).loc[speeds.size().eq(2)] / 2
-    return both.mean(skipna=False).to_numpy()
-
-
 def trial_scores(
     subject_records: Iterable[Mapping[str, Any]],
     named_components: Mapping[str, Sequence[int]],
@@ -812,11 +811,13 @@ def trial_scores(
                     .to_numpy()
                     for name in ok
                 }
+                rise = np.where(columns["slope_trial"], scores["level"], np.nan)
                 frame = dec.assign(
                     **columns,
                     band=band,
                     component=comp,
                     level=scores["level"],
+                    rise=rise - other_locks["pre_go"],
                     **other_locks,
                     urgency=comp in named_components.get(band, ()),
                     choice=is_choice,
@@ -829,73 +830,6 @@ def trial_scores(
                     frame["fifth"] = dt_quintile_bins(frame.dropna(subset=["toward_chosen"]))
                 frames.append(frame)
     return pd.concat(frames, ignore_index=True)
-
-
-def compute_toward_chosen_errors(
-    trials: pd.DataFrame,
-    subject_records: Iterable[Mapping[str, Any]],
-    display_signs: Mapping[tuple[str, int], float],
-    *,
-    time_shift_s: float = 0.0,
-) -> tuple[pd.DataFrame, dict[str, dict[str, np.ndarray]]]:
-    """Summarize paired error and correct windows and per-participant curves from ``trials``."""
-    against, correct = tuple(const.TOWARD_CHOSEN_SET_QUERIES)[:2]
-    by_sub = dict(tuple(trials.groupby("subject", sort=False)))
-    n_total = trials.groupby(["band", "component"], sort=False)["subject"].nunique().to_dict()
-    included: dict[tuple[str, int], list[dict[str, Any]]] = {k: [] for k in n_total}
-    curve_times = np.array([])
-    for rec in subject_records:
-        sub_df = by_sub.get(rec["subject"])
-        if sub_df is None:
-            continue
-        times = np.asarray(rec["times"], dtype=float) - time_shift_s
-        win = window_mask(times, const.TOWARD_CHOSEN_CURVE_WINDOW_S, tol=const.WINDOW_TOL_S)
-        curve_times = times[win]
-        rec_ids, bpos = pd.Index(rec["trials"]["trial_id"]), index_by_name(rec["bands"])
-        scores = np.asarray(rec["scores"], dtype=float)
-        for (band, comp), grp in sub_df.groupby(["band", "component"], sort=False):
-            el = grp.loc[grp["slope_trial"]]
-            sets = {n: el.query(q) for n, q in const.TOWARD_CHOSEN_SET_QUERIES.items()}
-            ag = sets[against]
-            if len(ag) < const.TOWARD_CHOSEN_MIN_TRIALS or ag["choice_side"].nunique() < 2:
-                continue
-            pos = rec_ids.get_indexer(el["trial_id"])
-            sc = display_signs.get((band, comp), 1.0) * scores[bpos[band]][pos, :, comp - 1][:, win]
-            tw = _toward_chosen(
-                pd.DataFrame(sc, index=el.index).assign(level=el["level"]),
-                el["condition"],
-                el["choice_side"],
-            )
-            entry: dict[str, Any] = {"subject": rec["subject"]}
-            for name, s in sets.items():
-                bal = _side_balanced_mean(tw.loc[s.index], s["condition"], s["choice_side"])
-                entry[f"n_trials_{name}"] = len(s)
-                entry[f"median_dt_s_{name}"] = s["dt_ms"].median() / 1e3 if len(s) else np.nan
-                entry[f"curve_{name}"], entry[f"window_{name}"] = bal[:-1], float(bal[-1])
-            if np.isfinite(entry[f"window_{against}"] + entry[f"window_{correct}"]):
-                included[band, int(comp)].append(entry)
-    rows, datasets = [], {}
-    for (band, comp), entries in included.items():
-        vals = {n: np.array([e[f"window_{n}"] for e in entries]) for n in (against, correct)}
-        specs = (
-            ((vals[against],), against),
-            ((vals[correct],), correct),
-            ((vals[against], vals[correct]), f"{against}_minus_{correct}"),
-        )
-        for arms, name in specs:
-            one = len(arms) == 1 and bool(entries)
-            dt = float(np.median([e[f"median_dt_s_{name}"] for e in entries])) if one else np.nan
-            cnt = float(np.median([e[f"n_trials_{name}"] for e in entries])) if one else np.nan
-            row = {"band": band, "component": comp, "set_or_contrast": name}
-            row.update(n_subjects_excluded=n_total[band, comp] - len(entries))
-            row.update(median_dt_s=dt, median_n_trials=cnt)
-            rows.append({**row, **subject_summary_row(*arms, mean_key="mean", include_q_fdr=False)})
-        if entries:
-            pay = {k: np.stack([e[k] for e in entries]) for k in entries[0] if k != "subject"}
-            subs = np.array([e["subject"] for e in entries], dtype="S")
-            datasets[f"{band}/pc{comp}"] = {"times": curve_times, "subjects": subs, **pay}
-    table = adjust_p(pd.DataFrame(rows), ["set_or_contrast"], method="holm", q_col="p_holm")
-    return table, datasets
 
 
 def toward_chosen_fifths(trials: pd.DataFrame) -> pd.DataFrame:
@@ -942,30 +876,47 @@ def _weighted_mean(per_bin: pd.DataFrame, keys: list[str]) -> pd.Series:
 
 
 def compute_shared_quintile_fast_vs_slow(trials: pd.DataFrame) -> pd.DataFrame:
-    """Fast minus Slow at matched decision time on the components named "urgency".
+    """Fast minus Slow at matched decision time on the "urgency" components.
 
     Per participant, the decision-time range Fast and Slow share is cut into five equal-count
-    bins; Fast minus Slow of the mean score over the 0.5 s before estimated commitment is
-    averaged over the bins. Participants without both speeds in every bin are left out.
-    Two-sided one-sample t-test; ``p_holm`` is Holm-adjusted across the components.
+    bins; Fast minus Slow of the mean score is averaged over the bins. Outcomes: the 0.5 s
+    before estimated commitment, its rise from before the go cue, the 0.5 s before the press,
+    and commitment minus press (paired). Participants without both speeds in every bin are left out.
+    Two-sided t-tests; ``p_holm`` is Holm-adjusted across the components, per outcome.
     """
     rows = []
     for (band, comp), sub in trials.groupby(["band", "component"], sort=False):
-        per_bin = _bin_fast_minus_slow(sub, "level", "bin")
-        n_bins = per_bin.groupby("subject").size().reindex(sub["subject"].unique(), fill_value=0)
-        values = _all_bins(per_bin).groupby("subject")["diff"].mean()
-        rows.append(
-            {
-                "band": band,
-                "component": comp,
-                "lock": "decision",
-                "window": const.LEVEL_WINDOW,
-                **subject_summary_row(values, include_q_fdr=False, include_n_positive=True),
-                "mean_n_common_bins": n_bins.mean(),
-                "n_subjects_excluded": len(n_bins) - len(values),
-            }
-        )
-    return adjust_p(pd.DataFrame(rows), method="holm", q_col="p_holm")
+        values, n_bins = {}, {}
+        for outcome, column in (
+            ("commit_level", "level"),
+            ("pretoken_to_commit_rise", "rise"),
+            ("press_level", "press"),
+        ):
+            per_bin = _bin_fast_minus_slow(sub, column, "bin")
+            sizes = per_bin.groupby("subject").size()
+            n_bins[outcome] = sizes.reindex(sub["subject"].unique(), fill_value=0).mean()
+            values[outcome] = _all_bins(per_bin).groupby("subject")["diff"].mean()
+        values["commit_minus_press"] = (values["commit_level"] - values["press_level"]).dropna()
+        for outcome, lock in (
+            ("commit_level", "decision"),
+            ("pretoken_to_commit_rise", "decision"),
+            ("press_level", "enter"),
+            ("commit_minus_press", "decision_vs_enter"),
+        ):
+            row = subject_summary_row(values[outcome], include_q_fdr=False, include_n_positive=True)
+            rows.append(
+                {
+                    "band": band,
+                    "component": comp,
+                    "outcome": outcome,
+                    "lock": lock,
+                    "window": const.LEVEL_WINDOW,
+                    **row,
+                    "mean_n_common_bins": n_bins.get(outcome, np.nan),
+                    "n_subjects_excluded": sub["subject"].nunique() - len(values[outcome]),
+                }
+            )
+    return adjust_p(pd.DataFrame(rows), ["outcome"], method="holm", q_col="p_holm")
 
 
 def compute_fast_slow_bins(trials: pd.DataFrame) -> pd.DataFrame:
@@ -976,7 +927,6 @@ def compute_fast_slow_bins(trials: pd.DataFrame) -> pd.DataFrame:
     count and the bin's mean decision time over both speeds (s).
     """
     used = trials.loc[trials["bin"].ge(0)]
-    used = used.assign(rise=used["level"].where(used["slope_trial"]) - used["pre_go"])
     keys = ["band", "component", "subject", "bin"]
     mean_dt_s = (used.groupby(keys)["dt_ms"].mean() / 1000.0).rename("mean_dt_s")
     full = pd.MultiIndex.from_tuples(
@@ -1192,7 +1142,7 @@ def compute_commitment_dt_regression(
         level, press = trials["toward_chosen"], trials["toward_chosen_press"]
     trials = trials.assign(
         commit_level=level.where(trials["in_enter"]),
-        pretoken_to_commit_rise=level - trials["pre_go"],
+        pretoken_to_commit_rise=trials["rise"],
         press_level=press,
     )
     slopes = _commit_dt_subject_slopes(cell, trials, levels, scopes, outcome_meta)
@@ -1734,7 +1684,6 @@ __all__ = [
     "compute_lock_timecourse_clusters",
     "compute_separation_scaling",
     "compute_shared_quintile_fast_vs_slow",
-    "compute_toward_chosen_errors",
     "dt_quintile_bins",
     "evaluate_choice_gate_terms",
     "evaluate_choice_pre_movement_terms",

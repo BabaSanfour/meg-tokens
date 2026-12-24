@@ -7,9 +7,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from meg_tokens.core import constants as C
 from meg_tokens.io import StateSpaceAnalysisLayout, StateSpaceLayout, save_table, write_h5
+from meg_tokens.reports import surface
 from state_space import render_figures
 from tests.test_state_space_analysis import analysis_tables, regional_tables
 
@@ -31,7 +33,6 @@ EXPECTED_PDF_STEMS = {
     "choice_commit_vs_dt",
     "secondary_passers",
     "visual_check_sheet",
-    "toward_chosen_errors",
     "evidence_lag_profiles",
     "visual_stimulus_lateralization",
     "lateralization_half_peak_vs_dt",
@@ -239,7 +240,7 @@ def _write_commit_dt_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
         save_table(layout.table("lateralization", filename), pd.DataFrame(rows, columns=cols))
 
 
-def test_every_figure_is_drawn(tmp_path: Path) -> None:
+def test_every_figure_is_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     steps_root, analysis_root = tmp_path / "steps", tmp_path / "analysis"
     steps, layout = StateSpaceLayout(steps_root), StateSpaceAnalysisLayout(analysis_root)
     _write_synthetic_steps(steps, layout, steps_root)
@@ -258,7 +259,8 @@ def test_every_figure_is_drawn(tmp_path: Path) -> None:
     lh = (rr_lh, tris, np.array([0, 0, 0, 1], np.int32), sulc)
     rh = (rr_lh + [3.0, 0, 0], tris, np.array([2, 2, 2, 3], np.int32), sulc)
 
-    written = render_figures(analysis_root, steps_root, surfaces=(lh, rh))
+    monkeypatch.setattr(surface, "load_fsaverage_surfaces", lambda *_: (lh, rh))
+    written = render_figures(analysis_root, steps_root, subjects_dir=tmp_path)
 
     assert {p.stem for p in written if p.suffix == ".pdf"} == EXPECTED_PDF_STEMS
     assert any(p.name == "visual_check_sheet.tsv" for p in written)
