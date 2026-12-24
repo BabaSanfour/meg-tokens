@@ -157,20 +157,29 @@ def speed_legend_entries() -> list[tuple[dict[str, Any], str]]:
 
 
 def plot_commit_vs_press(
-    ax: Axes, values: pd.DataFrame, tests: pd.DataFrame, *, mean: str, ylabel: str
+    ax: Axes,
+    values: pd.DataFrame,
+    tests: pd.DataFrame,
+    *,
+    mean: str,
+    ylabel: str,
+    outcomes: tuple[str, str, str] = ("commit_level", "press_level", "commit_minus_press"),
+    labels: tuple[str, str] = (style.LOCK_LABELS["decision"], style.LOCK_LABELS["enter"]),
+    p_col: str = "p_holm",
 ) -> None:
-    """Participant values at commitment and press, their means and the paired comparison.
+    """Participant values at two moments, their means and the paired comparison.
 
-    ``mean`` names the column of ``tests`` (indexed by outcome) that holds the mean.
+    ``outcomes`` names the two moments and their difference in the index of ``tests``, whose
+    column ``mean`` holds the means.
     """
-    levels = ["commit_level", "press_level"]
-    marks = tests["p_holm"].map(style.significance_marker)
+    levels = list(outcomes[:2])
+    marks = tests[p_col].map(style.significance_marker)
     plot_paired_points(
         *(values[level] for level in levels),
-        (style.LOCK_LABELS["decision"], style.LOCK_LABELS["enter"]),
+        labels,
         summaries=tests.loc[levels, [mean, "ci95_low", "ci95_high"]].to_numpy(),
         marks=tuple(marks[levels]),
-        comparison=marks["commit_minus_press"],
+        comparison=marks[outcomes[2]],
         color=style.INK_GREY,
         summary_color=style.INK,
         ylabel=ylabel,

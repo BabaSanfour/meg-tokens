@@ -283,7 +283,7 @@ FEEDBACK_TEST_LABELS: Final[Mapping[str, str]] = {
     "error_minus_correct": "Error − Correct",
     "beta_spd": "Slope on success prob.",
 }
-TOKEN_RESPONSE_LABELS: Final[tuple[str, str]] = ("Before commitment", "After press")
+TOKEN_RESPONSE_LABELS: Final[tuple[str, str]] = ("before commitment", "after press")
 CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "pre": "Before\ncommitment",
     "post_premove": "Commitment\nto press",
@@ -500,7 +500,9 @@ def save_panel(
     out.mkdir(parents=True, exist_ok=True)
     pdf_path = out / f"{stem}.pdf"
     png_path = out / f"{stem}.png"
-    with apply_paper_panel_style():
+    # Saving must not switch the automatic layout on for a figure whose panels are placed by hand.
+    automatic = {"figure.constrained_layout.use": fig.get_layout_engine() is not None}
+    with apply_paper_panel_style(), plt.rc_context(automatic):
         fig.savefig(pdf_path, dpi=SAVEFIG_DPI)
         fig.savefig(png_path, dpi=PNG_DPI)
     if close:

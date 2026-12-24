@@ -767,31 +767,47 @@ def choice_evidence_tests_figure(
 ) -> tuple[Path, ...]:
     """Response to one token in Slow blocks before estimated commitment and after the press.
 
-    One row per component named both "choice" and "evidence": (a) slope of the score on the token
-    direction by time from the token, in each period; (b) its mean in the grey window of (a), and
-    the paired difference. Draws nothing when no component carries both names.
+    One row per component named both "choice" and "evidence": slope of the score on the token
+    direction by time from the token (a, d) before commitment and (b, e) after the press; (c, f)
+    each participant's mean slope in the grey window at both moments, with their one-sample tests
+    and the paired test. Draws nothing when no component carries both names.
     """
     primary = ss_plot.filter_rows(naming, gate_status="primary")
-    labels = primary.groupby(["band", "component"], sort=False)["assigned_quoted_label"].agg(set)
-    pairs = [pair for pair, names in labels.items() if names >= {"choice", "evidence"}]
+    names = primary.groupby(["band", "component"], sort=False)["assigned_quoted_label"].agg(set)
+    pairs = [pair for pair, given in names.items() if given >= {"choice", "evidence"}]
     if not pairs:
         return ()
-    curves = ss_plot.load_rows(layout.table("token_kernels", "pc_token_response_curves.tsv"))
-    tests = ss_plot.load_rows(layout.table("token_kernels", "pc_token_response_tests.tsv"))
-    periods = const.TOKEN_RESPONSE_PERIODS
-    with style.apply_paper_panel_style():
-        fig, axes = plt.subplots(
-            len(pairs),
-            3,
-            figsize=(style.WIDTH_DOUBLE_IN, 1.55 * len(pairs) + 0.4),
-            sharex="col",
-            squeeze=False,
+    curves, points, tests = (
+        ss_plot.load_rows(layout.table("token_kernels", f"pc_token_response_{table}.tsv"))
+        for table in ("curves", "participants", "tests")
+    )
+    periods, labels = const.TOKEN_RESPONSE_PERIODS, style.TOKEN_RESPONSE_LABELS
+    with style.paper_style():
+        height_mm = 48 * len(pairs) + 12
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, height_mm / 25.4))
+        # Panel boxes in mm: (left, width) of each column; rows from the top.
+        columns = ((14, 46), (76, 46), (139, 43))
+        axes = np.array(
+            [
+                [
+                    fig.add_axes(
+                        (
+                            left / 183,
+                            (height_mm - 40 - 48 * row_i) / height_mm,
+                            width / 183,
+                            35 / height_mm,
+                        )
+                    )
+                    for left, width in columns
+                ]
+                for row_i in range(len(pairs))
+            ]
         )
         for (band, comp), row in zip(pairs, axes, strict=True):
             terms = {"band": band, "component": comp}
+            slope = f"{ss_plot.component_name(band, comp)} token slope"
             row[1].sharey(row[0])
-            row[1].tick_params(labelleft=False)
-            for ax, period in zip(row, periods):
+            for ax, period, label in zip(row, periods, labels):
                 curve = ss_plot.filter_rows(curves, period=period, **terms)
                 ax.axvspan(*const.TOKEN_RESPONSE_WINDOW_S, color=style.COMMIT_SPAN_SHADE, lw=0)
                 ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
@@ -799,35 +815,36 @@ def choice_evidence_tests_figure(
                     curve["lag_s"],
                     curve["mean_beta"],
                     ss_plot.ci_errors(curve, "mean_beta"),
-                    color=style.INK,
-                    linewidth=None,
+                    color=style.SPEED_COLORS["Slow"],
+                    linewidth=1.2,
                     band_alpha=style.CI_BAND_ALPHA,
                     ax=ax,
                 )
-            means = ss_plot.filter_rows(tests, **terms)
-            plot_error_points(
-                np.arange(len(means)),
-                means["mean"],
-                yerr=ss_plot.ci_errors(means, "mean"),
-                color=style.INK,
-                capsize=0,
-                ax=row[2],
+                ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+                ax.set_ylabel(f"{slope}\n{label} (a.u.)")
+            ss_plot.plot_commit_vs_press(
+                row[2],
+                ss_plot.filter_rows(points, **terms),
+                ss_plot.filter_rows(tests, **terms).set_index("period_or_contrast"),
+                mean="mean",
+                ylabel=f"{slope} (a.u.)",
+                outcomes=(*periods, "_minus_".join(periods)),
+                labels=tuple(label.capitalize().replace(" ", "\n") for label in labels),
+                p_col="p",
             )
-            row[2].axvline(1.5, color=style.INK_MUTED, lw=0.5)
             for ax in row:
                 ax.axhline(0.0, color=style.ZERO_LINE_COLOR, lw=0.6, zorder=0)
-                ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
-            for ax in (row[0], row[2]):
-                ax.set_ylabel(f"{ss_plot.component_name(band, comp)} token slope (a.u.)")
-        for ax, title in zip(axes[0], style.TOKEN_RESPONSE_LABELS):
-            ax.set_title(title)
-        for ax in axes[-1, :2]:
+        for ax in axes[:, :2].flat:
             ax.set_xlabel("Time from token (s)")
-        ticks = [label.replace(" ", "\n", 1) for label in style.TOKEN_RESPONSE_LABELS]
-        axes[-1, 2].set(xlim=(-0.5, 2.5), xticks=range(3), xticklabels=[*ticks, "Before −\nafter"])
-        fig.align_ylabels(axes)
-        style.letter(axes[0, 0], "a")
-        style.letter(axes[0, 2], "b")
+        for ax, text in zip(axes.flat, "abcdef"):
+            style.letter(ax, text)
+        window = (
+            {"color": style.COMMIT_SPAN_SHADE, "lw": 6, "solid_capstyle": "butt"},
+            "Averaging window",
+        )
+        slow = ({"color": style.SPEED_COLORS["Slow"], "lw": 1.2}, "Slow")
+        style.legend_row(fig, [("", [slow, window])], y=0.025, x=14 / 183)
+        style.harmonize_text(fig)
         return style.save_panel(fig, out, "choice_evidence_tests")
 
 
