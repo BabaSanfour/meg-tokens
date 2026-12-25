@@ -207,11 +207,12 @@ SSM_RULE_COLORS: Final[Mapping[str, str]] = {
 }
 TASK_FEEDBACK_COLORS: Final[Mapping[str, str]] = {"correct": "#3a9a3a", "incorrect": "#c62828"}
 CHOICE_CONTRAST_COLOR: Final[str] = "#009e73"  # teal, distinct from Fast (red) and Slow (indigo)
+# One colour per contrast in every figure.
 CONTRAST_COLORS: Final[Mapping[str, str]] = {
-    "fast_minus_slow": SPEED_COLORS["Fast"],
+    "fast_minus_slow": INK_MUTED,
     "right_minus_left": CHOICE_CONTRAST_COLOR,
     "q5_minus_q1_pooled": "#7a4419",  # brown, distinct from the grey fifths
-    "fast_vs_slow": SPEED_COLORS["Fast"],
+    "fast_vs_slow": INK_MUTED,
     "right_vs_left": CHOICE_CONTRAST_COLOR,
 }
 REGRESSOR_COLORS: Final[Mapping[str, str]] = {
@@ -285,6 +286,7 @@ FEEDBACK_TEST_LABELS: Final[Mapping[str, str]] = {
 }
 TOKEN_RESPONSE_LABELS: Final[tuple[str, str]] = ("before commitment", "after press")
 EVENT_LINE: Final[Mapping[str, Any]] = {"color": INK_MUTED, "linestyle": ":", "linewidth": 0.7}
+COMMIT_TO_PRESS_SPAN: Final[Mapping[str, Any]] = {"color": INK_MUTED, "alpha": 0.15}
 ZERO_LINE: Final[Mapping[str, Any]] = {
     "color": ZERO_LINE_COLOR,
     "linestyle": "-",

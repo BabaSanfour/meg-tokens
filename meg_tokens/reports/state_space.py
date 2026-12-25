@@ -91,6 +91,24 @@ def ci_errors(
     return errors.round(12)
 
 
+def plot_mean_curve(
+    ax: Axes, table: pd.DataFrame, x: str, mean: str, *, reference_lines: bool = False, **line: Any
+) -> None:
+    """Curve of the column ``mean`` over ``x`` with its 95% CI band; ``line`` goes to ``plot_line``.
+
+    ``reference_lines`` adds the lines at time 0 and at the value 0.
+    """
+    if reference_lines:
+        line |= {
+            "reference_x": 0.0,
+            "reference_y": 0.0,
+            "reference_style": style.EVENT_LINE,
+            "reference_y_style": style.ZERO_LINE,
+        }
+    errors = ci_errors(table, mean)
+    plot_line(table[x], table[mean], errors, band_alpha=style.CI_BAND_ALPHA, ax=ax, **line)
+
+
 def plot_condition_curves(
     ax: Axes, times: np.ndarray, curves: Sequence[tuple[np.ndarray, dict]]
 ) -> None:
@@ -156,30 +174,30 @@ def speed_legend_entries() -> list[tuple[dict[str, Any], str]]:
     return [({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS]
 
 
-def plot_commit_vs_press(
+def plot_paired_levels(
     ax: Axes,
     values: pd.DataFrame,
     tests: pd.DataFrame,
     *,
     mean: str,
     ylabel: str,
-    outcomes: tuple[str, str, str] = ("commit_level", "press_level", "commit_minus_press"),
+    levels: tuple[str, str] = ("commit_level", "press_level"),
+    difference: str | None = "commit_minus_press",
     labels: tuple[str, str] = (style.LOCK_LABELS["decision"], style.LOCK_LABELS["enter"]),
     p_col: str = "p_holm",
 ) -> None:
-    """Participant values at two moments, their means and the paired comparison.
+    """Participant values at two levels, their means and tests, and the paired comparison.
 
-    ``outcomes`` names the two moments and their difference in the index of ``tests``, whose
-    column ``mean`` holds the means.
+    ``levels`` and ``difference`` are rows of ``tests``, whose column ``mean`` holds the means;
+    without ``difference`` no comparison is drawn.
     """
-    levels = list(outcomes[:2])
     marks = tests[p_col].map(style.significance_marker)
     plot_paired_points(
         *(values[level] for level in levels),
         labels,
-        summaries=tests.loc[levels, [mean, "ci95_low", "ci95_high"]].to_numpy(),
-        marks=tuple(marks[levels]),
-        comparison=marks[outcomes[2]],
+        summaries=tests.loc[list(levels), [mean, "ci95_low", "ci95_high"]].to_numpy(),
+        marks=tuple(marks[list(levels)]),
+        comparison=None if difference is None else marks[difference],
         color=style.INK_GREY,
         summary_color=style.INK,
         ylabel=ylabel,
@@ -203,15 +221,14 @@ def plot_period_curves(
         rows = filter_rows(table, period=period).sort_values(x_col)
         if rows.empty:
             continue
-        plot_line(
-            rows[x_col],
-            rows[y_col],
-            ci_errors(rows, y_col),
+        plot_mean_curve(
+            ax,
+            rows,
+            x_col,
+            y_col,
             color=style.TOKEN_PERIOD_COLORS[period],
             linewidth=lw,
-            band_alpha=style.CI_BAND_ALPHA,
             label=style.TOKEN_PERIOD_LABELS[period] if show_legend else None,
-            ax=ax,
         )
     ax.axhline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
     ax.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
@@ -261,8 +278,9 @@ __all__ = [
     "load_rows",
     "plot_condition_curves",
     "plot_forest",
-    "plot_commit_vs_press",
     "plot_matched_bin_lines",
+    "plot_mean_curve",
+    "plot_paired_levels",
     "plot_period_curves",
     "replicated_pairs",
     "speed_legend_entries",
