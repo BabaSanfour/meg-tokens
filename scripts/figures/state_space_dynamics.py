@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 from coco_pipe.dim_reduction import apply_pca_score_baseline
 from matplotlib.colors import to_rgb
-from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
@@ -176,62 +174,6 @@ def class_paths_figure(
             stem = "class_paths_3d" + (f"_{row.band}" if len(axes) > 1 else "")
             written.extend(style.save_panel(fig, out, stem))
     return written
-
-
-def evidence_slopes_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list[Path]:
-    """Per-component choice-adjusted OLS evidence slopes over time with 95% CI and clusters."""
-    pairs = ss_plot.replicated_pairs(naming)
-    if not pairs:
-        return []
-    curves = ss_plot.filter_rows(
-        load_table(layout.table("evidence_regressors", "evidence_slope_curves.tsv")),
-        window=const.EVIDENCE_MAIN_WINDOW,
-        scope="all",
-    )
-    clusters = ss_plot.filter_rows(
-        load_table(layout.table("evidence_regressors", "evidence_slope_clusters.tsv")),
-        window=const.EVIDENCE_MAIN_WINDOW,
-        scope="all",
-    )
-    n_cols = min(len(pairs), 4)
-    n_rows = math.ceil(len(pairs) / n_cols)
-    with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(n_rows, n_cols, panel_height_in=1.55)
-        flat = axes.ravel()
-        for ax, (band, comp) in zip(flat, pairs, strict=False):
-            ax.axhline(0.0, color=style.INK_MUTED, ls=":", lw=0.6)
-            ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.6)
-            for reg in style.REGRESSOR_LABELS:
-                color = style.REGRESSOR_COLORS[reg]
-                d = ss_plot.filter_rows(
-                    curves, band=band, component=comp, regressor=reg
-                ).sort_values("time_s")
-                if not d.empty:
-                    ss_plot.plot_mean_curve(
-                        ax,
-                        d,
-                        "time_s",
-                        "mean_slope",
-                        color=color,
-                        linewidth=1.0,
-                    )
-                sig = ss_plot.filter_rows(clusters, band=band, component=comp, regressor=reg)
-                sig = sig.loc[sig["passed"].astype(bool)] if not sig.empty else sig
-                for row in sig.itertuples(index=False):
-                    ax.axvspan(row.t_start_s, row.t_end_s, color=color, alpha=0.16, lw=0)
-            ax.set_title(ss_plot.component_label(naming, band, comp)[0])
-            ax.set_xlim(const.EVIDENCE_WINDOW_S)
-        for ax in flat[len(pairs) :]:
-            ax.set_axis_off()
-        key = [
-            Line2D([], [], color=style.REGRESSOR_COLORS[reg], lw=1.2, label=label)
-            for reg, label in style.REGRESSOR_LABELS.items()
-        ]
-        fig.legend(handles=key, loc="outside upper center", ncols=len(key))
-        fs = plt.rcParams["axes.labelsize"]
-        fig.supxlabel("Time from estimated commitment (s)", fontsize=fs)
-        fig.supylabel("Evidence slope (a.u.)", fontsize=fs)
-        return list(style.save_panel(fig, out, "evidence_slope_timecourses"))
 
 
 def motor_choice_lateralization_figure(layout: Layout, out: Path, press_s: float):

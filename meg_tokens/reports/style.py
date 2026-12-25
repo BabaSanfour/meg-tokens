@@ -215,10 +215,6 @@ CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "fast_vs_slow": INK_MUTED,
     "right_vs_left": CHOICE_CONTRAST_COLOR,
 }
-REGRESSOR_COLORS: Final[Mapping[str, str]] = {
-    "spd_spatial": SSM_RULE_COLORS["collapsing"],
-    "e_filt_spatial": SSM_RULE_COLORS["urgency"],
-}
 HEMISPHERE_COLORS: Final[Mapping[str, str]] = {
     "contra": SSM_RULE_COLORS["urgency"],
     "ipsi": INK_GREY,
@@ -252,10 +248,6 @@ LOCK_LABELS: Final[Mapping[str, str]] = {
     "decision": "Commitment",
     "enter": "Press",
     "decision_minus_enter": "Difference",
-}
-REGRESSOR_LABELS: Final[Mapping[str, str]] = {
-    "spd_spatial": "Success probability",
-    "e_filt_spatial": "Low-pass filtered evidence",
 }
 FRAME_LABELS: Final[Mapping[str, str]] = {
     "evidence_window": "Side leading at commitment",
