@@ -86,7 +86,6 @@ INK_LIGHT: Final[str] = "#bdbcb6"
 ZERO_LINE_COLOR: Final[str] = "#cccccc"
 COMMIT_SPAN_SHADE: Final[str] = "#e6e5e1"
 SURFACE: Final[str] = "#ffffff"
-CURVE_COLOR: Final[str] = "#34495e"  # a curve with no condition
 PARTICIPANT_COLOR: Final[str] = INK_LIGHT
 CI_BAND_ALPHA: Final[float] = 0.15
 LOADING_CMAP: Final = colormaps["RdBu_r"]
@@ -248,11 +247,6 @@ LOCK_LABELS: Final[Mapping[str, str]] = {
     "decision": "Commitment",
     "enter": "Press",
     "decision_minus_enter": "Difference",
-}
-FRAME_LABELS: Final[Mapping[str, str]] = {
-    "evidence_window": "Side leading at commitment",
-    "leading_timevarying": "Side leading at each sample",
-    "token_by_token": "Current token side",
 }
 HEMISPHERE_LABELS: Final[Mapping[str, str]] = {
     "unflipped": "Cortical parcels",
