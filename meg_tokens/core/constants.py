@@ -404,7 +404,6 @@ COMMIT_LATENTS: Final[dict[str, tuple[str, str]]] = {
     "e_filt": ("urgency_filtered_evidence_correct", "urgency_commit_index"),
     "e_logodds": ("urgency_logodds_filtered_evidence_correct", "urgency_logodds_commit_index"),
 }
-DECILE_COUNT: Final[int] = 10
 
 # Trajectory geometry, run-level tonic baselines, feedback responses, and pre-press DT.
 GEOMETRY_SEPARATION_CONTRASTS: Final[tuple[tuple[str, str, str], ...]] = (
