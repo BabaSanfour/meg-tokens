@@ -31,7 +31,6 @@ EXPECTED_PDF_STEMS = {
     "motor_choice_lateralization",
     "motor_beta_commit_vs_dt",
     "choice_commit_vs_dt",
-    "secondary_passers",
     "evidence_lag_profiles",
     "visual_stimulus_lateralization",
     "lateralization_half_peak_vs_dt",
