@@ -39,7 +39,6 @@ EXPECTED_PDF_STEMS = {
     "choice_lateralization",
     "motor_beta_commit_vs_dt",
     "choice_commit_vs_dt",
-    "token_side_lateralization",
     "lateralization_half_peak_vs_dt",
     "commit_power_vs_dt_maps",
     "trajectory_speed",
@@ -52,8 +51,7 @@ EXPECTED_PDF_STEMS = {
     "feedback_planned_rois",
     "prepress_dt_regional",
     "decisive_token_slow_errors",
-    "motor_visual_token_kernels",
-    "wholecortex_kernel_drop",
+    "token_response",
     "sentinel_token_kernels",
     "choice_evidence_tests",
     "choice_evidence_periods",
@@ -158,16 +156,6 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
                 for (sp, lk), (s, d) in product(r_grid, (("H01", 0.6), ("H02", 0.9)))
             ],
         ),
-        "lateralization_vs_pc_corr_pre_commitment.tsv": (
-            [
-                *("roi_band", "roi_group", "frame", "pc_band", "component"),
-                *("mean_r", "ci95_low", "ci95_high", "q_fdr"),
-            ],
-            [
-                ("alpha", roi, "evidence_window", "beta", c, -0.5, -0.7, -0.3, 0.01)
-                for roi, c in product(C.PLANNED_ROI_STEMS, (1, 2, 3))
-            ],
-        ),
         "pre_commitment_rois.tsv": (
             ["band", "frame", "roi_group", *level],
             [
@@ -266,8 +254,7 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         written = [
-            *reg_fig.motor_visual_token_kernels_figure(layout, out),
-            *reg_fig.wholecortex_kernel_drop_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.token_response_figure(layout, out, surfaces, SOURCES["beta"]),
             *reg_fig.sentinel_token_kernels_figure(layout, out),
             *reg_fig.choice_evidence_tests_figure(layout, naming, out),
             *reg_fig.choice_evidence_periods_figure(layout, naming, out),
@@ -276,8 +263,7 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
         ]
     stems = {p.stem for p in written if p.suffix == ".pdf"}
     assert stems == {
-        "motor_visual_token_kernels",
-        "wholecortex_kernel_drop",
+        "token_response",
         "sentinel_token_kernels",
         "choice_evidence_tests",
         "choice_evidence_periods",

@@ -1013,6 +1013,12 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     exp_drop = float((1.5 + 0.05 * S).mean())
     assert drop_roi["mean_beta"] == pytest.approx(exp_drop, abs=1e-9)
     assert drop_roi["q_fdr"] < 0.05
+    response = tbls["token_kernels/regional_token_response"].query(
+        "representation == 'roi_pair' and target == 'M1_S1'"
+    )
+    response = response.set_index("period_or_contrast")["mean_beta"]
+    assert response["pre_minus_post_premove"] == pytest.approx(exp_drop, abs=1e-9)
+    assert response["pre"] - response["post_premove"] == pytest.approx(exp_drop, abs=1e-9)
     p_drop = tbls["token_kernels/participant_kernel_drop"].query(
         "representation == 'roi_pair' and target == 'M1_S1'"
     )

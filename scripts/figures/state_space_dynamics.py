@@ -182,29 +182,24 @@ CURVE_ROIS = ("visual", "inferior_parietal", "superior_parietal", "M1_S1", "PMd"
 LEVEL_BANDS = ("alpha", "beta", "gamma")
 
 
-def lateralization_figure(
+def choice_lateralization_figure(
     layout: Layout,
-    naming: pd.DataFrame,
     out: Path,
     surfaces: surface.CorticalSurfaces,
     sources: Sequence[str],
     press_s: float,
-    *,
-    band: str,
-    frame: str,
-    stem: str,
 ):
-    """Power opposite minus on the side of the chosen hand, or of the side with more tokens.
+    """Power opposite minus on the side of the chosen hand.
 
-    (a) Mean over the 0.5 s before estimated commitment in the parcel pairs that pass, left
-    hemisphere; (b) curves of ``CURVE_ROIS`` around commitment with their clusters against zero;
-    (c) the same mean in every cortical region, in ``LEVEL_BANDS`` for the chosen hand. For the side
-    with more tokens, (d) correlation of each region with the components named "evidence", up to
-    commitment.
+    (a) Beta, mean over the 0.5 s before estimated commitment in the parcel pairs that pass, left
+    hemisphere; (b) beta curves of ``CURVE_ROIS`` around commitment with their clusters against
+    zero; (c) the same mean in every cortical region, in ``LEVEL_BANDS``.
     """
-    name = f"{style.BAND_SYMBOLS[band]} contra − ipsi"
+    name = "β contra − ipsi"
     curves, clusters, level_rois, level_pairs = (
-        ss_plot.filter_rows(load_table(layout.table("lateralization", f"{table}.tsv")), frame=frame)
+        ss_plot.filter_rows(
+            load_table(layout.table("lateralization", f"{table}.tsv")), frame="choice"
+        )
         for table in (
             "planned_roi_curves",
             "planned_roi_summary",
@@ -213,31 +208,10 @@ def lateralization_figure(
         )
     )
     rois = list(const.PLANNED_ROI_STEMS)
-    forests = [
-        (
-            ss_plot.filter_rows(level_rois, band=b),
-            "mean_diff_db",
-            f"{style.BAND_SYMBOLS[b]} contra − ipsi (dB)",
-        )
-        for b in (LEVEL_BANDS if frame == "choice" else (band,))
-    ]
-    n_level = len(forests)
-    if frame == "evidence_window":
-        table = layout.table("lateralization", "lateralization_vs_pc_corr_pre_commitment.tsv")
-        alignment = ss_plot.filter_rows(load_table(table), frame=frame, roi_band=band)
-        named = ss_plot.filter_rows(naming, candidate_label="evidence", gate_status="primary")
-        forests += [
-            (
-                ss_plot.filter_rows(alignment, pc_band=pc_band, component=comp),
-                "mean_r",
-                f"{name},\n{ss_plot.component_name(pc_band, comp)} correlation (r)",
-            )
-            for pc_band, comp in ss_plot.replicated_pairs(named)
-        ]
     with style.paper_style():
         fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 128 / 25.4))
         views = [fig.add_axes((0.0, bottom, 0.235, 0.21)) for bottom in (0.755, 0.55)]
-        pairs = ss_plot.filter_rows(level_pairs, band=band)
+        pairs = ss_plot.filter_rows(level_pairs, band="beta")
         passed = pairs.loc[pairs["q_fdr"].lt(const.FDR_ALPHA)].set_index("pair")["mean_diff_db"]
         (colors,), scale = surface.color_parcels([passed], sources)
         for ax, medial in zip(views, (False, True), strict=True):
@@ -254,7 +228,7 @@ def lateralization_figure(
                 "wspace": 0.42, "hspace": 0.16,
             },
         )  # fmt: skip
-        terms = {"band": band, "lock": "decision"}
+        terms = {"band": "beta", "lock": "decision"}
         for ax, roi in zip(grid.ravel(), CURVE_ROIS, strict=True):
             ss_plot.plot_mean_curve(
                 ax,
@@ -276,23 +250,20 @@ def lateralization_figure(
             ss_plot.draw_cluster_bars(ax, rows, {"balanced_vs_zero": style.INK})
         lower = fig.subplots(
             1,
-            len(forests),
+            len(LEVEL_BANDS),
             sharey=True,
-            squeeze=False,
             gridspec_kw={
                 "left": 0.14, "right": 0.985, "bottom": 0.125, "top": 0.415, "wspace": 0.12,
             },
-        )[0]  # fmt: skip
-        for ax, (table, value, xlabel) in zip(lower, forests, strict=True):
-            rows = table.set_index("roi_group").reindex(rois)
-            ss_plot.plot_forest(ax, rows, [style.ROI_LABELS[roi] for roi in rois], value)
+        )  # fmt: skip
+        for ax, band in zip(lower, LEVEL_BANDS, strict=True):
+            rows = ss_plot.filter_rows(level_rois, band=band).set_index("roi_group").reindex(rois)
+            ss_plot.plot_forest(ax, rows, [style.ROI_LABELS[roi] for roi in rois], "mean_diff_db")
             ax.xaxis.set_major_locator(MaxNLocator(4))
-            if value == "mean_r":
-                ax.set_xlim(-1.0, 0.1)
-            ax.set_xlabel(xlabel)
-        starts = [views[0], grid[0, 0], lower[0], *lower[n_level : n_level + 1]]
-        for ax, text in zip(starts, "abcd"):
-            style.letter(ax, text, *(() if ax is not views[0] else (grid[0, 0],)))
+            ax.set_xlabel(f"{style.BAND_SYMBOLS[band]} contra − ipsi (dB)")
+        style.letter(views[0], "a", grid[0, 0])
+        style.letter(grid[0, 0], "b")
+        style.letter(lower[0], "c")
         entries = (
             ({"color": style.INK, "lw": 3.5, "solid_capstyle": "butt"}, "Different from zero"),
             (
@@ -302,7 +273,7 @@ def lateralization_figure(
         )
         style.legend_row(fig, [("", entries)], y=0.02, x=0.32)
         style.harmonize_text(fig)
-        return style.save_panel(fig, out, stem)
+        return style.save_panel(fig, out, "choice_lateralization")
 
 
 def motor_beta_by_dt_figure(layout: Layout, out: Path):
