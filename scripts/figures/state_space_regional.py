@@ -600,11 +600,6 @@ def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
         style.letter(views[0], "a", grid[0, 0])
         style.letter(grid[0, 0], "b")
         style.letter(lower[0], "c")
-        window = (
-            {"color": style.COMMIT_SPAN_SHADE, "lw": 6, "solid_capstyle": "butt"},
-            "Averaging window",
-        )
-        style.legend_row(fig, [("", [window])], y=0.02, x=0.35)
         return style.save_panel(fig, out, "token_response")
 
 
@@ -799,7 +794,7 @@ def choice_evidence_tests_figure(
     )
     periods, labels = const.TOKEN_RESPONSE_PERIODS, style.TOKEN_RESPONSE_LABELS
     with style.paper_style():
-        height_mm = 48 * len(pairs) + 12
+        height_mm = 48 * len(pairs) + 4
         fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, height_mm / 25.4))
         # Panel boxes in mm: (left, width) of each column; rows from the top.
         columns = ((14, 46), (76, 46), (139, 43))
@@ -854,12 +849,6 @@ def choice_evidence_tests_figure(
             ax.set_xlabel("Time from token (s)")
         for ax, text in zip(axes.flat, "abcdef"):
             style.letter(ax, text)
-        window = (
-            {"color": style.COMMIT_SPAN_SHADE, "lw": 6, "solid_capstyle": "butt"},
-            "Averaging window",
-        )
-        slow = ({"color": style.SPEED_COLORS["Slow"], "lw": 1.2}, "Slow")
-        style.legend_row(fig, [("", [slow, window])], y=0.025, x=14 / 183)
         style.harmonize_text(fig)
         return style.save_panel(fig, out, "choice_evidence_tests")
 
