@@ -13,6 +13,7 @@ import pandas as pd
 from meg_tokens.analysis.lateralization import (
     attach_cluster_p,
     cluster_rows,
+    curve_table,
     one_sample_table,
     pair_difference,
     roi_columns,
@@ -281,31 +282,25 @@ def _period_curves(
     *,
     target_col: str = "target",
 ) -> pd.DataFrame:
-    """Period curves with within-participant 95% CIs across the four token periods."""
+    """Period curves with Student-t 95% CIs, and ``within_ci95_half`` to compare the periods."""
     stack = np.stack([betas[p] for p in const.TOKEN_KERNEL_PERIODS], axis=1)
     n_ep = int(np.sum(res["n_epoch_excluded"]))
     rows: list[pd.DataFrame] = []
     for t_i, target in enumerate(targets):
         vals = stack[..., t_i]
         half = within_participant_ci95(vals)
-        mean = finite_mean(vals, axis=0)
         for p_i, period in enumerate(const.TOKEN_KERNEL_PERIODS):
+            head = {
+                **prefix,
+                target_col: target,
+                "period": period,
+                "mean_n_events": float(np.mean(res["n_events"][period])),
+                "n_epoch_excluded": n_ep,
+                "n_correction_excluded": int(np.sum(res["n_correction_excluded"][period])),
+            }
+            curve = curve_table(vals[:, p_i], lags, head, "mean_beta")
             rows.append(
-                pd.DataFrame(
-                    {
-                        **prefix,
-                        target_col: target,
-                        "period": period,
-                        "lag_s": lags,
-                        "n_subjects": np.isfinite(vals[:, p_i]).sum(axis=0).astype(int),
-                        "mean_n_events": float(np.mean(res["n_events"][period])),
-                        "n_epoch_excluded": n_ep,
-                        "n_correction_excluded": int(np.sum(res["n_correction_excluded"][period])),
-                        "mean_beta": mean[p_i],
-                        "ci95_low": mean[p_i] - half[p_i],
-                        "ci95_high": mean[p_i] + half[p_i],
-                    }
-                )
+                curve.rename(columns={"time_s": "lag_s"}).assign(within_ci95_half=half[p_i])
             )
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
@@ -427,7 +422,7 @@ def _pc_token_response_tables(
 ) -> dict[str, pd.DataFrame]:
     """Token slope in Slow blocks before estimated commitment and after the press.
 
-    Curves with within-participant 95% CIs over the two periods; each participant's mean over
+    Curves with Student-t 95% CIs; each participant's mean over
     ``TOKEN_RESPONSE_WINDOW_S``; and the group mean of each period and of their paired difference.
     """
     window = window_mask(lags, const.TOKEN_RESPONSE_WINDOW_S, tol=const.WINDOW_TOL_S)
@@ -445,21 +440,12 @@ def _pc_token_response_tables(
                 p: sign * pc_by_band[band]["betas"][p][..., comp - 1]
                 for p in const.TOKEN_RESPONSE_PERIODS
             }
-            half = within_participant_ci95(np.stack(list(betas.values()), axis=1))
-            for (period, values), ci in zip(betas.items(), half, strict=True):
-                mean = finite_mean(values, axis=0)
-                curves.append(
-                    pd.DataFrame(
-                        {
-                            **head,
-                            "period": period,
-                            "lag_s": lags,
-                            "mean_beta": mean,
-                            "ci95_low": mean - ci,
-                            "ci95_high": mean + ci,
-                        }
-                    )
+            curves += [
+                curve_table(values, lags, {**head, "period": period}, "mean_beta").rename(
+                    columns={"time_s": "lag_s"}
                 )
+                for period, values in betas.items()
+            ]
             means = {p: finite_mean(values[:, window], axis=1) for p, values in betas.items()}
             participants.append(pd.DataFrame({**head, "subject": inputs.subjects, **means}))
             for name, arms in (

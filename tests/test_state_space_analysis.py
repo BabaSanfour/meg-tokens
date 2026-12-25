@@ -25,7 +25,7 @@ from meg_tokens.analysis import (
     trials as tr_mod,
 )
 from meg_tokens.behavior.features import design_spd_at_decision
-from meg_tokens.behavior.math.inference import ols_slope_summary
+from meg_tokens.behavior.math.inference import ols_slope_summary, t_confidence_interval
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.behavior.math.regression import firth_logistic
 from meg_tokens.cli.main import build_parser
@@ -1031,7 +1031,11 @@ def test_token_kernels_and_commitment_timing_tables_exact():
         .query("sentinel == 'veog' and period == 'pre' and lag_s == 0.0")
         .iloc[0]
     )
-    assert sent_row["mean_beta"] == pytest.approx(float((0.1 + 0.01 * S).mean()), abs=1e-9)
+    sent_pre = 0.1 + 0.01 * S
+    assert sent_row["mean_beta"] == pytest.approx(float(sent_pre.mean()), abs=1e-9)
+    assert sent_row[["ci95_low", "ci95_high"]].tolist() == pytest.approx(
+        t_confidence_interval(sent_pre), abs=1e-9
+    )
     pc_pre = 2.0 + 0.05 * S
     exp_pc_mass = 15.0 * float(pc_pre.mean() / (pc_pre.std(ddof=1) / np.sqrt(N_SUB)))
     pc_cl = (
