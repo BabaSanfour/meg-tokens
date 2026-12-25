@@ -51,12 +51,11 @@ def _roi_curves_by_band(
         ax = fig.add_subplot(grid[0, col])
         for roi in rois:
             rows = ss_plot.filter_rows(curves, band=band, roi_group=roi).sort_values("time_s")
-            plot_line(
-                rows["time_s"],
-                rows[value],
-                ss_plot.ci_errors(rows, value),
-                band_alpha=style.CI_BAND_ALPHA,
-                ax=ax,
+            ss_plot.plot_mean_curve(
+                ax,
+                rows,
+                "time_s",
+                value,
                 color=style.ROI_COLORS[roi],
                 linewidth=0.95,
                 label=style.ROI_LABELS[roi] if col == 0 else None,
@@ -797,30 +796,27 @@ def choice_evidence_tests_figure(
             row[1].sharey(row[0])
             for ax, period, label in zip(row, periods, labels):
                 curve = ss_plot.filter_rows(curves, period=period, **terms)
-                plot_line(
-                    curve["lag_s"],
-                    curve["mean_beta"],
-                    ss_plot.ci_errors(curve, "mean_beta"),
+                ss_plot.plot_mean_curve(
+                    ax,
+                    curve,
+                    "lag_s",
+                    "mean_beta",
+                    reference_lines=True,
                     color=style.SPEED_COLORS["Slow"],
                     linewidth=1.2,
-                    reference_x=0.0,
-                    reference_y=0.0,
-                    reference_style=style.EVENT_LINE,
-                    reference_y_style=style.ZERO_LINE,
                     span_x=const.TOKEN_RESPONSE_WINDOW_S,
                     span_style={"color": style.COMMIT_SPAN_SHADE},
-                    band_alpha=style.CI_BAND_ALPHA,
-                    ax=ax,
                 )
                 ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
                 ax.set_ylabel(f"{slope}\n{label} (a.u.)")
-            ss_plot.plot_commit_vs_press(
+            ss_plot.plot_paired_levels(
                 row[2],
                 ss_plot.filter_rows(points, **terms),
                 ss_plot.filter_rows(tests, **terms).set_index("period_or_contrast"),
                 mean="mean",
                 ylabel=f"{slope} (a.u.)",
-                outcomes=(*periods, "_minus_".join(periods)),
+                levels=periods,
+                difference="_minus_".join(periods),
                 labels=tuple(label.capitalize().replace(" ", "\n") for label in labels),
                 p_col="p",
             )
@@ -877,18 +873,14 @@ def choice_evidence_periods_figure(
             for ax, period in zip(row, periods):
                 ax.sharey(row[0])
                 curve = ss_plot.filter_rows(curves, period=period, **terms).sort_values("lag_s")
-                plot_line(
-                    curve["lag_s"],
-                    curve["mean_beta"],
-                    ss_plot.ci_errors(curve, "mean_beta"),
+                ss_plot.plot_mean_curve(
+                    ax,
+                    curve,
+                    "lag_s",
+                    "mean_beta",
+                    reference_lines=True,
                     color=style.INK,
                     linewidth=None,
-                    reference_x=0.0,
-                    reference_y=0.0,
-                    reference_style=style.EVENT_LINE,
-                    reference_y_style=style.ZERO_LINE,
-                    band_alpha=style.CI_BAND_ALPHA,
-                    ax=ax,
                 )
             # After every curve of the row, so that the bars share one height.
             for ax, period in zip(row, periods):

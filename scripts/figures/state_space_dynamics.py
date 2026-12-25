@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 from coco_pipe.dim_reduction import apply_pca_score_baseline, window_mask
-from coco_pipe.viz.base import plot_line, plot_paired_points
+from coco_pipe.viz.base import plot_line
 from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
@@ -79,7 +79,7 @@ def separation_figure(
             times, idx = grp["times"], index_by_name(grp["class12_names"])
             scores = sign * grp["class12_scores"][:, :, :, comp - 1]
             ax = next(panels)
-            ax.axvspan(0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0)
+            ax.axvspan(0, press_s, lw=0, **style.COMMIT_TO_PRESS_SPAN)
             curves = []
             for cls in const.TRIAL_CLASSES:
                 for sd in const.SIDE_LABELS:
@@ -259,12 +259,11 @@ def evidence_slopes_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> l
                     curves, band=band, component=comp, regressor=reg
                 ).sort_values("time_s")
                 if not d.empty:
-                    plot_line(
-                        d["time_s"],
-                        d["mean_slope"],
-                        ss_plot.ci_errors(d, "mean_slope"),
-                        band_alpha=style.CI_BAND_ALPHA,
-                        ax=ax,
+                    ss_plot.plot_mean_curve(
+                        ax,
+                        d,
+                        "time_s",
+                        "mean_slope",
                         color=color,
                         linewidth=1.0,
                     )
@@ -339,7 +338,6 @@ def motor_choice_lateralization_figure(layout: Layout, out: Path, press_s: float
     )
     rois = list(const.MOTOR_BETA_ROIS)
     labels = [style.ROI_LABELS[roi] for roi in rois]
-    span = {"color": style.INK_MUTED, "alpha": style.CI_BAND_ALPHA}
     with style.paper_style():
         fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 55 / 25.4))
         boxes = ((0.065, 0.27), (0.405, 0.27), (0.775, 0.215))
@@ -349,22 +347,18 @@ def motor_choice_lateralization_figure(layout: Layout, out: Path, press_s: float
         for roi, label, ax in zip(rois, labels, (ax_a, ax_b), strict=True):
             terms = {"band": "beta", "frame": "choice", "roi_group": roi, "lock": "decision"}
             curve = ss_plot.filter_rows(curves, **terms)
-            plot_line(
-                curve["time_s"],
-                curve["mean_diff_db"],
-                ss_plot.ci_errors(curve, "mean_diff_db"),
-                color=style.INK,
+            ss_plot.plot_mean_curve(
+                ax,
+                curve,
+                "time_s",
+                "mean_diff_db",
+                reference_lines=True,
+                color=style.CHOICE_CONTRAST_COLOR,
                 linewidth=1.2,
-                band_alpha=style.CI_BAND_ALPHA,
-                reference_x=0.0,
-                reference_y=0.0,
-                reference_style=style.EVENT_LINE,
-                reference_y_style=style.ZERO_LINE,
                 span_x=(0.0, press_s),
-                span_style=span,
+                span_style=style.COMMIT_TO_PRESS_SPAN,
                 xlabel="Time from commitment (s)",
                 ylabel=f"{label} β contra − ipsi (dB)",
-                ax=ax,
             )
             bars.append((ax, ss_plot.filter_rows(summary, **terms)))
         # The bars sit at the bottom of the shared y axis, final once both curves are drawn.
@@ -372,22 +366,26 @@ def motor_choice_lateralization_figure(layout: Layout, out: Path, press_s: float
             ss_plot.draw_cluster_bars(ax, clusters, {"balanced_vs_zero": style.INK})
         values = subjects.pivot(index="subject", columns="roi_group", values="mean_diff_db")
         levels = ss_plot.filter_rows(tests, contrast="balanced_vs_zero").set_index("roi_group")
-        ax_c.axhline(0.0, color=style.ZERO_LINE_COLOR, lw=0.6)
-        plot_paired_points(
-            *(values[roi] for roi in rois),
-            tuple(labels),
-            summaries=levels.loc[rois, ["mean_diff_db", "ci95_low", "ci95_high"]].to_numpy(),
-            marks=tuple(levels.loc[rois, "q_fdr"].map(style.significance_marker)),
-            color=style.INK_GREY,
-            summary_color=style.INK,
+        ax_c.axhline(0.0, **style.ZERO_LINE)
+        ss_plot.plot_paired_levels(
+            ax_c,
+            values,
+            levels,
+            mean="mean_diff_db",
             ylabel="β contra − ipsi\nbefore commitment (dB)",
-            ax=ax_c,
+            levels=tuple(rois),
+            difference=None,
+            labels=tuple(labels),
+            p_col="q_fdr",
         )
         for ax, text in zip((ax_a, ax_b, ax_c), "abc"):
             style.letter(ax, text)
         entries = [
             ({"color": style.INK, "lw": 3.5, "solid_capstyle": "butt"}, "Different from zero"),
-            ({**span, "lw": 6, "solid_capstyle": "butt"}, "Commitment to press"),
+            (
+                {**style.COMMIT_TO_PRESS_SPAN, "lw": 6, "solid_capstyle": "butt"},
+                "Commitment to press",
+            ),
         ]
         style.legend_row(fig, [("", entries)], y=0.04, x=0.065)
         style.harmonize_text(fig)
@@ -401,7 +399,10 @@ def visual_stimulus_lateralization_figure(
     summary = load_table(layout.table("lateralization", "planned_roi_summary.tsv"))
     alignment = load_table(layout.table("lateralization", "lateralization_vs_pc_corr.tsv"))
     specs = [("alpha", frame, "visual") for frame in style.FRAME_LABELS]
-    bar_colors = {"balanced_vs_zero": style.INK, "fast_minus_slow": style.INK_MUTED}
+    bar_colors = {
+        "balanced_vs_zero": style.INK,
+        "fast_minus_slow": style.CONTRAST_COLORS["fast_minus_slow"],
+    }
     with style.apply_paper_panel_style():
         fig, axes = style.figure_grid(len(specs), 3, panel_height_in=1.55)
         for row_i, (band, frame, roi) in enumerate(specs):
@@ -409,14 +410,13 @@ def visual_stimulus_lateralization_figure(
                 terms = dict(band=band, frame=frame, roi_group=roi, lock=lock)
                 d = ss_plot.filter_rows(curves, **terms)
                 if lock == "decision":
-                    ax.axvspan(0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0)
+                    ax.axvspan(0, press_s, lw=0, **style.COMMIT_TO_PRESS_SPAN)
                 ax.axvline(0, color=style.INK_MUTED, ls=":", lw=0.7)
-                plot_line(
-                    d["time_s"],
-                    d["mean_diff_db"],
-                    ss_plot.ci_errors(d, "mean_diff_db"),
-                    band_alpha=style.CI_BAND_ALPHA,
-                    ax=ax,
+                ss_plot.plot_mean_curve(
+                    ax,
+                    d,
+                    "time_s",
+                    "mean_diff_db",
                     color=style.INK,
                     linewidth=None,
                 )
@@ -503,7 +503,7 @@ def choice_by_dt_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list
             title = ss_plot.component_label(naming, band, comp)[0]
             ax_a.set_ylabel(f"{title}\nToward-chosen score (a.u.)")
             ax_b.axhline(0, color=style.INK_MUTED, lw=0.6, ls="--")
-            ss_plot.plot_commit_vs_press(
+            ss_plot.plot_paired_levels(
                 ax_b,
                 wide,
                 tests.set_index("outcome"),
@@ -678,12 +678,11 @@ def evidence_lag_figure(layout: Layout, naming: pd.DataFrame, out: Path):
         fig, axs = style.figure_grid(1, 3, panel_height_in=2.65)
         for ax, (reg, name) in zip(axs[0], style.REGRESSOR_LABELS.items()):
             for key, d in ss_plot.filter_rows(cv, regressor=reg).groupby(["band", "component"]):
-                plot_line(
-                    d["lag_ms"],
-                    d["mean_cv_r2"],
-                    ss_plot.ci_errors(d, "mean_cv_r2"),
-                    band_alpha=style.CI_BAND_ALPHA,
-                    ax=ax,
+                ss_plot.plot_mean_curve(
+                    ax,
+                    d,
+                    "lag_ms",
+                    "mean_cv_r2",
                     linewidth=0.7,
                     **pc_kw[key],
                 )
