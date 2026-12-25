@@ -291,17 +291,12 @@ TOKEN_RESPONSE_COLUMN_LABELS: Final[Mapping[str, str]] = {
     "after_press_slow": "after press, Slow",
     "pre_minus_post_premove": "before commitment −\ncommitment to press",
 }
-TOKEN_PERIOD_COLORS: Final[Mapping[str, str]] = {
-    "pre": "#0072b2",
-    "post": "#52514e",
-    "post_premove": "#d55e00",
-    "after_press_slow": "#009e73",
-}
-TOKEN_PERIOD_LABELS: Final[Mapping[str, str]] = {
-    "pre": "Before commitment",
-    "post": "After commitment",
-    "post_premove": "After commitment, until 150 ms before the press",
-    "after_press_slow": "After press (Slow)",
+# Axis name, unit, and factor from the stored unit (V or T²) of the eye and muscle signals.
+SENTINEL_TOKEN_AXES: Final[Mapping[str, tuple[str, str, float]]] = {
+    "heog": ("Horizontal eye", "µV", 1e6),
+    "veog": ("Vertical eye", "µV", 1e6),
+    "rim_65_100": ("Muscle 65–100 Hz", "fT²", 1e30),
+    "rim_110_140": ("Muscle 110–140 Hz", "fT²", 1e30),
 }
 HAND_COLORS: Final[Mapping[str, str]] = {
     "right": "#0072b2",

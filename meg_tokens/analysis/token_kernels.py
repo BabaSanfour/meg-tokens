@@ -27,7 +27,6 @@ from meg_tokens.behavior.math.inference import (
     one_sample_array_statistics,
     root_mean_square,
     subject_summary_row,
-    within_participant_ci95,
 )
 from meg_tokens.behavior.math.probability import TOTAL_TOKENS
 from meg_tokens.core import constants as const
@@ -281,14 +280,11 @@ def _period_curves(
     *,
     target_col: str = "target",
 ) -> pd.DataFrame:
-    """Period curves with Student-t 95% CIs, and ``within_ci95_half`` to compare the periods."""
-    stack = np.stack([betas[p] for p in const.TOKEN_KERNEL_PERIODS], axis=1)
+    """Period curves with Student-t 95% CIs."""
     n_ep = int(np.sum(res["n_epoch_excluded"]))
     rows: list[pd.DataFrame] = []
     for t_i, target in enumerate(targets):
-        vals = stack[..., t_i]
-        half = within_participant_ci95(vals)
-        for p_i, period in enumerate(const.TOKEN_KERNEL_PERIODS):
+        for period in const.TOKEN_KERNEL_PERIODS:
             head = {
                 **prefix,
                 target_col: target,
@@ -297,10 +293,8 @@ def _period_curves(
                 "n_epoch_excluded": n_ep,
                 "n_correction_excluded": int(np.sum(res["n_correction_excluded"][period])),
             }
-            curve = curve_table(vals[:, p_i], lags, head, "mean_beta")
-            rows.append(
-                curve.rename(columns={"time_s": "lag_s"}).assign(within_ci95_half=half[p_i])
-            )
+            curve = curve_table(betas[period][..., t_i], lags, head, "mean_beta")
+            rows.append(curve.rename(columns={"time_s": "lag_s"}))
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
 
@@ -545,6 +539,23 @@ def _band_kernel_outputs(
             b_180, lags, inputs.stems, {**roi_prefix, "representation": "pair_180"}
         ),
     ]
+    without_eye = {
+        p: roi_means(pair_difference(arr, axis=-1), rois)
+        for p, arr in res["betas_without_eye"].items()
+    }
+    eye_change = {p: b_roi[p] - arr for p, arr in without_eye.items()}
+    window = window_mask(lags, const.TOKEN_RESPONSE_WINDOW_S, tol=const.WINDOW_TOL_S)
+    eye_participants = pd.DataFrame(
+        {
+            "subject": np.repeat(inputs.subjects, len(roi_names)),
+            "band": band,
+            "target": np.tile(roi_names, len(inputs.subjects)),
+            **{
+                name: finite_mean(arr["pre"][:, window], axis=1).ravel()
+                for name, arr in (("with_eye", b_roi), ("without_eye", without_eye))
+            },
+        }
+    )
     drops.append(
         _participant_drop_rows(inputs.subjects, band, "roi_pair", roi_names, b_roi, drop_mask, res)
     )
@@ -553,6 +564,8 @@ def _band_kernel_outputs(
         "curves": curves,
         "drops": drops,
         "response": response,
+        "eye_change": _token_response_rows(eye_change, lags, roi_names, roi_prefix),
+        "eye_participants": eye_participants,
     }
 
 
@@ -580,12 +593,16 @@ def token_kernel_tables(
     curves: list[pd.DataFrame] = []
     drops: list[pd.DataFrame] = []
     regional_response: list[pd.DataFrame] = []
+    eye_change: list[pd.DataFrame] = []
+    eye_participants: list[pd.DataFrame] = []
     for band, res in by_band.items():
         part = _band_kernel_outputs(band, res, lags, drop_mask, inputs, rois, cluster_kw)
         reg_clusters += part["clusters"]
         curves += part["curves"]
         drops += part["drops"]
         regional_response += part["response"]
+        eye_change.append(part["eye_change"])
+        eye_participants.append(part["eye_participants"])
 
     pc_clusters = pd.DataFrame()
     ce_tests = pd.DataFrame()
@@ -624,6 +641,11 @@ def token_kernel_tables(
             pd.concat(regional_response, ignore_index=True),
             ["representation", "period_or_contrast"],
         ),
+        # Token response with minus without the eye signals in the regression.
+        "token_response_eye_change": adjust_p(
+            pd.concat(eye_change, ignore_index=True), ["period_or_contrast"]
+        ),
+        "token_response_eye_participants": pd.concat(eye_participants, ignore_index=True),
         "participant_kernel_drop": pd.concat(drops, ignore_index=True),
         "sentinel_kernels": sentinel_df,
         "pc_choice_evidence_tests": ce_tests,

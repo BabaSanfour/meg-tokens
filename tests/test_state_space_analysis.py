@@ -498,6 +498,12 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
     b_slow[:, :, :2] = 0.2 + 0.02 * S[:, None, None]
     tk_band = {
         "betas": {"pre": b_pre, "post": b_post, "post_premove": b_post, "after_press_slow": b_slow},
+        "betas_without_eye": {
+            "pre": 0.5 * b_pre,
+            "post": b_post,
+            "post_premove": b_post,
+            "after_press_slow": b_slow,
+        },
         "n_events": {p: np.full(N_SUB, 40, dtype=int) for p in C.TOKEN_KERNEL_PERIODS},
         "n_correction_excluded": {p: np.zeros(N_SUB, dtype=int) for p in C.TOKEN_KERNEL_PERIODS},
         "n_epoch_excluded": np.zeros(N_SUB, dtype=int),
@@ -856,6 +862,12 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     response = response.set_index("period_or_contrast")["mean_beta"]
     assert response["pre_minus_post_premove"] == pytest.approx(exp_drop, abs=1e-9)
     assert response["pre"] - response["post_premove"] == pytest.approx(exp_drop, abs=1e-9)
+    change = tbls["token_kernels/token_response_eye_change"].query("target == 'M1_S1'")
+    change = change.set_index("period_or_contrast")["mean_beta"]
+    assert change["pre"] == pytest.approx(0.5 * response["pre"], abs=1e-9)
+    assert change["after_press_slow"] == 0.0
+    eye = tbls["token_kernels/token_response_eye_participants"].query("target == 'M1_S1'")
+    assert eye["without_eye"].to_numpy() == pytest.approx(0.5 * eye["with_eye"], abs=1e-9)
     p_drop = tbls["token_kernels/participant_kernel_drop"].query(
         "representation == 'roi_pair' and target == 'M1_S1'"
     )

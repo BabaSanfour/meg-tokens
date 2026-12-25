@@ -341,9 +341,11 @@ def _subject_band_regional(
             power, lk["fb_prep"], ctx.rois_fb, basis
         )
     if lock == "enter":
-        acc["token_kernels"][band] = kernels.subject_token_kernels(
-            np.swapaxes(power, 1, 2), lk["tr"], lk["tk_events"], eye_covariates=lk["tk_eye"]
-        )
+        tk_args = np.swapaxes(power, 1, 2), lk["tr"], lk["tk_events"]
+        acc["token_kernels"][band] = {
+            **kernels.subject_token_kernels(*tk_args, eye_covariates=lk["tk_eye"]),
+            "betas_without_eye": kernels.subject_token_kernels(*tk_args)["betas"],
+        }
         if lk["pc"] is not None:
             acc["token_kernels_pc"][band] = kernels.subject_token_kernels(
                 lk["pc"][lk["pc_bands"][band]],

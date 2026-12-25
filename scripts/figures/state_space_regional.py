@@ -599,23 +599,58 @@ def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
         return style.save_panel(fig, out, "token_response")
 
 
-def sentinel_token_kernels_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
-    """Standalone eye-movement and occipital-rim muscle sentinel token kernels."""
-    sentinels = ss_plot.load_rows(layout.table("token_kernels", "sentinel_kernels.tsv"))
+def token_response_eye_check_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
+    """Eye movements and muscle activity after a token, and their effect on the token response.
+
+    Tokens before estimated commitment. (a) Token slope of the two eye signals and of the occipital
+    muscle power; (b) each participant's beta token slope, mean over ``TOKEN_RESPONSE_WINDOW_S``,
+    with against without the eye signals in the regression.
+    """
+    signals = ss_plot.load_rows(layout.table("token_kernels", "sentinel_kernels.tsv"), period="pre")
+    participants = ss_plot.load_rows(
+        layout.table("token_kernels", "token_response_eye_participants.tsv"), band="beta"
+    )
+    rois = (*TOKEN_CURVE_ROIS, "PMd")
     with style.meg_style():
-        fig, axes = plt.subplots(1, len(const.SENTINEL_NAMES), figsize=(7.2, 2.3), sharex=True)
-        for col, name in enumerate(const.SENTINEL_NAMES):
-            ax = axes[col]
-            sub = ss_plot.filter_rows(sentinels, sentinel=name)
-            ss_plot.plot_period_curves(
-                ax, sub, const.TOKEN_KERNEL_PERIODS, lw=1.0, show_legend=col == 0
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 98 / 25.4), layout="none")
+        columns = {"left": 0.085, "right": 0.985, "wspace": 0.62}
+        upper = fig.subplots(
+            1, 4, sharex=True, gridspec_kw={**columns, "bottom": 0.64, "top": 0.94}
+        )
+        for ax, (name, axis) in zip(upper, style.SENTINEL_TOKEN_AXES.items(), strict=True):
+            label, unit, factor = axis
+            curve = ss_plot.filter_rows(signals, sentinel=name).sort_values("lag_s")
+            values = ["mean_beta", "ci95_low", "ci95_high"]
+            ss_plot.plot_mean_curve(
+                ax,
+                curve.assign(**(curve[values] * factor)),
+                "lag_s",
+                "mean_beta",
+                reference_lines=True,
+                color=style.CURVE_COLOR,
+                linewidth=1.2,
+                xlabel="Time from token (s)",
+                ylabel=f"{label}\ntoken slope ({unit})",
             )
-            ax.set(title=style.SENTINEL_LABELS[name], xlabel="Time from token (s)")
-            if col == 0:
-                ax.set_ylabel("Sentinel token slope")
-                if ax.get_legend_handles_labels()[0]:
-                    ax.legend()
-        return style.save_panel(fig, out, "sentinel_token_kernels")
+            ax.xaxis.set_major_locator(MaxNLocator(4))
+        # The two eye signals share one scale, and so do the two muscle bands.
+        for first, second in (upper[:2], upper[2:]):
+            second.sharey(first)
+            first.autoscale(axis="y")
+        lower = fig.subplots(
+            1, 4, sharex=True, sharey=True, gridspec_kw={**columns, "bottom": 0.13, "top": 0.43}
+        )
+        for ax, roi in zip(lower, rois, strict=True):
+            rows = ss_plot.filter_rows(participants, target=roi)
+            ax.axline((0.0, 0.0), slope=1.0, zorder=0, **style.ZERO_LINE)
+            ax.plot(rows["without_eye"], rows["with_eye"], "o", color=style.INK, markeredgewidth=0)
+            ax.set(
+                xlabel="β token slope\nwithout eye signals (dB)",
+                ylabel=f"{style.ROI_LABELS[roi]} β token\nslope with eye signals (dB)",
+            )
+        style.letter(upper[0], "a")
+        style.letter(lower[0], "b")
+        return style.save_panel(fig, out, "token_response_eye_check")
 
 
 def _draw_timing_scatter_panel(
@@ -945,7 +980,7 @@ def render_regional_figures(
     if layout.table("token_kernels", "regional_kernels_summary.tsv").exists():
         written += list(token_response_figure(layout, out, surfaces, sources))
     if layout.table("token_kernels", "sentinel_kernels.tsv").exists():
-        written += list(sentinel_token_kernels_figure(layout, out))
+        written += list(token_response_eye_check_figure(layout, out))
     if layout.table("token_kernels", "pc_choice_evidence_tests.tsv").exists():
         written += list(choice_evidence_tests_figure(layout, naming, out))
         written += list(choice_evidence_periods_figure(layout, naming, out))
