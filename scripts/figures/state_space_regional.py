@@ -517,78 +517,93 @@ def prepress_and_decisive_figures(layout: Layout, out: Path, surfaces, sources) 
     return written
 
 
-def motor_visual_token_kernels_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
-    """Token-sensitivity kernels by period in motor/visual regions and 0-0.5 s ROI drop."""
-    summary = ss_plot.load_rows(
-        layout.table("token_kernels", "regional_kernels_summary.tsv"), representation="roi_pair"
-    )
-    curves = summary.loc[summary["period"].isin(const.TOKEN_KERNEL_PERIODS)]
-    drops = summary.loc[
-        summary["contrast"].eq("pre_minus_post_premove") & summary["window_start_s"].notna()
-    ]
-    n_examples = len(style.REGIONAL_EXAMPLE_PANELS)
-    with style.apply_paper_panel_style():
-        fig = plt.figure(figsize=(7.2, 5.0))
-        gs = fig.add_gridspec(2, n_examples, height_ratios=(1.0, 1.35))
-        ax0 = None
-        for col, (band, roi) in enumerate(style.REGIONAL_EXAMPLE_PANELS):
-            ax = fig.add_subplot(gs[0, col], sharex=ax0)
-            if col == 0:
-                ax0 = ax
-            sub = ss_plot.filter_rows(curves, band=band, target=roi)
-            ss_plot.plot_period_curves(
-                ax, sub, const.TOKEN_KERNEL_PERIODS, lw=1.05, show_legend=col == 0
-            )
-            ax.set(
-                title=f"{style.BAND_SYMBOLS[band]} {style.ROI_LABELS[roi]}",
-                xlabel="Time from token (s)",
-            )
-            if col == 0:
-                ax.set_ylabel("Left − Right token slope (dB)")
-                if ax.get_legend_handles_labels()[0]:
-                    ax.legend(frameon=False, fontsize=4.8)
-                style.panel_label(ax, "a", offset_points=(-20.0, 6.0))
-        ax_drop = fig.add_subplot(gs[1, :])
-        if not drops.empty:
-            labels = [
-                f"{style.BAND_SYMBOLS[r.band]} {style.ROI_LABELS[r.target]}"
-                for r in drops.itertuples()
-            ]
-            ss_plot.plot_forest(ax_drop, drops, labels, "mean_beta")
-        ax_drop.set_xlabel("Drop in token sensitivity, 0–0.5 s (dB)")
-        style.panel_label(ax_drop, "b", offset_points=(-20.0, 6.0))
-        return style.save_panel(fig, out, "motor_visual_token_kernels")
+# Regions with their own token-response curves, from the back of the cortex to the front.
+TOKEN_CURVE_ROIS = ("visual", "inferior_parietal", "M1_S1")
 
 
-def wholecortex_kernel_drop_figure(
-    layout: Layout, out: Path, surfaces, sources
-) -> tuple[Path, Path]:
-    """Whole-cortex 0-0.5 s pre minus post_premove token-kernel drop across bands."""
-    summary = ss_plot.load_rows(
+def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple[Path, Path]:
+    """Beta response to one token by period: before commitment, up to the press, after the press.
+
+    Power opposite minus on the side of the token, from the regression that also contains the
+    chosen hand and the token lead. One column per period, and one for the change at estimated
+    commitment. (a) Mean over ``TOKEN_RESPONSE_WINDOW_S`` in the parcel pairs that pass, left
+    hemisphere; (b) curves of ``TOKEN_CURVE_ROIS``; (c) the same mean in every cortical region.
+    """
+    name = "β contra − ipsi"
+    curves = ss_plot.load_rows(
         layout.table("token_kernels", "regional_kernels_summary.tsv"),
-        contrast="pre_minus_post_premove",
+        representation="roi_pair",
+        band="beta",
     )
-    maps = summary.loc[
-        summary["window_start_s"].notna()
-        & summary["representation"].isin(("region_360", "pair_180"))
+    means = ss_plot.load_rows(
+        layout.table("token_kernels", "regional_token_response.tsv"), band="beta"
+    )
+    columns, rois = const.TOKEN_RESPONSE_COLUMNS, list(const.PLANNED_ROI_STEMS)
+    passed = means.loc[means["representation"].eq("pair_180") & means["q_fdr"].lt(const.FDR_ALPHA)]
+    maps = [
+        ss_plot.filter_rows(passed, period_or_contrast=column).set_index("target")["mean_beta"]
+        for column in columns
     ]
-    groups = {
-        f"{style.BAND_SYMBOLS[band]}\n{style.REPRESENTATION_LABELS[rep]}": {
-            "band": band,
-            "representation": rep,
-        }
-        for band in const.BAND_NAMES
-        for rep in ("region_360", "pair_180")
-    }
-    rows = ss_plot.cluster_map_rows(maps, "target", "mean_beta", groups)
-    return surface.save_surface_map(
-        out,
-        "wholecortex_kernel_drop",
-        rows,
-        surfaces,
-        sources,
-        "Drop in token sensitivity, 0–0.5 s (dB)",
-    )
+    n_rows, n_cols = len(TOKEN_CURVE_ROIS), len(columns)
+    with style.paper_style():
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 158 / 25.4))
+        grid = {"left": 0.15, "right": 0.985, "wspace": 0.12}
+        brains = fig.subplots(
+            1, 2 * n_cols, gridspec_kw={**grid, "bottom": 0.85, "top": 0.95, "wspace": 0.0}
+        )
+        colors, scale = surface.color_parcels(maps, sources)
+        for col, (column, rgb) in enumerate(zip(columns, colors, strict=True)):
+            for ax, medial in zip(brains[2 * col : 2 * col + 2], (False, True), strict=True):
+                surface.side_view(ax, surfaces, rgb, "lh", medial=medial)
+        cax = fig.add_axes((0.02, 0.935, 0.09, 0.01))
+        fig.colorbar(scale, cax=cax, orientation="horizontal", label=f"{name}\nper token (dB)")
+        axes = fig.subplots(
+            n_rows,
+            n_cols,
+            sharex=True,
+            sharey=True,
+            gridspec_kw={**grid, "bottom": 0.41, "top": 0.82, "hspace": 0.14},
+        )
+        for row, roi in zip(axes, TOKEN_CURVE_ROIS, strict=True):
+            for ax, column in zip(row, columns, strict=True):
+                ss_plot.plot_mean_curve(
+                    ax,
+                    ss_plot.filter_rows(curves, target=roi, period=column).sort_values("lag_s"),
+                    "lag_s",
+                    "mean_beta",
+                    reference_lines=True,
+                    color=style.CHOICE_CONTRAST_COLOR,
+                    linewidth=1.2,
+                    span_x=const.TOKEN_RESPONSE_WINDOW_S,
+                    span_style={"color": style.COMMIT_SPAN_SHADE},
+                )
+            row[0].set_ylabel(f"{style.ROI_LABELS[roi]}\n{name}\nper token (dB)")
+        for ax in axes[-1]:
+            ax.set_xlabel("Time from token (s)")
+        forests = fig.subplots(
+            1, n_cols, sharex=True, sharey=True, gridspec_kw={**grid, "bottom": 0.095, "top": 0.34}
+        )
+        levels = ss_plot.filter_rows(means, representation="roi_pair")
+        for ax, column in zip(forests, columns, strict=True):
+            rows = ss_plot.filter_rows(levels, period_or_contrast=column)
+            rows = rows.set_index("target").reindex(rois)
+            ss_plot.plot_forest(ax, rows, [style.ROI_LABELS[roi] for roi in rois], "mean_beta")
+            ax.xaxis.set_major_locator(MaxNLocator(3))
+            ax.set_xlabel(f"{name}\nper token (dB)")
+        fig.align_ylabels(axes[:, 0])
+        for ax, column in zip(axes[0], columns, strict=True):
+            box = ax.get_position()
+            label = style.TOKEN_RESPONSE_COLUMN_LABELS[column]
+            fig.text((box.x0 + box.x1) / 2, 0.985, label, ha="center", va="top", fontsize=7)
+        for ax, text in zip((brains[0], axes[0, 0], forests[0]), "abc", strict=True):
+            style.letter(ax, text)
+        window = (
+            {"color": style.COMMIT_SPAN_SHADE, "lw": 6, "solid_capstyle": "butt"},
+            "Averaging window",
+        )
+        style.legend_row(fig, [("", [window])], y=0.015, x=0.15)
+        style.harmonize_text(fig)
+        return style.save_panel(fig, out, "token_response")
 
 
 def sentinel_token_kernels_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
@@ -944,8 +959,7 @@ def render_regional_figures(
     if layout.table("prepress_dt", "regional_logdt_maps.tsv").exists():
         written += prepress_and_decisive_figures(layout, out, surfaces, sources)
     if layout.table("token_kernels", "regional_kernels_summary.tsv").exists():
-        written += list(motor_visual_token_kernels_figure(layout, out))
-        written += list(wholecortex_kernel_drop_figure(layout, out, surfaces, sources))
+        written += list(token_response_figure(layout, out, surfaces, sources))
     if layout.table("token_kernels", "sentinel_kernels.tsv").exists():
         written += list(sentinel_token_kernels_figure(layout, out))
     if layout.table("token_kernels", "pc_choice_evidence_tests.tsv").exists():

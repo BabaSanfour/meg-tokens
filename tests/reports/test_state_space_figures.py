@@ -49,8 +49,7 @@ EXPECTED_PDF_STEMS = {
     "feedback_planned_rois",
     "prepress_dt_regional",
     "decisive_token_slow_errors",
-    "motor_visual_token_kernels",
-    "wholecortex_kernel_drop",
+    "token_response",
     "sentinel_token_kernels",
     "choice_evidence_tests",
     "choice_evidence_periods",
@@ -245,8 +244,7 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         written = [
-            *reg_fig.motor_visual_token_kernels_figure(layout, out),
-            *reg_fig.wholecortex_kernel_drop_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.token_response_figure(layout, out, surfaces, SOURCES["beta"]),
             *reg_fig.sentinel_token_kernels_figure(layout, out),
             *reg_fig.choice_evidence_tests_figure(layout, naming, out),
             *reg_fig.choice_evidence_periods_figure(layout, naming, out),
@@ -255,8 +253,7 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
         ]
     stems = {p.stem for p in written if p.suffix == ".pdf"}
     assert stems == {
-        "motor_visual_token_kernels",
-        "wholecortex_kernel_drop",
+        "token_response",
         "sentinel_token_kernels",
         "choice_evidence_tests",
         "choice_evidence_periods",

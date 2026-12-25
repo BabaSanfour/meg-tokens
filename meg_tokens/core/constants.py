@@ -465,6 +465,11 @@ TOKEN_KERNEL_EYE_CHANNELS: Final[tuple[str, str]] = ("veog", "heog")
 TOKEN_RESPONSE_PERIODS: Final[tuple[str, str]] = ("pre_slow", "after_press_slow")
 TOKEN_RESPONSE_WINDOW_S: Final[tuple[float, float]] = (0.35, 0.60)
 CHOICE_EVIDENCE_PERIODS: Final[tuple[str, ...]] = ("pre", "post_premove", "after_press_slow")
+# Periods of the regional response to a token, and its change at estimated commitment.
+TOKEN_RESPONSE_COLUMNS: Final[tuple[str, ...]] = (
+    *CHOICE_EVIDENCE_PERIODS,
+    "pre_minus_post_premove",
+)
 CHOICE_EVIDENCE_COEFFICIENTS: Final[tuple[str, ...]] = ("focal", "lead")
 CHOICE_EVIDENCE_EQ_COVERAGE: Final[float] = 0.90
 CROSSING_SEED: Final[int] = 20262509

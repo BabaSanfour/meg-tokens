@@ -336,6 +336,29 @@ def _scalar_drop_frame(
     return scalar, drop_val
 
 
+def _token_response_rows(
+    betas: Mapping[str, np.ndarray],
+    lags: np.ndarray,
+    targets: Sequence[str],
+    prefix: Mapping[str, Any],
+) -> pd.DataFrame:
+    """Mean token slope over ``TOKEN_RESPONSE_WINDOW_S`` in each period, and before minus after."""
+    window = window_mask(lags, const.TOKEN_RESPONSE_WINDOW_S, tol=const.WINDOW_TOL_S)
+    return pd.concat(
+        [
+            one_sample_table(
+                finite_mean(_period_contrasts(betas)[name][:, window], axis=1),
+                targets,
+                {**prefix, "period_or_contrast": name},
+                "mean_beta",
+                "target",
+            )
+            for name in const.TOKEN_RESPONSE_COLUMNS
+        ],
+        ignore_index=True,
+    )
+
+
 def _participant_drop_rows(
     subjects: Sequence[str],
     band: str,
@@ -530,7 +553,7 @@ def _band_kernel_outputs(
     rois: Mapping[str, np.ndarray],
     cluster_kw: Mapping[str, Any],
 ) -> dict[str, list[Any]]:
-    """Regional and paired clusters, ROI curves, 0-0.5 s scalars, and participant drops."""
+    """Regional and paired clusters, ROI curves, mean responses, and participant drops."""
     b_360 = res["betas"]
     b_180 = {p: pair_difference(arr, axis=-1) for p, arr in b_360.items()}
     b_roi = {p: roi_means(arr, rois) for p, arr in b_180.items()}
@@ -558,12 +581,34 @@ def _band_kernel_outputs(
         drops.append(_participant_drop_rows(inputs.subjects, band, rep, labels, drop_val, res))
     roi_prefix = {"band": band, "representation": "roi_pair"}
     curves = [_period_curves(b_roi, res, lags, roi_names, roi_prefix).assign(contrast="")]
+    # The curve of the difference between the periods, next to the curves of the periods.
+    name = const.TOKEN_RESPONSE_COLUMNS[-1]
+    head = {**roi_prefix, "period": name, "contrast": ""}
+    difference = _period_contrasts(b_roi)[name]
+    curves += [
+        curve_table(difference[..., i], lags, {**head, "target": roi}, "mean_beta").rename(
+            columns={"time_s": "lag_s"}
+        )
+        for i, roi in enumerate(roi_names)
+    ]
+    response = [
+        _token_response_rows(b_roi, lags, roi_names, roi_prefix),
+        _token_response_rows(
+            b_180, lags, inputs.stems, {**roi_prefix, "representation": "pair_180"}
+        ),
+    ]
     sc_roi, roi_drop = _scalar_drop_frame(b_roi, res, drop_mask, roi_names, roi_prefix)
     scalars.append(sc_roi)
     drops.append(
         _participant_drop_rows(inputs.subjects, band, "roi_pair", roi_names, roi_drop, res)
     )
-    return {"clusters": reg_clusters, "curves": curves, "scalars": scalars, "drops": drops}
+    return {
+        "clusters": reg_clusters,
+        "curves": curves,
+        "scalars": scalars,
+        "drops": drops,
+        "response": response,
+    }
 
 
 def token_kernel_tables(
@@ -590,12 +635,14 @@ def token_kernel_tables(
     curves: list[pd.DataFrame] = []
     scalars: list[pd.DataFrame] = []
     drops: list[pd.DataFrame] = []
+    regional_response: list[pd.DataFrame] = []
     for band, res in by_band.items():
         part = _band_kernel_outputs(band, res, lags, drop_mask, inputs, rois, cluster_kw)
         reg_clusters += part["clusters"]
         curves += part["curves"]
         scalars += part["scalars"]
         drops += part["drops"]
+        regional_response += part["response"]
 
     pc_clusters = pd.DataFrame()
     ce_tests = pd.DataFrame()
@@ -637,6 +684,10 @@ def token_kernel_tables(
         "regional_kernels_clusters": clusters_df,
         "pc_kernels_clusters": pc_clusters,
         "regional_kernels_summary": summary_df,
+        "regional_token_response": adjust_p(
+            pd.concat(regional_response, ignore_index=True),
+            ["representation", "period_or_contrast"],
+        ),
         "participant_kernel_drop": pd.concat(drops, ignore_index=True),
         "sentinel_kernels": sentinel_df,
         "pc_choice_evidence_tests": ce_tests,
