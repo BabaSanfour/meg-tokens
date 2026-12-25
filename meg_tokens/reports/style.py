@@ -231,6 +231,8 @@ ROI_COLORS: Final[Mapping[str, str]] = {
     "anterior_insula": "#5c2d91",
     "visual": "#c98500",
     "operculum_control": "#52514e",
+    # Regions without a colour of their own yet.
+    **dict.fromkeys(("superior_parietal", "inferior_parietal", "dlPFC"), INK_MUTED),
 }
 ROI_LABELS: Final[Mapping[str, str]] = {
     "M1_S1": "M1/S1",
