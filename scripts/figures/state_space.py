@@ -678,8 +678,6 @@ def render_figures(
         if named_choice:
             written += dyn.choice_by_dt_figure(layout, naming, out)
         written += dyn.evidence_slopes_figure(layout, naming, out)
-        written += dyn.evidence_comparison_figure(layout, naming, out)
-        written += dyn.evidence_lag_figure(layout, naming, out)
         written += dyn.motor_choice_lateralization_figure(layout, out, press_s)
         written += dyn.visual_stimulus_lateralization_figure(layout, naming, out, press_s)
         written += dyn.half_peak_latency_figure(layout, out)
