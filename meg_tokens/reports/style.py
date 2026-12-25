@@ -249,11 +249,6 @@ LOCK_LABELS: Final[Mapping[str, str]] = {
     "enter": "Press",
     "decision_minus_enter": "Difference",
 }
-FRAME_LABELS: Final[Mapping[str, str]] = {
-    "evidence_window": "Side leading at commitment",
-    "leading_timevarying": "Side leading at each sample",
-    "token_by_token": "Current token side",
-}
 HEMISPHERE_LABELS: Final[Mapping[str, str]] = {
     "unflipped": "Cortical parcels",
     "contra": "Contralateral",
