@@ -86,6 +86,7 @@ INK_LIGHT: Final[str] = "#bdbcb6"
 ZERO_LINE_COLOR: Final[str] = "#cccccc"
 COMMIT_SPAN_SHADE: Final[str] = "#e6e5e1"
 SURFACE: Final[str] = "#ffffff"
+CURVE_COLOR: Final[str] = "#34495e"  # a curve with no condition
 PARTICIPANT_COLOR: Final[str] = INK_LIGHT
 CI_BAND_ALPHA: Final[float] = 0.15
 LOADING_CMAP: Final = colormaps["RdBu_r"]
