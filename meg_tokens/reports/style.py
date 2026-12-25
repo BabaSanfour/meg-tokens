@@ -285,8 +285,10 @@ CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "after_press_slow": "After press\n(Slow)",
 }
 TOKEN_RESPONSE_COLUMN_LABELS: Final[Mapping[str, str]] = {
-    **CHOICE_EVIDENCE_PERIOD_LABELS,
-    "pre_minus_post_premove": "Before commitment −\ncommitment to press",
+    "pre": "before commitment",
+    "post_premove": "commitment to press",
+    "after_press_slow": "after press, Slow",
+    "pre_minus_post_premove": "before commitment −\ncommitment to press",
 }
 TOKEN_PERIOD_COLORS: Final[Mapping[str, str]] = {
     "pre": "#0072b2",

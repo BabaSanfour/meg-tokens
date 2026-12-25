@@ -522,14 +522,14 @@ TOKEN_CURVE_ROIS = ("visual", "inferior_parietal", "M1_S1")
 
 
 def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple[Path, Path]:
-    """Beta response to one token by period: before commitment, up to the press, after the press.
+    """Beta token slope by region: power opposite minus on the side of the token, per token.
 
-    Power opposite minus on the side of the token, from the regression that also contains the
-    chosen hand and the token lead. One column per period, and one for the change at estimated
-    commitment. (a) Mean over ``TOKEN_RESPONSE_WINDOW_S`` in the parcel pairs that pass, left
-    hemisphere; (b) curves of ``TOKEN_CURVE_ROIS``; (c) the same mean in every cortical region.
+    The regression also contains the chosen hand and the token lead. (a) Tokens before estimated
+    commitment, mean over ``TOKEN_RESPONSE_WINDOW_S`` in the parcel pairs that pass, left
+    hemisphere; (b) curves of ``TOKEN_CURVE_ROIS`` in each period; (c) the same mean in every
+    cortical region, in each period and for the change at commitment.
     """
-    name = "β contra − ipsi"
+    name = "β token slope"
     curves = ss_plot.load_rows(
         layout.table("token_kernels", "regional_kernels_summary.tsv"),
         representation="roi_pair",
@@ -538,70 +538,73 @@ def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
     means = ss_plot.load_rows(
         layout.table("token_kernels", "regional_token_response.tsv"), band="beta"
     )
-    columns, rois = const.TOKEN_RESPONSE_COLUMNS, list(const.PLANNED_ROI_STEMS)
-    passed = means.loc[means["representation"].eq("pair_180") & means["q_fdr"].lt(const.FDR_ALPHA)]
-    maps = [
-        ss_plot.filter_rows(passed, period_or_contrast=column).set_index("target")["mean_beta"]
-        for column in columns
-    ]
-    n_rows, n_cols = len(TOKEN_CURVE_ROIS), len(columns)
+    periods, rois = const.CHOICE_EVIDENCE_PERIODS, list(const.PLANNED_ROI_STEMS)
     with style.paper_style():
-        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 158 / 25.4))
-        grid = {"left": 0.15, "right": 0.985, "wspace": 0.12}
-        brains = fig.subplots(
-            1, 2 * n_cols, gridspec_kw={**grid, "bottom": 0.85, "top": 0.95, "wspace": 0.0}
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 145 / 25.4))
+        views = [fig.add_axes((0.0, bottom, 0.235, 0.19)) for bottom in (0.755, 0.57)]
+        pairs = ss_plot.filter_rows(means, representation="pair_180", period_or_contrast="pre")
+        passed = pairs.loc[pairs["q_fdr"].lt(const.FDR_ALPHA)].set_index("target")["mean_beta"]
+        (colors,), scale = surface.color_parcels([passed], sources)
+        for ax, medial in zip(views, (False, True), strict=True):
+            surface.side_view(ax, surfaces, colors, "lh", medial=medial)
+        cax = fig.add_axes((0.045, 0.555, 0.145, 0.011))
+        fig.colorbar(
+            scale, cax=cax, orientation="horizontal", label=f"{name}\nbefore commitment (dB)"
         )
-        colors, scale = surface.color_parcels(maps, sources)
-        for col, (column, rgb) in enumerate(zip(columns, colors, strict=True)):
-            for ax, medial in zip(brains[2 * col : 2 * col + 2], (False, True), strict=True):
-                surface.side_view(ax, surfaces, rgb, "lh", medial=medial)
-        cax = fig.add_axes((0.02, 0.935, 0.09, 0.01))
-        fig.colorbar(scale, cax=cax, orientation="horizontal", label=f"{name}\nper token (dB)")
-        axes = fig.subplots(
-            n_rows,
-            n_cols,
+        grid = fig.subplots(
+            len(TOKEN_CURVE_ROIS),
+            len(periods),
             sharex=True,
             sharey=True,
-            gridspec_kw={**grid, "bottom": 0.41, "top": 0.82, "hspace": 0.14},
-        )
-        for row, roi in zip(axes, TOKEN_CURVE_ROIS, strict=True):
-            for ax, column in zip(row, columns, strict=True):
+            gridspec_kw={
+                "left": 0.35, "right": 0.985, "bottom": 0.475, "top": 0.945,
+                "wspace": 0.12, "hspace": 0.16,
+            },
+        )  # fmt: skip
+        for row, roi in zip(grid, TOKEN_CURVE_ROIS, strict=True):
+            for ax, period in zip(row, periods, strict=True):
                 ss_plot.plot_mean_curve(
                     ax,
-                    ss_plot.filter_rows(curves, target=roi, period=column).sort_values("lag_s"),
+                    ss_plot.filter_rows(curves, target=roi, period=period).sort_values("lag_s"),
                     "lag_s",
                     "mean_beta",
                     reference_lines=True,
-                    color=style.CHOICE_CONTRAST_COLOR,
+                    color=style.CURVE_COLOR,
                     linewidth=1.2,
                     span_x=const.TOKEN_RESPONSE_WINDOW_S,
                     span_style={"color": style.COMMIT_SPAN_SHADE},
                 )
-            row[0].set_ylabel(f"{style.ROI_LABELS[roi]}\n{name}\nper token (dB)")
-        for ax in axes[-1]:
+            row[0].set_ylabel(f"{style.ROI_LABELS[roi]}\n{name} (dB)")
+        for ax, period in zip(grid[0], periods, strict=True):
+            label = style.CHOICE_EVIDENCE_PERIOD_LABELS[period].replace("\n", " ")
+            ax.set_title(label, loc="center", fontsize=7, color=style.INK)
+        for ax in grid[-1]:
             ax.set_xlabel("Time from token (s)")
-        forests = fig.subplots(
-            1, n_cols, sharex=True, sharey=True, gridspec_kw={**grid, "bottom": 0.095, "top": 0.34}
-        )
+        lower = fig.subplots(
+            1,
+            len(const.TOKEN_RESPONSE_COLUMNS),
+            sharex=True,
+            sharey=True,
+            gridspec_kw={
+                "left": 0.14, "right": 0.985, "bottom": 0.135, "top": 0.375, "wspace": 0.12,
+            },
+        )  # fmt: skip
         levels = ss_plot.filter_rows(means, representation="roi_pair")
-        for ax, column in zip(forests, columns, strict=True):
+        for ax, column in zip(lower, const.TOKEN_RESPONSE_COLUMNS, strict=True):
             rows = ss_plot.filter_rows(levels, period_or_contrast=column)
             rows = rows.set_index("target").reindex(rois)
             ss_plot.plot_forest(ax, rows, [style.ROI_LABELS[roi] for roi in rois], "mean_beta")
             ax.xaxis.set_major_locator(MaxNLocator(3))
-            ax.set_xlabel(f"{name}\nper token (dB)")
-        fig.align_ylabels(axes[:, 0])
-        for ax, column in zip(axes[0], columns, strict=True):
-            box = ax.get_position()
-            label = style.TOKEN_RESPONSE_COLUMN_LABELS[column]
-            fig.text((box.x0 + box.x1) / 2, 0.985, label, ha="center", va="top", fontsize=7)
-        for ax, text in zip((brains[0], axes[0, 0], forests[0]), "abc", strict=True):
-            style.letter(ax, text)
+            ax.set_xlabel(f"{name}\n{style.TOKEN_RESPONSE_COLUMN_LABELS[column]} (dB)")
+        fig.align_ylabels(grid[:, 0])
+        style.letter(views[0], "a", grid[0, 0])
+        style.letter(grid[0, 0], "b")
+        style.letter(lower[0], "c")
         window = (
             {"color": style.COMMIT_SPAN_SHADE, "lw": 6, "solid_capstyle": "butt"},
             "Averaging window",
         )
-        style.legend_row(fig, [("", [window])], y=0.015, x=0.15)
+        style.legend_row(fig, [("", [window])], y=0.02, x=0.35)
         style.harmonize_text(fig)
         return style.save_panel(fig, out, "token_response")
 

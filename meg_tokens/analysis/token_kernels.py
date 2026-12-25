@@ -581,16 +581,6 @@ def _band_kernel_outputs(
         drops.append(_participant_drop_rows(inputs.subjects, band, rep, labels, drop_val, res))
     roi_prefix = {"band": band, "representation": "roi_pair"}
     curves = [_period_curves(b_roi, res, lags, roi_names, roi_prefix).assign(contrast="")]
-    # The curve of the difference between the periods, next to the curves of the periods.
-    name = const.TOKEN_RESPONSE_COLUMNS[-1]
-    head = {**roi_prefix, "period": name, "contrast": ""}
-    difference = _period_contrasts(b_roi)[name]
-    curves += [
-        curve_table(difference[..., i], lags, {**head, "target": roi}, "mean_beta").rename(
-            columns={"time_s": "lag_s"}
-        )
-        for i, roi in enumerate(roi_names)
-    ]
     response = [
         _token_response_rows(b_roi, lags, roi_names, roi_prefix),
         _token_response_rows(
