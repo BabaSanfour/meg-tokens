@@ -54,16 +54,14 @@ def commit_scalars(
     latents: Mapping[str, np.ndarray] | None = None,
     behavior_by_run: Mapping[tuple[str, int], pd.DataFrame] | None = None,
     shift_s: float = 0.0,
-    spatial: bool = True,
 ) -> dict[str, np.ndarray]:
     """Values at estimated commitment (or ``shift_s`` later).
 
     At ``shift_s == 0.0``, reads the trial-table columns in ``const.COMMIT_SCALARS``.
     At ``shift_s != 0.0``, samples ``e_filt`` and ``e_logodds`` from ``latents`` at
     ``commit_index + round(shift_s / SOLVER_STEP_S)`` and computes ``spd`` on the logged
-    token times via ``spd_at_shift(trials, behavior_by_run, shift_s=shift_s)``. When
-    ``spatial=True`` (default), projects values into the right-minus-left frame; when
-    ``spatial=False``, returns raw trial/latent values (so ``spd`` stays in ``[0, 1]``).
+    token times via ``spd_at_shift(trials, behavior_by_run, shift_s=shift_s)``. Values are
+    projected into the right-minus-left frame.
     """
     if shift_s == 0.0:
         raw = {
@@ -84,8 +82,6 @@ def commit_scalars(
             ok = (base_idx >= 0) & (idx >= 0) & (idx < arr.shape[1])
             raw[name] = np.where(ok, arr[rows, np.where(ok, idx, 0)], np.nan)
         raw["spd"] = spd_at_shift(trials, behavior_by_run, shift_s=shift_s)
-    if not spatial:
-        return raw
     s_corr = np.where(trials["nCorrectChoice"].to_numpy() == 1, 1.0, -1.0)
     s_ch = np.where(trials["choice_side"].to_numpy() == 1, 1.0, -1.0)
     sign = {"e_filt": s_corr, "e_logodds": s_corr, "spd": s_ch}
