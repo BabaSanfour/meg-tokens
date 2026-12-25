@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.analysis.lateralization import (
-    attach_cluster_p,
     cluster_rows,
     curve_table,
     one_sample_table,
@@ -305,37 +304,6 @@ def _period_curves(
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
 
-def _scalar_drop_frame(
-    betas: Mapping[str, np.ndarray],
-    res: Mapping[str, Any],
-    drop_mask: np.ndarray,
-    targets: Sequence[Any],
-    prefix: Mapping[str, Any],
-    *,
-    target_col: str = "target",
-) -> tuple[pd.DataFrame, np.ndarray]:
-    """0-0.5 s mean ``pre_minus_post_premove`` scalar summary table and participant array."""
-    n_ep = int(np.sum(res["n_epoch_excluded"]))
-    n_corr = int(
-        np.sum(res["n_correction_excluded"]["pre"])
-        + np.sum(res["n_correction_excluded"]["post_premove"])
-    )
-    w0 = const.TOKEN_KERNEL_DROP_WINDOW_S[0]
-    w1 = const.TOKEN_KERNEL_DROP_WINDOW_S[1]
-    drop_val = finite_mean((betas["pre"] - betas["post_premove"])[:, drop_mask, :], axis=1)
-    head = {
-        **prefix,
-        "period": "",
-        "contrast": "pre_minus_post_premove",
-        "window_start_s": w0,
-        "window_end_s": w1,
-    }
-    scalar = one_sample_table(drop_val, targets, head, "mean_beta", target_col).assign(
-        n_epoch_excluded=n_ep, n_correction_excluded=n_corr
-    )
-    return scalar, drop_val
-
-
 def _token_response_rows(
     betas: Mapping[str, np.ndarray],
     lags: np.ndarray,
@@ -364,21 +332,22 @@ def _participant_drop_rows(
     band: str,
     representation: str,
     targets: Sequence[str],
-    drop_arr: np.ndarray,
+    betas: Mapping[str, np.ndarray],
+    drop_mask: np.ndarray,
     res: Mapping[str, Any],
 ) -> pd.DataFrame:
     """Per-participant 0-0.5 s ``pre - post_premove`` kernel drop rows."""
     w0 = const.TOKEN_KERNEL_DROP_WINDOW_S[0]
     w1 = const.TOKEN_KERNEL_DROP_WINDOW_S[1]
-    n_sub = drop_arr.shape[0]
-    n_tgt = drop_arr.shape[1]
+    drop = finite_mean((betas["pre"] - betas["post_premove"])[:, drop_mask, :], axis=1)
+    n_sub, n_tgt = drop.shape
     return pd.DataFrame(
         {
             "subject": np.repeat(subjects, n_tgt),
             "band": band,
             "representation": representation,
             "target": np.tile(list(targets), n_sub),
-            "value": drop_arr.ravel(),
+            "value": drop.ravel(),
             "n_pre": np.repeat(np.asarray(res["n_events"]["pre"], dtype=int), n_tgt),
             "n_post": np.repeat(np.asarray(res["n_events"]["post_premove"], dtype=int), n_tgt),
             "window_start_s": w0,
@@ -495,7 +464,6 @@ def _pc_kernel_outputs(
     """Replicated component clusters, curves, drops, and choice-vs-evidence N1/N2 rows."""
     cl_rows: list[dict[str, Any]] = []
     curves: list[pd.DataFrame] = []
-    scalars: list[pd.DataFrame] = []
     ce_rows: list[dict[str, Any]] = []
     for band, comps in inputs.replicated.items():
         if not comps or band not in pc_by_band:
@@ -511,15 +479,7 @@ def _pc_kernel_outputs(
             for cname, arr in contrasts.items():
                 head = {"band": band, "component": comp, "contrast": cname}
                 cl_rows += cluster_rows(arr[..., c_i], lags, head, **cluster_kw)
-        curves.append(
-            _period_curves(betas, res, lags, int_comps, prefix, target_col="component").assign(
-                contrast=""
-            )
-        )
-        sc_df, _ = _scalar_drop_frame(
-            betas, res, drop_mask, int_comps, prefix, target_col="component"
-        )
-        scalars.append(sc_df)
+        curves.append(_period_curves(betas, res, lags, int_comps, prefix, target_col="component"))
         coeff_betas: dict[str, Mapping[str, np.ndarray]] = {"focal": betas}
         if "lead_betas" in res:
             coeff_betas["lead"] = {
@@ -539,7 +499,6 @@ def _pc_kernel_outputs(
     return {
         "pc_clusters": pc_clusters,
         "curves": curves,
-        "scalars": scalars,
         "choice_evidence": pd.DataFrame(ce_rows),
     }
 
@@ -563,7 +522,6 @@ def _band_kernel_outputs(
         ("pair_180", inputs.stems, inputs.adj_180, b_180),
     )
     reg_clusters: list[dict[str, Any]] = []
-    scalars: list[pd.DataFrame] = []
     drops: list[pd.DataFrame] = []
     for rep, labels, adj, betas in spatial_specs:
         prefix = {"band": band, "representation": rep}
@@ -576,26 +534,23 @@ def _band_kernel_outputs(
                 space_labels=labels,
                 **cluster_kw,
             )
-        sc_df, drop_val = _scalar_drop_frame(betas, res, drop_mask, labels, prefix)
-        scalars.append(sc_df)
-        drops.append(_participant_drop_rows(inputs.subjects, band, rep, labels, drop_val, res))
+        drops.append(
+            _participant_drop_rows(inputs.subjects, band, rep, labels, betas, drop_mask, res)
+        )
     roi_prefix = {"band": band, "representation": "roi_pair"}
-    curves = [_period_curves(b_roi, res, lags, roi_names, roi_prefix).assign(contrast="")]
+    curves = [_period_curves(b_roi, res, lags, roi_names, roi_prefix)]
     response = [
         _token_response_rows(b_roi, lags, roi_names, roi_prefix),
         _token_response_rows(
             b_180, lags, inputs.stems, {**roi_prefix, "representation": "pair_180"}
         ),
     ]
-    sc_roi, roi_drop = _scalar_drop_frame(b_roi, res, drop_mask, roi_names, roi_prefix)
-    scalars.append(sc_roi)
     drops.append(
-        _participant_drop_rows(inputs.subjects, band, "roi_pair", roi_names, roi_drop, res)
+        _participant_drop_rows(inputs.subjects, band, "roi_pair", roi_names, b_roi, drop_mask, res)
     )
     return {
         "clusters": reg_clusters,
         "curves": curves,
-        "scalars": scalars,
         "drops": drops,
         "response": response,
     }
@@ -623,14 +578,12 @@ def token_kernel_tables(
     }
     reg_clusters: list[dict[str, Any]] = []
     curves: list[pd.DataFrame] = []
-    scalars: list[pd.DataFrame] = []
     drops: list[pd.DataFrame] = []
     regional_response: list[pd.DataFrame] = []
     for band, res in by_band.items():
         part = _band_kernel_outputs(band, res, lags, drop_mask, inputs, rois, cluster_kw)
         reg_clusters += part["clusters"]
         curves += part["curves"]
-        scalars += part["scalars"]
         drops += part["drops"]
         regional_response += part["response"]
 
@@ -643,7 +596,6 @@ def token_kernel_tables(
         ce_tests = pc_out["choice_evidence"]
         response = _pc_token_response_tables(pc_by_band, lags, inputs)
         curves.extend(pc_out["curves"])
-        scalars.extend(pc_out["scalars"])
 
     clusters_df = adjust_p(
         pd.DataFrame(reg_clusters).rename(columns={"mean_diff": "mean_beta"}),
@@ -651,13 +603,7 @@ def token_kernel_tables(
         ["band"],
         p_col="p_cluster",
     )
-    scalars_df = pd.concat(scalars, ignore_index=True)
-    spatial = scalars_df["representation"].isin(("region_360", "pair_180"))
-    sp_df = adjust_p(scalars_df.loc[spatial], ["band", "representation"])
-    drop_cl = clusters_df.loc[clusters_df["contrast"].eq("pre_minus_post_premove")]
-    sp_df = attach_cluster_p(sp_df, drop_cl, "target", ["band", "representation"])
-    non_sp = adjust_p(scalars_df.loc[~spatial], ["representation"])
-    summary_df = pd.concat([*curves, sp_df, non_sp], ignore_index=True)
+    summary_df = pd.concat(curves, ignore_index=True)
     if "component" in summary_df:
         summary_df["component"] = summary_df["component"].astype("Int64")
     if "target" in summary_df:

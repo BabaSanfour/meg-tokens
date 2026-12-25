@@ -571,8 +571,6 @@ def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
                     reference_lines=True,
                     color=style.CURVE_COLOR,
                     linewidth=1.2,
-                    span_x=const.TOKEN_RESPONSE_WINDOW_S,
-                    span_style={"color": style.COMMIT_SPAN_SHADE},
                 )
             row[0].set_ylabel(f"{style.ROI_LABELS[roi]}\n{name} (dB)")
         for ax, period in zip(grid[0], periods, strict=True):
@@ -828,8 +826,6 @@ def choice_evidence_tests_figure(
                     reference_lines=True,
                     color=style.SPEED_COLORS["Slow"],
                     linewidth=1.2,
-                    span_x=const.TOKEN_RESPONSE_WINDOW_S,
-                    span_style={"color": style.COMMIT_SPAN_SHADE},
                 )
                 ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
                 ax.set_ylabel(f"{slope}\n{label} (a.u.)")

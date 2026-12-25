@@ -211,19 +211,17 @@ def plot_period_curves(
     table: pd.DataFrame,
     periods: Sequence[str],
     *,
-    x_col: str = "lag_s",
-    y_col: str = "mean_beta",
     lw: float = 1.0,
     show_legend: bool = False,
 ) -> None:
     """Mean curves of several periods with within-participant 95% CI bands and zero lines."""
     for period in periods:
-        rows = filter_rows(table, period=period).sort_values(x_col)
+        rows = filter_rows(table, period=period).sort_values("lag_s")
         if rows.empty:
             continue
         plot_line(
-            rows[x_col],
-            rows[y_col],
+            rows["lag_s"],
+            rows["mean_beta"],
             rows["within_ci95_half"],
             band_alpha=style.CI_BAND_ALPHA,
             ax=ax,
