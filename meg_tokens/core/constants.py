@@ -156,7 +156,6 @@ ERROR_CHOSEN_SIDE_QUERIES: Final[dict[str, str]] = {
 STREAMS: Final[tuple[str, ...]] = ("dss", "ica")
 DEFAULT_STREAM: Final[str] = "dss"
 
-SOURCE_METHODS: Final[tuple[str, ...]] = ("sloreta", "lcmv")
 POWER_VARIANT_INDUCED: Final[str] = "induced"
 POWER_VARIANT_LCMV: Final[str] = "lcmv"
 STATE_SPACE_SOURCE_SPECS: Final[tuple[str, ...]] = ("sloreta", "induced", "lcmv")
@@ -455,13 +454,6 @@ TOKEN_KERNEL_DROP_WINDOW_S: Final[tuple[float, float]] = (0.0, 0.50)
 TOKEN_KERNEL_PREMOVE_MARGIN_S: Final[float] = 0.15
 TOKEN_KERNEL_MAX_FOLLOWING_SLOTS: Final[int] = 3
 TOKEN_KERNEL_PERIODS: Final[tuple[str, ...]] = ("pre", "post", "post_premove", "after_press_slow")
-TOKEN_KERNEL_CONTRASTS: Final[tuple[str, ...]] = (
-    "pre",
-    "post_premove",
-    "after_press_slow",
-    "pre_minus_post",
-    "pre_minus_post_premove",
-)
 TOKEN_KERNEL_EYE_CHANNELS: Final[tuple[str, str]] = ("veog", "heog")
 # Response to one token in Slow blocks, before estimated commitment and after the press.
 TOKEN_RESPONSE_PERIODS: Final[tuple[str, str]] = ("pre_slow", "after_press_slow")
