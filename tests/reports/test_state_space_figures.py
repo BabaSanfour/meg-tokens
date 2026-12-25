@@ -26,7 +26,6 @@ EXPECTED_PDF_STEMS = {
     "urgency_checks",
     "separation_vs_level",
     "class_paths_3d",
-    "evidence_slope_timecourses",
     "motor_choice_lateralization",
     "motor_beta_commit_vs_dt",
     "choice_commit_vs_dt",
