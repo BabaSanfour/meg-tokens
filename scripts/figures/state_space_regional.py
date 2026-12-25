@@ -879,7 +879,7 @@ def choice_evidence_periods_figure(
                     "lag_s",
                     "mean_beta",
                     reference_lines=True,
-                    color=style.INK,
+                    color=style.INK_SECONDARY,
                     linewidth=None,
                 )
             # After every curve of the row, so that the bars share one height.

@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any, Final, Iterator, Literal, Mapping, Sequence
 
 from coco_pipe.viz.base import panel_letter
+from matplotlib import colormaps
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
@@ -87,9 +87,7 @@ ZERO_LINE_COLOR: Final[str] = "#cccccc"
 COMMIT_SPAN_SHADE: Final[str] = "#e6e5e1"
 SURFACE: Final[str] = "#ffffff"
 CI_BAND_ALPHA: Final[float] = 0.15
-LOADING_CMAP: Final = LinearSegmentedColormap.from_list(
-    "loading_div", ["#2a78d6", "#f0efec", "#e34948"]
-)
+LOADING_CMAP: Final = colormaps["RdBu_r"]
 # (hemisphere, medial) of each cortical view, in drawing order.
 CORTICAL_VIEWS: Final[tuple[tuple[Literal["lh", "rh"], bool], ...]] = (
     ("lh", False),
