@@ -20,7 +20,6 @@ import matplotlib
 from matplotlib.axes import Axes
 from matplotlib.colors import LogNorm, Normalize
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
 import numpy as np
@@ -89,10 +88,7 @@ def _component_grid(
             )
         fig.supxlabel(f"Time from {event} (s)")
         fig.supylabel("Score (a.u.)")
-        handles = list(key)
-        if press_s is not None:
-            handles.append(Patch(lw=0, label="Commitment to press", **style.COMMIT_TO_PRESS_SPAN))
-        fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), frameon=False)
+        fig.legend(handles=key, loc="outside upper center", ncol=len(key), frameon=False)
         return style.save_panel(fig, out_dir, stem)
 
 
