@@ -677,8 +677,13 @@ def render_figures(
         written += dyn.class_paths_figure(layout, out, base, smooth_s=smooth_s)
         if named_choice:
             written += dyn.choice_by_dt_figure(layout, naming, out)
-        written += dyn.motor_choice_lateralization_figure(layout, out, press_s)
-        written += dyn.visual_stimulus_lateralization_figure(layout, naming, out, press_s)
+        for band, frame, stem in (
+            ("beta", "choice", "choice_lateralization"),
+            ("alpha", "evidence_window", "token_side_lateralization"),
+        ):
+            written += dyn.lateralization_figure(
+                layout, naming, out, surfaces, sources, press_s, band=band, frame=frame, stem=stem
+            )
         written += dyn.half_peak_latency_figure(layout, out)
         written += dyn.motor_beta_by_dt_figure(layout, out)
         written += dyn.commit_power_vs_dt_maps_figure(layout, out, surfaces, sources)

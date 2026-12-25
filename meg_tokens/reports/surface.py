@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Literal
 
 from matplotlib.axes import Axes
+from matplotlib.cm import ScalarMappable
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import LinearSegmentedColormap, Normalize
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
@@ -124,6 +124,27 @@ def render_loading_views(
     ]
 
 
+def color_parcels(
+    rows: Sequence[pd.Series], sources: Sequence[str]
+) -> tuple[list[np.ndarray], ScalarMappable]:
+    """RGB of every parcel for each row of values, on one symmetric scale (NaN: no value).
+
+    Values are named by parcel, or by parcel pair and then shown on both hemispheres.
+    """
+    stems = pd.Index(sources).str.extract(r"^[LR]_(.+)_ROI-[lr]h$", expand=False)
+    values = np.asarray(
+        [
+            vals.reindex(sources).fillna(pd.Series(vals.reindex(stems).to_numpy(), index=sources))
+            for vals in rows
+        ],
+        dtype=float,
+    )
+    lim = np.max(np.abs(values), where=np.isfinite(values), initial=0.0) or 1.0
+    scale = ScalarMappable(norm=Normalize(-lim, lim), cmap=style.LOADING_CMAP)
+    colors = [np.where(np.isfinite(v)[:, None], scale.to_rgba(v)[..., :3], np.nan) for v in values]
+    return colors, scale
+
+
 def render_surface_rows(
     fig,
     axes,
@@ -133,17 +154,8 @@ def render_surface_rows(
     label: str,
 ) -> None:
     """Render four cortical views per row with a common symmetric colour scale."""
-    stems = pd.Index(sources).str.extract(r"^[LR]_(.+)_ROI-[lr]h$", expand=False)
-    values = [
-        vals.reindex(sources).fillna(pd.Series(vals.reindex(stems).to_numpy(), index=sources))
-        for _, vals in rows
-    ]
-    colors = np.asarray(values, dtype=float)
-    lim = np.max(np.abs(colors), where=np.isfinite(colors), initial=0.0) or 1.0
-    scale = plt.cm.ScalarMappable(norm=Normalize(-lim, lim), cmap=style.LOADING_CMAP)
-    for view_axes, (title, _), vals in zip(axes, rows, colors, strict=True):
-        rgb = scale.to_rgba(vals)[..., :3]
-        rgb[~np.isfinite(vals)] = np.nan
+    colors, scale = color_parcels([vals for _, vals in rows], sources)
+    for view_axes, (title, _), rgb in zip(axes, rows, colors, strict=True):
         for ax, (hemi, medial) in zip(view_axes, style.CORTICAL_VIEWS, strict=True):
             side_view(ax, surfaces, rgb, hemi, medial=medial)
         view_axes[0].text(0, 0.5, title, ha="right", va="center", transform=view_axes[0].transAxes)
@@ -168,8 +180,10 @@ def save_surface_map(
 __all__ = [
     "CorticalSurfaces",
     "SurfaceMesh",
+    "color_parcels",
     "load_fsaverage_surfaces",
     "render_loading_views",
     "render_surface_rows",
     "save_surface_map",
+    "side_view",
 ]

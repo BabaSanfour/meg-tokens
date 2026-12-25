@@ -348,21 +348,27 @@ LATERALIZATION_DT_SEED: Final[int] = 20261959
 PLANNED_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
     "M1_S1": GLASSER_SECTIONS["Somatosensory and Motor Cortex"],
     "PMd": ("6d", "6a", "6mp", "6ma", "6v", "6r"),
+    "superior_parietal": GLASSER_SECTIONS["Superior Parietal Cortex"],
+    "inferior_parietal": GLASSER_SECTIONS["Inferior Parietal Cortex"],
+    "visual": (
+        "V1", "V2", "V3", "V4", "V3A", "V3B", "V3CD", "V4t", "MT", "MST", "LO1", "LO2", "LO3",
+    ),
+    "dlPFC": GLASSER_SECTIONS["DorsoLateral Prefrontal Cortex"],
     "pre_SMA": ("SCEF", "8BM"),
     "mid_cingulate": ("24dv", "p24pr", "a24pr"),
     "ACC": ("a24", "p32", "d32", "a32pr", "p32pr"),
     "anterior_insula": ANTERIOR_INSULA_STEMS,
-    "visual": (
-        "V1", "V2", "V3", "V4", "V3A", "V3B", "V3CD", "V4t", "MT", "MST", "LO1", "LO2", "LO3",
-    ),
 }
 MOTOR_BETA_ROIS: Final[tuple[str, ...]] = ("M1_S1", "PMd")
+# Contrasts averaged before estimated commitment: side of the chosen hand, and side with more
+# tokens at commitment.
+LEVEL_FRAMES: Final[tuple[str, ...]] = ("choice", "evidence_window")
 # (frame, band, cortical region) curves correlated with every replicated component; the first
 # decides the lateralization term of the "choice" naming test, the others are descriptive.
 ALIGNMENT_ROIS: Final[tuple[tuple[str, str, str], ...]] = (
     ("choice", "beta", "M1_S1"),
     ("choice", "beta", "PMd"),
-    ("evidence_window", "alpha", "visual"),
+    *(("evidence_window", "alpha", roi) for roi in PLANNED_ROI_STEMS),
     ("token_by_token", "alpha", "visual"),
 )
 

@@ -235,6 +235,9 @@ ROI_COLORS: Final[Mapping[str, str]] = {
 ROI_LABELS: Final[Mapping[str, str]] = {
     "M1_S1": "M1/S1",
     "PMd": "PMd",
+    "superior_parietal": "Superior parietal",
+    "inferior_parietal": "Inferior parietal",
+    "dlPFC": "dlPFC",
     "pre_SMA": "Pre-SMA",
     "mid_cingulate": "Mid cingulate",
     "ACC": "ACC",
