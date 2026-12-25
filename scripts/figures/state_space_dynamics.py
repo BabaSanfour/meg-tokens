@@ -417,7 +417,7 @@ def visual_stimulus_lateralization_figure(
                     d,
                     "time_s",
                     "mean_diff_db",
-                    color=style.INK,
+                    color=style.CURVE_COLOR,
                     linewidth=None,
                 )
                 ss_plot.draw_cluster_bars(ax, ss_plot.filter_rows(summary, **terms), bar_colors)
@@ -576,7 +576,14 @@ def _draw_visual_check_row(
     specs = (
         ("enter", "fit_scores", pca_band["fit_groups"], style.INK, "-", "Press"),
         ("decision", "fit_scores", pca_band["fit_groups"], style.INK, "--", "Commitment"),
-        ("enter", "err_ch_scores", enter["err_ch_names"], style.INK_GREY, "-", "Errors · press"),
+        (
+            "enter",
+            "err_ch_scores",
+            enter["err_ch_names"],
+            style.OUTCOME_COLORS["error"],
+            "-",
+            "Errors · press",
+        ),
     )
     for lock, key, lbls, color, ls, label in specs:
         grp = pca_band["projections"][lock]
