@@ -1339,6 +1339,7 @@ def test_choice_versus_evidence_four_planted_types_exact():
     n_lag = lags.size
     dummy_band = {
         "betas": {p: np.zeros((N_SUB, n_lag, 4)) for p in C.TOKEN_KERNEL_PERIODS},
+        "betas_without_eye": {p: np.zeros((N_SUB, n_lag, 4)) for p in C.TOKEN_KERNEL_PERIODS},
         "n_events": pc_stacked["n_events"],
         "n_correction_excluded": pc_stacked["n_correction_excluded"],
         "n_epoch_excluded": pc_stacked["n_epoch_excluded"],
