@@ -196,7 +196,7 @@ def plot_paired_levels(
         summaries=tests.loc[list(levels), [mean, "ci95_low", "ci95_high"]].to_numpy(),
         marks=tuple(marks[list(levels)]),
         comparison=None if difference is None else marks[difference],
-        color=style.INK_GREY,
+        color=style.PARTICIPANT_COLOR,
         summary_color=style.INK,
         ylabel=ylabel,
         ax=ax,

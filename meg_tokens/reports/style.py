@@ -86,6 +86,8 @@ INK_LIGHT: Final[str] = "#bdbcb6"
 ZERO_LINE_COLOR: Final[str] = "#cccccc"
 COMMIT_SPAN_SHADE: Final[str] = "#e6e5e1"
 SURFACE: Final[str] = "#ffffff"
+CURVE_COLOR: Final[str] = "#34495e"  # a curve with no condition
+PARTICIPANT_COLOR: Final[str] = INK_LIGHT
 CI_BAND_ALPHA: Final[float] = 0.15
 LOADING_CMAP: Final = colormaps["RdBu_r"]
 # (hemisphere, medial) of each cortical view, in drawing order.
@@ -204,7 +206,7 @@ SSM_RULE_COLORS: Final[Mapping[str, str]] = {
     "ddm": INK_GREY,
 }
 TASK_FEEDBACK_COLORS: Final[Mapping[str, str]] = {"correct": "#3a9a3a", "incorrect": "#c62828"}
-CHOICE_CONTRAST_COLOR: Final[str] = "#009e73"  # teal, distinct from Fast (red) and Slow (indigo)
+CHOICE_CONTRAST_COLOR: Final[str] = "#c2378f"  # Right - Left and contra - ipsi
 # One colour per contrast in every figure.
 CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "fast_minus_slow": INK_MUTED,
@@ -221,7 +223,7 @@ HEMISPHERE_COLORS: Final[Mapping[str, str]] = {
     "contra": SSM_RULE_COLORS["urgency"],
     "ipsi": INK_GREY,
 }
-OUTCOME_COLORS: Final[Mapping[str, str]] = {"error": "#b2182b", "correct": "#2166ac"}
+OUTCOME_COLORS: Final[Mapping[str, str]] = {"error": "#6e0f2d", "correct": "#0090a8"}
 FIT_LINE_COLOR: Final[str] = "#b2182b"
 BLOCK_ORDER_COLOR: Final[str] = "#b2182b"
 ROI_COLORS: Final[Mapping[str, str]] = {
