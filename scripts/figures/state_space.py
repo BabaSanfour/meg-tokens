@@ -77,7 +77,7 @@ def _component_grid(
             ax.set_axis_off()
         for ax, (band, comp) in zip(axes.ravel(), pairs):
             if press_s is not None:
-                ax.axvspan(0.0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0, zorder=0)
+                ax.axvspan(0.0, press_s, lw=0, zorder=0, **style.COMMIT_TO_PRESS_SPAN)
             ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
             title, sign = ss_plot.component_label(naming_df, band, comp)
             draw(ax, band, comp, sign)
@@ -91,9 +91,7 @@ def _component_grid(
         fig.supylabel("Score (a.u.)")
         handles = list(key)
         if press_s is not None:
-            handles.append(
-                Patch(color=style.INK_MUTED, alpha=0.15, lw=0, label="Commitment to press")
-            )
+            handles.append(Patch(lw=0, label="Commitment to press", **style.COMMIT_TO_PRESS_SPAN))
         fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), frameon=False)
         return style.save_panel(fig, out_dir, stem)
 
@@ -368,7 +366,10 @@ def timecourses_figure(
 ) -> tuple[Path, Path]:
     """Condition time courses, time 0 at estimated commitment, with cluster bars."""
     clusters = load_table(layout.table("timecourses", "lock-decision_clusters.tsv"))
-    bar_colors = {"fast_minus_slow": style.INK_MUTED, "right_minus_left": style.INK}
+    bar_colors = {
+        "fast_minus_slow": style.CONTRAST_COLORS["fast_minus_slow"],
+        "right_minus_left": style.INK,
+    }
     conditions = [
         (key, const.CONDITION_BY_KEY[key], side)
         for key in const.TASK_CONDITION_KEYS
@@ -540,7 +541,7 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path) -> list[Path]:
             ):
                 tests = ss_plot.filter_rows(table, band=band, component=comp).set_index("outcome")
                 ax.axhline(0.0, color=style.ZERO_LINE_COLOR, lw=0.6)
-                ss_plot.plot_commit_vs_press(ax, values, tests, mean=mean, ylabel=ylabel)
+                ss_plot.plot_paired_levels(ax, values, tests, mean=mean, ylabel=ylabel)
             for ax, text in zip((ax_a, ax_b, ax_c, ax_d), "abcd"):
                 style.letter(ax, text)
             style.legend_row(fig, [("", ss_plot.speed_legend_entries())], y=0.04, x=0.065)

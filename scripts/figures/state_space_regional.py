@@ -49,12 +49,11 @@ def _roi_curves_by_band(
         ax = fig.add_subplot(grid[0, col])
         for roi in rois:
             rows = ss_plot.filter_rows(curves, band=band, roi_group=roi).sort_values("time_s")
-            plot_line(
-                rows["time_s"],
-                rows[value],
-                ss_plot.ci_errors(rows, value),
-                band_alpha=style.CI_BAND_ALPHA,
-                ax=ax,
+            ss_plot.plot_mean_curve(
+                ax,
+                rows,
+                "time_s",
+                value,
                 color=style.ROI_COLORS[roi],
                 linewidth=0.95,
                 label=style.ROI_LABELS[roi] if col == 0 else None,
