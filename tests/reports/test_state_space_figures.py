@@ -36,10 +36,10 @@ EXPECTED_PDF_STEMS = {
     "urgency_checks",
     "separation_vs_level",
     "class_paths_3d",
-    "motor_choice_lateralization",
+    "choice_lateralization",
     "motor_beta_commit_vs_dt",
     "choice_commit_vs_dt",
-    "visual_stimulus_lateralization",
+    "token_side_lateralization",
     "lateralization_half_peak_vs_dt",
     "commit_power_vs_dt_maps",
     "trajectory_speed",
@@ -129,10 +129,9 @@ _DT_BASE = ("band", "roi_group", "hemisphere_measure", "lock")
 
 def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
     lks = ("decision", "enter")
-    vis = ("evidence_window", "leading_timevarying", "token_by_token")
-    rois = [("beta", "choice", r) for r in C.MOTOR_BETA_ROIS] + [
-        ("alpha", f, "visual") for f in vis
-    ]
+    frames = (("beta", "choice"), ("alpha", "evidence_window"))
+    rois = [(*frame, roi) for frame, roi in product(frames, C.PLANNED_ROI_STEMS)]
+    level = ("mean_diff_db", "ci95_low", "ci95_high", "q_fdr")
     r_grid = list(product(rois, lks))
     roi_tail = ("balanced_vs_zero", -0.4, 0.0, True, 0.8, 0.02)
     tables = {
@@ -165,17 +164,20 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
                 *("mean_r", "ci95_low", "ci95_high", "q_fdr"),
             ],
             [
-                ("alpha", "visual", "evidence_window", "beta", c, -0.5, -0.7, -0.3, 0.01)
-                for c in (1, 2, 3)
+                ("alpha", roi, "evidence_window", "beta", c, -0.5, -0.7, -0.3, 0.01)
+                for roi, c in product(C.PLANNED_ROI_STEMS, (1, 2, 3))
             ],
         ),
-        "motor_pre_commitment_tests.tsv": (
-            ["contrast", "roi_group", "mean_diff_db", "ci95_low", "ci95_high", "q_fdr"],
-            [("balanced_vs_zero", r, -0.3, -0.5, -0.1, 0.01) for r in C.MOTOR_BETA_ROIS],
+        "pre_commitment_rois.tsv": (
+            ["band", "frame", "roi_group", *level],
+            [
+                (b, f, roi, -0.3, -0.5, -0.1, 0.01)
+                for b, f, roi in product(C.BAND_NAMES, C.LEVEL_FRAMES, C.PLANNED_ROI_STEMS)
+            ],
         ),
-        "motor_pre_commitment_subjects.tsv": (
-            ["subject", "roi_group", "mean_diff_db"],
-            [(s, r, v) for r in C.MOTOR_BETA_ROIS for s, v in (("H01", -0.4), ("H02", -0.2))],
+        "pre_commitment_pairs.tsv": (
+            ["band", "frame", "pair", *level],
+            [(b, f, "4", -0.3, -0.5, -0.1, 0.01) for b, f in product(C.BAND_NAMES, C.LEVEL_FRAMES)],
         ),
     }
     for filename, (cols, rows) in tables.items():

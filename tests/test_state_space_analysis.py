@@ -309,11 +309,13 @@ def test_evidence_cv_r2_and_lateralization_exact():
     assert half_s["half_peak_s"].to_numpy() == pytest.approx(t_r[1:5])
     assert half_s["mean_dt_s"].to_numpy() == pytest.approx(dt_r.to_numpy())
     motor = {roi: np.array([0]) for roi in C.MOTOR_BETA_ROIS}
-    level_t, level_s = lat.motor_level_tables(lat_r, {"decision": t_r}, motor, dt_r.index)
+    level_r, level_p = lat.level_tables(lat_r, {"decision": t_r}, motor, ["4"])
     exp_level = ramp.mean(axis=1)
-    assert level_s.query("roi_group == 'PMd'")["mean_diff_db"].tolist() == pytest.approx(exp_level)
-    level_0 = level_t.query("contrast == 'balanced_vs_zero'")["mean_diff_db"]
-    assert level_0.tolist() == pytest.approx([exp_level.mean()] * 2)
+    exp_p = stats.ttest_1samp(exp_level, 0.0).pvalue
+    assert level_r["mean_diff_db"].tolist() == pytest.approx([exp_level.mean()] * 2)
+    assert level_p[["mean_diff_db", "q_fdr"]].iloc[0].tolist() == pytest.approx(
+        [exp_level.mean(), exp_p]
+    )
     t_hi = np.arange(60, dtype=float)
     raw_dec = np.stack([np.sin(0.1 * t_hi), np.cos(0.1 * t_hi)], axis=0)[:, None, :]
     raw_dec[1, 0, 50] = np.nan

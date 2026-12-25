@@ -798,9 +798,9 @@ def _cell_lateralization(
     }
     if ctx.shift_s:
         return pd.DataFrame()
-    level_tests, level_subjects = lateralization.motor_level_tables(lat, times, rois, ctx.subjects)
-    emitter.emit("lateralization", "motor_pre_commitment_tests.tsv", level_tests)
-    emitter.emit("lateralization", "motor_pre_commitment_subjects.tsv", level_subjects)
+    level_rois, level_pairs = lateralization.level_tables(lat, times, rois, ctx.stems)
+    emitter.emit("lateralization", "pre_commitment_rois.tsv", level_rois)
+    emitter.emit("lateralization", "pre_commitment_pairs.tsv", level_pairs)
     pc_lat = _stack_results(results, "pc_lat") if ctx.full else None
     # The "choice" naming test uses both locks in full; the second table the time up to commitment.
     alignments = {}

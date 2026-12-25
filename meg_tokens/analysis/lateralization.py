@@ -486,36 +486,30 @@ def roi_curve_table(
     return pd.concat(frames, ignore_index=True)
 
 
-def motor_level_tables(
+def level_tables(
     lat: Mapping[tuple[str, str, str], np.ndarray],
     times: Mapping[str, np.ndarray],
     rois: Mapping[str, np.ndarray],
-    subjects: Sequence[str],
+    stems: Sequence[str],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Beta lateralization to the chosen hand in the motor regions just before commitment.
+    """Lateralization just before commitment, against zero: cortical regions and parcel pairs.
 
-    Averages ``LEVEL_WINDOW_S`` in each participant. Returns the one-sample tests of the mean of
-    Fast and Slow and of their difference, adjusted across regions, and the participant means.
+    Averages ``LEVEL_WINDOW_S`` and the two speeds in each participant. In each table, p values
+    are adjusted across bands and regions (or pairs) within each of ``LEVEL_FRAMES``.
     """
     window = window_mask(times["decision"], const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
-    motor = {roi: rois[roi] for roi in const.MOTOR_BETA_ROIS}
-    power = lat["beta", "decision", "choice"][:, :, window].mean(axis=2, dtype=float)
-    fast, slow = np.moveaxis(roi_means(power, motor), 1, 0)
-    balanced = 0.5 * (fast + slow)
-    tests = pd.concat(
-        [
-            one_sample_table(values, motor, {"contrast": contrast}, "mean_diff_db", "roi_group")
-            for contrast, values in (
-                ("balanced_vs_zero", balanced),
-                ("fast_minus_slow", fast - slow),
-            )
-        ],
-        ignore_index=True,
-    )
-    participants = pd.DataFrame(balanced, columns=list(motor)).assign(subject=list(subjects))
-    return (
-        adjust_p(tests, ["contrast"]),
-        participants.melt("subject", var_name="roi_group", value_name="mean_diff_db"),
+    regions, pairs = [], []
+    for (band, lock, frame), values in lat.items():
+        if lock != "decision" or frame not in const.LEVEL_FRAMES:
+            continue
+        power = values[:, :, window].mean(axis=(1, 2), dtype=float)
+        key = {"band": band, "frame": frame}
+        regions.append(
+            one_sample_table(roi_means(power, rois), list(rois), key, "mean_diff_db", "roi_group")
+        )
+        pairs.append(one_sample_table(power, stems, key, "mean_diff_db", "pair"))
+    return tuple(
+        adjust_p(pd.concat(rows, ignore_index=True), ["frame"]) for rows in (regions, pairs)
     )
 
 
@@ -800,7 +794,7 @@ __all__ = [
     "frame_cluster_table",
     "hemisphere_lateralization",
     "hemisphere_measures",
-    "motor_level_tables",
+    "level_tables",
     "one_sample_table",
     "pair_difference",
     "pc_alignment_table",
