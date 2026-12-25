@@ -678,20 +678,20 @@ def _cell_lateralization(
     if ctx.shift_s:
         return pd.DataFrame()
     pc_lat = _stack_results(results, "pc_lat") if ctx.full else None
-    roi_curves, pc_curves = lateralization.alignment_curves(
-        ctx.bundle["projections"],
-        lat,
-        pc_lat,
-        rois,
-        ctx.bands,
-        const.LEVEL_LOCKS,
-        full=ctx.full,
-    )
-    alignment = lateralization.pc_alignment_table(
-        roi_curves, pc_curves, gates["replicated"], gates["signs"]
-    )
-    emitter.emit("lateralization", "lateralization_vs_pc_corr.tsv", alignment)
-    return alignment
+    # The "choice" naming test uses both locks in full; the figure uses the time up to commitment.
+    alignments = {}
+    for name, lock, samples in (
+        ("", "decision+enter", dict.fromkeys(const.LEVEL_LOCKS, slice(None))),
+        ("_pre_commitment", "decision", {"decision": times["decision"] <= 0}),
+    ):
+        roi_curves, pc_curves = lateralization.alignment_curves(
+            ctx.bundle["projections"], lat, pc_lat, rois, ctx.bands, samples, full=ctx.full
+        )
+        alignments[name] = lateralization.pc_alignment_table(
+            roi_curves, pc_curves, gates["replicated"], gates["signs"], lock=lock
+        )
+        emitter.emit("lateralization", f"lateralization_vs_pc_corr{name}.tsv", alignments[name])
+    return alignments[""]
 
 
 def _emit_evidence_tables(

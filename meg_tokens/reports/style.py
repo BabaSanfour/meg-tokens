@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import math
 from pathlib import Path
-from typing import Final, Iterator, Literal, Mapping, Sequence
+from typing import Any, Final, Iterator, Literal, Mapping, Sequence
 
 from coco_pipe.viz.base import panel_letter
 from matplotlib.axes import Axes
@@ -283,6 +283,12 @@ FEEDBACK_TEST_LABELS: Final[Mapping[str, str]] = {
     "error_minus_correct": "Error − Correct",
     "beta_spd": "Slope on success prob.",
 }
+EVENT_LINE: Final[Mapping[str, Any]] = {"color": INK_MUTED, "linestyle": ":", "linewidth": 0.7}
+ZERO_LINE: Final[Mapping[str, Any]] = {
+    "color": ZERO_LINE_COLOR,
+    "linestyle": "-",
+    "linewidth": 0.6,
+}
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "theta": "θ",
@@ -462,7 +468,9 @@ def save_panel(
     out.mkdir(parents=True, exist_ok=True)
     pdf_path = out / f"{stem}.pdf"
     png_path = out / f"{stem}.png"
-    with apply_paper_panel_style():
+    # Saving must not switch the automatic layout on for a figure whose panels are placed by hand.
+    automatic = {"figure.constrained_layout.use": fig.get_layout_engine() is not None}
+    with apply_paper_panel_style(), plt.rc_context(automatic):
         fig.savefig(pdf_path, dpi=SAVEFIG_DPI)
         fig.savefig(png_path, dpi=PNG_DPI)
     if close:

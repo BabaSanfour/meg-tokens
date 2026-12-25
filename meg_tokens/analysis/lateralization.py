@@ -592,14 +592,20 @@ def alignment_curves(
     pc_lat: Mapping[tuple[str, str, str], np.ndarray] | None,
     rois: Mapping[str, np.ndarray],
     bands: Sequence[str],
-    locks: Sequence[str],
+    samples: Mapping[str, np.ndarray | slice],
     *,
     full: bool,
 ) -> tuple[dict[tuple[str, str, str], np.ndarray], dict[tuple[str, str], np.ndarray]]:
-    """Build concatenated multi-lock ROI lateralization and PC curves for alignment tests."""
+    """ROI lateralization and PC curves of each lock, joined in time, for alignment tests.
+
+    ``samples`` maps each lock to the time samples kept from it.
+    """
     roi_curves = {
         (frame, band, roi): _concat_locks(
-            [roi_means(lat[band, lock, frame], {roi: rois[roi]})[..., 0] for lock in locks]
+            [
+                roi_means(lat[band, lock, frame], {roi: rois[roi]})[:, :, keep, 0]
+                for lock, keep in samples.items()
+            ]
         )
         for frame, band, roi in const.ALIGNMENT_ROIS
         if band in bands and (full or frame == "choice")
@@ -607,7 +613,7 @@ def alignment_curves(
     pc_curves: dict[tuple[str, str], np.ndarray] = {}
     for band in bands:
         right_left = []
-        for lock in locks:
+        for lock, keep in samples.items():
             entry = projs[lock][band]
             sc, idx = entry["fit_scores"], index_by_name(entry["fit_names"])
             rl = np.stack(
@@ -617,13 +623,13 @@ def alignment_curves(
                 ],
                 axis=1,
             )
-            right_left.append(decimate_complete(rl, axis=2, item_axes=(0, 1))[0])
+            right_left.append(decimate_complete(rl, axis=2, item_axes=(0, 1))[0][:, :, keep])
         pc_curves["choice", band] = _concat_locks(right_left)
     if full and pc_lat is not None:
         for frame in ("evidence_window", "token_by_token"):
             for band in bands:
                 pc_curves[frame, band] = _concat_locks(
-                    [pc_lat[band, lock, frame] for lock in locks]
+                    [pc_lat[band, lock, frame][:, :, keep] for lock, keep in samples.items()]
                 )
     return roi_curves, pc_curves
 
