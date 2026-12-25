@@ -16,7 +16,9 @@ from scipy import sparse, stats
 from meg_tokens.analysis import (
     commitment_timing as ct,
     evidence_regressors as ev,
+    individual_diffs as ind,
     lateralization as lat,
+    pretrial_history as pt,
     state_space_regional as reg,
     state_space_stats as ss,
     token_kernels as tk,
@@ -25,6 +27,7 @@ from meg_tokens.analysis import (
 from meg_tokens.behavior.features import design_spd_at_decision
 from meg_tokens.behavior.math.inference import ols_slope_summary, t_confidence_interval
 from meg_tokens.behavior.math.probability import decisive_token_index
+from meg_tokens.behavior.math.regression import firth_logistic
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
 from meg_tokens.meg.band_power import decimate_complete
@@ -596,6 +599,157 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
     }
 
 
+def _synthetic_individual_diffs_inputs(
+    subs: list[str], *, perturb_last: float = 0.0, boundary_hit_first: bool = False
+) -> tuple[Any, ...]:
+    """Shared synthetic behavioural profiles, SSM fits, projections, baselines, and kernel drops."""
+    srcs, stems = SOURCES["beta"], ["4", "V1"]
+    dt_ms = np.linspace(500.0, 1200.0, N_SUB)
+    sat_ms = np.array([100.0, 150.0, 120.0, 200.0, 180.0, 250.0, 220.0, 300.0])
+    prof_beh = pd.DataFrame({"subject": subs, "mean_dt_ms": dt_ms, "sat_adjustment_ms": sat_ms})
+    ssm_orig = {
+        sub: pd.DataFrame(
+            {
+                "model": ["urgency", "urgency"],
+                "condition": ["fast", "slow"],
+                "converged": [True, True],
+                "urgency_scale": [0.5 + 0.1 * i, 1.0 + 0.2 * i],
+                "boundary_parameters": ["", ""],
+            }
+        )
+        for i, sub in enumerate(subs)
+    }
+    ssm_exp = {
+        sub: df.assign(
+            configuration=C.INDIVIDUAL_DIFFS_EXPANDED_CONFIG,
+            urgency_scale=df["urgency_scale"] + 0.15,
+            boundary_parameters=["urgency_scale" if (boundary_hit_first and i == 0) else "", ""],
+        )
+        for i, (sub, df) in enumerate(ssm_orig.items())
+    }
+    t_dec = np.linspace(-0.5, 0.0, 6)
+    u_true = 2.0 + 0.005 * dt_ms
+    u_true[-1] += perturb_last
+    s_true = 1.0 + 0.01 * sat_ms
+    fit_scores = np.zeros((N_SUB, 4, t_dec.size, 3), dtype=float)
+    alpha_scores = np.zeros((N_SUB, 4, t_dec.size, 3), dtype=float)
+    for i in range(N_SUB):
+        fit_scores[i, :, :, 1] = u_true[i] * t_dec[None, :]
+        fit_scores[i, [0, 2], :, 0] = 0.5 * s_true[i]
+        fit_scores[i, [1, 3], :, 0] = -0.5 * s_true[i]
+        alpha_sep = 50.0 + 0.05 * dt_ms[i]
+        alpha_scores[i, [0, 2], :, 2] = 0.5 * alpha_sep
+        alpha_scores[i, [1, 3], :, 2] = -0.5 * alpha_sep
+    projs = {
+        "beta": {"times": t_dec, "fit_names": list(C.FIT_GROUP_QUERIES), "fit_scores": fit_scores},
+        "alpha": {
+            "times": t_dec,
+            "fit_names": list(C.FIT_GROUP_QUERIES),
+            "fit_scores": alpha_scores,
+        },
+    }
+    naming = pd.DataFrame(
+        [
+            ("beta", 2, "primary", "urgency", 1.0),
+            ("beta", 1, "primary", "choice", 1.0),
+            ("alpha", 3, "primary", "choice", 1.0),
+        ],
+        columns=["band", "component", "gate_status", "candidate_label", "display_sign"],
+    )
+    t_true, k_true = 0.2 + 0.001 * dt_ms, 0.5 + 0.003 * dt_ms
+    fast_b = np.stack([np.full((1, 4), 1.0 + t_true[i]) for i in range(N_SUB)])
+    slow_b = np.full((N_SUB, 1, 4), 1.0)
+    run_base = {
+        "b_run_linear": np.power(10.0, np.concatenate([fast_b, slow_b])),
+        "subject": subs + subs,
+        "condition": [C.FAST_CONDITION] * N_SUB + [C.SLOW_CONDITION] * N_SUB,
+        "bands": ["beta"],
+        "sources": srcs,
+    }
+    k_rows = [(subs[i], "beta", "roi_pair", "M1_S1", k_true[i]) for i in range(N_SUB)] + [
+        (subs[i], "beta", "pair_180", st, k_true[i]) for i in range(N_SUB) for st in stems
+    ]
+    k_df = pd.DataFrame(k_rows, columns=["subject", "band", "representation", "target", "value"])
+    inputs = ind.IndividualDiffsInputs(
+        subjects=subs,
+        sources=srcs,
+        stems=stems,
+        adj_360=sparse.eye(4, format="csr"),
+        adj_180=sparse.eye(2, format="csr"),
+        measure="db_run",
+        n_permutations=40,
+    )
+    return dt_ms, u_true, prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, inputs
+
+
+def _pretrial_and_individual_diffs_fixture_tables(subs: list[str]) -> dict[str, Any]:
+    """Planted pretrial history and individual-difference tables for figure and group tests."""
+    srcs, stems = SOURCES["beta"], ["4", "V1"]
+    adj4, adj2 = sparse.eye(4, format="csr"), sparse.eye(2, format="csr")
+    w_prim = C.PRETRIAL_PRIMARY_WINDOW_S
+    pt_subs = [
+        {
+            "windows": {
+                w_prim: {
+                    "post_error_360": np.array([1.2, -0.4, 1.2, -0.4]) + 0.05 * s,
+                    "error_neighbors_360": np.array([0.8, -0.2, 0.8, -0.2]) + 0.04 * s,
+                    "prev_hand_180": np.array([0.9, -0.3]) + 0.03 * s,
+                    "post_error_pc": np.array([1.0, -0.5, 0.2]) + 0.05 * s,
+                    "error_neighbors_pc": np.array([0.6, -0.3, 0.1]) + 0.03 * s,
+                }
+            },
+            "choice": {
+                w_prim: {
+                    "all": {"beta": 0.4 + 0.02 * s, "converged": True, "n_trials": 400},
+                    "ambiguous": {"beta": 0.5 + 0.03 * s, "converged": True, "n_trials": 100},
+                }
+            },
+        }
+        for s in S
+    ]
+    pt_sents = [
+        {
+            "effects": {
+                (w_prim, c): np.linspace(0.1, 0.5, len(C.PRETRIAL_SENTINEL_NAMES)) + 0.01 * s
+                for c in ("post_error", "error_neighbors", "prev_hand")
+            },
+            "counts": {
+                "n_linked": 400,
+                "n_post_error": 70,
+                "n_post_correct": 330,
+                "local_candidates": 68,
+                "local_run_start": 1,
+                "local_e2_error": 10,
+                "local_e2_invalid": 0,
+                "local_retained": 57,
+                "local_meg_usable": 55,
+            },
+        }
+        for s in S
+    ]
+    pt_in = pt.PretrialInputs(
+        sources=srcs,
+        stems=stems,
+        adj_360=adj4,
+        adj_180=adj2,
+        windows=(w_prim,),
+        replicated=REPLICATED,
+        display_signs={("beta", c): 1.0 for c in (1, 2, 3)},
+        n_permutations=40,
+    )
+    pt_tbls = pt.pretrial_history_tables({"beta": pt_subs}, pt_sents, pt_in)
+    _, _, prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ind_in = (
+        _synthetic_individual_diffs_inputs(subs)
+    )
+    ind_tbls = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ["beta"], ind_in
+    )
+    return {
+        **{f"post_error_pretrial/{k}": v for k, v in pt_tbls.items()},
+        **{f"individual_diffs/{k}": v for k, v in ind_tbls.items()},
+    }
+
+
 def regional_tables() -> dict[str, Any]:
     """Planted geometry, tonic, feedback, pre-press, decisive, kernel, and timing tables."""
     subs = [f"H{s + 1:02d}" for s in S]
@@ -603,6 +757,7 @@ def regional_tables() -> dict[str, Any]:
         **_geometry_fixture_tables(subs),
         **_regional_power_fixture_tables(subs),
         **_kernels_and_timing_fixture_tables(subs),
+        **_pretrial_and_individual_diffs_fixture_tables(subs),
     }
 
 
@@ -1276,6 +1431,226 @@ def test_choice_versus_evidence_four_planted_types_exact():
     pc3 = cr_curves.query("component == 3").set_index("t_s")["mean_score"]
     assert pc3.loc[-0.32] == pytest.approx(-scales.mean(), abs=1e-9)
     assert pc3.loc[-0.12] == pytest.approx(scales.mean(), abs=1e-9)
+
+
+def _synthetic_pretrial_features() -> pd.DataFrame:
+    """Two-run synthetic raw trial features covering all four classes and exact local exclusions."""
+    rng = np.random.default_rng(19)
+    rows: list[dict[str, Any]] = []
+    # Fast run 1 (24 trials): error at idx=2 (run-start E-2), idx=4/6 (E-2 error),
+    # idx=10 (E-2=idx8 invalid dt), and clean errors at idx=14, 18, 22 -> 3 retained triplets.
+    fast_err = {2, 4, 6, 10, 14, 18, 22}
+    slow_err = {5, 11, 17, 21}
+    tid = 0
+    for cond, err_set in ((C.FAST_CONDITION, fast_err), (C.SLOW_CONDITION, slow_err)):
+        for idx in range(1, 25):
+            is_err = idx in err_set
+            invalid_e2 = cond == C.FAST_CONDITION and idx == 8
+            cls = 2 if idx % 3 == 0 else (idx % 4)
+            side = 1 if (idx + idx // 3 + (1 if cond == C.SLOW_CONDITION else 0)) % 2 == 0 else 2
+            dt = np.nan if invalid_e2 else float(600.0 + 35.0 * idx + rng.uniform(-20.0, 20.0))
+            tok = "1" * 10 + "2" * 5 if (idx // 2) % 2 == 0 else "2" * 10 + "1" * 5
+            rows.append(
+                {
+                    "subject": "H01",
+                    "trial_id": f"t{tid}",
+                    "condition": cond,
+                    "run": 1,
+                    "run_trial_index": idx,
+                    "is_started": True,
+                    "primary_analysis_eligible": not invalid_e2,
+                    "isCorrect": not is_err,
+                    "choice_side": side,
+                    "dt_ms": dt,
+                    "trial_class": cls,
+                    "initial_time_ms": float(1000.0 * idx),
+                    "token_directions": tok,
+                }
+            )
+            tid += 1
+    return pd.DataFrame(rows)
+
+
+def test_pretrial_history_designs_and_firth_exact():
+    feats = _synthetic_pretrial_features()
+    hist = pt.prepare_pretrial_history(feats[["trial_id"]].copy(), feats, "H01")
+    # Fast errors: 2 (run-start), 4/6 (E-2 err), 10 (E-2 invalid), 14/18/22 + Slow 5/11/17/21 clean.
+    assert [
+        hist["counts"][k] for k in ("local_candidates", "local_run_start", "local_e2_error")
+    ] == [11, 1, 2]
+    assert [
+        hist["counts"][k] for k in ("local_e2_invalid", "local_retained", "local_meg_usable")
+    ] == [1, 7, 7]
+
+    times, win = np.round(np.arange(-0.5, 0.01, 0.05), 4), C.PRETRIAL_PRIMARY_WINDOW_S
+    n_tr, rng, reg_rows = len(feats), np.random.default_rng(23), hist["reg_rows"]
+    # Realistic MEG volt-scale EOG (~1e-5 V) to verify Firth standardization and convergence.
+    veog = rng.normal(0.0, 1.5e-5, (n_tr, times.size))
+    heog = np.broadcast_to(rng.normal(0.0, 1.2e-5, n_tr)[:, None], (n_tr, times.size)).copy()
+    z = np.zeros_like(veog)
+    eye_by_w, sent_res = pt.subject_pretrial_sentinels(
+        {"veog": veog, "heog": heog, "rim_65_100": z, "rim_110_140": z}, hist, times, (win,)
+    )
+    eye_rms, heog_s = eye_by_w[win]["rms"], eye_by_w[win]["heog_signed"]
+    x_pe = np.column_stack([np.ones(reg_rows.size), hist["reg_base"], eye_rms[reg_rows]])
+    q_pe, _ = np.linalg.qr(x_pe)
+    h_eff = heog_s.copy()
+    h_eff[reg_rows] -= q_pe @ (q_pe.T @ h_eff[reg_rows])
+    z_indep = rng.normal(0.0, 0.5, n_tr)
+    q_ph, _ = np.linalg.qr(np.column_stack([x_pe, h_eff[reg_rows]]))
+    z_indep[reg_rows] -= q_ph @ (q_ph.T @ z_indep[reg_rows])
+
+    prev_err, prev_right = np.zeros(n_tr), np.zeros(n_tr)
+    prev_err[reg_rows] = hist["reg_base"][:, 0]
+    prev_right[reg_rows] = hist["reg_base"][:, 1]
+    eye_conf = 2.0e5 * eye_rms[:, 0] + 1.5e5 * eye_rms[:, 1]
+    y_360 = np.zeros((n_tr, 4), dtype=float)
+    y_360[:, 0] = 1.5 * prev_err + 1.2 * prev_right + eye_conf + 3.0e5 * h_eff + z_indep
+    y_360[:, 2] = 1.5 * prev_err + eye_conf
+    p_r, n_r = hist["local_prev_rows"], hist["local_next_rows"]
+    y_360[n_r, 1] = (
+        y_360[p_r, 1]
+        + 0.8
+        + 1.5e5 * (eye_rms[n_r, 0] - eye_rms[p_r, 0])
+        - 1.0e5 * (eye_rms[n_r, 1] - eye_rms[p_r, 1])
+    )
+    band_out = pt.subject_pretrial_band(
+        np.broadcast_to(y_360[:, :, None], (n_tr, 4, times.size)).copy(),
+        hist,
+        {win: {"rms": eye_rms, "heog_signed": h_eff}},
+        times,
+        (win,),
+        {"M1_S1": np.array([0]), "operculum_control": np.array([1])},
+        pca_weights=np.array([[1.0, 0.0, 0.0, 0.0]]),
+        pca_col_order=[0, 1, 2, 3],
+        fit_choice=True,
+    )
+    w_out = band_out["windows"][win]
+    assert w_out["post_error_360"][[0, 2]] == pytest.approx([1.5, 1.5], abs=1e-5)
+    assert w_out["post_error_pc"][0] == pytest.approx(1.5, abs=1e-5)
+    assert w_out["error_neighbors_360"][1] == pytest.approx(0.8, abs=1e-5)
+    assert w_out["prev_hand_180"][0] == pytest.approx(1.2, abs=1e-5)
+    f_rows = hist["firth_rows"]
+    p_f = (y_360[:, 0] - y_360[:, 2])[f_rows]
+    z_p = (p_f - p_f.mean()) / p_f.std(ddof=0)
+    z_eye = np.column_stack(
+        [
+            (col - col.mean()) / col.std(ddof=0)
+            for col in (eye_rms[f_rows, 0], eye_rms[f_rows, 1], h_eff[f_rows])
+        ]
+    )
+    x_all = np.column_stack([np.ones(f_rows.size), z_p, hist["firth_covs"], z_eye])
+    exp_all = firth_logistic(x_all, hist["firth_choice_right"])
+    assert band_out["choice"][win]["all"]["converged"]
+    assert band_out["choice"][win]["all"]["beta"] == pytest.approx(exp_all["params"][1], abs=1e-9)
+    assert band_out["choice"][win]["ambiguous"]["converged"]
+    assert sent_res["effects"][win, "prev_hand"].shape == (len(C.PRETRIAL_SENTINEL_NAMES),)
+
+
+def test_individual_diffs_tables_exact():
+    subs = [f"H{s + 1:02d}" for s in S]
+    dt_ms, u_true, prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, inputs = (
+        _synthetic_individual_diffs_inputs(subs, perturb_last=1.5, boundary_hit_first=True)
+    )
+    out = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ["beta"], inputs
+    )
+    conf = out["confirmatory_correlations"].set_index(["fit_configuration", "predictor", "target"])
+    # Exact OLS slope & leave-one-out influence on (mean_dt_ms, U).
+    full_u = ols_slope_summary(dt_ms, u_true, null_slope=0.0)
+    loo_u = ols_slope_summary(dt_ms[:-1], u_true[:-1], null_slope=0.0)
+    row_u = conf.loc[("original", "mean_dt_ms", "U")]
+    assert row_u["slope"] == pytest.approx(full_u["slope"], abs=1e-12)
+    assert row_u["loo_influence_subject"] == "H08"
+    assert row_u["max_abs_loo_slope_change"] == pytest.approx(
+        abs(full_u["slope"] - loo_u["slope"]), abs=1e-10
+    )
+    # Exact T and K recovery, plus expanded-bounds boundary-hit count & unchanged non-urgency rows.
+    assert conf.loc[("original", "mean_dt_ms", "T"), "slope"] == pytest.approx(0.001, abs=1e-10)
+    assert conf.loc[("original", "mean_dt_ms", "K"), "slope"] == pytest.approx(0.003, abs=1e-10)
+    s_orig = conf.loc[("original", "sat_adjustment_ms", "S")]
+    assert s_orig["band"] == "beta" and int(s_orig["component"]) == 1
+    assert s_orig["slope"] == pytest.approx(0.01, abs=1e-10)
+    exp_cfg = C.INDIVIDUAL_DIFFS_EXPANDED_CONFIG
+    assert conf.loc[(exp_cfg, "mean_dt_ms", "T"), "slope"] == pytest.approx(0.001, abs=1e-10)
+    assert (
+        conf.loc[(exp_cfg, "urgency_rate", "T"), "slope"]
+        != conf.loc[("original", "urgency_rate", "T"), "slope"]
+    )
+    prof_out = out["individual_neural_profile"]
+    exp_hits = prof_out.query("fit_configuration == @exp_cfg and measure == 'urgency_rate'")
+    assert exp_hits["n_urgency_boundary_hits"].tolist() == [1] + [0] * (N_SUB - 1)
+    assert out["exploratory_correlations"].empty
+
+    # Fallback from missing primary choice to primary evidence for S.
+    naming_ev = naming.replace({"choice": "evidence"})
+    out_ev = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, None, naming_ev, projs, run_base, k_df, ["beta"], inputs
+    )
+    s_ev = (
+        out_ev["confirmatory_correlations"]
+        .query("predictor == 'sat_adjustment_ms' and target == 'S'")
+        .iloc[0]
+    )
+    assert s_ev["source_label"] == "evidence" and s_ev["slope"] == pytest.approx(0.01, abs=1e-10)
+
+    # log10 cell: U and T unavailable, NaN p/q, stricter 12-slot BH padding with p=1.
+    in_log = dataclasses.replace(inputs, measure="log10")
+    out_log = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, None, naming, projs, None, k_df, ["beta"], in_log
+    )
+    c_log = out_log["confirmatory_correlations"]
+    ut = c_log.loc[c_log["target"].isin(("U", "T"))]
+    assert (~ut["available"]).all()
+    assert (ut["unavailable_reason"] == "unavailable_in_log10_cell").all()
+    assert ut["p"].isna().all() and ut["q_fdr"].isna().all()
+    pad_p = np.where(c_log["available"], c_log["p"].to_numpy(float), 1.0)
+    exp_q = stats.false_discovery_control(pad_p)
+    np.testing.assert_allclose(
+        c_log.loc[c_log["available"], "q_fdr"].to_numpy(float),
+        exp_q[c_log["available"].to_numpy(bool)],
+        atol=1e-12,
+    )
+    assert "region_360" not in set(out_log["regional_pretrial_correlations"]["representation"])
+    assert "region_360" in set(out["regional_pretrial_correlations"]["representation"])
+
+
+def test_individual_diffs_exploratory_alpha_exact():
+    subs = [f"H{s + 1:02d}" for s in S]
+    _, _, prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, inputs = (
+        _synthetic_individual_diffs_inputs(subs)
+    )
+    out_base = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ["beta"], inputs
+    )
+    in_alpha = dataclasses.replace(inputs, include_alpha_exploratory=True)
+    out_alpha = ind.individual_diffs_tables(
+        prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ["beta"], in_alpha
+    )
+    expl = out_alpha["exploratory_correlations"]
+    assert list(expl.columns) == list(out_alpha["confirmatory_correlations"].columns)
+    assert len(expl) == len(C.INDIVIDUAL_DIFFS_PREDICTORS)
+    assert (expl["band"] == "alpha").all() and (expl["component"] == 3).all()
+    assert expl.loc[expl["predictor"].eq("mean_dt_ms"), "slope"].iloc[0] == pytest.approx(
+        0.05, abs=1e-10
+    )
+    # Beta S reads beta (slope 0.01 on sat_adjustment_ms), and the 12 confirmatory q_fdr values
+    # are identical with and without the 3 exploratory alpha tests.
+    s_beta = out_alpha["confirmatory_correlations"].query(
+        "fit_configuration == 'original' and predictor == 'sat_adjustment_ms' and target == 'S'"
+    )
+    assert s_beta["band"].iloc[0] == "beta" and s_beta["slope"].iloc[0] == pytest.approx(
+        0.01, abs=1e-10
+    )
+    np.testing.assert_allclose(
+        out_alpha["confirmatory_correlations"]["q_fdr"].to_numpy(float),
+        out_base["confirmatory_correlations"]["q_fdr"].to_numpy(float),
+        atol=1e-12,
+    )
+    prof_alpha = out_alpha["individual_neural_profile"].query(
+        "measure_kind == 'target' and measure == @C.INDIVIDUAL_DIFFS_ALPHA_TARGET"
+    )
+    assert len(prof_alpha) == N_SUB and (prof_alpha["band"] == "alpha").all()
 
 
 @pytest.mark.parametrize(

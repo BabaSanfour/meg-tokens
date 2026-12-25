@@ -149,6 +149,33 @@ def read_ssm_fits(beh_layout: DerivativeLayout, subject: str) -> pd.DataFrame:
     )
 
 
+def read_ssm_expanded_bounds(beh_layout: DerivativeLayout, subject: str) -> pd.DataFrame:
+    """One participant's expanded-bounds sequential-sampling model robustness fits."""
+    path = require_file(
+        beh_layout.behavior_subject_analysis(subject, "ssmrobustnessexpandedbounds"),
+        purpose=f"{subject} SSM expanded-bounds robustness fits",
+    )
+    return load_table(path)
+
+
+def read_trial_features(beh_layout: DerivativeLayout) -> pd.DataFrame:
+    """Read the group canonical behavioural trial-features table."""
+    path = require_file(
+        beh_layout.behavior_trial_features(),
+        purpose="group behavioural trial features",
+    )
+    return load_table(path, converters={"token_directions": str})
+
+
+def read_individual_profile(beh_layout: DerivativeLayout) -> pd.DataFrame:
+    """Read the group participant behavioural profile table."""
+    path = require_file(
+        beh_layout.behavior_analysis("individualprofile"),
+        purpose="group participant behavioural profile",
+    )
+    return load_table(path)
+
+
 def read_stage1_behavior(
     beh_layout: DerivativeLayout,
     subject: str,
@@ -293,21 +320,30 @@ def read_timing_reliability_mask(
     }
 
 
+def read_participant_kernel_drop(path: Path) -> pd.DataFrame:
+    """Read participant-level 0-0.5 s token-sensitivity kernel drops."""
+    return load_table(require_file(path, purpose="participant token-kernel drops"))
+
+
 __all__ = [
     "band_power_path",
     "read_band_power",
     "read_band_power_meta",
     "read_class_paths_3d",
     "read_geometry_band",
+    "read_individual_profile",
+    "read_participant_kernel_drop",
     "read_pca_band",
     "read_pca_replication",
     "read_run_baselines",
     "read_sentinel_signals",
     "read_single_trial_scores",
+    "read_ssm_expanded_bounds",
     "read_ssm_fits",
     "read_stage1_behavior",
     "read_subject_run_baselines",
     "read_timing_reliability_mask",
+    "read_trial_features",
     "read_trial_table",
     "write_analysis_dataset_description",
     "write_h5",
