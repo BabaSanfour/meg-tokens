@@ -176,6 +176,29 @@ def class_paths_figure(
     return written
 
 
+CONTRA_IPSI_LEGEND = (
+    ({"color": style.INK, "lw": 3.5, "solid_capstyle": "butt"}, "Different from zero"),
+    ({**style.COMMIT_TO_PRESS_SPAN, "lw": 6, "solid_capstyle": "butt"}, "Commitment to press"),
+)
+
+
+def _plot_contra_ipsi_curve(ax, curve: pd.DataFrame, press_s: float, ylabel: str) -> None:
+    """Contralateral minus ipsilateral power around estimated commitment, with its 95% CI."""
+    ss_plot.plot_mean_curve(
+        ax,
+        curve,
+        "time_s",
+        "mean_diff_db",
+        reference_lines=True,
+        color=style.CHOICE_CONTRAST_COLOR,
+        linewidth=1.2,
+        span_x=(0.0, press_s),
+        span_style=style.COMMIT_TO_PRESS_SPAN,
+        xlabel="Time from commitment (s)",
+        ylabel=ylabel,
+    )
+
+
 def motor_choice_lateralization_figure(layout: Layout, out: Path, press_s: float):
     """Beta power opposite minus on the side of the chosen hand, around estimated commitment.
 
@@ -202,19 +225,7 @@ def motor_choice_lateralization_figure(layout: Layout, out: Path, press_s: float
         for roi, label, ax in zip(rois, labels, (ax_a, ax_b), strict=True):
             terms = {"band": "beta", "frame": "choice", "roi_group": roi, "lock": "decision"}
             curve = ss_plot.filter_rows(curves, **terms)
-            ss_plot.plot_mean_curve(
-                ax,
-                curve,
-                "time_s",
-                "mean_diff_db",
-                reference_lines=True,
-                color=style.CHOICE_CONTRAST_COLOR,
-                linewidth=1.2,
-                span_x=(0.0, press_s),
-                span_style=style.COMMIT_TO_PRESS_SPAN,
-                xlabel="Time from commitment (s)",
-                ylabel=f"{label} β contra − ipsi (dB)",
-            )
+            _plot_contra_ipsi_curve(ax, curve, press_s, f"{label} β contra − ipsi (dB)")
             bars.append((ax, ss_plot.filter_rows(summary, **terms)))
         # The bars sit at the bottom of the shared y axis, final once both curves are drawn.
         for ax, clusters in bars:
@@ -235,14 +246,7 @@ def motor_choice_lateralization_figure(layout: Layout, out: Path, press_s: float
         )
         for ax, text in zip((ax_a, ax_b, ax_c), "abc"):
             style.letter(ax, text)
-        entries = [
-            ({"color": style.INK, "lw": 3.5, "solid_capstyle": "butt"}, "Different from zero"),
-            (
-                {**style.COMMIT_TO_PRESS_SPAN, "lw": 6, "solid_capstyle": "butt"},
-                "Commitment to press",
-            ),
-        ]
-        style.legend_row(fig, [("", entries)], y=0.04, x=0.065)
+        style.legend_row(fig, [("", CONTRA_IPSI_LEGEND)], y=0.04, x=0.065)
         style.harmonize_text(fig)
         return style.save_panel(fig, out, "motor_choice_lateralization")
 
@@ -250,53 +254,36 @@ def motor_choice_lateralization_figure(layout: Layout, out: Path, press_s: float
 def visual_stimulus_lateralization_figure(
     layout: Layout, naming: pd.DataFrame, out: Path, press_s: float
 ):
-    curves = load_table(layout.table("lateralization", "planned_roi_curves.tsv"))
-    summary = load_table(layout.table("lateralization", "planned_roi_summary.tsv"))
-    alignment = load_table(layout.table("lateralization", "lateralization_vs_pc_corr.tsv"))
-    specs = [("alpha", frame, "visual") for frame in style.FRAME_LABELS]
-    bar_colors = {
-        "balanced_vs_zero": style.INK,
-        "fast_minus_slow": style.CONTRAST_COLORS["fast_minus_slow"],
-    }
-    with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(len(specs), 3, panel_height_in=1.55)
-        for row_i, (band, frame, roi) in enumerate(specs):
-            for ax, lock in zip(axes[row_i, :2], ("decision", "enter"), strict=True):
-                terms = dict(band=band, frame=frame, roi_group=roi, lock=lock)
-                d = ss_plot.filter_rows(curves, **terms)
-                if lock == "decision":
-                    ax.axvspan(0, press_s, lw=0, **style.COMMIT_TO_PRESS_SPAN)
-                ax.axvline(0, color=style.INK_MUTED, ls=":", lw=0.7)
-                ss_plot.plot_mean_curve(
-                    ax,
-                    d,
-                    "time_s",
-                    "mean_diff_db",
-                    color=style.CURVE_COLOR,
-                    linewidth=None,
-                )
-                ss_plot.draw_cluster_bars(ax, ss_plot.filter_rows(summary, **terms), bar_colors)
-                title = style.FRAME_LABELS[frame]
-                ax.set(
-                    title=f"{title} · {style.LOCK_LABELS[lock]}",
-                    xlabel="Time (s)",
-                    ylabel="Lateralization (dB)",
-                )
-            ax = axes[row_i, 2]
-            d = ss_plot.filter_rows(alignment, roi_band=band, roi_group=roi, frame=frame)
-            if d.empty:
-                ax.set_axis_off()
-                continue
-            labels = [
-                ss_plot.component_label(naming, r.pc_band, r.component)[0] for r in d.itertuples()
-            ]
-            ss_plot.plot_forest(ax, d, labels, "mean_r")
-            ax.set(xlim=(-1, 1), xlabel="Correlation with component (r)")
-        key = [
-            ss_plot.cluster_bar_key(c, lb)
-            for c, lb in zip(bar_colors.values(), ("Lateralization vs zero", "Fast − Slow"))
-        ]
-        fig.legend(handles=key, loc="outside upper center", ncols=2)
+    """Visual-cortex alpha power opposite minus on the side with more tokens at commitment.
+
+    (a) Curve around estimated commitment with its clusters against zero; (b) correlation of this
+    curve with the matching contrast of every replicated component.
+    """
+    curves, summary, alignment = (
+        load_table(layout.table("lateralization", name))
+        for name in (
+            "planned_roi_curves.tsv",
+            "planned_roi_summary.tsv",
+            "lateralization_vs_pc_corr.tsv",
+        )
+    )
+    visual = {"frame": "evidence_window", "roi_group": "visual"}
+    terms = {"band": "alpha", "lock": "decision", **visual}
+    rows = ss_plot.filter_rows(alignment, roi_band="alpha", **visual)
+    labels = [ss_plot.component_label(naming, r.pc_band, r.component)[0] for r in rows.itertuples()]
+    with style.paper_style():
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 72 / 25.4))
+        ax_a, ax_b = (fig.add_axes((left, 0.21, 0.36, 0.73)) for left in (0.075, 0.625))
+        curve = ss_plot.filter_rows(curves, **terms)
+        _plot_contra_ipsi_curve(ax_a, curve, press_s, "Visual α contra − ipsi (dB)")
+        clusters = ss_plot.filter_rows(summary, **terms)
+        ss_plot.draw_cluster_bars(ax_a, clusters, {"balanced_vs_zero": style.INK})
+        ss_plot.plot_forest(ax_b, rows, labels, "mean_r")
+        ax_b.set_xlabel("Correlation with visual α contra − ipsi (r)")
+        for ax, text in zip((ax_a, ax_b), "ab"):
+            style.letter(ax, text)
+        style.legend_row(fig, [("", CONTRA_IPSI_LEGEND)], y=0.035, x=0.075)
+        style.harmonize_text(fig)
         return style.save_panel(fig, out, "visual_stimulus_lateralization")
 
 
