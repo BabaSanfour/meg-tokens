@@ -6,7 +6,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from coco_pipe.viz.base import plot_error_points, plot_line
 from matplotlib.lines import Line2D
+from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -49,14 +51,14 @@ def _roi_curves_by_band(
         ax = fig.add_subplot(grid[0, col])
         for roi in rois:
             rows = ss_plot.filter_rows(curves, band=band, roi_group=roi).sort_values("time_s")
-            ss_plot.plot_mean_ci(
-                ax,
+            plot_line(
                 rows["time_s"],
                 rows[value],
-                rows["ci95_low"],
-                rows["ci95_high"],
+                ss_plot.ci_errors(rows, value),
+                band_alpha=style.CI_BAND_ALPHA,
+                ax=ax,
                 color=style.ROI_COLORS[roi],
-                lw=0.95,
+                linewidth=0.95,
                 label=style.ROI_LABELS[roi] if col == 0 else None,
             )
         ax.axhline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
@@ -101,7 +103,6 @@ def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Pa
                     ].mean(axis=1),
                     {
                         "color": style.SPEED_COLORS[condition],
-                        "lw": 1.1,
                         "label": condition.capitalize() if col == 0 else None,
                     },
                 )
@@ -177,7 +178,6 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
                     pair_metrics[pair]["cv_separation_sq"],
                     {
                         "color": style.CONTRAST_COLORS[pair],
-                        "lw": 1.1,
                         "label": label if col == 0 else None,
                     },
                 )
@@ -328,9 +328,7 @@ def tonic_baseline_figures(layout: Layout, out: Path, surfaces, sources) -> list
         axes[0].set(xlabel="Fast − Slow (log10)", title="Planned regions")
         style.letter(axes[0], "a")
         if not pcs.empty:
-            labels = [
-                f"{style.BAND_SYMBOLS[r.band]} PC{int(r.component)}" for r in pcs.itertuples()
-            ]
+            labels = [ss_plot.component_name(r.band, int(r.component)) for r in pcs.itertuples()]
             ss_plot.plot_forest(axes[1], pcs, labels, "mean_diff_db")
             axes[1].scatter(pcs["order_adj_mean"], np.arange(len(pcs)), **order)
         axes[1].set(xlabel="Fast − Slow (dB)", title="Replicated PCs")
@@ -354,15 +352,14 @@ def _feedback_components_figure(layout: Layout, naming: pd.DataFrame, out: Path)
                 rows = ss_plot.filter_rows(
                     curves, band=band, component=comp, condition_label=outcome
                 ).sort_values("time_s")
-                mean, half = rows["mean_score"], rows["within_ci95_half"]
-                ss_plot.plot_mean_ci(
-                    ax,
+                plot_line(
                     rows["time_s"],
-                    mean,
-                    mean - half,
-                    mean + half,
+                    rows["mean_score"],
+                    rows["within_ci95_half"],
+                    band_alpha=style.CI_BAND_ALPHA,
+                    ax=ax,
                     color=style.OUTCOME_COLORS[outcome],
-                    lw=1.1,
+                    linewidth=1.1,
                     label=outcome.capitalize() if col == 0 else None,
                 )
             ax.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
@@ -382,7 +379,7 @@ def _feedback_components_figure(layout: Layout, naming: pd.DataFrame, out: Path)
         ax_theta = axes[-1]
         if not theta.empty:
             labels = [
-                f"{style.BAND_SYMBOLS[r.pc_band]} PC{int(r.component)}" for r in theta.itertuples()
+                ss_plot.component_name(r.pc_band, int(r.component)) for r in theta.itertuples()
             ]
             ss_plot.plot_forest(ax_theta, theta, labels, "mean_r")
         ax_theta.set(xlabel="r with frontal θ", title="Frontal θ alignment")
@@ -753,111 +750,178 @@ def wholecortex_timing_slopes_figures(layout: Layout, out: Path, surfaces, sourc
     return written
 
 
-def _draw_lead_period_panel(ax, table: pd.DataFrame, *, show_xlabels: bool) -> None:
-    """Plot 0-0.5 s preceding-lead coefficient with 95% and 90% CIs across the three periods."""
-    ax.axhline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
-    periods = const.CHOICE_EVIDENCE_PERIODS
-    short_lbl = ("Before\ncommit.", "After commit.\n(until −150 ms)", "After press\n(Slow)")
-    for idx, period in enumerate(periods):
-        row = ss_plot.filter_rows(table, period=period)
-        if row.empty or not np.isfinite(row["mean"].iloc[0]):
-            continue
-        col = style.TOKEN_PERIOD_COLORS[period]
-        mean = float(row["mean"].iloc[0])
-        ax.vlines(
-            idx, float(row["ci95_low"].iloc[0]), float(row["ci95_high"].iloc[0]), color=col, lw=0.9
-        )
-        ax.vlines(
-            idx, float(row["ci90_low"].iloc[0]), float(row["ci90_high"].iloc[0]), color=col, lw=2.2
-        )
-        ax.scatter([idx], [mean], color=col, s=16, zorder=3)
-    ax.set(xlim=(-0.5, len(periods) - 0.5), xticks=range(len(periods)))
-    ax.set_xticklabels(short_lbl if show_xlabels else [""] * len(periods))
-
-
 def choice_evidence_tests_figure(
     layout: Layout, naming: pd.DataFrame, out: Path
 ) -> tuple[Path, ...]:
-    """Focal kernels, lead coefficients, and crossing curves for components named choice/evidence.
+    """Response to one token in Slow blocks before estimated commitment and after the press.
 
-    Draws nothing when no component carries either name.
+    One row per component named both "choice" and "evidence": slope of the score on the token
+    direction by time from the token (a, d) before commitment and (b, e) after the press; (c, f)
+    each participant's mean slope in the grey window at both moments, with their one-sample tests
+    and the paired test. Draws nothing when no component carries both names.
+    """
+    primary = ss_plot.filter_rows(naming, gate_status="primary")
+    names = primary.groupby(["band", "component"], sort=False)["assigned_quoted_label"].agg(set)
+    pairs = [pair for pair, given in names.items() if given >= {"choice", "evidence"}]
+    if not pairs:
+        return ()
+    curves, points, tests = (
+        ss_plot.load_rows(layout.table("token_kernels", f"pc_token_response_{table}.tsv"))
+        for table in ("curves", "participants", "tests")
+    )
+    periods, labels = const.TOKEN_RESPONSE_PERIODS, style.TOKEN_RESPONSE_LABELS
+    with style.paper_style():
+        height_mm = 48 * len(pairs) + 12
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, height_mm / 25.4))
+        # Panel boxes in mm: (left, width) of each column; rows from the top.
+        columns = ((14, 46), (76, 46), (139, 43))
+        axes = np.array(
+            [
+                [
+                    fig.add_axes(
+                        (
+                            left / 183,
+                            (height_mm - 40 - 48 * row_i) / height_mm,
+                            width / 183,
+                            35 / height_mm,
+                        )
+                    )
+                    for left, width in columns
+                ]
+                for row_i in range(len(pairs))
+            ]
+        )
+        for (band, comp), row in zip(pairs, axes, strict=True):
+            terms = {"band": band, "component": comp}
+            slope = f"{ss_plot.component_name(band, comp)} token slope"
+            row[1].sharey(row[0])
+            for ax, period, label in zip(row, periods, labels):
+                curve = ss_plot.filter_rows(curves, period=period, **terms)
+                plot_line(
+                    curve["lag_s"],
+                    curve["mean_beta"],
+                    ss_plot.ci_errors(curve, "mean_beta"),
+                    color=style.SPEED_COLORS["Slow"],
+                    linewidth=1.2,
+                    reference_x=0.0,
+                    reference_y=0.0,
+                    reference_style=style.EVENT_LINE,
+                    reference_y_style=style.ZERO_LINE,
+                    span_x=const.TOKEN_RESPONSE_WINDOW_S,
+                    span_style={"color": style.COMMIT_SPAN_SHADE},
+                    band_alpha=style.CI_BAND_ALPHA,
+                    ax=ax,
+                )
+                ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+                ax.set_ylabel(f"{slope}\n{label} (a.u.)")
+            ss_plot.plot_commit_vs_press(
+                row[2],
+                ss_plot.filter_rows(points, **terms),
+                ss_plot.filter_rows(tests, **terms).set_index("period_or_contrast"),
+                mean="mean",
+                ylabel=f"{slope} (a.u.)",
+                outcomes=(*periods, "_minus_".join(periods)),
+                labels=tuple(label.capitalize().replace(" ", "\n") for label in labels),
+                p_col="p",
+            )
+            row[2].axhline(0.0, zorder=0, **style.ZERO_LINE)
+        for ax in axes[:, :2].flat:
+            ax.set_xlabel("Time from token (s)")
+        for ax, text in zip(axes.flat, "abcdef"):
+            style.letter(ax, text)
+        window = (
+            {"color": style.COMMIT_SPAN_SHADE, "lw": 6, "solid_capstyle": "butt"},
+            "Averaging window",
+        )
+        slow = ({"color": style.SPEED_COLORS["Slow"], "lw": 1.2}, "Slow")
+        style.legend_row(fig, [("", [slow, window])], y=0.025, x=14 / 183)
+        style.harmonize_text(fig)
+        return style.save_panel(fig, out, "choice_evidence_tests")
+
+
+def choice_evidence_periods_figure(
+    layout: Layout, naming: pd.DataFrame, out: Path
+) -> tuple[Path, ...]:
+    """Response to tokens and to the token lead before and after estimated commitment.
+
+    One row per component named "choice", "evidence" or "movement": (a) slope of the score on the
+    current token in each period, by time from the token; (b) slope on the token lead before it,
+    averaged over 0 to 0.5 s. Draws nothing when no component carries such a name.
     """
     named = ss_plot.filter_rows(naming, gate_status="primary")
     ce_named = named.loc[named["candidate_label"].isin(("choice", "evidence"))]
     pairs = ss_plot.replicated_pairs(ce_named) if not ce_named.empty else []
     if not pairs:
         return ()
-    k_curves = ss_plot.load_rows(
-        layout.table("token_kernels", "regional_kernels_summary.tsv"),
-        representation="pc",
+    curves = ss_plot.load_rows(
+        layout.table("token_kernels", "regional_kernels_summary.tsv"), representation="pc"
     )
-    if not k_curves.empty and "contrast" in k_curves:
-        k_curves = k_curves.loc[k_curves["contrast"].fillna("").eq("")]
-    pc_cl = ss_plot.load_rows(layout.table("token_kernels", "pc_kernels_clusters.tsv"))
-    ce_df = ss_plot.load_rows(
+    clusters = ss_plot.load_rows(layout.table("token_kernels", "pc_kernels_clusters.tsv"))
+    leads = ss_plot.load_rows(
         layout.table("token_kernels", "pc_choice_evidence_tests.tsv"), coefficient="lead"
     )
-    cr_curves = ss_plot.load_rows(layout.table("token_kernels", "crossing_curves.tsv"))
-    cr_summary = ss_plot.load_rows(layout.table("token_kernels", "crossing_summary.tsv"))
-    n_rows = len(pairs)
-    period_bars = {p: style.TOKEN_PERIOD_COLORS[p] for p in const.CHOICE_EVIDENCE_PERIODS}
+    periods = const.CHOICE_EVIDENCE_PERIODS
+    labels = [style.CHOICE_EVIDENCE_PERIOD_LABELS[period] for period in periods]
     with style.apply_paper_panel_style():
-        fig, axes = plt.subplots(n_rows, 3, figsize=(7.2, max(2.2, 1.85 * n_rows)), squeeze=False)
-        for row_i, (band, comp) in enumerate(pairs):
-            is_last = row_i == len(pairs) - 1
-            title = ss_plot.component_label(naming, band, comp)[0]
-            ax_k = axes[row_i, 0]
-            sub_k = ss_plot.filter_rows(k_curves, band=band, component=comp)
-            ss_plot.plot_period_curves(
-                ax_k, sub_k, const.CHOICE_EVIDENCE_PERIODS, lw=1.0, show_legend=row_i == 0
-            )
-            ss_plot.draw_cluster_bars(
-                ax_k, ss_plot.filter_rows(pc_cl, band=band, component=comp), period_bars
-            )
-            ax_k.set_ylabel(f"{title}\nFocal slope (a.u.)")
-            if row_i == 0:
-                ax_k.set_title("Focal token kernel")
-                if ax_k.get_legend_handles_labels()[0]:
-                    ax_k.legend(frameon=False, fontsize=4.6)
-                style.panel_label(ax_k, "a", offset_points=(-20.0, 6.0))
-            if is_last:
-                ax_k.set_xlabel("Time from token (s)")
-
-            ax_l = axes[row_i, 1]
-            _draw_lead_period_panel(
-                ax_l, ss_plot.filter_rows(ce_df, band=band, component=comp), show_xlabels=is_last
-            )
-            ax_l.set_ylabel("Lead slope (a.u.)")
-            if row_i == 0:
-                ax_l.set_title("Preceding-lead coefficient (0–0.5 s)")
-                style.panel_label(ax_l, "b", offset_points=(-20.0, 6.0))
-
-            ax_c = axes[row_i, 2]
-            sub_c = ss_plot.filter_rows(cr_curves, band=band, component=comp).sort_values("t_s")
-            if not sub_c.empty:
-                ss_plot.plot_mean_ci(
-                    ax_c,
-                    sub_c["t_s"].to_numpy(dtype=float),
-                    sub_c["mean_score"].to_numpy(dtype=float),
-                    sub_c["ci95_low"].to_numpy(dtype=float),
-                    sub_c["ci95_high"].to_numpy(dtype=float),
+        fig, axes = plt.subplots(
+            len(pairs),
+            len(periods) + 1,
+            figsize=(style.WIDTH_DOUBLE_IN, 1.05 * len(pairs) + 0.5),
+            sharex="col",
+            squeeze=False,
+            width_ratios=[1.0] * len(periods) + [1.4],
+        )
+        for (band, comp), row in zip(pairs, axes, strict=True):
+            name = ss_plot.component_name(band, comp)
+            terms = {"band": band, "component": comp}
+            for ax, period in zip(row, periods):
+                ax.sharey(row[0])
+                curve = ss_plot.filter_rows(curves, period=period, **terms).sort_values("lag_s")
+                plot_line(
+                    curve["lag_s"],
+                    curve["mean_beta"],
+                    ss_plot.ci_errors(curve, "mean_beta"),
                     color=style.INK,
-                    lw=1.05,
+                    linewidth=None,
+                    reference_x=0.0,
+                    reference_y=0.0,
+                    reference_style=style.EVENT_LINE,
+                    reference_y_style=style.ZERO_LINE,
+                    band_alpha=style.CI_BAND_ALPHA,
+                    ax=ax,
                 )
-            ax_c.axhline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
-            ax_c.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
-            ss_plot.draw_cluster_bars(
-                ax_c,
-                ss_plot.filter_rows(cr_summary, band=band, component=comp),
-                {"crossing": style.INK},
+            # After every curve of the row, so that the bars share one height.
+            for ax, period in zip(row, periods):
+                ss_plot.draw_cluster_bars(
+                    ax, ss_plot.filter_rows(clusters, **terms), {period: style.INK}
+                )
+            for ax in row[1 : len(periods)]:
+                ax.tick_params(labelleft=False)
+            lead = ss_plot.filter_rows(leads, **terms).set_index("period").loc[list(periods)]
+            plot_error_points(
+                np.arange(len(periods)),
+                lead["mean"],
+                yerr=ss_plot.ci_errors(lead, "mean"),
+                color=style.INK,
+                capsize=0,
+                ax=row[-1],
             )
-            ax_c.set_ylabel("Toward chosen (a.u.)")
-            if row_i == 0:
-                ax_c.set_title("Crossing-aligned curve")
-                style.panel_label(ax_c, "c", offset_points=(-20.0, 6.0))
-            if is_last:
-                ax_c.set_xlabel("Time from crossing (s)")
-        return style.save_panel(fig, out, "choice_evidence_tests")
+            row[-1].axhline(0.0, zorder=0, **style.ZERO_LINE)
+            for ax in row:
+                ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
+            row[0].set_ylabel(f"{name}\ntoken slope (a.u.)")
+            row[-1].set_ylabel(f"{name}\nlead slope (a.u.)")
+        for ax, label in zip(axes[0], labels):
+            ax.set_title(label.replace("\n", " "))
+        for ax in axes[-1, :-1]:
+            ax.set_xlabel("Time from token (s)")
+        axes[-1, -1].set(
+            xlim=(-0.5, len(periods) - 0.5), xticks=range(len(periods)), xticklabels=labels
+        )
+        fig.align_ylabels(axes)
+        style.letter(axes[0, 0], "a")
+        style.letter(axes[0, -1], "b")
+        return style.save_panel(fig, out, "choice_evidence_periods")
 
 
 def _primary_pretrial_window(df: pd.DataFrame) -> pd.DataFrame:
@@ -1281,6 +1345,7 @@ def render_regional_figures(
         written += list(sentinel_token_kernels_figure(layout, out))
     if layout.table("token_kernels", "pc_choice_evidence_tests.tsv").exists():
         written += list(choice_evidence_tests_figure(layout, naming, out))
+        written += list(choice_evidence_periods_figure(layout, naming, out))
     if layout.table("commitment_timing", "lag_regression_regional.tsv").exists():
         written += list(commitment_timing_scatter_figure(layout, out))
         written += wholecortex_timing_slopes_figures(layout, out, surfaces, sources)

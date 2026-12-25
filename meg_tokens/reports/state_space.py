@@ -6,7 +6,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from coco_pipe.viz.base import (
+    plot_error_points,
+    plot_interval_bars,
+    plot_line,
+    plot_paired_points,
+)
 from matplotlib.axes import Axes
+from matplotlib.lines import Line2D
 from matplotlib.ticker import FormatStrFormatter, MaxNLocator, MultipleLocator
 import numpy as np
 import pandas as pd
@@ -43,6 +50,11 @@ def cluster_map_rows(
     ]
 
 
+def component_name(band: str, comp: int) -> str:
+    """Band symbol and component number (e.g. ``'β PC2'``)."""
+    return f"{style.BAND_SYMBOLS[band]} PC{comp}"
+
+
 def component_label(naming_df: pd.DataFrame, band: str, comp: int) -> tuple[str, float]:
     """Return formatted title (e.g. ``'β PC2 "choice/evidence"'``) and display sign."""
     sub = filter_rows(naming_df, band=band, component=comp)
@@ -53,7 +65,7 @@ def component_label(naming_df: pd.DataFrame, band: str, comp: int) -> tuple[str,
         .astype(str)
         if lbl
     ]
-    title = f"{style.BAND_SYMBOLS.get(band, band)} PC{comp}"
+    title = component_name(band, comp)
     if labels:
         title += f' "{"/".join(labels)}"'
     sign = float(sub["display_sign"].iloc[0]) if not sub.empty else 1.0
@@ -70,12 +82,13 @@ def replicated_pairs(naming_df: pd.DataFrame) -> list[tuple[str, int]]:
     )
 
 
-def plot_mean_ci(
-    ax: Axes, x: np.ndarray, mean: np.ndarray, low: np.ndarray, high: np.ndarray, **line: Any
-) -> None:
-    """Group mean line with its 95% CI band; ``line`` holds the line's colour, style and label."""
-    ax.plot(x, mean, **line)
-    ax.fill_between(x, low, high, color=line["color"], alpha=style.CI_BAND_ALPHA, lw=0)
+def ci_errors(
+    table: pd.DataFrame, mean: str, *, low: str = "ci95_low", high: str = "ci95_high"
+) -> np.ndarray:
+    """Distances from ``mean`` down to ``low`` and up to ``high``, one column per row."""
+    errors = np.stack([table[mean] - table[low], table[high] - table[mean]])
+    # An interval of zero width can miss its mean by a rounding error.
+    return errors.round(12)
 
 
 def plot_condition_curves(
@@ -87,7 +100,7 @@ def plot_condition_curves(
     with np.errstate(all="ignore"):
         means = np.nanmean(stack, axis=0)
     for mean, hw, (_, kw) in zip(means, half, curves, strict=True):
-        plot_mean_ci(ax, times, mean, mean - hw, mean + hw, **kw)
+        plot_line(times, mean, hw, linewidth=None, band_alpha=style.CI_BAND_ALPHA, ax=ax, **kw)
 
 
 def draw_cluster_bars(ax: Axes, clusters_df: pd.DataFrame, colors: dict[str, str]) -> None:
@@ -95,12 +108,16 @@ def draw_cluster_bars(ax: Axes, clusters_df: pd.DataFrame, colors: dict[str, str
     if clusters_df.empty:
         return
     sig = clusters_df.loc[clusters_df["passed"]]
-    ymin, ymax = ax.get_ylim()
-    span = ymax - ymin if ymax > ymin else 1.0
-    for row_i, (contrast, col) in enumerate(colors.items()):
-        y_bar = ymin + (0.04 + 0.035 * row_i) * span
-        for row in sig.loc[sig["contrast"] == contrast].itertuples(index=False):
-            ax.plot([row.t_start_s, row.t_end_s], [y_bar, y_bar], color=col, lw=1.8)
+    spans = [
+        sig.loc[sig["contrast"] == contrast, ["t_start_s", "t_end_s"]].to_numpy()
+        for contrast in colors
+    ]
+    plot_interval_bars(spans, list(colors.values()), ax)
+
+
+def cluster_bar_key(color: str, label: str) -> Line2D:
+    """Legend entry of the cluster bars of one contrast."""
+    return Line2D([], [], color=color, lw=3.5, solid_capstyle="butt", label=label)
 
 
 def plot_matched_bin_lines(
@@ -116,16 +133,16 @@ def plot_matched_bin_lines(
     keys = ["speed", "bin"] if by_speed else ["bin"]
     bin_dt = bins_df.loc[in_stack].groupby(keys)["mean_dt_s"].mean()
     for sp_i, (speed, offset) in enumerate(zip(const.TASK_CONDITIONS, (-0.012, 0.012))):
-        ax.errorbar(
+        plot_line(
             (bin_dt[speed] if by_speed else bin_dt).to_numpy() + offset,
             stack[:, sp_i].mean(axis=0),
             yerr=half[sp_i],
+            error_style="bar",
             color=style.SPEED_COLORS[speed],
             marker="o",
-            ms=3.5,
-            lw=1.2,
-            elinewidth=0.85,
-            capsize=0,
+            markersize=3.5,
+            linewidth=None,
+            ax=ax,
         )
     ax.set(xlabel="Decision time (s)")
     ax.xaxis.set_major_locator(MultipleLocator(0.5))
@@ -134,60 +151,39 @@ def plot_matched_bin_lines(
     return stack
 
 
-def plot_mean_ci_point(ax: Axes, x: float, mean: float, low: float, high: float, p: float) -> None:
-    """Group mean with its 95% CI and significance marker above it."""
-    ax.errorbar(
-        [x],
-        [mean],
-        yerr=[[mean - low], [high - mean]],
-        color="black",
-        marker="o",
-        ms=3.5,
-        elinewidth=0.9,
-        capsize=0,
-    )
-    ax.annotate(
-        style.significance_marker(p),
-        (x, high),
-        xytext=(0, 2),
-        textcoords="offset points",
-        ha="center",
-        va="bottom",
-    )
-
-
 def speed_legend_entries() -> list[tuple[dict[str, Any], str]]:
     """Legend sample-label pairs for Fast and Slow speeds."""
     return [({"color": style.SPEED_COLORS[sp], "lw": 1.2}, sp) for sp in const.TASK_CONDITIONS]
 
 
-def plot_paired_slopes(ax: Axes, slopes: pd.DataFrame, tests: pd.DataFrame) -> None:
-    """Participant slopes at commitment and press with their paired comparison."""
-    levels = ["commit_level", "press_level"]
-    wide = slopes.reindex(columns=levels).to_numpy(dtype=float)
-    ax.plot([0, 1], wide.T, color=style.INK_GREY, lw=0.4, alpha=0.6, marker="o", ms=2.2, mew=0)
-    for x, level in zip((-0.3, 1.3), levels, strict=True):
-        row = tests.loc[level]
-        plot_mean_ci_point(
-            ax, x, row["mean_beta_log_dt"], row["ci95_low"], row["ci95_high"], row["p_holm"]
-        )
-    y_lo, y_hi = ax.get_ylim()
-    span = y_hi - y_lo
-    top = y_hi + 0.08 * span
-    ax.plot([0, 0, 1, 1], [top - 0.03 * span, top, top, top - 0.03 * span], color="black", lw=0.6)
-    ax.text(
-        0.5,
-        top,
-        style.significance_marker(tests.loc["commit_minus_press", "p_holm"]),
-        ha="center",
-        va="bottom",
-    )
-    ax.set(
-        ylim=(y_lo, top + 0.15 * span),
-        xlim=(-0.6, 1.6),
-        xticks=[0, 1],
-        xticklabels=[style.LOCK_LABELS["decision"], style.LOCK_LABELS["enter"]],
-        ylabel="Slope on log\ndecision time (a.u.)",
+def plot_commit_vs_press(
+    ax: Axes,
+    values: pd.DataFrame,
+    tests: pd.DataFrame,
+    *,
+    mean: str,
+    ylabel: str,
+    outcomes: tuple[str, str, str] = ("commit_level", "press_level", "commit_minus_press"),
+    labels: tuple[str, str] = (style.LOCK_LABELS["decision"], style.LOCK_LABELS["enter"]),
+    p_col: str = "p_holm",
+) -> None:
+    """Participant values at two moments, their means and the paired comparison.
+
+    ``outcomes`` names the two moments and their difference in the index of ``tests``, whose
+    column ``mean`` holds the means.
+    """
+    levels = list(outcomes[:2])
+    marks = tests[p_col].map(style.significance_marker)
+    plot_paired_points(
+        *(values[level] for level in levels),
+        labels,
+        summaries=tests.loc[levels, [mean, "ci95_low", "ci95_high"]].to_numpy(),
+        marks=tuple(marks[levels]),
+        comparison=marks[outcomes[2]],
+        color=style.INK_GREY,
+        summary_color=style.INK,
+        ylabel=ylabel,
+        ax=ax,
     )
     ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
 
@@ -207,15 +203,15 @@ def plot_period_curves(
         rows = filter_rows(table, period=period).sort_values(x_col)
         if rows.empty:
             continue
-        plot_mean_ci(
-            ax,
-            rows[x_col].to_numpy(dtype=float),
-            rows[y_col].to_numpy(dtype=float),
-            rows["ci95_low"].to_numpy(dtype=float),
-            rows["ci95_high"].to_numpy(dtype=float),
+        plot_line(
+            rows[x_col],
+            rows[y_col],
+            ci_errors(rows, y_col),
             color=style.TOKEN_PERIOD_COLORS[period],
-            lw=lw,
+            linewidth=lw,
+            band_alpha=style.CI_BAND_ALPHA,
             label=style.TOKEN_PERIOD_LABELS[period] if show_legend else None,
+            ax=ax,
         )
     ax.axhline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
     ax.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
@@ -227,37 +223,46 @@ def plot_forest(
     labels: Sequence[str],
     value: str,
     *,
+    p_col: str = "q_fdr",
     low_col: str = "ci95_low",
     high_col: str = "ci95_high",
     colors: Sequence[str] | None = None,
     ref_lines: Sequence[tuple[float, str, str]] = ((0.0, style.INK_MUTED, "--"),),
 ) -> None:
-    """Means with their Student-t 95% CIs, one row each; filled markers where q < 0.05."""
+    """Means with their Student-t 95% CIs, one row each; filled markers where ``p_col`` < 0.05."""
     for x_val, col, ls in ref_lines:
-        ax.axvline(x_val, color=col, ls=ls, lw=0.75)
-    if table.empty:
-        return
+        ax.axvline(x_val, color=col, ls=ls, lw=0.7)
     y = np.arange(len(table))
-    row_colors = [style.INK] * len(table) if colors is None else list(colors)
-    ax.hlines(y, table[low_col], table[high_col], color=row_colors, lw=1.0)
-    filled = table["q_fdr"].lt(const.FDR_ALPHA).fillna(False).to_numpy(dtype=bool)
-    faces = [c if ok else style.SURFACE for c, ok in zip(row_colors, filled, strict=True)]
-    ax.scatter(table[value], y, facecolor=faces, edgecolor=row_colors, s=14, zorder=3)
+    row_colors = np.array([style.INK] * len(table) if colors is None else list(colors))
+    passed = table[p_col].lt(const.FDR_ALPHA).to_numpy()
+    for color, filled in dict.fromkeys(zip(row_colors.tolist(), passed.tolist(), strict=True)):
+        rows = (row_colors == color) & (passed == filled)
+        plot_error_points(
+            table.loc[rows, value],
+            y[rows],
+            xerr=ci_errors(table.loc[rows], value, low=low_col, high=high_col),
+            markersize=3.7,
+            markerfacecolor=color if filled else style.SURFACE,
+            color=color,
+            capsize=0,
+            ax=ax,
+        )
     ax.set(yticks=y, yticklabels=labels, ylim=(len(table) - 0.5, -0.5))
 
 
 __all__ = [
+    "ci_errors",
     "cluster_map_rows",
     "component_label",
+    "component_name",
+    "cluster_bar_key",
     "draw_cluster_bars",
     "filter_rows",
     "load_rows",
     "plot_condition_curves",
     "plot_forest",
+    "plot_commit_vs_press",
     "plot_matched_bin_lines",
-    "plot_mean_ci",
-    "plot_mean_ci_point",
-    "plot_paired_slopes",
     "plot_period_curves",
     "replicated_pairs",
     "speed_legend_entries",

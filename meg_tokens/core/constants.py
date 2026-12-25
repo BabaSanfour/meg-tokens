@@ -231,8 +231,8 @@ ROBUSTNESS_CELLS: Final[tuple[str, ...]] = (
 )
 STATE_SPACE_CELLS: Final[tuple[str, ...]] = (DEFAULT_STATE_SPACE_CELL, *ROBUSTNESS_CELLS)
 # Cells with Fast - Slow at matched decision time, its checks, its per-bin table, the slopes on
-# log decision time before estimated commitment and before the press, and the figure of the
-# component named "urgency" by speed.
+# log decision time before estimated commitment and before the press. They use the component named
+# "urgency" in the main analysis and, in the other cells, the component that matches its loadings.
 FAST_SLOW_CELLS: Final[tuple[str, ...]] = (*FULL_STATE_SPACE_CELLS, "dss_induced")
 
 GLASSER_SECTIONS: Final[dict[str, tuple[str, ...]]] = {
@@ -335,13 +335,6 @@ LEVEL_WINDOW: Final[str] = "pre_500ms"
 COMMITMENT_SHIFT_S: Final[float] = 0.1
 COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)
 FIRST_TOKEN_S: Final[float] = 0.214
-TOWARD_CHOSEN_SET_QUERIES: Final[dict[str, str]] = {
-    "evidence_against_choice": "isCorrect == False and token_lead_at_decision_chosen < 0",
-    "correct": "isCorrect == True",
-    "evidence_for_choice": "isCorrect == False and token_lead_at_decision_chosen > 0",
-}
-TOWARD_CHOSEN_MIN_TRIALS: Final[int] = 8
-TOWARD_CHOSEN_CURVE_WINDOW_S: Final[tuple[float, float]] = (-1.5, 0.5)
 VISUAL_CHECK_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.5)
 CLASS_PATH_SMOOTH_S: Final[float] = 0.2
 SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
@@ -472,6 +465,9 @@ TOKEN_KERNEL_CONTRASTS: Final[tuple[str, ...]] = (
     "pre_minus_post_premove",
 )
 TOKEN_KERNEL_EYE_CHANNELS: Final[tuple[str, str]] = ("veog", "heog")
+# Response to one token in Slow blocks, before estimated commitment and after the press.
+TOKEN_RESPONSE_PERIODS: Final[tuple[str, str]] = ("pre_slow", "after_press_slow")
+TOKEN_RESPONSE_WINDOW_S: Final[tuple[float, float]] = (0.35, 0.60)
 CHOICE_EVIDENCE_PERIODS: Final[tuple[str, ...]] = ("pre", "post_premove", "after_press_slow")
 CHOICE_EVIDENCE_COEFFICIENTS: Final[tuple[str, ...]] = ("focal", "lead")
 CHOICE_EVIDENCE_EQ_COVERAGE: Final[float] = 0.90

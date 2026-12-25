@@ -5,8 +5,9 @@ from __future__ import annotations
 from contextlib import contextmanager
 import math
 from pathlib import Path
-from typing import Final, Iterator, Literal, Mapping, Sequence
+from typing import Any, Final, Iterator, Literal, Mapping, Sequence
 
+from coco_pipe.viz.base import panel_letter
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import LinearSegmentedColormap
@@ -31,6 +32,21 @@ STATE_SPACE_CELL_LABELS: Final[Mapping[str, str]] = {
     "dss_induced": "Evoked removed",
     "dss_sloreta_log10": "log10 power",
 }
+# Rows of the checks on the component named "urgency": the main cleaning and source method, then the
+# other ones; keys are the state-space cell and the commitment shift (s).
+URGENCY_CHECK_GROUPS: Final[tuple[Mapping[tuple[str, float], str], ...]] = (
+    {
+        (const.DEFAULT_STATE_SPACE_CELL, 0.0): "DSS × sLORETA",
+        (const.DEFAULT_STATE_SPACE_CELL, const.COMMITMENT_SHIFT_S): (
+            f"DSS × sLORETA, commitment +{const.COMMITMENT_SHIFT_S:g} s"
+        ),
+        ("dss_induced", 0.0): "DSS × sLORETA, evoked removed",
+    },
+    {
+        (cell, 0.0): STATE_SPACE_CELL_LABELS[cell]
+        for cell in ("ica_sloreta", "dss_lcmv", "ica_lcmv")
+    },
+)
 # Short display names of the 22 Glasser sections (keys: const.GLASSER_SECTIONS).
 GLASSER_SECTION_LABELS: Final[Mapping[str, str]] = {
     "Primary Visual Cortex (V1)": "V1",
@@ -194,6 +210,7 @@ CHOICE_CONTRAST_COLOR: Final[str] = "#009e73"  # teal, distinct from Fast (red) 
 CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "fast_minus_slow": SPEED_COLORS["Fast"],
     "right_minus_left": CHOICE_CONTRAST_COLOR,
+    "q5_minus_q1_pooled": "#7a4419",  # brown, distinct from the grey fifths
     "fast_vs_slow": SPEED_COLORS["Fast"],
     "right_vs_left": CHOICE_CONTRAST_COLOR,
 }
@@ -205,7 +222,6 @@ HEMISPHERE_COLORS: Final[Mapping[str, str]] = {
     "contra": SSM_RULE_COLORS["urgency"],
     "ipsi": INK_GREY,
 }
-ERROR_CURVE_COLORS: Final[tuple[str, str, str]] = ("black", "0.5", "0.72")
 OUTCOME_COLORS: Final[Mapping[str, str]] = {"error": "#b2182b", "correct": "#2166ac"}
 FIT_LINE_COLOR: Final[str] = "#b2182b"
 BLOCK_ORDER_COLOR: Final[str] = "#b2182b"
@@ -266,6 +282,18 @@ SENTINEL_LABELS: Final[Mapping[str, str]] = {
 FEEDBACK_TEST_LABELS: Final[Mapping[str, str]] = {
     "error_minus_correct": "Error − Correct",
     "beta_spd": "Slope on success prob.",
+}
+TOKEN_RESPONSE_LABELS: Final[tuple[str, str]] = ("before commitment", "after press")
+EVENT_LINE: Final[Mapping[str, Any]] = {"color": INK_MUTED, "linestyle": ":", "linewidth": 0.7}
+ZERO_LINE: Final[Mapping[str, Any]] = {
+    "color": ZERO_LINE_COLOR,
+    "linestyle": "-",
+    "linewidth": 0.6,
+}
+CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
+    "pre": "Before\ncommitment",
+    "post_premove": "Commitment\nto press",
+    "after_press_slow": "After press\n(Slow)",
 }
 TOKEN_PERIOD_COLORS: Final[Mapping[str, str]] = {
     "pre": "#0072b2",
@@ -410,12 +438,8 @@ def harmonize_text(fig: Figure) -> None:
 
 def letter(ax: Axes, text: str, top_ax: Axes | None = None) -> None:
     """Nature panel letter: 7 pt bold lowercase, outside the top-left corner."""
-    anchor = top_ax if top_ax is not None else ax
-    x0 = ax.get_position().x0
-    y1 = anchor.get_position().y1
-    ax.figure.text(
-        x0 - 0.06, y1 + 0.022, text.lower(), fontsize=7, fontweight="bold", va="bottom", ha="left"
-    )
+    width, height = ax.figure.get_size_inches() * 72
+    panel_letter(ax, text, offset=(-0.06 * width, 0.022 * height), level_with=top_ax)
 
 
 def legend_row(fig: Figure, blocks, y: float = 0.012, x: float = 0.09) -> float | None:
@@ -488,16 +512,21 @@ EVIDENCE_CHECK_SPECS: Final = (
 PAPER_PANEL_RC: Final[dict[str, object]] = {
     **PUBLICATION_RC,
     "font.sans-serif": ["Arial", "Liberation Sans", "Helvetica", "DejaVu Sans"],
-    "font.size": 6.5,
+    "font.size": 7.0,
+    "figure.labelsize": 7.0,
     "axes.labelsize": 7.0,
-    "axes.titlesize": 6.0,
+    "axes.titlesize": 7.0,
     "axes.titlelocation": "left",
-    "axes.titlecolor": INK_SECONDARY,
+    "text.color": INK,
+    "axes.labelcolor": INK,
+    "xtick.color": INK,
+    "ytick.color": INK,
+    "axes.titlecolor": INK,
     "axes.titleweight": "normal",
     "axes.titlepad": 4.0,
     "xtick.labelsize": 7.0,
     "ytick.labelsize": 7.0,
-    "legend.fontsize": 6.5,
+    "legend.fontsize": 7.0,
     "legend.frameon": False,
     "axes.linewidth": 0.6,
     "lines.linewidth": 1.1,
@@ -526,7 +555,9 @@ def save_panel(
     out.mkdir(parents=True, exist_ok=True)
     pdf_path = out / f"{stem}.pdf"
     png_path = out / f"{stem}.png"
-    with apply_paper_panel_style():
+    # Saving must not switch the automatic layout on for a figure whose panels are placed by hand.
+    automatic = {"figure.constrained_layout.use": fig.get_layout_engine() is not None}
+    with apply_paper_panel_style(), plt.rc_context(automatic):
         fig.savefig(pdf_path, dpi=SAVEFIG_DPI)
         fig.savefig(png_path, dpi=PNG_DPI)
     if close:

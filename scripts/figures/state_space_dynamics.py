@@ -6,10 +6,10 @@ import math
 from pathlib import Path
 
 from coco_pipe.dim_reduction import apply_pca_score_baseline, window_mask
+from coco_pipe.viz.base import plot_line
 from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
-from matplotlib.transforms import blended_transform_factory
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
 import numpy as np
@@ -25,7 +25,6 @@ from meg_tokens.io import (
     load_table,
     read_class_paths_3d,
     read_pca_band,
-    read_toward_chosen_error_curves,
 )
 from meg_tokens.reports import state_space as ss_plot, style, surface
 
@@ -96,7 +95,7 @@ def separation_figure(
                     ].mean(1)
                     line_style = {
                         "color": style.TRIAL_CLASS_COLORS[cls],
-                        "ls": style.SIDE_LINESTYLES[sd],
+                        "linestyle": style.SIDE_LINESTYLES[sd],
                         "label": f"{cls.capitalize()} · {sd.capitalize()}",
                     }
                     curves.append((m, line_style))
@@ -267,14 +266,14 @@ def evidence_slopes_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> l
                     curves, band=band, component=comp, regressor=reg
                 ).sort_values("time_s")
                 if not d.empty:
-                    ss_plot.plot_mean_ci(
-                        ax,
+                    plot_line(
                         d["time_s"],
                         d["mean_slope"],
-                        d["ci95_low"],
-                        d["ci95_high"],
+                        ss_plot.ci_errors(d, "mean_slope"),
+                        band_alpha=style.CI_BAND_ALPHA,
+                        ax=ax,
                         color=color,
-                        lw=1.0,
+                        linewidth=1.0,
                     )
                 sig = ss_plot.filter_rows(clusters, band=band, component=comp, regressor=reg)
                 sig = sig.loc[sig["passed"].astype(bool)] if not sig.empty else sig
@@ -352,13 +351,14 @@ def roi_lateralization_figure(
                 if lock == "decision":
                     ax.axvspan(0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0)
                 ax.axvline(0, color=style.INK_MUTED, ls=":", lw=0.7)
-                ss_plot.plot_mean_ci(
-                    ax,
+                plot_line(
                     d["time_s"],
                     d["mean_diff_db"],
-                    d["ci95_low"],
-                    d["ci95_high"],
+                    ss_plot.ci_errors(d, "mean_diff_db"),
+                    band_alpha=style.CI_BAND_ALPHA,
+                    ax=ax,
                     color=style.INK,
+                    linewidth=None,
                 )
                 ss_plot.draw_cluster_bars(ax, ss_plot.filter_rows(summary, **terms), bar_colors)
                 title = style.ROI_LABELS[roi] if motor else style.FRAME_LABELS[frame]
@@ -378,7 +378,7 @@ def roi_lateralization_figure(
             ss_plot.plot_forest(ax, d, labels, "mean_r")
             ax.set(xlim=(-1, 1), xlabel="Correlation with component (r)")
         key = [
-            Line2D([], [], color=c, lw=3.5, solid_capstyle="butt", label=lb)
+            ss_plot.cluster_bar_key(c, lb)
             for c, lb in zip(bar_colors.values(), ("Lateralization vs zero", "Fast − Slow"))
         ]
         fig.legend(handles=key, loc="outside upper center", ncols=2)
@@ -443,7 +443,13 @@ def choice_by_dt_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list
             title = ss_plot.component_label(naming, band, comp)[0]
             ax_a.set_ylabel(f"{title}\nToward-chosen score (a.u.)")
             ax_b.axhline(0, color=style.INK_MUTED, lw=0.6, ls="--")
-            ss_plot.plot_paired_slopes(ax_b, wide, tests.set_index("outcome"))
+            ss_plot.plot_commit_vs_press(
+                ax_b,
+                wide,
+                tests.set_index("outcome"),
+                mean="mean_beta_log_dt",
+                ylabel="Slope on log\ndecision time (a.u.)",
+            )
             style.letter(ax_a, "a")
             style.letter(ax_b, "b")
             style.legend_row(fig, [("Speed", ss_plot.speed_legend_entries())], y=0.04, x=0.12)
@@ -460,7 +466,7 @@ def secondary_passers_figure(naming: pd.DataFrame, out: Path):
     if rows.empty:
         return []
     labels = [
-        f'{style.BAND_SYMBOLS[r.band]} PC{r.component} · "{r.candidate_label}"'
+        f'{ss_plot.component_name(r.band, r.component)} · "{r.candidate_label}"'
         for r in rows.itertuples()
     ]
     with style.apply_paper_panel_style():
@@ -522,7 +528,17 @@ def _draw_visual_check_row(
         lo, hi = np.array([t_confidence_interval(col) for col in diff.T]).T
         times = grp["times"]
         mean = np.nanmean(diff, axis=0)
-        ss_plot.plot_mean_ci(view[2], times, mean, lo, hi, color=color, ls=ls, label=label)
+        plot_line(
+            times,
+            mean,
+            np.stack([mean - lo, hi - mean]),
+            color=color,
+            linestyle=ls,
+            linewidth=None,
+            band_alpha=style.CI_BAND_ALPHA,
+            label=label,
+            ax=view[2],
+        )
     for reg, label in style.REGRESSOR_LABELS.items():
         color = style.REGRESSOR_COLORS[reg]
         for side in const.SIDE_LABELS:
@@ -586,75 +602,6 @@ def visual_check_figure(
     return (*result, sheet)
 
 
-def toward_chosen_errors_figure(layout: Layout, naming: pd.DataFrame, out: Path, press_s: float):
-    table = load_table(layout.table("timecourses", "toward_chosen_errors.tsv"))
-    groups = table.loc[table["n_subjects"].gt(0)].groupby(["band", "component"], sort=False)
-    if len(groups) == 0:
-        return []
-    labels = ("Errors · evidence against choice", "Correct", "Errors · evidence for choice")
-    sets = tuple(const.TOWARD_CHOSEN_SET_QUERIES)
-    written = []
-    curves_by_pc = read_toward_chosen_error_curves(
-        layout.table("timecourses", "toward_chosen_error_curves.h5")
-    )
-    for (band, comp), rows in groups:
-        grp = curves_by_pc[(str(band), int(comp))]
-        tests = rows.set_index("set_or_contrast")
-        with style.paper_style():
-            fig = plt.figure(figsize=(5.45, 2.3))
-            ax_a = fig.add_axes((0.14, 0.28, 0.47, 0.65))
-            ax_b = fig.add_axes((0.73, 0.28, 0.25, 0.65))
-            ax_a.axvspan(0, press_s, color=style.INK_MUTED, alpha=0.15, lw=0)
-            ax_a.axhline(0, color=style.INK_LIGHT, lw=0.6)
-            trans = blended_transform_factory(ax_a.transData, ax_a.transAxes)
-            ax_a.plot(
-                const.LEVEL_WINDOW_S, [0.98, 0.98], color=style.INK_LIGHT, lw=2, transform=trans
-            )
-            curves = [
-                (grp[f"curve_{name}"], {"color": col, "ls": ls})
-                for name, col, ls in zip(
-                    sets, style.ERROR_CURVE_COLORS, ("-", "-", "--"), strict=True
-                )
-            ]
-            ss_plot.plot_condition_curves(ax_a, grp["times"], curves)
-            title = ss_plot.component_label(naming, band, comp)[0]
-            ax_a.set(
-                xlim=const.TOWARD_CHOSEN_CURVE_WINDOW_S,
-                xlabel="Time (s)",
-                ylabel=f"{title}\nToward-chosen score (a.u.)",
-            )
-            rng = np.random.default_rng(0)
-            ax_b.axhline(0, color=style.INK_LIGHT, lw=0.6)
-            for x, name in enumerate(sets[:2]):
-                vals, r = grp[f"window_{name}"], tests.loc[name]
-                ax_b.scatter(
-                    x - 0.1 + rng.uniform(-0.08, 0.08, len(vals)), vals, s=5, color=style.INK_GREY
-                )
-                ss_plot.plot_mean_ci_point(
-                    ax_b, x + 0.14, r["mean"], r["ci95_low"], r["ci95_high"], r["p_holm"]
-                )
-            contrast = tests.loc[f"{sets[0]}_minus_{sets[1]}", "p_holm"]
-            top = ax_b.get_ylim()[1]
-            ax_b.plot([0.14, 1.14], [top, top], color=style.INK, lw=0.6, clip_on=False)
-            ax_b.text(0.64, top, style.significance_marker(contrast), ha="center", va="bottom")
-            ax_b.set(
-                xticks=[0, 1],
-                xticklabels=["Evidence\nagainst", "Correct"],
-                ylabel="Window mean (a.u.)",
-            )
-            for ax, lab in zip((ax_a, ax_b), ("a", "b")):
-                ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True, min_n_ticks=3))
-                style.letter(ax, lab)
-            key = [
-                (line_style, label) for (_, line_style), label in zip(curves, labels, strict=True)
-            ]
-            style.legend_row(fig, [("", key)], y=0.045, x=0.07)
-            style.harmonize_text(fig)
-        stem = "toward_chosen_errors" + (f"_{band}_pc{comp}" if len(groups) > 1 else "")
-        written.extend(style.save_panel(fig, out, stem))
-    return written
-
-
 def evidence_lag_figure(layout: Layout, naming: pd.DataFrame, out: Path):
     cv = ss_plot.filter_rows(
         load_table(layout.table("evidence_regressors", "single_regressor_cv_r2.tsv")),
@@ -664,19 +611,20 @@ def evidence_lag_figure(layout: Layout, naming: pd.DataFrame, out: Path):
     pcs = ss_plot.replicated_pairs(naming)
     pal, lss = plt.get_cmap("tab20").colors, ("-", "--", ":", "-.")
     pc_kw = {
-        k: {"color": pal[i % len(pal)], "ls": lss[i // len(pal) % 4]} for i, k in enumerate(pcs)
+        k: {"color": pal[i % len(pal)], "linestyle": lss[i // len(pal) % 4]}
+        for i, k in enumerate(pcs)
     }
     with style.apply_paper_panel_style():
         fig, axs = style.figure_grid(1, 3, panel_height_in=2.65)
         for ax, (reg, name) in zip(axs[0], style.REGRESSOR_LABELS.items()):
             for key, d in ss_plot.filter_rows(cv, regressor=reg).groupby(["band", "component"]):
-                ss_plot.plot_mean_ci(
-                    ax,
+                plot_line(
                     d["lag_ms"],
                     d["mean_cv_r2"],
-                    d["ci95_low"],
-                    d["ci95_high"],
-                    lw=0.7,
+                    ss_plot.ci_errors(d, "mean_cv_r2"),
+                    band_alpha=style.CI_BAND_ALPHA,
+                    ax=ax,
+                    linewidth=0.7,
                     **pc_kw[key],
                 )
             ax.set(title=name, xlabel="Lag (ms)", ylabel="Cross-validated R²")
@@ -693,9 +641,7 @@ def evidence_lag_figure(layout: Layout, naming: pd.DataFrame, out: Path):
             )
         ax.set(title="Regressor overlap", xlabel="Lag (ms)", ylabel="Variance inflation factor")
         ax.legend(fontsize=5)
-        key = [
-            Line2D([], [], **pc_kw[b, c], label=f"{style.BAND_SYMBOLS[b]} PC{c}") for b, c in pcs
-        ]
+        key = [Line2D([], [], **pc_kw[b, c], label=ss_plot.component_name(b, c)) for b, c in pcs]
         fig.legend(handles=key, loc="outside upper center", ncols=5)
         return style.save_panel(fig, out, "evidence_lag_profiles")
 
