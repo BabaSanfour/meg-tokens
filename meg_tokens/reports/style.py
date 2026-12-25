@@ -269,11 +269,6 @@ HEMISPHERE_LABELS: Final[Mapping[str, str]] = {
     "contra_minus_ipsi": "Contralateral − ipsilateral",
     "bilateral": "Bilateral",
 }
-EVIDENCE_CONTRAST_LABELS: Final[Mapping[tuple[str, str], str]] = {
-    ("e_filt", "spd"): "Low-pass filtered evidence − success probability",
-    ("e_filt", "e_logodds"): "Low-pass filtered evidence − log-odds evidence",
-    ("e_filt+u+dv", "e_filt+u"): "Filtered evidence + urgency + decision variable − additive",
-}
 SENTINEL_LABELS: Final[Mapping[str, str]] = {
     "veog": "Vertical EOG",
     "heog": "Horizontal EOG",
@@ -476,39 +471,6 @@ def significance_marker(p: float | None) -> str:
     if p < 0.05:
         return "*"
     return "n.s."
-
-
-def format_window_label(
-    window: tuple[float, float], *, template: str = "Over {:g} to {:g} s"
-) -> str:
-    """Format a time-window label using typographic minus signs."""
-    return template.format(*window).replace("-", "−")
-
-
-_MAIN, _LEVEL = const.EVIDENCE_MAIN_WINDOW, const.EVIDENCE_LEVEL_WINDOW
-_MAIN_TEXT = format_window_label(const.EVIDENCE_WINDOW_S)
-_LEVEL_TEXT = format_window_label(const.LEVEL_WINDOW_S)
-_COMMIT_TEXT = format_window_label(
-    const.LEVEL_WINDOW_S, template="Commitment window ({:g} to {:g} s)"
-)
-# (model a, model b, averaging window, legend text, colour, marker) per evidence check panel.
-EVIDENCE_CHECK_SPECS: Final = (
-    (
-        ("e_filt", "spd", _MAIN, _MAIN_TEXT, INK, "o"),
-        ("e_filt", "spd", _LEVEL, _LEVEL_TEXT, INK_SECONDARY, "D"),
-        ("e_filt_at_commit", "spd_at_commit", _LEVEL, _COMMIT_TEXT, INK_MUTED, "o"),
-        ("e_filt_unit_gain", "spd_pooled", _MAIN, "Unit gain, pooled", INK_MUTED, "s"),
-    ),
-    (
-        ("e_filt", "e_logodds", _MAIN, _MAIN_TEXT, INK, "o"),
-        ("e_filt", "e_logodds", _LEVEL, _LEVEL_TEXT, INK_SECONDARY, "D"),
-        ("e_filt_at_commit", "e_logodds_at_commit", _LEVEL, _COMMIT_TEXT, INK_MUTED, "o"),
-    ),
-    (
-        ("e_filt+u+dv", "e_filt+u", _MAIN, _MAIN_TEXT, INK, "o"),
-        ("e_filt+u+dv", "e_filt+u", _LEVEL, _LEVEL_TEXT, INK_SECONDARY, "D"),
-    ),
-)
 
 
 PAPER_PANEL_RC: Final[dict[str, object]] = {

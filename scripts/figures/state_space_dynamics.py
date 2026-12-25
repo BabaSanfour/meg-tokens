@@ -27,19 +27,6 @@ from meg_tokens.io import (
 from meg_tokens.reports import state_space as ss_plot, style, surface
 
 
-def _evidence_target_label(naming: pd.DataFrame, band: str, target_type: str, target: str) -> str:
-    if target_type == "component":
-        return ss_plot.component_label(naming, band, int(target.removeprefix("PC")))[0]
-    return f"{style.BAND_SYMBOLS[band]} {style.ROI_LABELS[target]}"
-
-
-def _evidence_target_key(
-    item: tuple[str, str, str], b_pos: dict[str, int], r_pos: dict[str, int]
-) -> tuple[int, int, int]:
-    pos = int(item[2].removeprefix("PC")) if item[1] == "component" else r_pos.get(item[2], 99)
-    return (b_pos.get(item[0], 99), int(item[1] != "component"), pos)
-
-
 def separation_figure(
     layout: Layout, steps: Steps, naming: pd.DataFrame, out: Path, press_s: float
 ):
@@ -191,43 +178,6 @@ def class_paths_figure(
     return written
 
 
-def _draw_evidence_checks(
-    sub,
-    comp: pd.DataFrame,
-    keys: list[tuple[str, str, str]],
-    key_labels: list[str],
-    idx: list[str],
-    dr2: str,
-) -> None:
-    chk_axs = sub.subplots(1, len(style.EVIDENCE_CHECK_SPECS), sharey=True)
-    y_base = np.arange(len(keys), dtype=float)
-    splits = [i - 0.5 for i in range(1, len(keys)) if keys[i][0] != keys[i - 1][0]]
-    n_tgt = max(len(keys), 1)
-    for ax, specs in zip(chk_axs, style.EVIDENCE_CHECK_SPECS, strict=True):
-        ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
-        for y_sep in splits:
-            ax.axhline(y_sep, color=style.INK_MUTED, ls=":", lw=0.5)
-        for j, (a, b, w, _, color, mk) in enumerate(specs):
-            d = (
-                ss_plot.filter_rows(comp, model_a=a, model_b=b, window=w)
-                .set_index(idx)
-                .reindex(keys)
-            )
-            y = y_base + 0.2 * (j - (len(specs) - 1) / 2)
-            ax.hlines(y, d["ci95_low"], d["ci95_high"], color=color, lw=0.9)
-            face = np.where(d["q_fdr"].lt(const.FDR_ALPHA), color, style.SURFACE)
-            marker_style = {"marker": mk, "s": 11, "zorder": 3}
-            ax.scatter(d["mean_delta_r2"], y, facecolor=face, edgecolor=color, **marker_style)
-        ax.set(title=style.EVIDENCE_CONTRAST_LABELS[specs[0][:2]], xlabel=dr2, yticks=y_base)
-        ax.set(yticklabels=key_labels, ylim=(n_tgt - 0.5, -0.5))
-        ax.tick_params(axis="y", labelleft=ax is chk_axs[0])
-    chk_key = [
-        Line2D([], [], color=c, marker=mk, ms=3.5, lw=0.9, label=lb)
-        for _, _, _, lb, c, mk in style.EVIDENCE_CHECK_SPECS[0]
-    ]
-    sub.legend(handles=chk_key, loc="outside upper center", ncols=len(chk_key))
-
-
 def evidence_slopes_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list[Path]:
     """Per-component choice-adjusted OLS evidence slopes over time with 95% CI and clusters."""
     pairs = ss_plot.replicated_pairs(naming)
@@ -282,41 +232,6 @@ def evidence_slopes_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> l
         fig.supxlabel("Time from estimated commitment (s)", fontsize=fs)
         fig.supylabel("Evidence slope (a.u.)", fontsize=fs)
         return list(style.save_panel(fig, out, "evidence_slope_timecourses"))
-
-
-def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path):
-    comp = load_table(layout.table("evidence_regressors", "cv_r2_comparison.tsv"))
-    b_pos = {b: i for i, b in enumerate(const.BAND_NAMES)}
-    r_pos = {r: i for i, r in enumerate(style.ROI_LABELS)}
-    idx = ["band", "target_type", "target"]
-    keys = sorted(
-        {tuple(r) for r in comp[idx].itertuples(index=False)},
-        key=lambda item: _evidence_target_key(item, b_pos, r_pos),
-    )
-    key_labels = [_evidence_target_label(naming, *k) for k in keys]
-    n_tgt = max(len(keys), 1)
-    dr2 = "Difference in R²"
-    heights = (
-        *(max(2.6, 0.11 * n_tgt + 0.5),) * len(const.EVIDENCE_CONTRASTS),
-        max(1.8, 0.16 * n_tgt + 0.7),
-    )
-    with style.apply_paper_panel_style():
-        fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, sum(heights)))
-        subs = fig.subfigures(len(heights), 1, height_ratios=heights)
-        for sub, (a, b) in zip(subs[:-1], const.EVIDENCE_CONTRASTS, strict=True):
-            ax = sub.add_subplot()
-            c_df = (
-                ss_plot.filter_rows(comp, model_a=a, model_b=b, window=const.EVIDENCE_MAIN_WINDOW)
-                .set_index(idx)
-                .reindex(keys)
-            )
-            c_df = c_df.dropna(subset=["model_a"])
-            if not c_df.empty:
-                lbls = [_evidence_target_label(naming, *k) for k in c_df.index]
-                ss_plot.plot_forest(ax, c_df, lbls, "mean_delta_r2")
-            ax.set(title=style.EVIDENCE_CONTRAST_LABELS[a, b], xlabel=dr2)
-        _draw_evidence_checks(subs[-1], comp, keys, key_labels, idx, dr2)
-        return style.save_panel(fig, out, "filtered_evidence_vs_success_probability")
 
 
 def motor_choice_lateralization_figure(layout: Layout, out: Path, press_s: float):
@@ -515,49 +430,6 @@ def choice_by_dt_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list
         stem = "choice_commit_vs_dt" + (f"_{band}_pc{comp}" if len(groups) > 1 else "")
         written.extend(style.save_panel(fig, out, stem))
     return written
-
-
-def evidence_lag_figure(layout: Layout, naming: pd.DataFrame, out: Path):
-    cv = ss_plot.filter_rows(
-        load_table(layout.table("evidence_regressors", "single_regressor_cv_r2.tsv")),
-        lag_mode="fixed",
-    )
-    vif = load_table(layout.table("evidence_regressors", "collinearity_vif.tsv"))
-    pcs = ss_plot.replicated_pairs(naming)
-    pal, lss = plt.get_cmap("tab20").colors, ("-", "--", ":", "-.")
-    pc_kw = {
-        k: {"color": pal[i % len(pal)], "linestyle": lss[i // len(pal) % 4]}
-        for i, k in enumerate(pcs)
-    }
-    with style.apply_paper_panel_style():
-        fig, axs = style.figure_grid(1, 3, panel_height_in=2.65)
-        for ax, (reg, name) in zip(axs[0], style.REGRESSOR_LABELS.items()):
-            for key, d in ss_plot.filter_rows(cv, regressor=reg).groupby(["band", "component"]):
-                ss_plot.plot_mean_curve(
-                    ax,
-                    d,
-                    "lag_ms",
-                    "mean_cv_r2",
-                    linewidth=0.7,
-                    **pc_kw[key],
-                )
-            ax.set(title=name, xlabel="Lag (ms)", ylabel="Cross-validated R²")
-        ax = axs[0, 2]
-        ls = dict(zip(const.TRIAL_CLASSES, ("-", "--", ":"), strict=True))
-        for (speed, cls), d in vif.groupby(["condition", "trial_class"]):
-            lbl = f"{speed} · {cls.capitalize()}"
-            ax.plot(
-                d["lag_ms"],
-                d["mean_vif_efilt"],
-                color=style.SPEED_COLORS[speed],
-                ls=ls[cls],
-                label=lbl,
-            )
-        ax.set(title="Regressor overlap", xlabel="Lag (ms)", ylabel="Variance inflation factor")
-        ax.legend(fontsize=5)
-        key = [Line2D([], [], **pc_kw[b, c], label=ss_plot.component_name(b, c)) for b, c in pcs]
-        fig.legend(handles=key, loc="outside upper center", ncols=5)
-        return style.save_panel(fig, out, "evidence_lag_profiles")
 
 
 def half_peak_latency_figure(layout: Layout, out: Path):
