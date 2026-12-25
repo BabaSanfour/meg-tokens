@@ -40,12 +40,12 @@ def roi_columns(
     return {roi: np.flatnonzero(np.isin(stems, members)) for roi, members in groups.items()}
 
 
-def roi_means(values: np.ndarray, rois: Mapping[str, np.ndarray], *, axis: int = -1) -> np.ndarray:
-    """Mean over the parcels of each cortical region along ``axis``; regions on the last axis.
+def roi_means(values: np.ndarray, rois: Mapping[str, np.ndarray]) -> np.ndarray:
+    """Mean over the parcels (last axis) of each cortical region.
 
     A plain mean: the parcels of a participant are missing together.
     """
-    return np.stack([np.take(values, cols, axis).mean(axis) for cols in rois.values()], axis=-1)
+    return np.stack([values[..., cols].mean(-1) for cols in rois.values()], axis=-1)
 
 
 def cluster_rows(
