@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 
 from coco_pipe.dim_reduction import apply_pca_score_baseline, window_mask
-from coco_pipe.viz.base import plot_line
+from coco_pipe.viz.base import plot_line, plot_paired_points
 from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
@@ -322,32 +322,32 @@ def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path):
         return style.save_panel(fig, out, "filtered_evidence_vs_success_probability")
 
 
-def motor_choice_lateralization_figure(
-    layout: Layout, naming: pd.DataFrame, out: Path, press_s: float
-):
+def motor_choice_lateralization_figure(layout: Layout, out: Path, press_s: float):
     """Beta power opposite minus on the side of the chosen hand, around estimated commitment.
 
-    (a) M1/S1 and (b) PMd curves with their clusters against zero; correlation over time, up to
-    commitment, of (c) the M1/S1 and (d) the PMd curve with each named component.
+    (a) M1/S1 and (b) PMd curves with their clusters against zero; (c) each participant's mean
+    over the 0.5 s before commitment in both regions, with the one-sample tests.
     """
-    curves, summary, alignment = (
-        ss_plot.filter_rows(load_table(layout.table("lateralization", name)), frame="choice")
+    curves, summary, tests, subjects = (
+        load_table(layout.table("lateralization", name))
         for name in (
             "planned_roi_curves.tsv",
             "planned_roi_summary.tsv",
-            "lateralization_vs_pc_corr_pre_commitment.tsv",
+            "motor_pre_commitment_tests.tsv",
+            "motor_pre_commitment_subjects.tsv",
         )
     )
-    named = ss_plot.filter_rows(naming, gate_status="primary")[["band", "component"]]
-    named = named.drop_duplicates().set_axis(["pc_band", "component"], axis=1)
+    rois = list(const.MOTOR_BETA_ROIS)
+    labels = [style.ROI_LABELS[roi] for roi in rois]
     span = {"color": style.INK_MUTED, "alpha": style.CI_BAND_ALPHA}
     with style.paper_style():
         fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 55 / 25.4))
-        lefts = ((0.065, 0.2), (0.335, 0.2), (0.7, 0.135), (0.86, 0.135))
-        axes = [fig.add_axes((left, 0.27, width, 0.66)) for left, width in lefts]
-        axes[1].sharey(axes[0])
-        for roi, ax, ax_r in zip(const.MOTOR_BETA_ROIS, axes[:2], axes[2:], strict=True):
-            terms = {"band": "beta", "roi_group": roi, "lock": "decision"}
+        boxes = ((0.065, 0.27), (0.405, 0.27), (0.775, 0.215))
+        ax_a, ax_b, ax_c = (fig.add_axes((left, 0.27, width, 0.66)) for left, width in boxes)
+        ax_b.sharey(ax_a)
+        bars = []
+        for roi, label, ax in zip(rois, labels, (ax_a, ax_b), strict=True):
+            terms = {"band": "beta", "frame": "choice", "roi_group": roi, "lock": "decision"}
             curve = ss_plot.filter_rows(curves, **terms)
             plot_line(
                 curve["time_s"],
@@ -363,23 +363,27 @@ def motor_choice_lateralization_figure(
                 span_x=(0.0, press_s),
                 span_style=span,
                 xlabel="Time from commitment (s)",
-                ylabel=f"{style.ROI_LABELS[roi]} β contra − ipsi (dB)",
+                ylabel=f"{label} β contra − ipsi (dB)",
                 ax=ax,
             )
-            rows = named.merge(ss_plot.filter_rows(alignment, roi_band="beta", roi_group=roi))
-            labels = [
-                ss_plot.component_label(naming, r.pc_band, r.component)[0]
-                for r in rows.itertuples()
-            ]
-            ss_plot.plot_forest(ax_r, rows, labels, "mean_r")
-            ax_r.set(
-                xlim=(-1, 1), xticks=(-1, 0, 1), xlabel=f"{style.ROI_LABELS[roi]} correlation (r)"
-            )
-        for roi, ax in zip(const.MOTOR_BETA_ROIS, axes[:2], strict=True):
-            clusters = ss_plot.filter_rows(summary, band="beta", roi_group=roi, lock="decision")
+            bars.append((ax, ss_plot.filter_rows(summary, **terms)))
+        # The bars sit at the bottom of the shared y axis, final once both curves are drawn.
+        for ax, clusters in bars:
             ss_plot.draw_cluster_bars(ax, clusters, {"balanced_vs_zero": style.INK})
-        axes[3].tick_params(labelleft=False)
-        for ax, text in zip(axes, "abcd"):
+        values = subjects.pivot(index="subject", columns="roi_group", values="mean_diff_db")
+        levels = ss_plot.filter_rows(tests, contrast="balanced_vs_zero").set_index("roi_group")
+        ax_c.axhline(0.0, color=style.ZERO_LINE_COLOR, lw=0.6)
+        plot_paired_points(
+            *(values[roi] for roi in rois),
+            tuple(labels),
+            summaries=levels.loc[rois, ["mean_diff_db", "ci95_low", "ci95_high"]].to_numpy(),
+            marks=tuple(levels.loc[rois, "q_fdr"].map(style.significance_marker)),
+            color=style.INK_GREY,
+            summary_color=style.INK,
+            ylabel="β contra − ipsi\nbefore commitment (dB)",
+            ax=ax_c,
+        )
+        for ax, text in zip((ax_a, ax_b, ax_c), "abc"):
             style.letter(ax, text)
         entries = [
             ({"color": style.INK, "lw": 3.5, "solid_capstyle": "butt"}, "Different from zero"),
