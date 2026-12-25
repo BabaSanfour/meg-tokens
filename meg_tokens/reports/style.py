@@ -310,11 +310,6 @@ HAND_LABELS: Final[Mapping[str, str]] = {
     "left": "Left hand",
     "right_minus_left": "Right − Left",
 }
-REPRESENTATION_LABELS: Final[Mapping[str, str]] = {
-    "region_360": "Cortical parcels",
-    "pair_180": "Left − Right pairs",
-    "pair_180_ci": "Contra − ipsi pairs",
-}
 PRETRIAL_CONTRAST_LABELS: Final[Mapping[str, str]] = {
     "post_error": "Post-error − post-correct",
     "error_neighbors": "Trial after − trial before error",
