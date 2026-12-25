@@ -367,8 +367,8 @@ def timecourses_figure(
     """Condition time courses, time 0 at estimated commitment, with cluster bars."""
     clusters = load_table(layout.table("timecourses", "lock-decision_clusters.tsv"))
     bar_colors = {
-        "fast_minus_slow": style.CONTRAST_COLORS["fast_minus_slow"],
-        "right_minus_left": style.INK,
+        contrast: style.CONTRAST_COLORS[contrast]
+        for contrast in ("fast_minus_slow", "right_minus_left")
     }
     conditions = [
         (key, const.CONDITION_BY_KEY[key], side)
