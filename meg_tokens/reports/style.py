@@ -424,22 +424,6 @@ def significance_marker(p: float | None) -> str:
     return "n.s."
 
 
-def format_window_label(
-    window: tuple[float, float], *, template: str = "Over {:g} to {:g} s"
-) -> str:
-    """Format a time-window label using typographic minus signs."""
-    return template.format(*window).replace("-", "−")
-
-
-_MAIN, _LEVEL = const.EVIDENCE_MAIN_WINDOW, const.EVIDENCE_LEVEL_WINDOW
-_MAIN_TEXT = format_window_label(const.EVIDENCE_WINDOW_S)
-_LEVEL_TEXT = format_window_label(const.LEVEL_WINDOW_S)
-_COMMIT_TEXT = format_window_label(
-    const.LEVEL_WINDOW_S, template="Commitment window ({:g} to {:g} s)"
-)
-# (model a, model b, averaging window, legend text, colour, marker) per evidence check panel.
-
-
 PAPER_PANEL_RC: Final[dict[str, object]] = {
     **PUBLICATION_RC,
     "font.sans-serif": ["Arial", "Liberation Sans", "Helvetica", "DejaVu Sans"],
