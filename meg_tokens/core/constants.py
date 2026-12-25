@@ -335,7 +335,6 @@ LEVEL_WINDOW: Final[str] = "pre_500ms"
 COMMITMENT_SHIFT_S: Final[float] = 0.1
 COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)
 FIRST_TOKEN_S: Final[float] = 0.214
-VISUAL_CHECK_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.5)
 CLASS_PATH_SMOOTH_S: Final[float] = 0.2
 SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_post200": (-1.0, 0.2),

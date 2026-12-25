@@ -849,11 +849,6 @@ def _emit_evidence_tables(
     )
     emitter.emit(
         "evidence_regressors",
-        "single_regressor_decile_profiles.tsv",
-        evidence.decile_table([r["fit"]["deciles"] for r in results], targets),
-    )
-    emitter.emit(
-        "evidence_regressors",
         "cv_r2_comparison.tsv",
         evidence.comparison_table(r2, gates["replicated"]),
     )

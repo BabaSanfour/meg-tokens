@@ -140,30 +140,6 @@ def collinearity_rows(
     return rows
 
 
-def decile_profile(reg: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Mean regressor and mean ``y`` per decile: ``(10, 1 + q)`` from ``(n, T)``, ``(n, T, q)``."""
-    ok = np.isfinite(reg) & np.isfinite(y).all(axis=2)
-    vals, ys = reg[ok], y[ok]
-    if vals.size < const.DECILE_COUNT:
-        return np.full((const.DECILE_COUNT, 1 + y.shape[2]), np.nan)
-    dec = pd.qcut(pd.Series(vals).rank(method="first"), const.DECILE_COUNT, labels=False)
-    frame = pd.DataFrame(np.column_stack([vals, ys])).groupby(dec.to_numpy()).mean()
-    return frame.to_numpy()
-
-
-def _deciles_by_side(
-    regs: Mapping[str, np.ndarray], y_pcs: np.ndarray, trials: pd.DataFrame
-) -> dict[tuple[str, str], np.ndarray]:
-    """Lag-0 decile curves of component scores within each chosen side."""
-    side_codes = trials["choice_side"].to_numpy()
-    masks = {"right": side_codes == 1, "left": side_codes == 2}
-    return {
-        (reg, side): decile_profile(regs[reg][0][mask], y_pcs[mask])
-        for reg in const.EVIDENCE_GATE_MODELS
-        for side, mask in masks.items()
-    }
-
-
 def subject_evidence_slopes(
     y_pcs: np.ndarray,
     pc_bands: np.ndarray,
@@ -441,7 +417,6 @@ def subject_evidence_fit(
             {r: regs[r][0] for r in const.EVIDENCE_GATE_MODELS},
             trials,
         ),
-        "deciles": _deciles_by_side(regs, y[..., pcs], trials),
     }
 
 
@@ -612,35 +587,6 @@ def evidence_slope_tables(
     return clusters, pd.concat(curve_frames, ignore_index=True)
 
 
-def decile_table(
-    subject_deciles: Sequence[Mapping[tuple[str, str], np.ndarray]], targets: pd.DataFrame
-) -> pd.DataFrame:
-    """Group decile curves of each component against ``spd`` and ``e_filt`` within chosen side."""
-    pcs = targets.loc[targets["target_type"].eq("component")].reset_index(drop=True)
-    rows = []
-    for reg in const.EVIDENCE_GATE_MODELS:
-        for side in const.SIDE_LABELS:
-            arr = np.stack([d[(reg, side)] for d in subject_deciles])
-            for j, tgt in pcs.iterrows():
-                for dec in range(const.DECILE_COUNT):
-                    st = one_sample_statistics(arr[:, dec, 1 + j])
-                    rows.append(
-                        {
-                            "band": tgt["band"],
-                            "component": int(tgt["target"]),
-                            "regressor": f"{reg}_spatial",
-                            "choice_side": side,
-                            "decile_idx": dec + 1,
-                            "mean_regressor_val": float(finite_mean(arr[:, dec, 0])),
-                            "mean_score": st["mean"],
-                            "ci95_low": st["ci95_low"],
-                            "ci95_high": st["ci95_high"],
-                            "n_subjects": st["n_subjects"],
-                        }
-                    )
-    return pd.DataFrame(rows)
-
-
 def vif_table(rows: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
     """Participant mean of the e_filt-spd correlation and VIF, plus the largest VIF."""
     grp = pd.DataFrame(rows).groupby(["condition", "trial_class", "lag_ms"], as_index=False)
@@ -658,8 +604,6 @@ __all__ = [
     "commit_scalars",
     "comparison_table",
     "cv_r2_by_speed",
-    "decile_profile",
-    "decile_table",
     "evidence_slope_tables",
     "evidence_target_slice",
     "fold_group_sizes",
