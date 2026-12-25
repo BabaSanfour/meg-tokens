@@ -264,14 +264,6 @@ def choice_lateralization_figure(
         style.letter(views[0], "a", grid[0, 0])
         style.letter(grid[0, 0], "b")
         style.letter(lower[0], "c")
-        entries = (
-            ({"color": style.INK, "lw": 3.5, "solid_capstyle": "butt"}, "Different from zero"),
-            (
-                {**style.COMMIT_TO_PRESS_SPAN, "lw": 6, "solid_capstyle": "butt"},
-                "Commitment to press",
-            ),
-        )
-        style.legend_row(fig, [("", entries)], y=0.02, x=0.32)
         style.harmonize_text(fig)
         return style.save_panel(fig, out, "choice_lateralization")
 
