@@ -67,7 +67,7 @@ def _component_grid(
     pairs = ss_plot.replicated_pairs(naming_df)
     n_cols = 5
     n_rows = max(-(-len(pairs) // n_cols), 1)
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig, axes = plt.subplots(
             n_rows, n_cols, sharex=True, figsize=(style.WIDTH_DOUBLE_IN, 1.2 * n_rows + 0.6)
         )
@@ -80,7 +80,7 @@ def _component_grid(
             ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
             title, sign = ss_plot.component_label(naming_df, band, comp)
             draw(ax, band, comp, sign)
-            ax.set_title(title, loc="left")
+            ax.set_title(title)
             ax.set_xticks(xticks)
             # Whole-number y ticks in steps of 1, 2, 5 or 10, three to five per panel.
             ax.yaxis.set_major_locator(
@@ -88,7 +88,7 @@ def _component_grid(
             )
         fig.supxlabel(f"Time from {event} (s)")
         fig.supylabel("Score (a.u.)")
-        fig.legend(handles=key, loc="outside upper center", ncol=len(key), frameon=False)
+        fig.legend(handles=key, loc="outside upper center", ncol=len(key))
         return style.save_panel(fig, out_dir, stem)
 
 
@@ -244,7 +244,7 @@ def components_figure(
 ) -> tuple[Path, Path]:
     """Supplementary figure: (a) replication, (b) agreement across analyses, (c) anatomy."""
     pairs = ss_plot.replicated_pairs(naming_df)
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 7.6))
         fig.get_layout_engine().set(w_pad=0.08, h_pad=0.1)
         top, bottom = fig.subfigures(2, 1, height_ratios=(1.0, 0.9))
@@ -276,7 +276,7 @@ def loading_maps_figure(
     weights = parcel_df.set_index(["band", "component", "source"])["weight"].sort_index()
     # Left column one row longer than the right; the colour bar takes the right's free row.
     n_rows, n_views = len(pairs) // 2 + 1, len(style.CORTICAL_VIEWS)
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 0.55 * n_rows + 0.3))
         # One grid, so every brain has the same size; the middle column holds the right labels.
         grid = fig.subplots(
@@ -516,8 +516,8 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path) -> list[Path]:
             index="subject", columns="outcome", values="beta_log_dt"
         )
         name = ss_plot.component_name(band, comp)
-        with style.paper_style():
-            fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 55 / 25.4))
+        with style.meg_style():
+            fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 55 / 25.4), layout="none")
             ax_a = fig.add_axes((0.065, 0.27, 0.22, 0.66))
             ax_b = fig.add_axes((0.345, 0.27, 0.22, 0.66), sharey=ax_a)
             ax_c = fig.add_axes((0.625, 0.27, 0.15, 0.66))
@@ -541,7 +541,6 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path) -> list[Path]:
             for ax, text in zip((ax_a, ax_b, ax_c, ax_d), "abcd"):
                 style.letter(ax, text)
             style.legend_row(fig, [("", ss_plot.speed_legend_entries())], y=0.04, x=0.065)
-            style.harmonize_text(fig)
         stem = "urgency_fast_slow" + (f"_{band}_pc{comp}" if len(named) > 1 else "")
         written.extend(style.save_panel(fig, out_dir, stem))
     return written
@@ -576,8 +575,8 @@ def urgency_checks_figure(layout: Layout, out_dir: Path, cells: Sequence[str]) -
     written: list[Path] = []
     for band, comp in named.itertuples(index=False, name=None):
         name = ss_plot.component_name(band, comp)
-        with style.paper_style():
-            fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 70 / 25.4))
+        with style.meg_style():
+            fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 70 / 25.4), layout="none")
             ax_a = fig.add_axes((0.065, 0.24, 0.20, 0.70))
             ax_b = fig.add_axes((0.55, 0.24, 0.19, 0.70))
             ax_c = fig.add_axes((0.805, 0.24, 0.19, 0.70))
@@ -619,7 +618,6 @@ def urgency_checks_figure(layout: Layout, out_dir: Path, cells: Sequence[str]) -
             for ax, text in zip((ax_a, ax_b, ax_c), "abc"):
                 style.letter(ax, text)
             style.legend_row(fig, [("", ss_plot.speed_legend_entries())], y=0.04, x=0.065)
-            style.harmonize_text(fig)
         stem = "urgency_checks" + (f"_{band}_pc{comp}" if len(named) > 1 else "")
         written.extend(style.save_panel(fig, out_dir, stem))
     return written

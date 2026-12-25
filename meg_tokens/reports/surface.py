@@ -171,7 +171,7 @@ def save_surface_map(
     label: str,
 ) -> tuple[Path, Path]:
     """Create a multi-row cortical map figure and save as PDF and PNG."""
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig, axes = style.figure_grid(len(rows), len(style.CORTICAL_VIEWS), panel_height_in=0.62)
         render_surface_rows(fig, axes, rows, surfaces, sources, label)
         return style.save_panel(fig, out, stem)

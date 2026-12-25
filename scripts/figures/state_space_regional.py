@@ -63,7 +63,7 @@ def _roi_curves_by_band(
         ax.set(title=style.BAND_SYMBOLS[band], xlabel=xlabel)
         if col == 0:
             ax.set_ylabel(ylabel)
-            ax.legend(frameon=False, fontsize=5.0, ncol=2)
+            ax.legend(ncol=2)
 
 
 def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Path, Path]:
@@ -79,7 +79,7 @@ def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Pa
         **main,
     )
     bands = [band for band in const.BAND_NAMES if steps.geometry_band(band=band).exists()]
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig = plt.figure(figsize=(7.2, 3.6))
         gs = fig.add_gridspec(2, len(bands), height_ratios=[1.1, 1.0], hspace=0.55, wspace=0.3)
         bars = {key: style.CONTRAST_COLORS[key] for key in ("fast_minus_slow", "right_minus_left")}
@@ -111,7 +111,7 @@ def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Pa
             ax.set(title=style.BAND_SYMBOLS[band], xlabel="Time from press (s)")
             if col == 0:
                 ax.set_ylabel("Speed (a.u./s)")
-                ax.legend(frameon=False, fontsize=5.5)
+                ax.legend()
                 style.letter(ax, "a")
         bottom = gs[1, :].subgridspec(1, 2, width_ratios=[2.0, 1.0], wspace=0.45)
         ax_forest = fig.add_subplot(bottom[0, 0])
@@ -146,7 +146,7 @@ def _speed_peak_vs_commitment(ax, peaks: pd.DataFrame, commitment: pd.DataFrame)
     )
     ax.set(yticks=y, yticklabels=[style.BAND_SYMBOLS[band] for band in bands])
     ax.set_xlabel("Time from press (s)")
-    ax.legend(frameon=False, fontsize=5.0)
+    ax.legend()
 
 
 def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Path, Path]:
@@ -162,7 +162,7 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
     familywise = ss_plot.load_rows(layout.table("geometry_stats", "familywise_separation_auc.tsv"))
     bands = [band for band in const.BAND_NAMES if steps.geometry_band(band=band).exists()]
     pairs = {"fast_vs_slow": "Fast vs Slow", "right_vs_left": "Right vs Left"}
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig = plt.figure(figsize=(7.2, 3.8))
         gs = fig.add_gridspec(2, len(bands), height_ratios=[1.1, 1.0], hspace=0.55, wspace=0.3)
         bars = {pair: style.CONTRAST_COLORS[pair] for pair in pairs}
@@ -188,7 +188,7 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
             ax.set(title=style.BAND_SYMBOLS[band], xlabel="Time from press (s)")
             if col == 0:
                 ax.set_ylabel("Cross-validated squared distance (a.u.²)")
-                ax.legend(frameon=False, fontsize=5.5)
+                ax.legend()
                 style.letter(ax, "a")
         bottom = gs[1, :].subgridspec(1, 2, wspace=0.4)
         ax_scalars = fig.add_subplot(bottom[0])
@@ -213,15 +213,13 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
                 p_fwer = rows["p_fwer"].to_numpy(dtype=float)
                 for col in np.flatnonzero(np.isfinite(auc) & (p_fwer < const.FDR_ALPHA)):
                     marker = style.significance_marker(p_fwer[col])
-                    ax_auc.text(
-                        col + offset, auc[col], marker, ha="center", va="bottom", fontsize=6
-                    )
+                    ax_auc.text(col + offset, auc[col], marker, ha="center", va="bottom")
             ax_auc.set(
                 xticks=x,
                 xticklabels=[style.BAND_SYMBOLS[band] for band in bands],
                 ylabel="Single-trial separation AUC",
             )
-            ax_auc.legend(frameon=False, fontsize=5.5)
+            ax_auc.legend()
         style.letter(ax_auc, "c")
         return style.save_panel(fig, out, "trajectory_separation")
 
@@ -245,7 +243,7 @@ def trajectory_turn_times_figure(layout: Layout, out: Path) -> tuple[Path, Path]
     tests = tests.loc[tests["n_subjects"].gt(0)] if not tests.empty else tests
     bands = [band for band in const.BAND_NAMES if band in set(versus["band"])]
     seconds = {"ci95_low_s": "ci95_low", "ci95_high_s": "ci95_high"}
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig = plt.figure(figsize=(7.2, 3.8))
         gs = fig.add_gridspec(2, len(bands), height_ratios=[1.1, 1.0], hspace=0.58, wspace=0.32)
         for col, band in enumerate(bands):
@@ -305,7 +303,7 @@ def tonic_baseline_figures(layout: Layout, out: Path, surfaces, sources) -> list
     rois = ss_plot.load_rows(layout.table("tonic", "rois.tsv"))
     pcs = ss_plot.load_rows(layout.table("tonic", "pcs.tsv"))
     order = {"marker": "D", "s": 10, "color": style.BLOCK_ORDER_COLOR, "zorder": 4}
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.6), gridspec_kw={"wspace": 0.55})
         ss_plot.plot_forest(axes[0], rois, _band_roi_labels(rois), "mean_diff_log10")
         axes[0].scatter(rois["order_adj_mean"], np.arange(len(rois)), **order)
@@ -321,7 +319,7 @@ def tonic_baseline_figures(layout: Layout, out: Path, surfaces, sources) -> list
                 label="Block-order adjusted",
             ),
         ]
-        axes[0].legend(handles=legend_handles, frameon=False, fontsize=5.5, loc="best")
+        axes[0].legend(handles=legend_handles, loc="best")
         axes[0].set(xlabel="Fast − Slow (log10)", title="Planned regions")
         style.letter(axes[0], "a")
         if not pcs.empty:
@@ -340,7 +338,7 @@ def _feedback_components_figure(layout: Layout, naming: pd.DataFrame, out: Path)
     clusters = ss_plot.load_rows(layout.table("feedback", "pc_error_vs_correct_clusters.tsv"))
     theta = ss_plot.load_rows(layout.table("feedback", "frontal_theta_vs_pc_corr.tsv"))
     pcs = ss_plot.replicated_pairs(naming)
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         n_cols = max(2, len(pcs) + 1)
         fig, axes = plt.subplots(1, n_cols, figsize=(7.2, 2.2), gridspec_kw={"wspace": 0.38})
         for col, (band, comp) in enumerate(pcs):
@@ -371,7 +369,7 @@ def _feedback_components_figure(layout: Layout, naming: pd.DataFrame, out: Path)
             )
             if col == 0:
                 ax.set_ylabel("Score (a.u.)")
-                ax.legend(frameon=False, fontsize=5.5)
+                ax.legend()
                 style.letter(ax, "a")
         ax_theta = axes[-1]
         if not theta.empty:
@@ -393,7 +391,7 @@ def _feedback_rois_figure(layout: Layout, out: Path) -> list[Path]:
     rois = ss_plot.load_rows(layout.table("feedback", "regional_feedback_rois.tsv"), **error)
     sentinels = ss_plot.load_rows(layout.table("feedback", "sentinel_feedback_summary.tsv"))
     effect_label = "EOG-adjusted Error − Correct (dB)"
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig = plt.figure(figsize=(7.2, 4.4))
         gs = fig.add_gridspec(2, 2, height_ratios=[1.05, 1.15], hspace=0.55, wspace=0.45)
         feedback_rois = ("frontal_theta", *const.REGIONAL_ROI_STEMS)
@@ -455,7 +453,7 @@ def _map_forest_curves_figure(
     rois = ss_plot.load_rows(layout.table("prepress_dt", f"{prefix}_rois.tsv"))
     curves = ss_plot.load_rows(layout.table("prepress_dt", f"{prefix}_roi_curves.tsv"))
     map_label, forest_label, time_label, curve_label = labels
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig = plt.figure(figsize=(7.2, 6.2))
         n_bands, n_views = len(const.BAND_NAMES), len(style.CORTICAL_VIEWS)
         ratios = [*([0.6] * n_bands), 1.35, 1.15]
