@@ -126,3 +126,15 @@ def tokens_seen_at_decision(
     if any(right <= left for left, right in zip(token_times, token_times[1:])):
         raise ValueError("token_times must be strictly increasing")
     return bisect_right(token_times, decision_time)
+
+
+def decisive_token_index(directions: Sequence[int]) -> int:
+    """One-based jump index where either target first reaches ``WINNING_TOKENS``."""
+    counts = {1: 0, 2: 0}
+    for jump, direction in enumerate(directions, start=1):
+        if isinstance(direction, bool) or int(direction) not in counts:
+            raise ValueError("directions must contain only target ids 1 and 2")
+        counts[int(direction)] += 1
+        if counts[int(direction)] == WINNING_TOKENS:
+            return jump
+    raise ValueError(f"No target reached {WINNING_TOKENS} tokens")

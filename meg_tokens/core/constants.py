@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from typing import Final
 
 # Task, subjects, spaces, and parcellation
@@ -24,6 +25,8 @@ BAND_NAMES: Final[tuple[str, ...]] = tuple(BANDS)
 # Cleaning high-frequency tonic-muscle band (65-100 Hz avoids 60 Hz line)
 CLEANING_HIGH_FREQ_BAND_NAME: Final[str] = "65-100"
 CLEANING_HIGH_FREQ_BAND_HZ: Final[tuple[float, float]] = (65.0, 100.0)
+# High-frequency band of muscle activity, above the 60 Hz line and its first artefacts.
+MUSCLE_BAND_HZ: Final[tuple[float, float]] = (110.0, 140.0)
 STREAM_CHANGE_BANDS: Final[tuple[tuple[str, tuple[float, float]], ...]] = (
     ("alpha", BANDS["alpha"]),
     ("beta", BANDS["beta"]),
@@ -103,6 +106,12 @@ SIDE_CODE_BY_LABEL: Final[dict[str, int]] = {label: code for code, label in SIDE
 
 ELIGIBLE_QUERY: Final[str] = "primary_analysis_eligible == True"
 CORRECT_QUERY: Final[str] = f"{ELIGIBLE_QUERY} and isCorrect == True"
+# Trials of the decision-time slopes: eligible, with a decision time, speed, class and side.
+SLOPE_TRIAL_QUERY: Final[str] = (
+    f"{ELIGIBLE_QUERY} and 0 < dt_ms <= {sys.float_info.max} "
+    f"and condition in {list(TASK_CONDITIONS)} and trial_class_name in {list(TRIAL_CLASSES)} "
+    f"and choice_side in {list(SIDE_NAMES)}"
+)
 
 TWELVE_CONDITIONS: Final[tuple[str, ...]] = tuple(
     f"{CONDITION_KEYS[speed]}-{trial_class}-{side}"
@@ -128,6 +137,11 @@ FIT_GROUP_QUERIES: Final[dict[str, str]] = {
     for sp in TASK_CONDITIONS
     for sd in SIDE_LABELS
 }
+# Contrasts of the four fit groups: the mean of two groups minus the mean of the other two.
+FIT_CONTRAST_GROUPS: Final[dict[str, tuple[tuple[str, str], tuple[str, str]]]] = {
+    "fast_minus_slow": (("fast-right", "fast-left"), ("slow-right", "slow-left")),
+    "right_minus_left": (("fast-right", "slow-right"), ("fast-left", "slow-left")),
+}
 
 ERROR_CHOSEN_SIDE_QUERIES: Final[dict[str, str]] = {
     f"{CONDITION_KEYS[sp]}-err-ch_{sd}": (
@@ -142,7 +156,6 @@ ERROR_CHOSEN_SIDE_QUERIES: Final[dict[str, str]] = {
 STREAMS: Final[tuple[str, ...]] = ("dss", "ica")
 DEFAULT_STREAM: Final[str] = "dss"
 
-SOURCE_METHODS: Final[tuple[str, ...]] = ("sloreta", "lcmv")
 POWER_VARIANT_INDUCED: Final[str] = "induced"
 POWER_VARIANT_LCMV: Final[str] = "lcmv"
 STATE_SPACE_SOURCE_SPECS: Final[tuple[str, ...]] = ("sloreta", "induced", "lcmv")
@@ -189,6 +202,12 @@ GEOMETRY_PAIR_SPECS: Final[tuple[tuple[str, tuple[str, ...], tuple[str, ...]], .
 # Sequential-sampling latent models and figure export formats
 LATENT_MODELS: Final[tuple[str, ...]] = ("urgency", "urgency_logodds")
 URGENCY_MODEL: Final[str] = "urgency"
+# Columns of the model predictions per trial and their names in the joined trial table.
+SSM_PREDICTION_COLUMNS: Final[dict[str, str]] = {
+    "criterion_at_decision": "criterion_at_decision",
+    "decision_variable_at_decision": "filtered_evidence_at_decision",
+    "predicted_accuracy": "predicted_accuracy",
+}
 FIGURE_FORMATS: Final[tuple[str, ...]] = (".pdf", ".png")
 
 # Robust dispersion scaling (Gaussian-consistent MAD factor)
@@ -211,8 +230,8 @@ ROBUSTNESS_CELLS: Final[tuple[str, ...]] = (
 )
 STATE_SPACE_CELLS: Final[tuple[str, ...]] = (DEFAULT_STATE_SPACE_CELL, *ROBUSTNESS_CELLS)
 # Cells with Fast - Slow at matched decision time, its checks, its per-bin table, the slopes on
-# log decision time before estimated commitment and before the press, and the figure of the
-# component named "urgency" by speed.
+# log decision time before estimated commitment and before the press. They use the component named
+# "urgency" in the main analysis and, in the other cells, the component that matches its loadings.
 FAST_SLOW_CELLS: Final[tuple[str, ...]] = (*FULL_STATE_SPACE_CELLS, "dss_induced")
 
 GLASSER_SECTIONS: Final[dict[str, tuple[str, ...]]] = {
@@ -306,20 +325,15 @@ URGENCY_MATCH_DRAWS: Final[int] = 100
 URGENCY_MATCH_MIN_TRIALS: Final[int] = 10
 URGENCY_SAME_RISE_COVERAGE: Final[float] = 0.90
 URGENCY_SAME_RISE_MAX_RATIO: Final[float] = 0.5
+URGENCY_SAME_RISE_CONTRASTS: Final[tuple[str, ...]] = ("right_minus_left", "easy_minus_misleading")
 # Window of the level before estimated commitment and before the press, and its table label.
 LEVEL_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)
+LEVEL_LOCKS: Final[tuple[str, ...]] = ("decision", "enter")
+PRE_MOVEMENT_WINDOW_S: Final[tuple[float, float]] = (-0.5, -0.15)
 LEVEL_WINDOW: Final[str] = "pre_500ms"
 COMMITMENT_SHIFT_S: Final[float] = 0.1
 COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)
 FIRST_TOKEN_S: Final[float] = 0.214
-TOWARD_CHOSEN_SET_QUERIES: Final[dict[str, str]] = {
-    "evidence_against_choice": "isCorrect == False and token_lead_at_decision_chosen < 0",
-    "correct": "isCorrect == True",
-    "evidence_for_choice": "isCorrect == False and token_lead_at_decision_chosen > 0",
-}
-TOWARD_CHOSEN_MIN_TRIALS: Final[int] = 8
-TOWARD_CHOSEN_CURVE_WINDOW_S: Final[tuple[float, float]] = (-1.5, 0.5)
-VISUAL_CHECK_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.5)
 CLASS_PATH_SMOOTH_S: Final[float] = 0.2
 SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_post200": (-1.0, 0.2),
@@ -334,27 +348,35 @@ LATERALIZATION_DT_SEED: Final[int] = 20261959
 PLANNED_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
     "M1_S1": GLASSER_SECTIONS["Somatosensory and Motor Cortex"],
     "PMd": ("6d", "6a", "6mp", "6ma", "6v", "6r"),
+    "superior_parietal": GLASSER_SECTIONS["Superior Parietal Cortex"],
+    "inferior_parietal": GLASSER_SECTIONS["Inferior Parietal Cortex"],
+    "visual": (
+        "V1", "V2", "V3", "V4", "V3A", "V3B", "V3CD", "V4t", "MT", "MST", "LO1", "LO2", "LO3",
+    ),
+    "dlPFC": GLASSER_SECTIONS["DorsoLateral Prefrontal Cortex"],
     "pre_SMA": ("SCEF", "8BM"),
     "mid_cingulate": ("24dv", "p24pr", "a24pr"),
     "ACC": ("a24", "p32", "d32", "a32pr", "p32pr"),
     "anterior_insula": ANTERIOR_INSULA_STEMS,
-    "visual": (
-        "V1", "V2", "V3", "V4", "V3A", "V3B", "V3CD", "V4t", "MT", "MST", "LO1", "LO2", "LO3",
-    ),
 }
 MOTOR_BETA_ROIS: Final[tuple[str, ...]] = ("M1_S1", "PMd")
+# Contrasts averaged before estimated commitment: side of the chosen hand, and side with more
+# tokens at commitment.
+LEVEL_FRAMES: Final[tuple[str, ...]] = ("choice", "evidence_window")
 # (frame, band, cortical region) curves correlated with every replicated component; the first
 # decides the lateralization term of the "choice" naming test, the others are descriptive.
 ALIGNMENT_ROIS: Final[tuple[tuple[str, str, str], ...]] = (
     ("choice", "beta", "M1_S1"),
     ("choice", "beta", "PMd"),
-    ("evidence_window", "alpha", "visual"),
+    *(("evidence_window", "alpha", roi) for roi in PLANNED_ROI_STEMS),
     ("token_by_token", "alpha", "visual"),
 )
 
-# "Evidence" naming test: cross-validated fit of single-trial scores by evidence-signal
-# regressors over a window before estimated commitment, at model-to-MEG lags.
+# "Evidence" naming test (per-sample OLS slopes over time) and held-out R2 signal comparison
+# over windows before estimated commitment.
 EVIDENCE_SEED: Final[int] = 20261709
+EVIDENCE_SLOPE_SEED: Final[int] = 20261759
+EVIDENCE_SLOPE_SCOPES: Final[tuple[str, ...]] = ("all", "chosen_right", "chosen_left")
 EVIDENCE_WINDOW_S: Final[tuple[float, float]] = (-0.8, 0.0)
 # Table labels of the windows the evidence-signal R2 is averaged over: the planned one and 0.5 s.
 EVIDENCE_MAIN_WINDOW: Final[str] = "{:+.1f},{:+.1f}".format(*EVIDENCE_WINDOW_S)
@@ -382,4 +404,44 @@ COMMIT_SCALARS: Final[dict[str, str]] = {
     "e_logodds": "urgency_logodds_filtered_evidence_at_decision",
     "spd": "spd",
 }
-DECILE_COUNT: Final[int] = 10
+# Model time course and commitment-sample index of the same values at a shifted commitment.
+COMMIT_LATENTS: Final[dict[str, tuple[str, str]]] = {
+    "e_filt": ("urgency_filtered_evidence_correct", "urgency_commit_index"),
+    "e_logodds": ("urgency_logodds_filtered_evidence_correct", "urgency_logodds_commit_index"),
+}
+
+# Trajectory geometry, run-level tonic baselines, feedback responses, and pre-press DT.
+GEOMETRY_SEPARATION_CONTRASTS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("fast_choice_minus_slow_choice", "fast-right_vs_fast-left", "slow-right_vs_slow-left"),
+    ("fast_vs_slow_minus_right_vs_left", "fast_vs_slow", "right_vs_left"),
+)
+GEOMETRY_STATS_SEED: Final[int] = 20261609
+FAMILYWISE_AUC_SEED: Final[int] = 20261659
+TONIC_SEED: Final[int] = 20261809
+FEEDBACK_SEED: Final[int] = 20262009
+PREPRESS_DT_SEED: Final[int] = 20262059
+DECISIVE_TOKEN_SEED: Final[int] = 20262069
+OPERCULUM_CONTROL_STEMS: Final[tuple[str, ...]] = ("FOP4", "FOP5")
+REGIONAL_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
+    **PLANNED_ROI_STEMS,
+    "operculum_control": OPERCULUM_CONTROL_STEMS,
+}
+FRONTAL_THETA_ROI_STEMS: Final[tuple[str, ...]] = (
+    *PLANNED_ROI_STEMS["pre_SMA"],
+    *PLANNED_ROI_STEMS["mid_cingulate"],
+    *PLANNED_ROI_STEMS["ACC"],
+)
+FEEDBACK_CLUSTER_WINDOW_S: Final[tuple[float, float]] = (0.0, 1.0)
+FEEDBACK_SCALAR_WINDOW_S: Final[tuple[float, float]] = (0.2, 0.7)
+FEEDBACK_CURVE_WINDOW_S: Final[tuple[float, float]] = (-0.5, 1.5)
+PREPRESS_DT_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.0)
+DECISIVE_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-1.0, 1.0)
+DECISIVE_TOKEN_SCALAR_WINDOW_S: Final[tuple[float, float]] = (0.0, 0.5)
+DECISIVE_TOKEN_MIN_TRIALS: Final[int] = 10
+# Eye-movement (EOG) and occipital-rim muscle signals kept next to the source power.
+SENTINEL_EOG_BAND_HZ: Final[tuple[float, float]] = (1.0, 40.0)
+SENTINEL_RIM_BANDS_HZ: Final[dict[str, tuple[float, float]]] = {
+    "rim_65_100": CLEANING_HIGH_FREQ_BAND_HZ,
+    "rim_110_140": MUSCLE_BAND_HZ,
+}
+SENTINEL_NAMES: Final[tuple[str, ...]] = ("veog", "heog", *SENTINEL_RIM_BANDS_HZ)

@@ -553,6 +553,10 @@ class StateSpaceLayout:
     def trial_summary(self) -> Path:
         return self.output_root / "trial_tables" / "summary.tsv"
 
+    def sentinels(self, *, subject: str, stream: str) -> Path:
+        sub = normalize_subject_id(subject)
+        return self.output_root / "sentinels" / f"sub-{sub}_proc-{stream}_sentinels.h5"
+
     def pca_band(self, *, band: str) -> Path:
         return self.output_root / "pca" / f"band-{band}_pca.h5"
 
