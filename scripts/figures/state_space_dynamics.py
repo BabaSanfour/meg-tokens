@@ -257,14 +257,14 @@ def visual_stimulus_lateralization_figure(
     """Visual-cortex alpha power opposite minus on the side with more tokens at commitment.
 
     (a) Curve around estimated commitment with its clusters against zero; (b) correlation of this
-    curve with the matching contrast of every replicated component.
+    curve with the matching contrast of every replicated component, up to commitment.
     """
     curves, summary, alignment = (
         load_table(layout.table("lateralization", name))
         for name in (
             "planned_roi_curves.tsv",
             "planned_roi_summary.tsv",
-            "lateralization_vs_pc_corr.tsv",
+            "lateralization_vs_pc_corr_pre_commitment.tsv",
         )
     )
     visual = {"frame": "evidence_window", "roi_group": "visual"}
@@ -279,7 +279,7 @@ def visual_stimulus_lateralization_figure(
         clusters = ss_plot.filter_rows(summary, **terms)
         ss_plot.draw_cluster_bars(ax_a, clusters, {"balanced_vs_zero": style.INK})
         ss_plot.plot_forest(ax_b, rows, labels, "mean_r")
-        ax_b.set_xlabel("Correlation with visual α contra − ipsi (r)")
+        ax_b.set_xlabel("Visual α contra − ipsi correlation (r)")
         for ax, text in zip((ax_a, ax_b), "ab"):
             style.letter(ax, text)
         style.legend_row(fig, [("", CONTRA_IPSI_LEGEND)], y=0.035, x=0.075)
