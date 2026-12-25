@@ -577,7 +577,7 @@ def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
             row[0].set_ylabel(f"{style.ROI_LABELS[roi]}\n{name} (dB)")
         for ax, period in zip(grid[0], periods, strict=True):
             label = style.CHOICE_EVIDENCE_PERIOD_LABELS[period].replace("\n", " ")
-            ax.set_title(label, loc="center", fontsize=7, color=style.INK)
+            ax.set_title(label, loc="center", color="black")
         for ax in grid[-1]:
             ax.set_xlabel("Time from token (s)")
         lower = fig.subplots(
@@ -605,7 +605,6 @@ def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
             "Averaging window",
         )
         style.legend_row(fig, [("", [window])], y=0.02, x=0.35)
-        style.harmonize_text(fig)
         return style.save_panel(fig, out, "token_response")
 
 
