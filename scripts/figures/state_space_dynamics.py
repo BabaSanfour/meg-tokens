@@ -48,7 +48,7 @@ def separation_figure(
     for keys, name in ((levels, "urgency"), (gaps, "choice")):
         keep = ss_plot.filter_rows(primary, candidate_label=name)[["band", "component"]]
         named = named.merge(keep.set_axis(keys, axis=1), on=keys)
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig, axes = style.figure_grid(
             1, 1 + (not urg.empty) + (not named.empty), panel_height_in=2.9
         )
@@ -78,7 +78,7 @@ def separation_figure(
                     curves.append((m, line_style))
             ss_plot.plot_condition_curves(ax, times, curves)
             ax.set(title=title, xlabel="Time (s)", ylabel="Score (a.u.)")
-            ax.legend(ncols=2, fontsize=5)
+            ax.legend(ncols=2)
         ax = next(panels)
         finite = np.abs(slopes[np.isfinite(slopes)])
         lim = (np.percentile(finite, 98) if finite.size else 0.0) or 1.0
@@ -115,8 +115,8 @@ def class_paths_figure(
         span = int(round(smooth_s / np.median(np.diff(times))))
         if span > 1:
             paths = uniform_filter1d(paths, span, axis=1, mode="nearest")
-        with style.paper_style():
-            fig = plt.figure(figsize=(4.7, 4.2))
+        with style.meg_style():
+            fig = plt.figure(figsize=(4.7, 4.2), layout="none")
             ax = fig.add_axes((0.02, 0.16, 0.92, 0.80), projection="3d", computed_zorder=False)
             limits = [np.zeros((1, 3))]
             z = zip(
@@ -170,7 +170,7 @@ def class_paths_figure(
                 ({"lw": 0, "marker": m, "color": style.INK}, n)
                 for m, n in (("s", "Origin"), ("o", "Commitment"), ("D", "Press"))
             ]
-            style.legend_row(fig, [("Class", cls_k), ("Choice", sd_k)], y=0.08)
+            style.legend_row(fig, [("", cls_k), ("", sd_k)], y=0.08)
             style.legend_row(fig, [("", ev_k)], y=0.04)
             stem = "class_paths_3d" + (f"_{row.band}" if len(axes) > 1 else "")
             written.extend(style.save_panel(fig, out, stem))
@@ -208,8 +208,8 @@ def choice_lateralization_figure(
         )
     )
     rois = list(const.PLANNED_ROI_STEMS)
-    with style.paper_style():
-        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 128 / 25.4))
+    with style.meg_style():
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 128 / 25.4), layout="none")
         views = [fig.add_axes((0.0, bottom, 0.235, 0.21)) for bottom in (0.755, 0.55)]
         pairs = ss_plot.filter_rows(level_pairs, band="beta")
         passed = pairs.loc[pairs["q_fdr"].lt(const.FDR_ALPHA)].set_index("pair")["mean_diff_db"]
@@ -264,7 +264,6 @@ def choice_lateralization_figure(
         style.letter(views[0], "a", grid[0, 0])
         style.letter(grid[0, 0], "b")
         style.letter(lower[0], "c")
-        style.harmonize_text(fig)
         return style.save_panel(fig, out, "choice_lateralization")
 
 
@@ -274,7 +273,7 @@ def motor_beta_by_dt_figure(layout: Layout, out: Path):
     rois = ss_plot.filter_rows(
         load_table(layout.table("lateralization", "commit_power_vs_dt_rois.tsv")), band="beta"
     )
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig, axes = style.figure_grid(1, 3, panel_height_in=3.2)
         for ax, roi in zip(axes[0], const.MOTOR_BETA_ROIS):
             for (m, lk), rows in ss_plot.filter_rows(bins, roi_group=roi).groupby(
@@ -291,7 +290,7 @@ def motor_beta_by_dt_figure(layout: Layout, out: Path):
             ax.set(
                 title=style.ROI_LABELS[roi], xlabel="Decision time (s)", ylabel="Beta power (dB)"
             )
-        axes[0, 0].legend(fontsize=5)
+        axes[0, 0].legend()
         labels = [
             f"{style.ROI_LABELS[r.roi_group]} · {style.HEMISPHERE_LABELS[r.hemisphere_measure]}"
             f" · {style.LOCK_LABELS[r.lock]}"
@@ -316,8 +315,8 @@ def choice_by_dt_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list
     for (band, comp), tests in groups:
         sub = ss_plot.filter_rows(slopes, band=band, component=comp)
         wide = sub.pivot(index="subject", columns="outcome", values="beta_log_dt")
-        with style.paper_style():
-            fig = plt.figure(figsize=(4.7, 2.2))
+        with style.meg_style():
+            fig = plt.figure(figsize=(4.7, 2.2), layout="none")
             ax_a = fig.add_axes((0.12, 0.26, 0.47, 0.68))
             ax_b = fig.add_axes((0.73, 0.26, 0.25, 0.68))
             ss_plot.plot_matched_bin_lines(
@@ -335,8 +334,7 @@ def choice_by_dt_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list
             )
             style.letter(ax_a, "a")
             style.letter(ax_b, "b")
-            style.legend_row(fig, [("Speed", ss_plot.speed_legend_entries())], y=0.04, x=0.12)
-            style.harmonize_text(fig)
+            style.legend_row(fig, [("", ss_plot.speed_legend_entries())], y=0.04, x=0.12)
         stem = "choice_commit_vs_dt" + (f"_{band}_pc{comp}" if len(groups) > 1 else "")
         written.extend(style.save_panel(fig, out, stem))
     return written
@@ -356,7 +354,7 @@ def half_peak_latency_figure(layout: Layout, out: Path):
         return []
     rois, bands = list(const.PLANNED_ROI_STEMS), list(const.BAND_NAMES)
     sz = (style.WIDTH_DOUBLE_IN, 1.05 * len(rois) + 0.5)
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig, axes = plt.subplots(len(rois), len(bands), sharex=True, sharey=True, figsize=sz)
         for row_i, roi in enumerate(rois):
             frame = "evidence_window" if roi == "visual" else "choice"
@@ -382,9 +380,8 @@ def half_peak_latency_figure(layout: Layout, out: Path):
                     )
                     ax.set_ylabel(lbl)
                 ax.label_outer()
-        fs = plt.rcParams["axes.labelsize"]
-        fig.supxlabel("Mean decision time (s)", fontsize=fs)
-        fig.supylabel("Half-peak latency before commitment (s)", fontsize=fs)
+        fig.supxlabel("Mean decision time (s)")
+        fig.supylabel("Half-peak latency before commitment (s)")
         return style.save_panel(fig, out, "lateralization_half_peak_vs_dt")
 
 

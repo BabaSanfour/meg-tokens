@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Final, Iterator, Literal, Mapping, Sequence
 
 from coco_pipe.viz.base import panel_letter
+from coco_pipe.viz.theme import coco_theme
 from matplotlib import colormaps
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -422,37 +423,21 @@ def significance_marker(p: float | None) -> str:
     return "n.s."
 
 
-PAPER_PANEL_RC: Final[dict[str, object]] = {
-    **PUBLICATION_RC,
-    "font.sans-serif": ["Arial", "Liberation Sans", "Helvetica", "DejaVu Sans"],
-    "font.size": 7.0,
-    "figure.labelsize": 7.0,
-    "axes.labelsize": 7.0,
-    "axes.titlesize": 7.0,
+# Added to the "journal" theme of coco-pipe in every MEG figure.
+MEG_RC: Final[dict[str, object]] = {
     "axes.titlelocation": "left",
-    "text.color": INK,
-    "axes.labelcolor": INK,
-    "xtick.color": INK,
-    "ytick.color": INK,
-    "axes.titlecolor": INK,
-    "axes.titleweight": "normal",
     "axes.titlepad": 4.0,
-    "xtick.labelsize": 7.0,
-    "ytick.labelsize": 7.0,
-    "legend.fontsize": 7.0,
-    "legend.frameon": False,
-    "axes.linewidth": 0.6,
-    "lines.linewidth": 1.1,
-    "lines.markersize": 3.0,
-    "axes.unicode_minus": True,
-    "savefig.dpi": SAVEFIG_DPI,
+    "xtick.major.size": 0,
+    "ytick.major.size": 0,
+    "figure.constrained_layout.use": True,
+    "savefig.bbox": "tight",
 }
 
 
 @contextmanager
-def apply_paper_panel_style() -> Iterator[None]:
-    """Scoped Nature-style rcParams for standalone MEG panels."""
-    with plt.rc_context(PAPER_PANEL_RC):
+def meg_style() -> Iterator[None]:
+    """Style of every MEG figure: the "journal" theme, all text 7 pt and black."""
+    with coco_theme("journal"), plt.rc_context(MEG_RC):
         yield
 
 
@@ -470,7 +455,7 @@ def save_panel(
     png_path = out / f"{stem}.png"
     # Saving must not switch the automatic layout on for a figure whose panels are placed by hand.
     automatic = {"figure.constrained_layout.use": fig.get_layout_engine() is not None}
-    with apply_paper_panel_style(), plt.rc_context(automatic):
+    with meg_style(), plt.rc_context(automatic):
         fig.savefig(pdf_path, dpi=SAVEFIG_DPI)
         fig.savefig(png_path, dpi=PNG_DPI)
     if close:
