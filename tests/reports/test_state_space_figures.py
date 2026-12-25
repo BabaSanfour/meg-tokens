@@ -27,11 +27,9 @@ EXPECTED_PDF_STEMS = {
     "separation_vs_level",
     "class_paths_3d",
     "evidence_slope_timecourses",
-    "filtered_evidence_vs_success_probability",
     "motor_choice_lateralization",
     "motor_beta_commit_vs_dt",
     "choice_commit_vs_dt",
-    "evidence_lag_profiles",
     "visual_stimulus_lateralization",
     "lateralization_half_peak_vs_dt",
     "commit_power_vs_dt_maps",
@@ -99,44 +97,6 @@ def _write_synthetic_steps(
         summary.to_csv(cell_steps.pca_summary(), sep="\t", index=False)
         for band in C.BAND_NAMES:
             write_h5(cell_steps.pca_replication(band=band), split_half, {"band": band})
-
-
-def _write_evidence_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
-    ev_checks = (
-        ("e_filt_at_commit", "spd_at_commit"),
-        ("e_filt_at_commit", "e_logodds_at_commit"),
-        ("e_filt_unit_gain", "spd_pooled"),
-    )
-    tables = {
-        "cv_r2_comparison.tsv": (
-            [
-                "band",
-                "target",
-                "target_type",
-                "window",
-                "model_a",
-                "model_b",
-                "mean_delta_r2",
-                "ci95_low",
-                "ci95_high",
-                "q_fdr",
-            ],
-            [
-                ("beta", tgt, tt, w, a, b, 0.5, 0.3, 0.7, 0.01)
-                for (tgt, tt), w, (a, b) in product(
-                    (("PC3", "component"), ("visual", "roi")),
-                    (C.EVIDENCE_MAIN_WINDOW, C.EVIDENCE_LEVEL_WINDOW),
-                    (*C.EVIDENCE_CONTRASTS, *ev_checks),
-                )
-            ],
-        ),
-        "collinearity_vif.tsv": (
-            ["condition", "trial_class", "lag_ms", "mean_vif_efilt"],
-            [(s, c, lg, 1.5) for s, c, lg in product(C.TASK_CONDITIONS, C.TRIAL_CLASSES, (0, 50))],
-        ),
-    }
-    for filename, (cols, rows) in tables.items():
-        save_table(layout.table("evidence_regressors", filename), pd.DataFrame(rows, columns=cols))
 
 
 _LAT_BASE = ("band", "frame", "roi_group", "lock")
@@ -232,7 +192,6 @@ def test_every_figure_is_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             save_table(layout.table(*f"{path}.tsv".split("/")), val)
         else:
             write_h5(layout.table(*path.split("/")), val, {"cell": "dss_sloreta"})
-    _write_evidence_figure_tables(layout)
     _write_lateralization_figure_tables(layout)
     _write_commit_dt_figure_tables(layout)
     rr_lh = np.array([[-2.0, 0, 0], [-1.0, 1, 0], [-1.0, 0, 1], [-2.0, 1, 1]])
