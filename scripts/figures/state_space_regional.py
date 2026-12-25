@@ -997,7 +997,7 @@ def _band_forest_row(
         _plot_grouped_forest(ax, rows, keys, labels, key_col, contrasts, show_ylabels=ax is axes[0])
         ax.set_title(style.BAND_SYMBOLS[band])
     axes[len(axes) // 2].set_xlabel(xlabel)
-    style.panel_label(axes[0], letter, offset_points=(-20.0, 6.0))
+    style.letter(axes[0], letter)
 
 
 def _pretrial_composite_figure(
@@ -1021,7 +1021,7 @@ def _pretrial_composite_figure(
     roi_keys, sent_keys = list(const.REGIONAL_ROI_STEMS), list(const.PRETRIAL_SENTINEL_NAMES)
     mid_keys, mid_labels, mid_key_col, mid_xlabel, mid_contrasts = mid_spec
     ratios = [*([0.62] * n_bands), 0.2, 2.8, 0.2 * len(mid_keys) + 0.75, 1.85]
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig = plt.figure(figsize=(7.2, sum(ratios)))
         gs = fig.add_gridspec(len(ratios), 20, height_ratios=ratios)
         views = np.array(
@@ -1032,7 +1032,7 @@ def _pretrial_composite_figure(
         )
         rows = ss_plot.cluster_map_rows(maps, "target", "mean_beta", _band_groups())
         surface.render_surface_rows(fig, views, rows, surfaces, sources, map_label)
-        style.panel_label(views[0, 0], "a", offset_points=(-20.0, 6.0))
+        style.letter(views[0, 0], "a")
         ax_key = fig.add_subplot(gs[n_bands, :])
         ax_key.axis("off")
         key = [
@@ -1047,7 +1047,7 @@ def _pretrial_composite_figure(
             )
             for c in contrasts
         ]
-        ax_key.legend(handles=key, frameon=False, ncols=len(key), loc="center")
+        ax_key.legend(handles=key, ncols=len(key), loc="center")
         _band_forest_row(
             fig,
             gs,
@@ -1067,7 +1067,7 @@ def _pretrial_composite_figure(
             ax_mid = fig.add_subplot(gs[n_bands + 2, :])
             _plot_grouped_forest(ax_mid, *mid_args)
             ax_mid.set_xlabel(mid_xlabel)
-            style.panel_label(ax_mid, "c", offset_points=(-20.0, 6.0))
+            style.letter(ax_mid, "c")
         ax_sent = fig.add_subplot(gs[n_bands + 3, :])
         _plot_grouped_forest(
             ax_sent,
@@ -1080,7 +1080,7 @@ def _pretrial_composite_figure(
             ci=False,
         )
         ax_sent.set(xlabel=r"Effect size (Cohen's $d_z$)", title="Eye and muscle signals")
-        style.panel_label(ax_sent, "d", offset_points=(-20.0, 6.0))
+        style.letter(ax_sent, "d")
         return style.save_panel(fig, out, stem)
 
 
@@ -1271,7 +1271,7 @@ def responder_associations_figure(layout: Layout, out: Path) -> tuple[Path, Path
     conf = ss_plot.load_rows(layout.table("individual_diffs", "confirmatory_correlations.tsv"))
     n_rows = len(const.INDIVIDUAL_DIFFS_TARGETS)
     n_cols = len(const.INDIVIDUAL_DIFFS_PREDICTORS)
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig = plt.figure(figsize=(7.2, 6.2))
         gs = fig.add_gridspec(n_rows, n_cols)
         for r_i, tgt in enumerate(const.INDIVIDUAL_DIFFS_TARGETS):
@@ -1287,7 +1287,7 @@ def responder_associations_figure(layout: Layout, out: Path) -> tuple[Path, Path
                     is_left=c_i == 0,
                 )
                 if c_i == 0:
-                    style.panel_label(ax, chr(ord("a") + r_i), offset_points=(-34.0, 12.0))
+                    style.letter(ax, chr(ord("a") + r_i))
         return style.save_panel(fig, out, "responder_associations")
 
 
