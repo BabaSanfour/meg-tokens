@@ -537,8 +537,8 @@ def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
         layout.table("token_kernels", "regional_token_response.tsv"), band="beta"
     )
     periods, rois = const.CHOICE_EVIDENCE_PERIODS, list(const.PLANNED_ROI_STEMS)
-    with style.paper_style():
-        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 145 / 25.4))
+    with style.meg_style():
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 145 / 25.4), layout="none")
         views = [fig.add_axes((0.0, bottom, 0.235, 0.19)) for bottom in (0.755, 0.57)]
         pairs = ss_plot.filter_rows(means, representation="pair_180", period_or_contrast="pre")
         passed = pairs.loc[pairs["q_fdr"].lt(const.FDR_ALPHA)].set_index("target")["mean_beta"]
@@ -573,7 +573,7 @@ def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
             row[0].set_ylabel(f"{style.ROI_LABELS[roi]}\n{name} (dB)")
         for ax, period in zip(grid[0], periods, strict=True):
             label = style.CHOICE_EVIDENCE_PERIOD_LABELS[period].replace("\n", " ")
-            ax.set_title(label, loc="center", color="black")
+            ax.set_title(label, loc="center")
         for ax in grid[-1]:
             ax.set_xlabel("Time from token (s)")
         lower = fig.subplots(
@@ -602,7 +602,7 @@ def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
 def sentinel_token_kernels_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
     """Standalone eye-movement and occipital-rim muscle sentinel token kernels."""
     sentinels = ss_plot.load_rows(layout.table("token_kernels", "sentinel_kernels.tsv"))
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig, axes = plt.subplots(1, len(const.SENTINEL_NAMES), figsize=(7.2, 2.3), sharex=True)
         for col, name in enumerate(const.SENTINEL_NAMES):
             ax = axes[col]
@@ -614,7 +614,7 @@ def sentinel_token_kernels_figure(layout: Layout, out: Path) -> tuple[Path, Path
             if col == 0:
                 ax.set_ylabel("Sentinel token slope")
                 if ax.get_legend_handles_labels()[0]:
-                    ax.legend(frameon=False, fontsize=4.8)
+                    ax.legend()
         return style.save_panel(fig, out, "sentinel_token_kernels")
 
 
@@ -667,7 +667,7 @@ def commitment_timing_scatter_figure(layout: Layout, out: Path) -> tuple[Path, P
         null_slope=0.0,
     )
     ref_lines = ((0.0, style.INK_MUTED, "--"), (-1.0, style.INK_GREY, ":"))
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig = plt.figure(figsize=(7.2, 5.2))
         gs = fig.add_gridspec(2, 6, height_ratios=(1.0, 1.35))
         ax0 = None
@@ -679,8 +679,8 @@ def commitment_timing_scatter_figure(layout: Layout, out: Path) -> tuple[Path, P
             if col == 0:
                 ax.set_ylabel("Curve lag on press lock (s)")
                 if ax.get_legend_handles_labels()[0]:
-                    ax.legend(frameon=False, fontsize=5.0)
-                style.panel_label(ax, "a", offset_points=(-20.0, 6.0))
+                    ax.legend()
+                style.letter(ax, "a")
         ax_roi = fig.add_subplot(gs[1, 0:3])
         roi_shown = rois_df.loc[rois_df["slope"].notna()] if not rois_df.empty else rois_df
         roi_labels = [
@@ -699,7 +699,7 @@ def commitment_timing_scatter_figure(layout: Layout, out: Path) -> tuple[Path, P
             ref_lines=ref_lines,
         )
         ax_roi.set(xlabel="Lag vs baseline slope (s/s)", title="Regions of interest")
-        style.panel_label(ax_roi, "b", offset_points=(-20.0, 6.0))
+        style.letter(ax_roi, "b")
         ax_pc = fig.add_subplot(gs[1, 3:6])
         pc_shown = pcs_df.loc[pcs_df["slope"].notna()] if not pcs_df.empty else pcs_df
         pc_labels = [
@@ -717,7 +717,7 @@ def commitment_timing_scatter_figure(layout: Layout, out: Path) -> tuple[Path, P
             ref_lines=ref_lines,
         )
         ax_pc.set(xlabel="Lag vs baseline slope (s/s)", title="Replicated PCs")
-        style.panel_label(ax_pc, "c", offset_points=(-20.0, 6.0))
+        style.letter(ax_pc, "c")
         return style.save_panel(fig, out, "commitment_timing_scatter")
 
 
@@ -789,9 +789,9 @@ def choice_evidence_tests_figure(
         for table in ("curves", "participants", "tests")
     )
     periods, labels = const.TOKEN_RESPONSE_PERIODS, style.TOKEN_RESPONSE_LABELS
-    with style.paper_style():
+    with style.meg_style():
         height_mm = 48 * len(pairs) + 4
-        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, height_mm / 25.4))
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, height_mm / 25.4), layout="none")
         # Panel boxes in mm: (left, width) of each column; rows from the top.
         columns = ((14, 46), (76, 46), (139, 43))
         axes = np.array(
@@ -843,7 +843,6 @@ def choice_evidence_tests_figure(
             ax.set_xlabel("Time from token (s)")
         for ax, text in zip(axes.flat, "abcdef"):
             style.letter(ax, text)
-        style.harmonize_text(fig)
         return style.save_panel(fig, out, "choice_evidence_tests")
 
 
@@ -870,7 +869,7 @@ def choice_evidence_periods_figure(
     )
     periods = const.CHOICE_EVIDENCE_PERIODS
     labels = [style.CHOICE_EVIDENCE_PERIOD_LABELS[period] for period in periods]
-    with style.apply_paper_panel_style():
+    with style.meg_style():
         fig, axes = plt.subplots(
             len(pairs),
             len(periods) + 1,
