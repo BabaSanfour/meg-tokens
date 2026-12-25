@@ -156,7 +156,6 @@ ERROR_CHOSEN_SIDE_QUERIES: Final[dict[str, str]] = {
 STREAMS: Final[tuple[str, ...]] = ("dss", "ica")
 DEFAULT_STREAM: Final[str] = "dss"
 
-SOURCE_METHODS: Final[tuple[str, ...]] = ("sloreta", "lcmv")
 POWER_VARIANT_INDUCED: Final[str] = "induced"
 POWER_VARIANT_LCMV: Final[str] = "lcmv"
 STATE_SPACE_SOURCE_SPECS: Final[tuple[str, ...]] = ("sloreta", "induced", "lcmv")

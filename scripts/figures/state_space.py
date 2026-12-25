@@ -673,7 +673,6 @@ def render_figures(
             written += fifths_figure(layout, steps, naming, out, lock)
         written += urgency_fast_slow_figure(layout, out)
         written += urgency_checks_figure(layout, out, pool)
-        written += dyn.secondary_passers_figure(naming, out)
         written += dyn.separation_figure(layout, steps, naming, out, press_s)
         written += dyn.class_paths_figure(layout, out, base, smooth_s=smooth_s)
         if named_choice:

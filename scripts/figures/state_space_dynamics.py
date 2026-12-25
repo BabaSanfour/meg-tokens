@@ -517,28 +517,6 @@ def choice_by_dt_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list
     return written
 
 
-def secondary_passers_figure(naming: pd.DataFrame, out: Path):
-    rows = naming.loc[naming["gate_status"].isin(("primary", "secondary_passer"))].sort_values(
-        ["candidate_label", "band", "rank_among_passers"]
-    )
-    if rows.empty:
-        return []
-    labels = [
-        f'{ss_plot.component_name(r.band, r.component)} · "{r.candidate_label}"'
-        for r in rows.itertuples()
-    ]
-    with style.apply_paper_panel_style():
-        fig, axs = style.figure_grid(1, 1, panel_height_in=0.24 * len(rows) + 0.75)
-        ax = axs[0, 0]
-        y = np.arange(len(rows))
-        colors = np.where(rows["gate_status"].eq("primary"), style.INK, style.SURFACE)
-        ax.scatter(rows["rank_among_passers"], y, facecolor=colors, edgecolor=style.INK)
-        ax.set(yticks=y, yticklabels=labels, xlabel="Rank within band and naming test")
-        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
-        ax.invert_yaxis()
-        return style.save_panel(fig, out, "secondary_passers")
-
-
 def evidence_lag_figure(layout: Layout, naming: pd.DataFrame, out: Path):
     cv = ss_plot.filter_rows(
         load_table(layout.table("evidence_regressors", "single_regressor_cv_r2.tsv")),
