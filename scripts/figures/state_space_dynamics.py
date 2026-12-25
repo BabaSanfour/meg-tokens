@@ -5,8 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from coco_pipe.dim_reduction import apply_pca_score_baseline, window_mask
-from coco_pipe.viz.base import plot_line
+from coco_pipe.dim_reduction import apply_pca_score_baseline
 from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
@@ -16,7 +15,6 @@ import numpy as np
 import pandas as pd
 from scipy.ndimage import uniform_filter1d
 
-from meg_tokens.behavior.math.inference import t_confidence_interval
 from meg_tokens.core import constants as const
 from meg_tokens.io import (
     StateSpaceAnalysisLayout as Layout,
@@ -539,134 +537,6 @@ def secondary_passers_figure(naming: pd.DataFrame, out: Path):
         ax.xaxis.set_major_locator(MaxNLocator(integer=True))
         ax.invert_yaxis()
         return style.save_panel(fig, out, "secondary_passers")
-
-
-def _draw_visual_check_row(
-    view,
-    band: str,
-    comp: int,
-    naming: pd.DataFrame,
-    parcels: pd.DataFrame,
-    sources: list[str],
-    anatomy: pd.DataFrame,
-    deciles: pd.DataFrame,
-    pca_band: dict,
-    surfaces,
-) -> None:
-    title, sign = ss_plot.component_label(naming, band, comp)
-    w = ss_plot.filter_rows(parcels, band=band, component=comp).set_index("source")["weight"]
-    surface.side_view(view[0], surfaces, surface.top_signed(sign * w.reindex(sources)), "lh")
-    sections = ss_plot.filter_rows(anatomy, band=band, component=comp).nlargest(
-        const.TOP_ANAT_SECTIONS_K, "weight_sq_share"
-    )["region_group"]
-    lines = [style.GLASSER_SECTION_LABELS.get(name, name) for name in sections]
-    view[0].set_title(title + "\n" + "\n".join(lines))
-    enter = pca_band["projections"]["enter"]
-    t = enter["times"]
-    keep = window_mask(t, const.VISUAL_CHECK_WINDOW_S, tol=const.WINDOW_TOL_S)
-    means = sign * np.nanmean(enter["class12_scores"][:, :, :, comp - 1], axis=0)
-    for name, vals in zip(enter["class12_names"], means, strict=True):
-        _, cls, side = name.split("-")
-        view[1].plot(
-            t[keep],
-            vals[keep],
-            color=style.TRIAL_CLASS_COLORS[cls],
-            ls=style.SIDE_LINESTYLES[side],
-        )
-    specs = (
-        ("enter", "fit_scores", pca_band["fit_groups"], style.INK, "-", "Press"),
-        ("decision", "fit_scores", pca_band["fit_groups"], style.INK, "--", "Commitment"),
-        (
-            "enter",
-            "err_ch_scores",
-            enter["err_ch_names"],
-            style.OUTCOME_COLORS["error"],
-            "-",
-            "Errors · press",
-        ),
-    )
-    for lock, key, lbls, color, ls, label in specs:
-        grp = pca_band["projections"][lock]
-        scores = sign * grp[key][:, :, :, comp - 1]
-        right, left = (
-            np.nanmean(scores[:, [n.endswith(s) for n in lbls]], 1) for s in const.SIDE_LABELS
-        )
-        diff = right - left
-        lo, hi = np.array([t_confidence_interval(col) for col in diff.T]).T
-        times = grp["times"]
-        mean = np.nanmean(diff, axis=0)
-        plot_line(
-            times,
-            mean,
-            np.stack([mean - lo, hi - mean]),
-            color=color,
-            linestyle=ls,
-            linewidth=None,
-            band_alpha=style.CI_BAND_ALPHA,
-            label=label,
-            ax=view[2],
-        )
-    for reg, label in style.REGRESSOR_LABELS.items():
-        color = style.REGRESSOR_COLORS[reg]
-        for side in const.SIDE_LABELS:
-            d = ss_plot.filter_rows(
-                deciles, band=band, component=comp, regressor=reg, choice_side=side
-            ).sort_values("decile_idx")
-            view[3].plot(
-                d["mean_regressor_val"],
-                sign * d["mean_score"],
-                marker="o",
-                ms=2.2,
-                color=color,
-                ls=style.SIDE_LINESTYLES[side],
-                label=f"{label} · {side.title()}",
-            )
-
-
-def visual_check_figure(
-    layout: Layout, steps: Steps, naming: pd.DataFrame, out: Path, surfaces, parcels
-):
-    pairs = ss_plot.replicated_pairs(naming)
-    if not pairs:
-        return []
-    anatomy = load_table(layout.table("components", "anatomical_loadings.tsv"))
-    deciles = load_table(
-        layout.table("evidence_regressors", "single_regressor_decile_profiles.tsv")
-    )
-    sources = parcels["source"].drop_duplicates().tolist()
-    pca_by_band = {
-        band: read_pca_band(steps, band, locks=("enter", "decision"), load_basis=False)
-        for band in dict.fromkeys(band for band, _ in pairs)
-    }
-    with style.apply_paper_panel_style():
-        fig, axes = style.figure_grid(len(pairs), 4, panel_height_in=1.45)
-        for view, (band, comp) in zip(axes, pairs, strict=True):
-            _draw_visual_check_row(
-                view,
-                band,
-                comp,
-                naming,
-                parcels,
-                sources,
-                anatomy,
-                deciles,
-                pca_by_band[band],
-                surfaces,
-            )
-        for ax, title in zip(
-            axes[0, 1:], ("Press-locked classes", "Right − Left", "By decile within choice")
-        ):
-            ax.set_title(title)
-        axes[0, 2].legend(fontsize=5)
-        axes[0, 3].legend(fontsize=4.5)
-        for ax, label in zip(axes[-1, 1:], ("Time (s)", "Time (s)", "Regressor value")):
-            ax.set_xlabel(label)
-        result = style.save_panel(fig, out, "visual_check_sheet")
-    sheet = out / "visual_check_sheet.tsv"
-    if not sheet.is_file():
-        df = pd.DataFrame(pairs, columns=["band", "component"])
-        df.assign(visual_check_status="", visual_check_note="").to_csv(sheet, sep="\t", index=False)
-    return (*result, sheet)
 
 
 def evidence_lag_figure(layout: Layout, naming: pd.DataFrame, out: Path):
