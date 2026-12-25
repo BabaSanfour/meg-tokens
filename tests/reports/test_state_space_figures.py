@@ -40,7 +40,6 @@ EXPECTED_PDF_STEMS = {
     "motor_beta_commit_vs_dt",
     "choice_commit_vs_dt",
     "secondary_passers",
-    "visual_check_sheet",
     "evidence_lag_profiles",
     "visual_stimulus_lateralization",
     "lateralization_half_peak_vs_dt",
@@ -74,8 +73,6 @@ def _write_synthetic_steps(
         fit_scores=np.ones((4, 4, 11, 3)),
         class12_scores=np.ones((4, 12, 11, 3)),
         class12_names=np.array(C.TWELVE_CONDITIONS, "S"),
-        err_ch_scores=np.ones((4, 4, 11, 3)),
-        err_ch_names=np.array(list(C.ERROR_CHOSEN_SIDE_QUERIES), "S"),
         quintile_scores=np.ones((4, 10, 11, 3)),
         quintile_names=np.array(q_names, "S"),
         quintile_dt_ms=np.tile(np.linspace(600.0, 1400.0, 5), (4, 2)),
@@ -121,30 +118,12 @@ def _write_synthetic_steps(
 
 
 def _write_evidence_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
-    regs = ("e_filt_spatial", "spd_spatial")
     ev_checks = (
         ("e_filt_at_commit", "spd_at_commit"),
         ("e_filt_at_commit", "e_logodds_at_commit"),
         ("e_filt_unit_gain", "spd_pooled"),
     )
     tables = {
-        "single_regressor_decile_profiles.tsv": (
-            [
-                "band",
-                "component",
-                "regressor",
-                "choice_side",
-                "decile_idx",
-                "mean_regressor_val",
-                "mean_score",
-            ],
-            [
-                ("beta", c, r, sd, idx + 1, d - 1.0, d)
-                for c, r, sd, (idx, d) in product(
-                    (1, 2, 3), regs, C.SIDE_LABELS, enumerate((0.0, 1.0))
-                )
-            ],
-        ),
         "cv_r2_comparison.tsv": (
             [
                 "band",
@@ -290,7 +269,6 @@ def test_every_figure_is_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     written = render_figures(analysis_root, steps_root, subjects_dir=tmp_path)
 
     assert {p.stem for p in written if p.suffix == ".pdf"} == EXPECTED_PDF_STEMS
-    assert any(p.name == "visual_check_sheet.tsv" for p in written)
     assert all(p.is_file() for p in written)
 
 

@@ -172,6 +172,4 @@ __all__ = [
     "render_loading_views",
     "render_surface_rows",
     "save_surface_map",
-    "side_view",
-    "top_signed",
 ]
