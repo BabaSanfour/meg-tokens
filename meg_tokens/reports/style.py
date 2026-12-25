@@ -86,6 +86,7 @@ INK_LIGHT: Final[str] = "#bdbcb6"
 ZERO_LINE_COLOR: Final[str] = "#cccccc"
 COMMIT_SPAN_SHADE: Final[str] = "#e6e5e1"
 SURFACE: Final[str] = "#ffffff"
+CURVE_COLOR: Final[str] = "#34495e"  # a curve with no condition
 PARTICIPANT_COLOR: Final[str] = INK_LIGHT
 CI_BAND_ALPHA: Final[float] = 0.15
 LOADING_CMAP: Final = colormaps["RdBu_r"]
@@ -270,6 +271,7 @@ FEEDBACK_TEST_LABELS: Final[Mapping[str, str]] = {
     "error_minus_correct": "Error − Correct",
     "beta_spd": "Slope on success prob.",
 }
+TOKEN_RESPONSE_LABELS: Final[tuple[str, str]] = ("before commitment", "after press")
 EVENT_LINE: Final[Mapping[str, Any]] = {"color": INK_MUTED, "linestyle": ":", "linewidth": 0.7}
 COMMIT_TO_PRESS_SPAN: Final[Mapping[str, Any]] = {"color": INK_MUTED, "alpha": 0.15}
 ZERO_LINE: Final[Mapping[str, Any]] = {
@@ -277,6 +279,49 @@ ZERO_LINE: Final[Mapping[str, Any]] = {
     "linestyle": "-",
     "linewidth": 0.6,
 }
+CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
+    "pre": "Before\ncommitment",
+    "post_premove": "Commitment\nto press",
+    "after_press_slow": "After press\n(Slow)",
+}
+TOKEN_RESPONSE_COLUMN_LABELS: Final[Mapping[str, str]] = {
+    "pre": "before commitment",
+    "post_premove": "commitment to press",
+    "after_press_slow": "after press, Slow",
+    "pre_minus_post_premove": "before commitment −\ncommitment to press",
+}
+TOKEN_PERIOD_COLORS: Final[Mapping[str, str]] = {
+    "pre": "#0072b2",
+    "post": "#52514e",
+    "post_premove": "#d55e00",
+    "after_press_slow": "#009e73",
+}
+TOKEN_PERIOD_LABELS: Final[Mapping[str, str]] = {
+    "pre": "Before commitment",
+    "post": "After commitment",
+    "post_premove": "After commitment, until 150 ms before the press",
+    "after_press_slow": "After press (Slow)",
+}
+HAND_COLORS: Final[Mapping[str, str]] = {
+    "right": "#0072b2",
+    "left": "#d55e00",
+    "right_minus_left": "#52514e",
+}
+HAND_LABELS: Final[Mapping[str, str]] = {
+    "right": "Right hand",
+    "left": "Left hand",
+    "right_minus_left": "Right − Left",
+}
+REPRESENTATION_LABELS: Final[Mapping[str, str]] = {
+    "region_360": "Cortical parcels",
+    "pair_180": "Left − Right pairs",
+    "pair_180_ci": "Contra − ipsi pairs",
+}
+REGIONAL_EXAMPLE_PANELS: Final[tuple[tuple[str, str], ...]] = (
+    ("beta", "M1_S1"),
+    ("beta", "PMd"),
+    ("alpha", "visual"),
+)
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "theta": "θ",

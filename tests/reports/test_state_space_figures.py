@@ -4,16 +4,24 @@ from __future__ import annotations
 
 from itertools import product
 from pathlib import Path
+import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from meg_tokens.core import constants as C
-from meg_tokens.io import StateSpaceAnalysisLayout, StateSpaceLayout, save_table, write_h5
+from meg_tokens.io import (
+    StateSpaceAnalysisLayout,
+    StateSpaceLayout,
+    load_table,
+    save_table,
+    write_h5,
+)
 from meg_tokens.reports import surface
 from state_space import render_figures
-from tests.test_state_space_analysis import analysis_tables, regional_tables
+import state_space_regional as reg_fig
+from tests.test_state_space_analysis import SOURCES, analysis_tables, regional_tables
 
 
 EXPECTED_PDF_STEMS = {
@@ -41,6 +49,12 @@ EXPECTED_PDF_STEMS = {
     "feedback_planned_rois",
     "prepress_dt_regional",
     "decisive_token_slow_errors",
+    "token_response",
+    "sentinel_token_kernels",
+    "choice_evidence_tests",
+    "choice_evidence_periods",
+    "commitment_timing_scatter",
+    "wholecortex_timing_slopes",
 }
 
 
@@ -181,17 +195,26 @@ def _write_commit_dt_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
         save_table(layout.table("lateralization", filename), pd.DataFrame(rows, columns=cols))
 
 
-def test_every_figure_is_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    steps_root, analysis_root = tmp_path / "steps", tmp_path / "analysis"
-    steps, layout = StateSpaceLayout(steps_root), StateSpaceAnalysisLayout(analysis_root)
-    _write_synthetic_steps(steps, layout, steps_root)
-    for path, val in {**analysis_tables(), **regional_tables()}.items():
+def _write_analysis_tables(layout: StateSpaceAnalysisLayout) -> None:
+    tables = {**analysis_tables(), **regional_tables()}
+    naming = tables["components/naming_criteria"]
+    # PC1 carries both "choice" and "evidence", like the named components of the real data.
+    swap = naming["component"].where(naming["candidate_label"].ne("evidence"))
+    naming["component"] = swap.fillna(naming["component"].replace({1: 3, 3: 1})).astype(int)
+    for path, val in tables.items():
         if path.startswith("_") or (isinstance(val, pd.DataFrame) and val.empty):
             continue
         if isinstance(val, pd.DataFrame):
             save_table(layout.table(*f"{path}.tsv".split("/")), val)
         else:
             write_h5(layout.table(*path.split("/")), val, {"cell": "dss_sloreta"})
+
+
+def test_every_figure_is_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    steps_root, analysis_root = tmp_path / "steps", tmp_path / "analysis"
+    steps, layout = StateSpaceLayout(steps_root), StateSpaceAnalysisLayout(analysis_root)
+    _write_synthetic_steps(steps, layout, steps_root)
+    _write_analysis_tables(layout)
     _write_lateralization_figure_tables(layout)
     _write_commit_dt_figure_tables(layout)
     rr_lh = np.array([[-2.0, 0, 0], [-1.0, 1, 0], [-1.0, 0, 1], [-2.0, 1, 1]])
@@ -203,4 +226,38 @@ def test_every_figure_is_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     written = render_figures(analysis_root, steps_root, subjects_dir=tmp_path)
 
     assert {p.stem for p in written if p.suffix == ".pdf"} == EXPECTED_PDF_STEMS
+    assert all(p.is_file() for p in written)
+
+
+def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
+    analysis_root = tmp_path / "analysis"
+    layout = StateSpaceAnalysisLayout(analysis_root)
+    _write_analysis_tables(layout)
+    naming = load_table(layout.table("components", "naming_criteria.tsv"))
+    rr_lh = np.array([[-2.0, 0, 0], [-1.0, 1, 0], [-1.0, 0, 1], [-2.0, 1, 1]])
+    tris = np.array([[0, 1, 2], [1, 2, 3]], np.int32)
+    sulc = np.array([1.0, 1, -1, -1])
+    lh = (rr_lh, tris, np.array([0, 0, 0, 1], np.int32), sulc)
+    rh = (rr_lh + [3.0, 0, 0], tris, np.array([2, 2, 2, 3], np.int32), sulc)
+    surfaces = (lh, rh)
+    out = tmp_path / "figures"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        written = [
+            *reg_fig.token_response_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.sentinel_token_kernels_figure(layout, out),
+            *reg_fig.choice_evidence_tests_figure(layout, naming, out),
+            *reg_fig.choice_evidence_periods_figure(layout, naming, out),
+            *reg_fig.commitment_timing_scatter_figure(layout, out),
+            *reg_fig.wholecortex_timing_slopes_figure(layout, out, surfaces, SOURCES["beta"]),
+        ]
+    stems = {p.stem for p in written if p.suffix == ".pdf"}
+    assert stems == {
+        "token_response",
+        "sentinel_token_kernels",
+        "choice_evidence_tests",
+        "choice_evidence_periods",
+        "commitment_timing_scatter",
+        "wholecortex_timing_slopes",
+    }
     assert all(p.is_file() for p in written)

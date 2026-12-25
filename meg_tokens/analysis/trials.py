@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
+from coco_pipe.dim_reduction import window_mask
 import numpy as np
 import pandas as pd
 
@@ -19,9 +21,17 @@ from meg_tokens.behavior.features import (
     evidence_side_at_decision,
     side_label,
 )
-from meg_tokens.behavior.math.probability import tokens_seen_at_decision
+from meg_tokens.behavior.math.probability import TOTAL_TOKENS, tokens_seen_at_decision
+from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.behavior.trials import scorable_mask
-from meg_tokens.core.constants import LATENT_MODELS, SSM_PREDICTION_COLUMNS, URGENCY_MODEL
+from meg_tokens.core.constants import (
+    COMMITMENT_SHIFT_WINDOW_S,
+    LATENT_MODELS,
+    SSM_PREDICTION_COLUMNS,
+    TOKEN_KERNEL_TRIAL_QUERY,
+    URGENCY_MODEL,
+    WINDOW_TOL_S,
+)
 
 
 def _join_ssm_predictions(
@@ -267,10 +277,52 @@ def spd_at_shift(
     return out
 
 
+def token_event_trials(
+    trials: pd.DataFrame,
+    behavior_by_run: Mapping[tuple[str, int], pd.DataFrame],
+) -> tuple[pd.DataFrame, np.ndarray]:
+    """Stage 1 joined trials and the row positions usable for token events."""
+    joined = join_stage1_token_times(trials, behavior_by_run)
+    usable = (
+        joined.eval(TOKEN_KERNEL_TRIAL_QUERY).to_numpy(dtype=bool)
+        & joined["tTime"].notna().to_numpy(dtype=bool)
+        & np.isfinite(joined["tEnterTarget"].to_numpy(dtype=float))
+    )
+    return joined, np.flatnonzero(usable)
+
+
+def full_token_sequence(row: Any) -> tuple[list[int], np.ndarray] | None:
+    """Token directions and logged token times (ms) of one joined row, if all tokens are logged."""
+    dirs = parse_token_directions(row["token_directions"])
+    times = row["tTime"]
+    if len(dirs) != TOTAL_TOKENS or len(times) != TOTAL_TOKENS:
+        return None
+    return dirs, np.asarray(times, dtype=float)
+
+
+def shift_time_window(
+    times: np.ndarray, shift_s: float = 0.0, *, decimate_factor: int = 1
+) -> tuple[np.ndarray, np.ndarray]:
+    """Shift ``times`` by ``-shift_s`` (with optional decimation) and return ``(shifted, mask)``."""
+    arr = np.asarray(times, dtype=float)
+    if decimate_factor > 1:
+        arr = arr[::decimate_factor]
+    shifted = arr - float(shift_s)
+    keep = (
+        window_mask(shifted, COMMITMENT_SHIFT_WINDOW_S, tol=WINDOW_TOL_S)
+        if shift_s
+        else np.ones(shifted.size, dtype=bool)
+    )
+    return shifted, keep
+
+
 __all__ = [
+    "full_token_sequence",
     "join_stage1_token_times",
     "join_trial_table",
     "nearest_samples",
+    "shift_time_window",
     "spd_at_shift",
+    "token_event_trials",
     "trial_latent_time_courses",
 ]

@@ -82,9 +82,11 @@ def replicated_pairs(naming_df: pd.DataFrame) -> list[tuple[str, int]]:
     )
 
 
-def ci_errors(table: pd.DataFrame, mean: str) -> np.ndarray:
-    """Distances from ``mean`` down to ``ci95_low`` and up to ``ci95_high``, one column per row."""
-    errors = np.stack([table[mean] - table["ci95_low"], table["ci95_high"] - table[mean]])
+def ci_errors(
+    table: pd.DataFrame, mean: str, *, low: str = "ci95_low", high: str = "ci95_high"
+) -> np.ndarray:
+    """Distances from ``mean`` down to ``low`` and up to ``high``, one column per row."""
+    errors = np.stack([table[mean] - table[low], table[high] - table[mean]])
     # An interval of zero width can miss its mean by a rounding error.
     return errors.round(12)
 
@@ -204,21 +206,60 @@ def plot_paired_levels(
     ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
 
 
+def plot_period_curves(
+    ax: Axes,
+    table: pd.DataFrame,
+    periods: Sequence[str],
+    *,
+    lw: float = 1.0,
+    show_legend: bool = False,
+) -> None:
+    """Mean curves of several periods with within-participant 95% CI bands and zero lines."""
+    for period in periods:
+        rows = filter_rows(table, period=period).sort_values("lag_s")
+        if rows.empty:
+            continue
+        plot_line(
+            rows["lag_s"],
+            rows["mean_beta"],
+            rows["within_ci95_half"],
+            band_alpha=style.CI_BAND_ALPHA,
+            ax=ax,
+            color=style.TOKEN_PERIOD_COLORS[period],
+            linewidth=lw,
+            label=style.TOKEN_PERIOD_LABELS[period] if show_legend else None,
+        )
+    ax.axhline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
+    ax.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
+
+
 def plot_forest(
-    ax: Axes, table: pd.DataFrame, labels: Sequence[str], value: str, *, p_col: str = "q_fdr"
+    ax: Axes,
+    table: pd.DataFrame,
+    labels: Sequence[str],
+    value: str,
+    *,
+    p_col: str = "q_fdr",
+    low_col: str = "ci95_low",
+    high_col: str = "ci95_high",
+    colors: Sequence[str] | None = None,
+    ref_lines: Sequence[tuple[float, str, str]] = ((0.0, style.INK_MUTED, "--"),),
 ) -> None:
     """Means with their Student-t 95% CIs, one row each; filled markers where ``p_col`` < 0.05."""
+    for x_val, col, ls in ref_lines:
+        ax.axvline(x_val, color=col, ls=ls, lw=0.7)
     y = np.arange(len(table))
+    row_colors = np.array([style.INK] * len(table) if colors is None else list(colors))
     passed = table[p_col].lt(const.FDR_ALPHA).to_numpy()
-    ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
-    for rows, face in ((passed, style.INK), (~passed, style.SURFACE)):
+    for color, filled in dict.fromkeys(zip(row_colors.tolist(), passed.tolist(), strict=True)):
+        rows = (row_colors == color) & (passed == filled)
         plot_error_points(
             table.loc[rows, value],
             y[rows],
-            xerr=ci_errors(table.loc[rows], value),
+            xerr=ci_errors(table.loc[rows], value, low=low_col, high=high_col),
             markersize=3.7,
-            markerfacecolor=face,
-            color=style.INK,
+            markerfacecolor=color if filled else style.SURFACE,
+            color=color,
             capsize=0,
             ax=ax,
         )
@@ -239,6 +280,7 @@ __all__ = [
     "plot_matched_bin_lines",
     "plot_mean_curve",
     "plot_paired_levels",
+    "plot_period_curves",
     "replicated_pairs",
     "speed_legend_entries",
 ]

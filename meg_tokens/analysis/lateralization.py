@@ -14,7 +14,8 @@ from coco_pipe.dim_reduction import window_mask
 import mne
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import sparse, stats
+from scipy.sparse.csgraph import connected_components
 
 from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
@@ -46,6 +47,12 @@ def roi_means(values: np.ndarray, rois: Mapping[str, np.ndarray]) -> np.ndarray:
     A plain mean: the parcels of a participant are missing together.
     """
     return np.stack([values[..., cols].mean(-1) for cols in rois.values()], axis=-1)
+
+
+def roi_tags(members: str) -> str:
+    """Cortical regions from ``PLANNED_ROI_STEMS`` touched by a cluster's joined labels."""
+    stems = {m.split("_")[1] if m.startswith(("L_", "R_")) else m for m in members.split(";")}
+    return ";".join(roi for roi, group in const.PLANNED_ROI_STEMS.items() if stems & set(group))
 
 
 def cluster_rows(
@@ -125,11 +132,116 @@ def cluster_rows(
         row["mean_diff"] = data[(slice(None), *cluster)].mean()
         row |= {"cluster_mass": t_values.sum(), "p_cluster": p}
         if adjacency is not None:
-            stems = {m.split("_")[1] if m.startswith(("L_", "R_")) else m for m in members}
-            tags = [roi for roi, group in const.PLANNED_ROI_STEMS.items() if stems & set(group)]
-            row["roi_tags"] = ";".join(tags)
+            row["roi_tags"] = roi_tags(row["regions"])
         rows.append(row)
     return rows
+
+
+def _slope_t(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """OLS slope and t of each centred ``y`` column on each ``x`` row, over its finite values."""
+    finite = np.isfinite(y).astype(float)
+    y = np.nan_to_num(y)
+    n = finite.sum(axis=0)
+    ss_x = (x**2) @ finite - (x @ finite) ** 2 / n
+    s_xy = x @ y
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r2 = np.minimum(s_xy**2 / (ss_x * (y**2).sum(axis=0)), 1.0)
+        t = np.sign(s_xy) * np.sqrt((n - 2) * r2 / np.maximum(1.0 - r2, 1e-15))
+        return s_xy / ss_x, t
+
+
+def _cluster_masses(
+    t: np.ndarray, t_crit: np.ndarray, adjacency: sparse.csr_array
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cluster label and summed t at each target, per row of ``t``; mass is 0 below threshold."""
+    above = np.where(np.abs(t) > t_crit, t, 0.0)
+    first, second = adjacency.nonzero()
+    row, edge = np.nonzero(above[:, first] * above[:, second] > 0)
+    start = row * t.shape[1]
+    ends = (start + first[edge], start + second[edge])
+    graph = sparse.coo_array((np.ones(row.size), ends), shape=(t.size, t.size))
+    labels = connected_components(graph, directed=False)[1]
+    masses = np.bincount(labels, weights=above.ravel())
+    return labels.reshape(t.shape), masses[labels].reshape(t.shape)
+
+
+def covariate_cluster_table(
+    y: np.ndarray,
+    x: np.ndarray,
+    seed_seq: np.random.SeedSequence,
+    *,
+    adjacency: sparse.csr_array,
+    space_labels: Sequence[str],
+    n_permutations: int,
+    null_slope: float = 0.0,
+    valid_mask: np.ndarray | bool = True,
+) -> pd.DataFrame:
+    """Spatial cluster permutation test of the slope of ``y`` on ``x`` against ``null_slope``.
+
+    ``y`` is ``(n_subjects, n_targets)``; each target uses its finite values and needs three.
+    Clusters join adjacent targets with slopes on the same side of ``null_slope``. Permutations
+    shuffle ``x`` across participants and keep the largest absolute sum of t. Without a cluster
+    the single row has ``cluster_idx`` 0, and ``p_cluster`` 1, or NaN when no target is testable.
+    ``roi_tags`` names the cortical regions a cluster touches.
+    """
+    seed = int(seed_seq.spawn(1)[0].generate_state(1)[0])
+    has_x = np.isfinite(x)
+    x = x[has_x]
+    y = y[has_x] - null_slope * x[:, None]
+    n_values = np.isfinite(y).sum(axis=0)
+    tested = valid_mask & (n_values >= 3)
+    empty = {
+        "n_subjects": x.size,
+        "cluster_forming_p": const.CLUSTER_FORMING_ALPHA,
+        "cluster_forming_t": np.nan,
+        "cluster_idx": 0,
+        "n_regions": 0,
+        "peak_region": "",
+        "regions": "",
+        "mean_slope": np.nan,
+        "cluster_mass": np.nan,
+        "p_cluster": np.nan,
+        "roi_tags": "",
+    }
+    if not tested.any():
+        return pd.DataFrame([empty])
+
+    x = x - x.mean()
+    y = y[:, tested] - np.nanmean(y[:, tested], axis=0)
+    adjacency = adjacency[tested][:, tested]
+    names = np.asarray(space_labels, dtype=object)[tested]
+    t_crit = stats.t.ppf(1.0 - const.CLUSTER_FORMING_ALPHA / 2.0, n_values[tested] - 2)
+    slope, t = _slope_t(x[None], y)
+    labels, masses = _cluster_masses(t, t_crit, adjacency)
+    base = {**empty, "cluster_forming_t": np.median(t_crit), "p_cluster": 1.0}
+    if not masses.any():
+        return pd.DataFrame([base])
+
+    rng = np.random.default_rng(seed)
+    x_perm = rng.permuted(np.broadcast_to(x, (n_permutations, x.size)), axis=1)
+    max_null = np.empty(n_permutations)
+    for start in range(0, n_permutations, 500):
+        batch = slice(start, start + 500)
+        _, null_masses = _cluster_masses(_slope_t(x_perm[batch], y)[1], t_crit, adjacency)
+        max_null[batch] = np.abs(null_masses).max(axis=1)
+    rows = []
+    found = pd.unique(np.r_[labels[masses > 0], labels[masses < 0]])
+    for idx, label in enumerate(found, start=1):
+        members = np.flatnonzero(labels[0] == label)
+        mass = masses[0, members[0]]
+        regions = ";".join(names[members])
+        cluster = {
+            "cluster_idx": idx,
+            "n_regions": members.size,
+            "peak_region": names[members[np.abs(t[0, members]).argmax()]],
+            "regions": regions,
+            "mean_slope": slope[0, members].mean() + null_slope,
+            "cluster_mass": mass,
+            "p_cluster": (1 + np.sum(max_null >= abs(mass))) / (n_permutations + 1),
+            "roi_tags": roi_tags(regions),
+        }
+        rows.append({**base, **cluster})
+    return pd.DataFrame(rows)
 
 
 def attach_cluster_p(
@@ -145,10 +257,19 @@ def attach_cluster_p(
     return table.merge(hits.drop_duplicates(keys), on=keys, how="left")
 
 
-def pair_difference(power: np.ndarray) -> np.ndarray:
-    """Left minus right parcel power: ``(n, 360, T)`` to ``(n, T, 180)``."""
-    half = power.shape[1] // 2
-    return np.swapaxes(power[:, :half] - power[:, half:], 1, 2)
+def pair_difference(power: np.ndarray, *, axis: int = 1) -> np.ndarray:
+    """Left minus right parcel power along ``axis``.
+
+    With the default ``axis=1``, converts ``(n, 360, T)`` to ``(n, T, 180)``.
+    """
+    ax = axis % power.ndim
+    half = power.shape[ax] // 2
+    left = [slice(None)] * power.ndim
+    right = [slice(None)] * power.ndim
+    left[ax] = slice(None, half)
+    right[ax] = slice(half, 2 * half)
+    diff = power[tuple(left)] - power[tuple(right)]
+    return np.swapaxes(diff, 1, 2) if axis == 1 and power.ndim == 3 else diff
 
 
 def hemisphere_lateralization(
@@ -667,6 +788,7 @@ __all__ = [
     "attach_cluster_p",
     "cluster_rows",
     "commit_dt_tables",
+    "covariate_cluster_table",
     "curve_table",
     "fit_log_dt_slope",
     "frame_cluster_table",
@@ -677,9 +799,10 @@ __all__ = [
     "pair_difference",
     "pc_alignment_table",
     "roi_columns",
-    "roi_means",
     "roi_curve_table",
+    "roi_means",
     "roi_summary_table",
+    "roi_tags",
     "subject_commit_dt_effects",
     "token_sides",
     "trial_sides",
