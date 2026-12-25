@@ -37,7 +37,6 @@ EXPECTED_PDF_STEMS = {
     "choice_lateralization",
     "motor_beta_commit_vs_dt",
     "choice_commit_vs_dt",
-    "token_side_lateralization",
     "lateralization_half_peak_vs_dt",
     "commit_power_vs_dt_maps",
     "trajectory_speed",
@@ -146,16 +145,6 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
             [
                 (*sp, lk, s, d, -0.3)
                 for (sp, lk), (s, d) in product(r_grid, (("H01", 0.6), ("H02", 0.9)))
-            ],
-        ),
-        "lateralization_vs_pc_corr_pre_commitment.tsv": (
-            [
-                *("roi_band", "roi_group", "frame", "pc_band", "component"),
-                *("mean_r", "ci95_low", "ci95_high", "q_fdr"),
-            ],
-            [
-                ("alpha", roi, "evidence_window", "beta", c, -0.5, -0.7, -0.3, 0.01)
-                for roi, c in product(C.PLANNED_ROI_STEMS, (1, 2, 3))
             ],
         ),
         "pre_commitment_rois.tsv": (
