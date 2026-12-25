@@ -206,33 +206,6 @@ def plot_paired_levels(
     ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
 
 
-def plot_period_curves(
-    ax: Axes,
-    table: pd.DataFrame,
-    periods: Sequence[str],
-    *,
-    lw: float = 1.0,
-    show_legend: bool = False,
-) -> None:
-    """Mean curves of several periods with within-participant 95% CI bands and zero lines."""
-    for period in periods:
-        rows = filter_rows(table, period=period).sort_values("lag_s")
-        if rows.empty:
-            continue
-        plot_line(
-            rows["lag_s"],
-            rows["mean_beta"],
-            rows["within_ci95_half"],
-            band_alpha=style.CI_BAND_ALPHA,
-            ax=ax,
-            color=style.TOKEN_PERIOD_COLORS[period],
-            linewidth=lw,
-            label=style.TOKEN_PERIOD_LABELS[period] if show_legend else None,
-        )
-    ax.axhline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
-    ax.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
-
-
 def plot_forest(
     ax: Axes,
     table: pd.DataFrame,
@@ -280,7 +253,6 @@ __all__ = [
     "plot_matched_bin_lines",
     "plot_mean_curve",
     "plot_paired_levels",
-    "plot_period_curves",
     "replicated_pairs",
     "speed_legend_entries",
 ]
