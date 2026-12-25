@@ -216,16 +216,17 @@ def plot_period_curves(
     lw: float = 1.0,
     show_legend: bool = False,
 ) -> None:
-    """Plot group-mean period curves with 95% CI bands and zero reference lines."""
+    """Mean curves of several periods with within-participant 95% CI bands and zero lines."""
     for period in periods:
         rows = filter_rows(table, period=period).sort_values(x_col)
         if rows.empty:
             continue
-        plot_mean_curve(
-            ax,
-            rows,
-            x_col,
-            y_col,
+        plot_line(
+            rows[x_col],
+            rows[y_col],
+            rows["within_ci95_half"],
+            band_alpha=style.CI_BAND_ALPHA,
+            ax=ax,
             color=style.TOKEN_PERIOD_COLORS[period],
             linewidth=lw,
             label=style.TOKEN_PERIOD_LABELS[period] if show_legend else None,
