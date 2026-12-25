@@ -197,15 +197,13 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
                 for (sp, lk), (s, d) in product(r_grid, (("H01", 0.6), ("H02", 0.9)))
             ],
         ),
-        "lateralization_vs_pc_corr_pre_commitment.tsv": (
-            [
-                *("roi_band", "roi_group", "frame", "pc_band", "component"),
-                *("mean_r", "ci95_low", "ci95_high", "q_fdr"),
-            ],
-            [
-                ("beta", r, "choice", "beta", c, -0.5, -0.7, -0.3, 0.01)
-                for r, c in product(C.MOTOR_BETA_ROIS, (1, 2, 3))
-            ],
+        "motor_pre_commitment_tests.tsv": (
+            ["contrast", "roi_group", "mean_diff_db", "ci95_low", "ci95_high", "q_fdr"],
+            [("balanced_vs_zero", r, -0.3, -0.5, -0.1, 0.01) for r in C.MOTOR_BETA_ROIS],
+        ),
+        "motor_pre_commitment_subjects.tsv": (
+            ["subject", "roi_group", "mean_diff_db"],
+            [(s, r, v) for r in C.MOTOR_BETA_ROIS for s, v in (("H01", -0.4), ("H02", -0.2))],
         ),
     }
     for filename, (cols, rows) in tables.items():

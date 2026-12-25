@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 import warnings
 
+from coco_pipe.dim_reduction import window_mask
 import mne
 import numpy as np
 import pandas as pd
@@ -364,6 +365,39 @@ def roi_curve_table(
     return pd.concat(frames, ignore_index=True)
 
 
+def motor_level_tables(
+    lat: Mapping[tuple[str, str, str], np.ndarray],
+    times: Mapping[str, np.ndarray],
+    rois: Mapping[str, np.ndarray],
+    subjects: Sequence[str],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Beta lateralization to the chosen hand in the motor regions just before commitment.
+
+    Averages ``LEVEL_WINDOW_S`` in each participant. Returns the one-sample tests of the mean of
+    Fast and Slow and of their difference, adjusted across regions, and the participant means.
+    """
+    window = window_mask(times["decision"], const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
+    motor = {roi: rois[roi] for roi in const.MOTOR_BETA_ROIS}
+    power = lat["beta", "decision", "choice"][:, :, window].mean(axis=2, dtype=float)
+    fast, slow = np.moveaxis(roi_means(power, motor), 1, 0)
+    balanced = 0.5 * (fast + slow)
+    tests = pd.concat(
+        [
+            one_sample_table(values, motor, {"contrast": contrast}, "mean_diff_db", "roi_group")
+            for contrast, values in (
+                ("balanced_vs_zero", balanced),
+                ("fast_minus_slow", fast - slow),
+            )
+        ],
+        ignore_index=True,
+    )
+    participants = pd.DataFrame(balanced, columns=list(motor)).assign(subject=list(subjects))
+    return (
+        adjust_p(tests, ["contrast"]),
+        participants.melt("subject", var_name="roi_group", value_name="mean_diff_db"),
+    )
+
+
 def pc_alignment_table(
     roi_curves: Mapping[tuple[str, str, str], np.ndarray],
     pc_curves: Mapping[tuple[str, str], np.ndarray],
@@ -644,6 +678,7 @@ __all__ = [
     "frame_cluster_table",
     "hemisphere_lateralization",
     "hemisphere_measures",
+    "motor_level_tables",
     "one_sample_table",
     "pair_difference",
     "pc_alignment_table",
