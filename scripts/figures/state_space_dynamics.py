@@ -29,13 +29,6 @@ from meg_tokens.io import (
 from meg_tokens.reports import state_space as ss_plot, style, surface
 
 
-def _cluster_values(table: pd.DataFrame, value: str) -> pd.Series:
-    """Values for member pairs of clusters meeting both significance criteria."""
-    pairs = table.loc[table["passed"]].sort_values("p_cluster")
-    pairs = pairs.assign(pairs=pairs["pairs"].astype("string").str.split(";")).explode("pairs")
-    return pairs.drop_duplicates("pairs").set_index("pairs")[value]
-
-
 def _evidence_target_label(naming: pd.DataFrame, band: str, target_type: str, target: str) -> str:
     if target_type == "component":
         return ss_plot.component_label(naming, band, int(target.removeprefix("PC")))[0]
@@ -329,18 +322,81 @@ def evidence_comparison_figure(layout: Layout, naming: pd.DataFrame, out: Path):
         return style.save_panel(fig, out, "filtered_evidence_vs_success_probability")
 
 
-def roi_lateralization_figure(
-    layout: Layout, naming: pd.DataFrame, out: Path, press_s: float, *, motor: bool
+def motor_choice_lateralization_figure(
+    layout: Layout, naming: pd.DataFrame, out: Path, press_s: float
+):
+    """Beta power opposite minus on the side of the chosen hand, around estimated commitment.
+
+    (a) M1/S1 and (b) PMd curves with their clusters against zero; correlation over time, up to
+    commitment, of (c) the M1/S1 and (d) the PMd curve with each named component.
+    """
+    curves, summary, alignment = (
+        ss_plot.filter_rows(load_table(layout.table("lateralization", name)), frame="choice")
+        for name in (
+            "planned_roi_curves.tsv",
+            "planned_roi_summary.tsv",
+            "lateralization_vs_pc_corr_pre_commitment.tsv",
+        )
+    )
+    named = ss_plot.filter_rows(naming, gate_status="primary")[["band", "component"]]
+    named = named.drop_duplicates().set_axis(["pc_band", "component"], axis=1)
+    span = {"color": style.INK_MUTED, "alpha": style.CI_BAND_ALPHA}
+    with style.paper_style():
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 55 / 25.4))
+        lefts = ((0.065, 0.2), (0.335, 0.2), (0.7, 0.135), (0.86, 0.135))
+        axes = [fig.add_axes((left, 0.27, width, 0.66)) for left, width in lefts]
+        axes[1].sharey(axes[0])
+        for roi, ax, ax_r in zip(const.MOTOR_BETA_ROIS, axes[:2], axes[2:], strict=True):
+            terms = {"band": "beta", "roi_group": roi, "lock": "decision"}
+            curve = ss_plot.filter_rows(curves, **terms)
+            plot_line(
+                curve["time_s"],
+                curve["mean_diff_db"],
+                ss_plot.ci_errors(curve, "mean_diff_db"),
+                color=style.INK,
+                linewidth=1.2,
+                band_alpha=style.CI_BAND_ALPHA,
+                reference_x=0.0,
+                reference_y=0.0,
+                reference_style=style.EVENT_LINE,
+                reference_y_style=style.ZERO_LINE,
+                span_x=(0.0, press_s),
+                span_style=span,
+                xlabel="Time from commitment (s)",
+                ylabel=f"{style.ROI_LABELS[roi]} β contra − ipsi (dB)",
+                ax=ax,
+            )
+            rows = named.merge(ss_plot.filter_rows(alignment, roi_band="beta", roi_group=roi))
+            labels = [
+                ss_plot.component_label(naming, r.pc_band, r.component)[0]
+                for r in rows.itertuples()
+            ]
+            ss_plot.plot_forest(ax_r, rows, labels, "mean_r")
+            ax_r.set(
+                xlim=(-1, 1), xticks=(-1, 0, 1), xlabel=f"{style.ROI_LABELS[roi]} correlation (r)"
+            )
+        for roi, ax in zip(const.MOTOR_BETA_ROIS, axes[:2], strict=True):
+            clusters = ss_plot.filter_rows(summary, band="beta", roi_group=roi, lock="decision")
+            ss_plot.draw_cluster_bars(ax, clusters, {"balanced_vs_zero": style.INK})
+        axes[3].tick_params(labelleft=False)
+        for ax, text in zip(axes, "abcd"):
+            style.letter(ax, text)
+        entries = [
+            ({"color": style.INK, "lw": 3.5, "solid_capstyle": "butt"}, "Different from zero"),
+            ({**span, "lw": 6, "solid_capstyle": "butt"}, "Commitment to press"),
+        ]
+        style.legend_row(fig, [("", entries)], y=0.04, x=0.065)
+        style.harmonize_text(fig)
+        return style.save_panel(fig, out, "motor_choice_lateralization")
+
+
+def visual_stimulus_lateralization_figure(
+    layout: Layout, naming: pd.DataFrame, out: Path, press_s: float
 ):
     curves = load_table(layout.table("lateralization", "planned_roi_curves.tsv"))
     summary = load_table(layout.table("lateralization", "planned_roi_summary.tsv"))
     alignment = load_table(layout.table("lateralization", "lateralization_vs_pc_corr.tsv"))
-    if motor:
-        specs = [("beta", "choice", roi) for roi in const.MOTOR_BETA_ROIS]
-        stem = "motor_choice_lateralization"
-    else:
-        specs = [("alpha", frame, "visual") for frame in style.FRAME_LABELS]
-        stem = "visual_stimulus_lateralization"
+    specs = [("alpha", frame, "visual") for frame in style.FRAME_LABELS]
     bar_colors = {"balanced_vs_zero": style.INK, "fast_minus_slow": style.INK_MUTED}
     with style.apply_paper_panel_style():
         fig, axes = style.figure_grid(len(specs), 3, panel_height_in=1.55)
@@ -361,7 +417,7 @@ def roi_lateralization_figure(
                     linewidth=None,
                 )
                 ss_plot.draw_cluster_bars(ax, ss_plot.filter_rows(summary, **terms), bar_colors)
-                title = style.ROI_LABELS[roi] if motor else style.FRAME_LABELS[frame]
+                title = style.FRAME_LABELS[frame]
                 ax.set(
                     title=f"{title} · {style.LOCK_LABELS[lock]}",
                     xlabel="Time (s)",
@@ -382,7 +438,7 @@ def roi_lateralization_figure(
             for c, lb in zip(bar_colors.values(), ("Lateralization vs zero", "Fast − Slow"))
         ]
         fig.legend(handles=key, loc="outside upper center", ncols=2)
-        return style.save_panel(fig, out, stem)
+        return style.save_panel(fig, out, "visual_stimulus_lateralization")
 
 
 def motor_beta_by_dt_figure(layout: Layout, out: Path):
@@ -644,29 +700,6 @@ def evidence_lag_figure(layout: Layout, naming: pd.DataFrame, out: Path):
         key = [Line2D([], [], **pc_kw[b, c], label=ss_plot.component_name(b, c)) for b, c in pcs]
         fig.legend(handles=key, loc="outside upper center", ncols=5)
         return style.save_panel(fig, out, "evidence_lag_profiles")
-
-
-def chosen_hand_lateralization_maps_figure(layout: Layout, out: Path, surfaces, sources):
-    clusters = ss_plot.filter_rows(
-        load_table(layout.table("lateralization", "frame_choice_clusters.tsv")),
-        lock="enter",
-        contrast="balanced_vs_zero",
-    )
-    rows = [
-        (
-            style.BAND_SYMBOLS[b],
-            _cluster_values(ss_plot.filter_rows(clusters, band=b), "mean_diff_db"),
-        )
-        for b in const.BAND_NAMES
-    ]
-    return surface.save_surface_map(
-        out,
-        "chosen_hand_lateralization_maps",
-        rows,
-        surfaces,
-        sources,
-        "Contralateral − ipsilateral (dB)",
-    )
 
 
 def half_peak_latency_figure(layout: Layout, out: Path):

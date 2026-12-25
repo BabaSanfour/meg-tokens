@@ -44,7 +44,6 @@ EXPECTED_PDF_STEMS = {
     "evidence_lag_profiles",
     "visual_stimulus_lateralization",
     "lateralization_half_peak_vs_dt",
-    "chosen_hand_lateralization_maps",
     "commit_power_vs_dt_maps",
     "trajectory_speed",
     "trajectory_separation",
@@ -213,9 +212,15 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
                 for (sp, lk), (s, d) in product(r_grid, (("H01", 0.6), ("H02", 0.9)))
             ],
         ),
-        "frame_choice_clusters.tsv": (
-            ["band", "lock", "contrast", "p_cluster", "passed", "pairs", "mean_diff_db"],
-            [("beta", "enter", "balanced_vs_zero", 0.01, True, "4", -1.5)],
+        "lateralization_vs_pc_corr_pre_commitment.tsv": (
+            [
+                *("roi_band", "roi_group", "frame", "pc_band", "component"),
+                *("mean_r", "ci95_low", "ci95_high", "q_fdr"),
+            ],
+            [
+                ("beta", r, "choice", "beta", c, -0.5, -0.7, -0.3, 0.01)
+                for r, c in product(C.MOTOR_BETA_ROIS, (1, 2, 3))
+            ],
         ),
     }
     for filename, (cols, rows) in tables.items():
