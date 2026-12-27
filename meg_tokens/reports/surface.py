@@ -159,7 +159,7 @@ def render_surface_rows(
         for ax, (hemi, medial) in zip(view_axes, style.CORTICAL_VIEWS, strict=True):
             side_view(ax, surfaces, rgb, hemi, medial=medial)
         view_axes[0].text(0, 0.5, title, ha="right", va="center", transform=view_axes[0].transAxes)
-    fig.colorbar(scale, ax=axes.ravel().tolist(), label=label, shrink=0.65)
+    fig.colorbar(scale, ax=axes.ravel().tolist(), label=label, shrink=0.5, aspect=25)
 
 
 def save_surface_map(
@@ -172,7 +172,9 @@ def save_surface_map(
 ) -> tuple[Path, Path]:
     """Create a multi-row cortical map figure and save as PDF and PNG."""
     with style.meg_style():
-        fig, axes = style.figure_grid(len(rows), len(style.CORTICAL_VIEWS), panel_height_in=0.62)
+        fig, axes = style.figure_grid(
+            len(rows), len(style.CORTICAL_VIEWS), width=4.7, panel_height_in=0.66
+        )
         render_surface_rows(fig, axes, rows, surfaces, sources, label)
         return style.save_panel(fig, out, stem)
 

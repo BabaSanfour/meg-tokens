@@ -1,4 +1,4 @@
-"""State-space figures for trajectory geometry, tonic baselines, feedback, and pre-press DT."""
+"""State-space figures for trajectory geometry, tonic baselines, feedback, and decisive tokens."""
 
 from __future__ import annotations
 
@@ -446,12 +446,12 @@ def _map_forest_curves_figure(
 ) -> tuple[Path, Path]:
     """Cortical maps inside passing clusters, cortical-region forest, and region time courses.
 
-    ``prefix`` names the ``prepress_dt`` tables; ``labels`` are the map colour bar, the forest
+    ``prefix`` names the ``decisive_token`` tables; ``labels`` are the map colour bar, the forest
     axis, the time axis and the curve axis.
     """
-    maps = ss_plot.load_rows(layout.table("prepress_dt", f"{prefix}_maps.tsv"))
-    rois = ss_plot.load_rows(layout.table("prepress_dt", f"{prefix}_rois.tsv"))
-    curves = ss_plot.load_rows(layout.table("prepress_dt", f"{prefix}_roi_curves.tsv"))
+    maps = ss_plot.load_rows(layout.table("decisive_token", f"{prefix}_maps.tsv"))
+    rois = ss_plot.load_rows(layout.table("decisive_token", f"{prefix}_rois.tsv"))
+    curves = ss_plot.load_rows(layout.table("decisive_token", f"{prefix}_roi_curves.tsv"))
     map_label, forest_label, time_label, curve_label = labels
     with style.meg_style():
         fig = plt.figure(figsize=(7.2, 6.2))
@@ -476,48 +476,29 @@ def _map_forest_curves_figure(
         return style.save_panel(fig, out, stem)
 
 
-def prepress_and_decisive_figures(layout: Layout, out: Path, surfaces, sources) -> list[Path]:
-    """Pre-press slope on log decision time, and Slow errors around the decisive token."""
-    written = list(
-        _map_forest_curves_figure(
-            layout,
-            "regional_logdt",
-            "prepress_dt_regional",
-            "mean_beta_logdt",
-            (
-                "Slope on log DT (dB per log unit)",
-                "Pre-press slope (dB per log unit)",
-                "Time from press (s)",
-                "Slope (dB per log unit)",
-            ),
-            out,
-            surfaces,
-            sources,
-        )
+def decisive_token_figure(layout: Layout, out: Path, surfaces, sources) -> tuple[Path, Path]:
+    """Slow errors against correct trials around the decisive token."""
+    return _map_forest_curves_figure(
+        layout,
+        "decisive_token_slow_errors",
+        "decisive_token_slow_errors",
+        "mean_diff_db",
+        (
+            "Slow Error − Correct (dB)",
+            "EOG-adjusted Error − Correct (dB)",
+            "Time from decisive token (s)",
+            "Error − Correct (dB)",
+        ),
+        out,
+        surfaces,
+        sources,
     )
-    if layout.table("prepress_dt", "decisive_token_slow_errors_maps.tsv").is_file():
-        written += _map_forest_curves_figure(
-            layout,
-            "decisive_token_slow_errors",
-            "decisive_token_slow_errors",
-            "mean_diff_db",
-            (
-                "Slow Error − Correct (dB)",
-                "EOG-adjusted Error − Correct (dB)",
-                "Time from decisive token (s)",
-                "Error − Correct (dB)",
-            ),
-            out,
-            surfaces,
-            sources,
-        )
-    return written
 
 
 def render_regional_figures(
     layout: Layout, steps: Steps, naming: pd.DataFrame, out: Path, surfaces, sources
 ) -> list[Path]:
-    """Render trajectory geometry, tonic baseline, feedback, and pre-press regional figures."""
+    """Render trajectory geometry, tonic baseline, feedback, and decisive-token figures."""
     written: list[Path] = []
     if layout.table("geometry_stats", "speed_clusters.tsv").exists():
         written += list(trajectory_speed_figure(layout, steps, out))
@@ -527,6 +508,6 @@ def render_regional_figures(
         written += tonic_baseline_figures(layout, out, surfaces, sources)
     if layout.table("feedback", "regional_feedback_maps.tsv").exists():
         written += feedback_figures(layout, naming, out, surfaces, sources)
-    if layout.table("prepress_dt", "regional_logdt_maps.tsv").exists():
-        written += prepress_and_decisive_figures(layout, out, surfaces, sources)
+    if layout.table("decisive_token", "decisive_token_slow_errors_maps.tsv").exists():
+        written += decisive_token_figure(layout, out, surfaces, sources)
     return written

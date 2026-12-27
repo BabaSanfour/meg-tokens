@@ -37,7 +37,6 @@ EXPECTED_PDF_STEMS = {
     "feedback_components",
     "feedback_regional_maps",
     "feedback_planned_rois",
-    "prepress_dt_regional",
     "decisive_token_slow_errors",
 }
 

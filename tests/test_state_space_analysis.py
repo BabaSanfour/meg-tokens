@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -438,38 +437,25 @@ def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
     signs = {("beta", c): 1.0 for c in (1, 2, 3)}
     fb_t = reg.feedback_tables({"beta": b_fb}, fb_s, t_fb, srcs, REPLICATED, signs, adj, "dss")
     out.update({f"feedback/{k}": v for k, v in fb_t.items()})
-    effect = partial(
-        reg.regional_effect_tables,
-        sources=srcs,
-        rois=list(reg.rois_360(srcs)),
-        adj_360=adj,
-        n_jobs=1,
-    )
-    dt_t = effect(
-        {"beta": planted(1.2, t_dt.size, t_dt.size, n_re)},
-        t_dt,
-        t_dt,
-        C.LEVEL_WINDOW_S,
-        {},
-        "mean_beta_logdt",
-        seed_seq=np.random.SeedSequence(C.PREPRESS_DT_SEED),
-    )
-    out.update({f"prepress_dt/regional_logdt_{k}": v for k, v in dt_t.items()})
-    dec_t = effect(
+    dec_t = reg.regional_effect_tables(
         {"beta": planted(2.0, t_dt.size, t_dt.size, n_re)},
         t_dt,
         t_dt,
         C.DECISIVE_TOKEN_SCALAR_WINDOW_S,
         {"contrast": "error_minus_correct"},
         "mean_diff_db",
-        seed_seq=np.random.SeedSequence(C.DECISIVE_TOKEN_SEED),
+        srcs,
+        list(reg.rois_360(srcs)),
+        adj,
+        np.random.SeedSequence(C.DECISIVE_TOKEN_SEED),
+        1,
     )
-    out.update({f"prepress_dt/decisive_token_slow_errors_{k}": v for k, v in dec_t.items()})
+    out.update({f"decisive_token/decisive_token_slow_errors_{k}": v for k, v in dec_t.items()})
     return out
 
 
 def regional_tables() -> dict[str, Any]:
-    """Planted geometry, tonic, feedback, pre-press DT, and decisive-token tables."""
+    """Planted geometry, tonic, feedback, and decisive-token tables."""
     subs = [f"H{s + 1:02d}" for s in S]
     return {**_geometry_fixture_tables(subs), **_regional_power_fixture_tables(subs)}
 
@@ -497,7 +483,7 @@ def test_geometry_and_tonic_tables_exact():
     assert decisive_token_index([1] * 8 + [2] * 7) == 8
 
 
-def test_feedback_prepress_and_decisive_designs_exact():
+def test_feedback_and_decisive_designs_exact():
     srcs = ["L_4_ROI-lh", "L_a24_ROI-lh", "R_4_ROI-rh", "R_a24_ROI-rh"]
     rois_fb, rois_en = reg.rois_360(srcs, frontal_theta=True), reg.rois_360(srcs)
     tr = records()[0]["enter_trials"].copy().assign(run=1, nTrialIndex=np.arange(1, 217))
@@ -519,10 +505,6 @@ def test_feedback_prepress_and_decisive_designs_exact():
     )
     assert np.nanmean(fb["beta_spd"]["regions"]) == pytest.approx(0.8, abs=1e-4)
     t_en = np.round(np.linspace(-1.0, 1.0, 201), 4)
-    y_dt = 1.2 * np.log(tr["dt_ms"].to_numpy(float) / 1e3) + 0.5 * tr["condition"].eq("Fast")
-    p_en = np.broadcast_to(y_dt.to_numpy()[:, None, None], (len(tr), 4, t_en.size))
-    dt_band = reg.subject_prepress_dt_band(p_en, t_en, tr.query(C.SLOPE_TRIAL_QUERY), rois_en)
-    assert dt_band["regions"] == pytest.approx(1.2, abs=1e-4)
     tt = [[200.0 * k for k in range(1, 16)] for _ in range(len(tr))]
     sbeh = {
         (C.SLOW_CONDITION, 1): pd.DataFrame(

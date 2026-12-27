@@ -410,7 +410,7 @@ COMMIT_LATENTS: Final[dict[str, tuple[str, str]]] = {
     "e_logodds": ("urgency_logodds_filtered_evidence_correct", "urgency_logodds_commit_index"),
 }
 
-# Trajectory geometry, run-level tonic baselines, feedback responses, and pre-press DT.
+# Trajectory geometry, run-level tonic baselines, and feedback responses.
 GEOMETRY_SEPARATION_CONTRASTS: Final[tuple[tuple[str, str, str], ...]] = (
     ("fast_choice_minus_slow_choice", "fast-right_vs_fast-left", "slow-right_vs_slow-left"),
     ("fast_vs_slow_minus_right_vs_left", "fast_vs_slow", "right_vs_left"),
@@ -419,7 +419,6 @@ GEOMETRY_STATS_SEED: Final[int] = 20261609
 FAMILYWISE_AUC_SEED: Final[int] = 20261659
 TONIC_SEED: Final[int] = 20261809
 FEEDBACK_SEED: Final[int] = 20262009
-PREPRESS_DT_SEED: Final[int] = 20262059
 DECISIVE_TOKEN_SEED: Final[int] = 20262069
 OPERCULUM_CONTROL_STEMS: Final[tuple[str, ...]] = ("FOP4", "FOP5")
 REGIONAL_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
@@ -434,7 +433,6 @@ FRONTAL_THETA_ROI_STEMS: Final[tuple[str, ...]] = (
 FEEDBACK_CLUSTER_WINDOW_S: Final[tuple[float, float]] = (0.0, 1.0)
 FEEDBACK_SCALAR_WINDOW_S: Final[tuple[float, float]] = (0.2, 0.7)
 FEEDBACK_CURVE_WINDOW_S: Final[tuple[float, float]] = (-0.5, 1.5)
-PREPRESS_DT_WINDOW_S: Final[tuple[float, float]] = (-1.0, 0.0)
 DECISIVE_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-1.0, 1.0)
 DECISIVE_TOKEN_SCALAR_WINDOW_S: Final[tuple[float, float]] = (0.0, 0.5)
 DECISIVE_TOKEN_MIN_TRIALS: Final[int] = 10
