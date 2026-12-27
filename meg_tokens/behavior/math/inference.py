@@ -666,6 +666,7 @@ __all__ = [
     "ols_slope_summary",
     "one_sample_array_statistics",
     "one_sample_statistics",
+    "one_sample_summary",
     "paired_subject_statistics",
     "repeated_measures_anova",
     "root_mean_square",
