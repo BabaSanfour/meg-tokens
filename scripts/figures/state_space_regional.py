@@ -544,7 +544,7 @@ def token_response_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
             for row in tests.itertuples():
                 shown.loc[row.target, row.t_start_s - 1e-6 : row.t_end_s + 1e-6] = True
             slopes[band, period] = table.where(shown).reindex(rois)
-    limit = max((np.nanmax(np.abs(t), initial=0.0) for t in slopes.values()), default=0.0) or 1.0
+    limit = max(table.abs().fillna(0.0).to_numpy().max() for table in slopes.values()) or 1.0
     with style.meg_style():
         fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 125 / 25.4), layout="none")
         grid = ss_plot.band_region_axes(
