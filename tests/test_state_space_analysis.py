@@ -1021,8 +1021,9 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     change = change.set_index("period_or_contrast")["mean_beta"]
     assert change["pre"] == pytest.approx(0.5 * response["pre"], abs=1e-9)
     assert change["after_press_slow"] == 0.0
-    eye = tbls["token_kernels/token_response_eye_participants"].query("target == 'M1_S1'")
-    assert eye["without_eye"].to_numpy() == pytest.approx(0.5 * eye["with_eye"], abs=1e-9)
+    without = tbls["token_kernels/token_response_without_eye"].query("target == 'M1_S1'")
+    without = without.set_index("period_or_contrast")["mean_beta"]
+    assert without["pre"] == pytest.approx(0.5 * response["pre"], abs=1e-9)
     p_drop = tbls["token_kernels/participant_kernel_drop"].query(
         "representation == 'roi_pair' and target == 'M1_S1'"
     )

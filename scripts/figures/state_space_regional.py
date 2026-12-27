@@ -568,66 +568,89 @@ def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
         return style.save_panel(fig, out, "token_response")
 
 
-# Band and region of the largest alpha and beta token responses.
-EYE_CHECK_PANELS = (
-    ("alpha", "visual"),
-    ("alpha", "inferior_parietal"),
-    ("beta", "inferior_parietal"),
-    ("beta", "M1_S1"),
-)
-
-
 def token_response_eye_check_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
-    """Eye movements and muscle activity after a token, and their effect on the token response.
+    """Eye movements after a token, and the token response with and without them in the regression.
 
-    Tokens before estimated commitment. (a) Token slope of the two eye signals and of the occipital
-    muscle power; (b) each participant's token slope in ``EYE_CHECK_PANELS``, mean over ``TOKEN_RESPONSE_WINDOW_S``,
-    with against without the eye signals in the regression.
+    Tokens before estimated commitment. (a) Token slope of the two eye signals; (b) token slope of
+    every planned region, mean over ``TOKEN_RESPONSE_WINDOW_S``.
     """
-    signals = ss_plot.load_rows(layout.table("token_kernels", "sentinel_kernels.tsv"), period="pre")
-    participants = ss_plot.load_rows(
-        layout.table("token_kernels", "token_response_eye_participants.tsv")
-    )
-    with style.meg_style():
-        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 98 / 25.4), layout="none")
-        columns = {"left": 0.085, "right": 0.985, "wspace": 0.62}
-        upper = fig.subplots(
-            1, 4, sharex=True, gridspec_kw={**columns, "bottom": 0.64, "top": 0.94}
+    signals, with_eye, without_eye = (
+        ss_plot.load_rows(layout.table("token_kernels", f"{table}.tsv"), **rows)
+        for table, rows in (
+            ("sentinel_kernels", {"period": "pre"}),
+            (
+                "regional_token_response",
+                {"representation": "roi_pair", "period_or_contrast": "pre"},
+            ),
+            ("token_response_without_eye", {"period_or_contrast": "pre"}),
         )
-        for ax, (name, axis) in zip(upper, style.SENTINEL_TOKEN_AXES.items(), strict=True):
-            label, unit, factor = axis
+    )
+    rois = list(const.PLANNED_ROI_STEMS)
+    rows_y = np.arange(len(rois))
+    with style.meg_style():
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 80 / 25.4), layout="none")
+        eyes = fig.subplots(
+            2,
+            1,
+            sharex=True,
+            sharey=True,
+            gridspec_kw={"left": 0.085, "right": 0.3, "bottom": 0.16, "top": 0.93, "hspace": 0.16},
+        )
+        for ax, name, label in zip(eyes, ("heog", "veog"), ("Horizontal", "Vertical"), strict=True):
             curve = ss_plot.filter_rows(signals, sentinel=name).sort_values("lag_s")
             values = ["mean_beta", "ci95_low", "ci95_high"]
             ss_plot.plot_mean_curve(
                 ax,
-                curve.assign(**(curve[values] * factor)),
+                curve.assign(**(curve[values] * 1e6)),
                 "lag_s",
                 "mean_beta",
                 reference_lines=True,
                 color=style.CURVE_COLOR,
                 linewidth=1.2,
-                xlabel="Time from token (s)",
-                ylabel=f"{label}\ntoken slope ({unit})",
+                ylabel=f"{label} eye\ntoken slope (µV)",
             )
-            ax.xaxis.set_major_locator(MaxNLocator(4))
-        # The two eye signals share one scale, and so do the two muscle bands.
-        for first, second in (upper[:2], upper[2:]):
-            second.sharey(first)
-            first.autoscale(axis="y")
-        lower = fig.subplots(
-            1, 4, sharex=True, sharey=True, gridspec_kw={**columns, "bottom": 0.13, "top": 0.43}
+        eyes[1].set_xlabel("Time from token (s)")
+        forests = fig.subplots(
+            1,
+            len(ss_plot.CURVE_BANDS),
+            sharex=True,
+            sharey=True,
+            gridspec_kw={"left": 0.49, "right": 0.985, "bottom": 0.16, "top": 0.93, "wspace": 0.1},
         )
-        for ax, (band, roi) in zip(lower, EYE_CHECK_PANELS, strict=True):
-            rows = ss_plot.filter_rows(participants, band=band, target=roi)
-            name = f"{style.BAND_SYMBOLS[band]} token"
-            ax.axline((0.0, 0.0), slope=1.0, zorder=0, **style.ZERO_LINE)
-            ax.plot(rows["without_eye"], rows["with_eye"], "o", color=style.INK, markeredgewidth=0)
-            ax.set(
-                xlabel=f"{name} slope\nwithout eye signals (dB)",
-                ylabel=f"{style.ROI_LABELS[roi]} {name}\nslope with eye signals (dB)",
-            )
-        style.letter(upper[0], "a")
-        style.letter(lower[0], "b")
+        for ax, band in zip(forests, ss_plot.CURVE_BANDS, strict=True):
+            ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
+            for table, offset, face, label in (
+                (with_eye, -0.17, style.INK, "With eye signals"),
+                (without_eye, 0.17, style.SURFACE, "Without eye signals"),
+            ):
+                rows = ss_plot.filter_rows(table, band=band).set_index("target").reindex(rois)
+                plot_error_points(
+                    rows["mean_beta"],
+                    rows_y + offset,
+                    xerr=ss_plot.ci_errors(rows, "mean_beta"),
+                    markersize=3.2,
+                    markerfacecolor=face,
+                    color=style.INK,
+                    capsize=0,
+                    label=label,
+                    ax=ax,
+                )
+            ax.xaxis.set_major_locator(MaxNLocator(4))
+            ax.set_xlabel(f"{style.BAND_SYMBOLS[band]} token slope (dB)")
+        forests[0].set(
+            yticks=rows_y,
+            yticklabels=[style.ROI_LABELS[roi] for roi in rois],
+            ylim=(len(rois) - 0.5, -0.5),
+        )
+        fig.legend(
+            *forests[0].get_legend_handles_labels(),
+            loc="lower center",
+            bbox_to_anchor=(0.7375, 0.935),
+            ncols=2,
+        )
+        fig.align_ylabels(eyes)
+        style.letter(eyes[0], "a")
+        style.letter(forests[0], "b", eyes[0])
         return style.save_panel(fig, out, "token_response_eye_check")
 
 
