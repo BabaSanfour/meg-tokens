@@ -1388,9 +1388,11 @@ def test_choice_versus_evidence_four_planted_types_exact():
     )
     assert pm_row["d_over_r"] == pytest.approx(exp_dr, abs=1e-12)
 
-    # PC3: transient lateralized token response -> exact pulse focal, zero lead in all periods.
+    # PC3: transient lateralized token response -> pulse focal, zero lead in all periods. After the
+    # press the pulse of the previous token, 170 ms earlier, falls in the level before the token.
     for period in C.CHOICE_EVIDENCE_PERIODS:
-        assert ce.loc[(3, "focal", period), "mean"] == pytest.approx(exp_pulse, abs=1e-9)
+        rel = 0.1 if period == "after_press_slow" else 1e-9
+        assert ce.loc[(3, "focal", period), "mean"] == pytest.approx(exp_pulse, rel=rel)
         assert ce.loc[(3, "lead", period), "mean"] == pytest.approx(0.0, abs=1e-9)
 
     # PC4: unified choice building with evidence until commitment then holding.
