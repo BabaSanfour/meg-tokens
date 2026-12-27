@@ -273,21 +273,6 @@ CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "after_press_slow": "After press\n(Slow)",
     "pre_slow_minus_after_press_slow": "Before commitment −\nafter press (Slow)",
 }
-HAND_COLORS: Final[Mapping[str, str]] = {
-    "right": "#0072b2",
-    "left": "#d55e00",
-    "right_minus_left": "#52514e",
-}
-HAND_LABELS: Final[Mapping[str, str]] = {
-    "right": "Right hand",
-    "left": "Left hand",
-    "right_minus_left": "Right − Left",
-}
-REGIONAL_EXAMPLE_PANELS: Final[tuple[tuple[str, str], ...]] = (
-    ("beta", "M1_S1"),
-    ("beta", "PMd"),
-    ("alpha", "visual"),
-)
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "theta": "θ",

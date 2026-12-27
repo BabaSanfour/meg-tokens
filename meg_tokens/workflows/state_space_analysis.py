@@ -327,7 +327,7 @@ def _subject_band_regional(
     ctx: _SubjectContext,
     acc: dict[str, Any],
 ) -> None:
-    """One band's feedback, decisive-token, kernel, and timing effects."""
+    """One band's feedback, decisive-token, and kernel effects."""
     if lock == "feedback":
         basis = ctx.feedback_basis.get(band) if ctx.feedback_basis else None
         acc["feedback"][band] = regional.subject_feedback_band(
@@ -351,10 +351,6 @@ def _subject_band_regional(
             acc["decisive"][band] = regional.subject_decisive_band(
                 power, lk["dec_prep"], lk["rois_enter"]
             )
-    if lock in const.COMMITMENT_TIMING_LOCKS and (not ctx.shift_s or lock == "decision"):
-        acc["timing"][band, lock] = timing.participant_timing_curves(
-            power[..., lk["keep"]], lk["tr"]
-        )
 
 
 def _subject_band_power(
@@ -536,7 +532,6 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "token_kernels_pc": {},
         "kernel_sentinels": {},
         "crossing": {},
-        "timing": {},
         "dropped_trials": [],
         "targets": [],
         "evidence_scores": [],
@@ -565,7 +560,6 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "token_kernels_pc": acc["token_kernels_pc"],
         "kernel_sentinels": acc["kernel_sentinels"],
         "crossing": acc["crossing"],
-        "timing": acc["timing"],
         "dropped_trials": acc["dropped_trials"],
     }
 
@@ -1051,39 +1045,20 @@ def _cell_kernels_and_timing(
     pc_curves = timing.pc_timing_curves(
         ctx.bundle["projections"], ctx.bands, timing_locks, shift_s=ctx.shift_s
     )
-    enter_rel = None
-    pc_enter_rel = None
-    if ctx.shift_s != 0.0:
-        enter_rel = read_timing_reliability_mask(
-            ctx.layout.table(
-                "commitment_timing", "lag_regression_regional.tsv", ctx.cell, shift_s=0.0
-            ),
-            ("band", "representation", "target", "hand"),
+    enter_reliability = None
+    if ctx.shift_s and any(gates["replicated"].values()):
+        enter_reliability = read_timing_reliability_mask(
+            ctx.layout.table("commitment_timing", "lag_regression_pcs.tsv", ctx.cell, shift_s=0.0)
         )
-        if any(gates["replicated"].values()):
-            pc_enter_rel = read_timing_reliability_mask(
-                ctx.layout.table(
-                    "commitment_timing", "lag_regression_pcs.tsv", ctx.cell, shift_s=0.0
-                ),
-                ("band", "component", "hand"),
-            )
-    ct_inputs = timing.TimingInputs(
-        subjects=ctx.subjects,
-        stems=ctx.stems,
-        replicated=gates["replicated"],
-        display_signs=gates["signs"],
-        enter_reliability=enter_rel,
-        pc_enter_reliability=pc_enter_rel,
+    timing_table = timing.commitment_timing_table(
+        pc_curves,
+        times,
+        np.stack([r["hand_baselines_s"] for r in results]),
+        gates["replicated"],
+        gates["signs"],
+        enter_reliability=enter_reliability,
     )
-    ct_tables = timing.commitment_timing_tables(
-        pair_curves=_stack_results(results, "timing"),
-        times=times,
-        baselines_s=np.stack([r["hand_baselines_s"] for r in results]),
-        inputs=ct_inputs,
-        pc_curves=pc_curves,
-    )
-    for name, df in ct_tables.items():
-        emitter.emit("commitment_timing", f"{name}.tsv", df)
+    emitter.emit("commitment_timing", "lag_regression_pcs.tsv", timing_table)
 
 
 def _emit_dropped_trials(results: list[dict[str, Any]], emitter: _TableEmitter) -> dict[str, Any]:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -517,43 +516,28 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
     dm_r = np.array([-0.03, -0.02, -0.01, 0.0, 0.0, 0.01, 0.02, 0.03])
     dm_l = np.array([-0.02, -0.03, 0.0, -0.01, 0.01, 0.0, 0.03, 0.02])
     bases = np.column_stack([0.44 + dm_r, 0.44 + dm_l])
-    # Parcel 0 ("4"): commitment-locked (enter slope -1, decision slope 0).
-    # Parcel 1 ("FOP4"): press-locked (enter slope 0, decision slope +1).
-    reg_en = np.zeros((N_SUB, 2, t_ct.size, 4), dtype=float)
-    reg_dec = np.zeros((N_SUB, 2, t_ct.size, 4), dtype=float)
+    # Components 1 and 3: commitment-locked (enter slope -1, decision slope 0).
+    # Component 2: press-locked (enter slope 0, decision slope +1).
+    pc_en, pc_dec = np.zeros((2, N_SUB, 2, t_ct.size, 3))
     for h_i in range(2):
-        dm = bases[:, h_i] - bases[:, h_i].mean()
-        c_en = np.exp(-(((t_ct[None, :] + dm[:, None] + 0.25) / 0.12) ** 2))
-        c_dec = np.exp(-(((t_ct[None, :] + 0.25) / 0.12) ** 2))
-        p_en = np.exp(-(((t_ct[None, :] + 0.10) / 0.12) ** 2))
-        p_dec = np.exp(-(((t_ct[None, :] - dm[:, None] + 0.10) / 0.12) ** 2))
-        reg_en[:, h_i, :, 0] = c_en
-        reg_en[:, h_i, :, 1] = p_en
-        reg_dec[:, h_i, :, 0] = c_dec
-        reg_dec[:, h_i, :, 1] = p_dec
-    pc_en = np.stack([reg_en[:, :, :, 0], reg_en[:, :, :, 1], reg_en[:, :, :, 0]], axis=-1)
-    pc_dec = np.stack([reg_dec[:, :, :, 0], reg_dec[:, :, :, 1], reg_dec[:, :, :, 0]], axis=-1)
-    ct_inputs = ct.TimingInputs(
-        subjects=subs,
-        stems=stems,
-        replicated=REPLICATED,
-        display_signs=signs,
-        min_valid=6,
-    )
-    ct_tbls = ct.commitment_timing_tables(
-        {
-            ("beta", "enter"): reg_en[..., :2],
-            ("beta", "decision"): reg_dec[..., :2],
-        },
+        dm = bases[:, h_i, None] - bases[:, h_i].mean()
+        pc_en[:, h_i, :, 0] = np.exp(-(((t_ct + dm + 0.25) / 0.12) ** 2))
+        pc_en[:, h_i, :, 1] = np.exp(-(((t_ct + 0.10) / 0.12) ** 2))
+        pc_dec[:, h_i, :, 0] = np.exp(-(((t_ct + 0.25) / 0.12) ** 2))
+        pc_dec[:, h_i, :, 1] = np.exp(-(((t_ct - dm + 0.10) / 0.12) ** 2))
+    pc_en[..., 2], pc_dec[..., 2] = pc_en[..., 0], pc_dec[..., 0]
+    timing_table = ct.commitment_timing_table(
+        {("beta", "enter"): pc_en, ("beta", "decision"): pc_dec},
         {"enter": t_ct, "decision": t_ct},
         bases,
-        ct_inputs,
-        pc_curves={("beta", "enter"): pc_en, ("beta", "decision"): pc_dec},
+        REPLICATED,
+        signs,
+        min_valid=6,
     )
     return {
         **{f"token_kernels/{k}": v for k, v in tk_tbls.items()},
         **{f"token_kernels/{k}": v for k, v in cr_tbls.items()},
-        **{f"commitment_timing/{k}": v for k, v in ct_tbls.items()},
+        "commitment_timing/lag_regression_pcs": timing_table,
     }
 
 
@@ -798,11 +782,6 @@ def test_token_kernel_press_correction_and_eye_fixture_exact():
     res_eye = tk.subject_token_kernels(power_eye, trials, events, eye_covariates=eye_cov)
     np.testing.assert_allclose(res_eye["betas"]["pre"][:, 0], exp_k, atol=1e-10)
 
-    # Original curves preserved for timing.
-    pair_curves = ct.participant_timing_curves(np.swapaxes(power * [1.0, 0.0], 1, 2), trials)
-    expected = [5.0 + 3.0 * q[0] + 0.2, -(-4.0 + q[0] ** 2 + 0.2)]
-    np.testing.assert_allclose(pair_curves[:, 0, 0], expected, atol=1e-5)
-
 
 def test_token_kernels_and_commitment_timing_tables_exact():
     tbls = regional_tables()
@@ -925,90 +904,45 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     assert np.isnan(short["slope"])
 
     # Exact planted enter (-1 / 0) and decision (0 / +1) slopes, descriptive checks & reliability.
-    ct_reg = tbls["commitment_timing/lag_regression_regional"]
-    m1_en0 = ct_reg.query(
-        "representation == 'roi_pair' and target == 'M1_S1' and lock == 'enter' "
-        "and hand == 'right' and null_slope == 0.0"
-    ).iloc[0]
-    m1_dec = ct_reg.query(
-        "representation == 'roi_pair' and target == 'M1_S1' and lock == 'decision' "
-        "and hand == 'right' and null_slope == 0.0"
-    ).iloc[0]
-    fop_dec = ct_reg.query(
-        "representation == 'roi_pair' and target == 'operculum_control' and lock == 'decision' "
-        "and hand == 'right' and null_slope == 1.0"
-    ).iloc[0]
-    m1_rl = ct_reg.query(
-        "representation == 'roi_pair' and target == 'M1_S1' and lock == 'enter' "
-        "and hand == 'right_minus_left'"
-    ).iloc[0]
-    assert m1_en0["slope"] == pytest.approx(-1.0, abs=1e-9)
-    assert m1_en0["mean_baseline_s"] == pytest.approx(0.44, abs=1e-9)
-    assert m1_en0["mean_lag_s"] == pytest.approx(0.0, abs=1e-9)
-    assert m1_dec["slope"] == pytest.approx(0.0, abs=1e-9)
-    assert np.isnan(m1_dec["q_fdr"])
-    assert fop_dec["slope"] == pytest.approx(1.0, abs=1e-9)
-    assert np.isnan(fop_dec["q_fdr"])
-    assert np.isnan(m1_rl["q_fdr"])
-    assert m1_rl["n_valid"] == N_SUB
-    part_lags = tbls["commitment_timing/participant_lags"]
-    pc_lag_comps = set(part_lags.query("representation == 'pc'")["component"].dropna().astype(int))
-    assert pc_lag_comps == {1, 2, 3}
-    assert {"median_peak_correlation", "n_valid", "n_edge", "n_tied", "reliable"} <= set(
-        ct_reg.columns
-    )
-    # Default min_valid=24 marks N=8 targets unreliable with NaN slope/p; shift-0 lookup applies.
-    t_ct = np.round(np.arange(-1.20, 0.801, 0.01), 6)
-    flat_c = np.zeros((N_SUB, 2, t_ct.size, 4))
-    dp4_inputs = ct.TimingInputs(
-        subjects=[f"H{s + 1:02d}" for s in S],
-        stems=["4", "FOP4"],
-    )
-    dp4_out = ct.commitment_timing_tables(
-        {("beta", "enter"): flat_c[..., :2]},
-        {"enter": t_ct},
-        np.column_stack([np.linspace(0.36, 0.52, N_SUB)] * 2),
-        dp4_inputs,
-    )
-    assert not dp4_out["lag_regression_regional"]["reliable"].any()
-    assert dp4_out["lag_regression_regional"]["slope"].isna().all()
-    dm_r = np.array([-0.03, -0.02, -0.01, 0.0, 0.0, 0.01, 0.02, 0.03])
-    dec_curve = np.exp(-(((t_ct[None, :] + 0.25) / 0.12) ** 2))
-    dec_curves = np.broadcast_to(dec_curve[:, None, :, None], (N_SUB, 2, t_ct.size, 2))
-    shift0_reliable = {
-        ("beta", "roi_pair", target, hand): (target, hand) == ("M1_S1", "right")
-        for target in ("M1_S1", "operculum_control")
-        for hand in C.COMMITMENT_TIMING_HANDS
+    table = tbls["commitment_timing/lag_regression_pcs"]
+
+    def slope_row(table, component, lock, hand, null_slope=0.0):
+        terms = {"component": component, "lock": lock, "hand": hand, "null_slope": null_slope}
+        return table.loc[table[list(terms)].eq(pd.Series(terms)).all(axis=1)].squeeze()
+
+    commit_locked = slope_row(table, 1, "enter", "right")
+    assert commit_locked["slope"] == pytest.approx(-1.0, abs=1e-9)
+    assert commit_locked["mean_baseline_s"] == pytest.approx(0.44, abs=1e-9)
+    assert commit_locked["mean_lag_s"] == pytest.approx(0.0, abs=1e-9)
+    difference = slope_row(table, 1, "enter", "right_minus_left")
+    assert difference["n_valid"] == N_SUB
+    unadjusted = {
+        0.0: slope_row(table, 1, "decision", "right"),
+        1.0: slope_row(table, 2, "decision", "right", 1.0),
     }
-    shift_inputs = ct.TimingInputs(
-        subjects=[f"H{s + 1:02d}" for s in S],
-        stems=["4", "FOP4"],
-        min_valid=6,
-        enter_reliability=shift0_reliable,
+    for slope, row in unadjusted.items():
+        assert row["slope"] == pytest.approx(slope, abs=1e-9)
+        assert np.isnan(row["q_fdr"])
+    assert np.isnan(difference["q_fdr"])
+    # The default of 24 valid lags leaves the 8 participants without a slope.
+    t_ct = np.round(np.arange(-1.20, 0.801, 0.01), 6)
+    bases = np.column_stack([0.44 + np.linspace(-0.03, 0.03, N_SUB)] * 2)
+    curves = np.broadcast_to(
+        np.exp(-(((t_ct + 0.25) / 0.12) ** 2))[:, None], (N_SUB, 2, t_ct.size, 2)
     )
-    shift_args = (
-        {("beta", "decision"): dec_curves},
-        {"decision": t_ct},
-        np.column_stack([0.44 + dm_r, 0.44 - dm_r]),
-    )
-    sh_out = ct.commitment_timing_tables(*shift_args, shift_inputs)
-    incomplete = {k: v for k, v in shift0_reliable.items() if k[2] != "M1_S1"}
-    with pytest.raises(KeyError, match="lacks targets"):
-        ct.commitment_timing_tables(
-            *shift_args, dataclasses.replace(shift_inputs, enter_reliability=incomplete)
-        )
-    sh_reg = sh_out["lag_regression_regional"]
-    sh_m1 = sh_reg.query(
-        "representation == 'roi_pair' and target == 'M1_S1' and hand == 'right' and null_slope == 0"
-    ).iloc[0]
-    sh_op = sh_reg.query(
-        "representation == 'roi_pair' and target == 'operculum_control' "
-        "and hand == 'right' and null_slope == 0"
-    ).iloc[0]
-    assert sh_m1["reliable"]
-    assert sh_m1["slope"] == pytest.approx(0.0, abs=1e-9)
-    assert not sh_op["reliable"]
-    assert np.isnan(sh_op["slope"])
+    timing_args = ({"decision": t_ct, "enter": t_ct}, bases, {"beta": [1, 2]}, {})
+    few = ct.commitment_timing_table({("beta", "enter"): curves}, *timing_args)
+    assert not few["reliable"].any()
+    assert few["slope"].isna().all()
+    # Without a press lock, the saved reliability decides which components are tested.
+    saved = {("beta", c, hand): c == 1 for c in (1, 2) for hand in C.COMMITMENT_TIMING_HANDS}
+    shifted = {("beta", "decision"): curves}
+    out = ct.commitment_timing_table(shifted, *timing_args, enter_reliability=saved)
+    assert slope_row(out, 1, "decision", "right")["slope"] == pytest.approx(0.0, abs=1e-9)
+    assert np.isnan(slope_row(out, 2, "decision", "right")["slope"])
+    saved.pop(("beta", 1, "left"))
+    with pytest.raises(KeyError, match="lacks components"):
+        ct.commitment_timing_table(shifted, *timing_args, enter_reliability=saved)
 
 
 def test_choice_versus_evidence_four_planted_types_exact():

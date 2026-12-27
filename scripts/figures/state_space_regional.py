@@ -576,109 +576,6 @@ def token_response_eye_check_figure(layout: Layout, out: Path) -> tuple[Path, Pa
         return style.save_panel(fig, out, "token_response_eye_check")
 
 
-def _draw_timing_scatter_panel(
-    ax, lags_df: pd.DataFrame, rois_df: pd.DataFrame, band: str, roi: str, *, show_legend: bool
-) -> None:
-    """Participant lag vs motor baseline per hand: OLS fit and 0/-1 lines through the hand mean."""
-    sub_lags = ss_plot.filter_rows(lags_df, band=band, representation="roi_pair", target=roi)
-    for hand in const.COMMITMENT_TIMING_HANDS:
-        pts = ss_plot.filter_rows(sub_lags, hand=hand)
-        ok = pts["is_valid"].astype(bool) if not pts.empty else pd.Series(dtype=bool)
-        if not ok.any():
-            continue
-        color = style.HAND_COLORS[hand]
-        xv = pts.loc[ok, "motor_baseline_s"].to_numpy(dtype=float)
-        yv = pts.loc[ok, "lag_s"].to_numpy(dtype=float)
-        label = style.HAND_LABELS[hand] if show_legend else None
-        ax.scatter(xv, yv, s=10, color=color, alpha=0.8, label=label)
-        fit = ss_plot.filter_rows(rois_df, band=band, target=roi, hand=hand)
-        if fit.empty or not np.isfinite(fit["slope"].iloc[0]):
-            continue
-        row = fit.iloc[0]
-        grid = np.linspace(float(xv.min()), float(xv.max()), 20)
-        ax.plot(grid, float(row["intercept"]) + float(row["slope"]) * grid, color=color, lw=1.0)
-        mx = float(row["mean_baseline_s"])
-        my = float(row["mean_lag_s"])
-        ax.plot(grid, np.full_like(grid, my), color=color, ls="--", lw=0.6, alpha=0.7)
-        ax.plot(grid, my - (grid - mx), color=color, ls=":", lw=0.7, alpha=0.7)
-    ax.set(
-        title=f"{style.BAND_SYMBOLS[band]} {style.ROI_LABELS[roi]}",
-        xlabel="Motor baseline (s)",
-    )
-
-
-def commitment_timing_scatter_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
-    """Participant lag vs motor baseline scatter and press-lock slope summary across ROIs/PCs."""
-    lags_df = ss_plot.load_rows(
-        layout.table("commitment_timing", "participant_lags.tsv"),
-        lock=const.COMMITMENT_TIMING_PRIMARY_LOCK,
-    )
-    rois_df = ss_plot.load_rows(
-        layout.table("commitment_timing", "lag_regression_regional.tsv"),
-        representation="roi_pair",
-        lock=const.COMMITMENT_TIMING_PRIMARY_LOCK,
-        null_slope=0.0,
-    )
-    pcs_df = ss_plot.load_rows(
-        layout.table("commitment_timing", "lag_regression_pcs.tsv"),
-        lock=const.COMMITMENT_TIMING_PRIMARY_LOCK,
-        null_slope=0.0,
-    )
-    ref_lines = ((0.0, style.INK_MUTED, "--"), (-1.0, style.INK_GREY, ":"))
-    with style.meg_style():
-        fig = plt.figure(figsize=(7.2, 5.2))
-        gs = fig.add_gridspec(2, 6, height_ratios=(1.0, 1.35))
-        ax0 = None
-        for col, (band, roi) in enumerate(style.REGIONAL_EXAMPLE_PANELS):
-            ax = fig.add_subplot(gs[0, 2 * col : 2 * col + 2], sharex=ax0, sharey=ax0)
-            if col == 0:
-                ax0 = ax
-            _draw_timing_scatter_panel(ax, lags_df, rois_df, band, roi, show_legend=col == 0)
-            if col == 0:
-                ax.set_ylabel("Curve lag on press lock (s)")
-                if ax.get_legend_handles_labels()[0]:
-                    ax.legend()
-                style.letter(ax, "a")
-        ax_roi = fig.add_subplot(gs[1, 0:3])
-        roi_shown = rois_df.loc[rois_df["slope"].notna()] if not rois_df.empty else rois_df
-        roi_labels = [
-            f"{style.BAND_SYMBOLS[r.band]} {style.ROI_LABELS[r.target]} "
-            f"({style.HAND_LABELS[r.hand]})"
-            for r in roi_shown.itertuples()
-        ]
-        ss_plot.plot_forest(
-            ax_roi,
-            roi_shown,
-            roi_labels,
-            "slope",
-            low_col="slope_ci95_low",
-            high_col="slope_ci95_high",
-            colors=[style.HAND_COLORS[h] for h in roi_shown["hand"]],
-            ref_lines=ref_lines,
-        )
-        ax_roi.set(xlabel="Lag vs baseline slope (s/s)", title="Regions of interest")
-        style.letter(ax_roi, "b")
-        ax_pc = fig.add_subplot(gs[1, 3:6])
-        pc_shown = pcs_df.loc[pcs_df["slope"].notna()] if not pcs_df.empty else pcs_df
-        pc_labels = [
-            f"{style.BAND_SYMBOLS[r.band]} PC{int(r.component)} ({style.HAND_LABELS[r.hand]})"
-            for r in pc_shown.itertuples()
-        ]
-        ss_plot.plot_forest(
-            ax_pc,
-            pc_shown,
-            pc_labels,
-            "slope",
-            low_col="slope_ci95_low",
-            high_col="slope_ci95_high",
-            colors=[style.HAND_COLORS[h] for h in pc_shown["hand"]],
-            ref_lines=ref_lines,
-        )
-        ax_pc.set(xlabel="Lag vs baseline slope (s/s)", title="Replicated PCs")
-        style.letter(ax_pc, "c")
-        return style.save_panel(fig, out, "commitment_timing_scatter")
-
-
 def choice_evidence_periods_figure(
     layout: Layout, naming: pd.DataFrame, out: Path
 ) -> tuple[Path, ...]:
@@ -765,7 +662,7 @@ def choice_evidence_periods_figure(
 def render_regional_figures(
     layout: Layout, steps: Steps, naming: pd.DataFrame, out: Path, surfaces, sources, press_s: float
 ) -> list[Path]:
-    """Render trajectory geometry, tonic, feedback, decisive-token, token-kernel, and timing figures."""
+    """Render trajectory geometry, tonic, feedback, decisive-token, and token-kernel figures."""
     written: list[Path] = []
     if layout.table("geometry_stats", "speed_clusters.tsv").exists():
         written += list(trajectory_speed_figure(layout, steps, out, press_s))
@@ -782,6 +679,4 @@ def render_regional_figures(
         written += list(token_response_eye_check_figure(layout, out))
     if layout.table("token_kernels", "pc_lead_slopes.tsv").exists():
         written += list(choice_evidence_periods_figure(layout, naming, out))
-    if layout.table("commitment_timing", "lag_regression_regional.tsv").exists():
-        written += list(commitment_timing_scatter_figure(layout, out))
     return written
