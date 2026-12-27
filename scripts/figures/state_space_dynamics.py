@@ -201,19 +201,39 @@ def choice_lateralization_figure(
             "pre_commitment_pairs",
         )
     )
-    bands = ss_plot.CURVE_BANDS
+    bands, measure = ss_plot.CURVE_BANDS, "contra − ipsi"
+    rois = list(const.PLANNED_ROI_STEMS)
+    passed = level_pairs.loc[level_pairs["q_fdr"].lt(const.FDR_ALPHA)].set_index("pair")
     with style.meg_style():
-        fig, grid = ss_plot.band_region_figure(
-            "contra − ipsi",
-            {band: ss_plot.filter_rows(level_pairs, band=band) for band in bands},
-            [
-                (band, "", ss_plot.filter_rows(level_rois, band=band).set_index("roi_group"))
-                for band in bands
-            ],
-            "mean_diff_db",
-            surfaces,
-            sources,
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 130 / 25.4), layout="none")
+        colors, scale = surface.color_parcels(
+            [ss_plot.filter_rows(passed, band=band)["mean_diff_db"] for band in bands], sources
         )
+        views = []
+        for band, rgb, bottom in zip(bands, colors, (0.755, 0.535), strict=True):
+            views.append([fig.add_axes((left, bottom, 0.145, 0.18)) for left in (0.015, 0.16)])
+            for ax, medial in zip(views[-1], (False, True), strict=True):
+                surface.side_view(ax, surfaces, rgb, "lh", medial=medial)
+            fig.text(0.005, bottom + 0.09, style.BAND_SYMBOLS[band], va="center")
+        cax = fig.add_axes((0.085, 0.515, 0.145, 0.012))
+        fig.colorbar(scale, cax=cax, orientation="horizontal", label=f"{measure} (dB)")
+        grid = ss_plot.band_region_axes(
+            fig, measure, left=0.4, right=0.985, bottom=0.515, top=0.955
+        )
+        lower = fig.subplots(
+            1,
+            len(bands),
+            sharex=True,
+            sharey=True,
+            gridspec_kw={
+                "left": 0.14, "right": 0.985, "bottom": 0.095, "top": 0.385, "wspace": 0.12,
+            },
+        )  # fmt: skip
+        for ax, band in zip(lower, bands, strict=True):
+            rows = ss_plot.filter_rows(level_rois, band=band).set_index("roi_group").reindex(rois)
+            ss_plot.plot_forest(ax, rows, [style.ROI_LABELS[roi] for roi in rois], "mean_diff_db")
+            ax.xaxis.set_major_locator(MaxNLocator(4))
+            ax.set_xlabel(f"{style.BAND_SYMBOLS[band]} {measure} (dB)")
         panels = [
             (ax, {"band": band, "roi_group": roi, "lock": "decision"})
             for row, band in zip(grid, bands, strict=True)
@@ -237,6 +257,9 @@ def choice_lateralization_figure(
             ss_plot.draw_cluster_bars(ax, rows, {"balanced_vs_zero": style.INK})
         for ax in grid[-1]:
             ax.set_xlabel("Time from commitment (s)")
+        style.letter(views[0][0], "a", grid[0, 0])
+        style.letter(grid[0, 0], "b")
+        style.letter(lower[0], "c")
         return style.save_panel(fig, out, "choice_lateralization")
 
 
