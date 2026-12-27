@@ -817,8 +817,7 @@ def choice_evidence_periods_figure(
 
     One row per component named "choice", "evidence" or "movement": (a) slope of the score on the
     current token in each period, by time from the token, and its change from before commitment to
-    after the press in Slow blocks; (b) slope on the token lead before it,
-    averaged over 0 to 0.5 s. Draws nothing when no component carries such a name.
+    after the press in Slow blocks; (b) slope on the token lead before it, averaged over 0 to 0.5 s. Draws nothing when no component carries such a name.
     """
     named = ss_plot.filter_rows(naming, gate_status="primary")
     ce_named = named.loc[named["candidate_label"].isin(("choice", "evidence"))]
@@ -889,6 +888,7 @@ def choice_evidence_periods_figure(
             xticks=range(len(periods)),
             xticklabels=labels[: len(periods)],
         )
+        plt.setp(axes[-1, -1].get_xticklabels(), rotation=45, ha="right", rotation_mode="anchor")
         fig.align_ylabels(axes)
         style.letter(axes[0, 0], "a")
         style.letter(axes[0, -1], "b")
