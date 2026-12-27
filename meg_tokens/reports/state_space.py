@@ -180,23 +180,19 @@ def plot_paired_levels(
     *,
     mean: str,
     ylabel: str,
-    levels: tuple[str, str] = ("commit_level", "press_level"),
-    difference: str | None = "commit_minus_press",
-    labels: tuple[str, str] = (style.LOCK_LABELS["decision"], style.LOCK_LABELS["enter"]),
-    p_col: str = "p_holm",
 ) -> None:
-    """Participant values at two levels, their means and tests, and the paired comparison.
+    """Participant values at commitment and at the press, their means and tests, and their difference.
 
-    ``levels`` and ``difference`` are rows of ``tests``, whose column ``mean`` holds the means;
-    without ``difference`` no comparison is drawn.
+    ``tests`` holds one row per level and one for the difference; its column ``mean`` holds the means.
     """
-    marks = tests[p_col].map(style.significance_marker)
+    levels = ["commit_level", "press_level"]
+    marks = tests["p_holm"].map(style.significance_marker)
     plot_paired_points(
         *(values[level] for level in levels),
-        labels,
-        summaries=tests.loc[list(levels), [mean, "ci95_low", "ci95_high"]].to_numpy(),
-        marks=tuple(marks[list(levels)]),
-        comparison=None if difference is None else marks[difference],
+        (style.LOCK_LABELS["decision"], style.LOCK_LABELS["enter"]),
+        summaries=tests.loc[levels, [mean, "ci95_low", "ci95_high"]].to_numpy(),
+        marks=tuple(marks[levels]),
+        comparison=marks["commit_minus_press"],
         color=style.PARTICIPANT_COLOR,
         summary_color=style.INK,
         ylabel=ylabel,
