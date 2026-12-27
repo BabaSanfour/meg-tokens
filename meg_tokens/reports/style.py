@@ -216,10 +216,6 @@ CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "fast_vs_slow": INK_MUTED,
     "right_vs_left": CHOICE_CONTRAST_COLOR,
 }
-HEMISPHERE_COLORS: Final[Mapping[str, str]] = {
-    "contra": SSM_RULE_COLORS["urgency"],
-    "ipsi": INK_GREY,
-}
 OUTCOME_COLORS: Final[Mapping[str, str]] = {"error": "#6e0f2d", "correct": "#0090a8"}
 FIT_LINE_COLOR: Final[str] = "#b2182b"
 BLOCK_ORDER_COLOR: Final[str] = "#b2182b"
@@ -253,14 +249,12 @@ ROI_LABELS: Final[Mapping[str, str]] = {
 LOCK_LABELS: Final[Mapping[str, str]] = {
     "decision": "Commitment",
     "enter": "Press",
-    "decision_minus_enter": "Difference",
 }
 HEMISPHERE_LABELS: Final[Mapping[str, str]] = {
     "unflipped": "Cortical parcels",
     "contra": "Contralateral",
     "ipsi": "Ipsilateral",
     "contra_minus_ipsi": "Contralateral − ipsilateral",
-    "bilateral": "Bilateral",
 }
 SENTINEL_LABELS: Final[Mapping[str, str]] = {
     "veog": "Vertical EOG",

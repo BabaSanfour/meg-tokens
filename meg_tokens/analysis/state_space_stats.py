@@ -735,20 +735,6 @@ def _speed_bins(trials: pd.DataFrame, query: str) -> np.ndarray:
     return bins
 
 
-def _quintile_rank(series: pd.Series) -> pd.Series:
-    q = const.QUINTILE_COUNT
-    if len(series) < q:
-        return pd.Series(np.nan, index=series.index)
-    return pd.qcut(series.rank(method="first"), q, labels=False) + 1
-
-
-def dt_quintile_bins(trials: pd.DataFrame, *, pooled: bool = False) -> pd.Series:
-    """One-based fifths of decision time in eligible trials, pooled or within block."""
-    if pooled:
-        return _quintile_rank(trials["dt_ms"])
-    return trials.groupby("condition")["dt_ms"].transform(_quintile_rank)
-
-
 def trial_scores(
     subject_records: Iterable[Mapping[str, Any]],
     named_components: Mapping[str, Sequence[int]],
@@ -1846,7 +1832,6 @@ __all__ = [
     "compute_separation_scaling",
     "compute_shared_quintile_fast_vs_slow",
     "crossing_test_tables",
-    "dt_quintile_bins",
     "evaluate_choice_gate_terms",
     "evaluate_choice_pre_movement_terms",
     "evaluate_urgency_gate",
