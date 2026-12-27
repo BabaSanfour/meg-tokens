@@ -283,11 +283,6 @@ HAND_LABELS: Final[Mapping[str, str]] = {
     "left": "Left hand",
     "right_minus_left": "Right − Left",
 }
-REPRESENTATION_LABELS: Final[Mapping[str, str]] = {
-    "region_360": "Cortical parcels",
-    "pair_180": "Left − Right pairs",
-    "pair_180_ci": "Contra − ipsi pairs",
-}
 REGIONAL_EXAMPLE_PANELS: Final[tuple[tuple[str, str], ...]] = (
     ("beta", "M1_S1"),
     ("beta", "PMd"),

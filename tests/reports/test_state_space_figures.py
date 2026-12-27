@@ -230,7 +230,6 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
             *reg_fig.token_response_eye_check_figure(layout, out),
             *reg_fig.choice_evidence_periods_figure(layout, naming, out),
             *reg_fig.commitment_timing_scatter_figure(layout, out),
-            *reg_fig.wholecortex_timing_slopes_figure(layout, out, surfaces, SOURCES["beta"]),
         ]
     stems = {p.stem for p in written if p.suffix == ".pdf"}
     assert stems == {
