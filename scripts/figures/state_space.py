@@ -657,9 +657,6 @@ def render_figures(
         press_s = _commit_to_press_s(steps)
         comp_idx = pd.MultiIndex.from_frame(naming[["band", "component"]])
         shown = naming.loc[~comp_idx.isin(exclude_components)]
-        named_choice = not ss_plot.filter_rows(
-            naming, candidate_label="choice", gate_status="primary"
-        ).empty
         written += components_figure(layout, steps_root, naming, out, pool)
         written += loading_maps_figure(layout, shown, out, surfaces, sources)
         written += timecourses_figure(layout, steps, shown, out, press_s)
@@ -669,8 +666,6 @@ def render_figures(
         written += urgency_checks_figure(layout, out, pool)
         written += dyn.separation_figure(layout, steps, naming, out, press_s)
         written += dyn.class_paths_figure(layout, out, base, smooth_s=smooth_s)
-        if named_choice:
-            written += dyn.choice_by_dt_figure(layout, naming, out)
         written += dyn.choice_lateralization_figure(layout, out, surfaces, sources, press_s)
         written += dyn.half_peak_latency_figure(layout, out)
         written += dyn.motor_beta_by_dt_figure(layout, out)

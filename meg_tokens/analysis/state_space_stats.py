@@ -749,27 +749,14 @@ def dt_quintile_bins(trials: pd.DataFrame, *, pooled: bool = False) -> pd.Series
     return trials.groupby("condition")["dt_ms"].transform(_quintile_rank)
 
 
-def _toward_chosen(values: pd.DataFrame, block: pd.Series, side: pd.Series) -> pd.DataFrame:
-    """Center each column on the per-block midpoint of Right and Left means, then flip Left."""
-    mid = values.groupby([block, side]).mean().groupby(level=0).sum(min_count=2) / 2
-    flip = -1 + 2 * side.eq(const.SIDE_CODE_BY_LABEL["right"])
-    return (values - mid.reindex(block).to_numpy()).mul(flip, axis=0)
-
-
 def trial_scores(
     subject_records: Iterable[Mapping[str, Any]],
     named_components: Mapping[str, Sequence[int]],
     display_signs: Mapping[tuple[str, int], float],
     *,
-    choice_components: Mapping[str, Sequence[int]] | None = None,
     time_shift_s: float = 0.0,
 ) -> pd.DataFrame:
-    """Trial scores across locks for named components, with display signs and side columns."""
-    choice_components = choice_components or {}
-    components = {
-        b: sorted(set(named_components.get(b, ())) | set(choice_components.get(b, ())))
-        for b in dict.fromkeys([*named_components, *choice_components])
-    }
+    """Trial scores across locks for named components, with display signs."""
     windows = {
         "level": ("decision", const.LEVEL_WINDOW_S, time_shift_s),
         "pre_go": ("go", const.DB_RUN_BASELINE_S, 0.0),
@@ -801,11 +788,10 @@ def trial_scores(
             "in_enter": dec["trial_id"].isin(ent["trial_id"]).to_numpy(),
         }
         band_pos = index_by_name(rec["bands"])
-        for band, comps in components.items():
+        for band, comps in named_components.items():
             for comp in comps:
                 sign = display_signs.get((band, comp), 1.0)
                 band_i = band_pos[band]
-                is_choice = comp in choice_components.get(band, ())
                 scores = {name: sign * m[band_i, :, comp - 1] for name, m in means.items()}
                 other_locks = {
                     name: pd.Series(scores[name], index=ok[name].index)
@@ -822,17 +808,16 @@ def trial_scores(
                     level=scores["level"],
                     rise=rise - other_locks["pre_go"],
                     **other_locks,
-                    urgency=comp in named_components.get(band, ()),
-                    choice=is_choice,
                 )
-                if is_choice:
-                    el = frame.loc[frame["slope_trial"]]
-                    vals = el[["press"]].rename(columns={"press": "toward_chosen_press"})
-                    vals["toward_chosen"] = el["level"].where(el["in_enter"])
-                    frame = frame.join(_toward_chosen(vals, el["condition"], el["choice_side"]))
-                    frame["fifth"] = dt_quintile_bins(frame.dropna(subset=["toward_chosen"]))
                 frames.append(frame)
     return pd.concat(frames, ignore_index=True)
+
+
+def _toward_chosen(values: pd.DataFrame, block: pd.Series, side: pd.Series) -> pd.DataFrame:
+    """Center each column on the per-block midpoint of Right and Left means, then flip Left."""
+    mid = values.groupby([block, side]).mean().groupby(level=0).sum(min_count=2) / 2
+    flip = -1 + 2 * side.eq(const.SIDE_CODE_BY_LABEL["right"])
+    return (values - mid.reindex(block).to_numpy()).mul(flip, axis=0)
 
 
 def _crossing_token_times_s(
@@ -1019,15 +1004,6 @@ def crossing_test_tables(
         else pd.DataFrame()
     )
     return {"crossing_curves": curves_df, "crossing_summary": summary_df}
-
-
-def toward_chosen_fifths(trials: pd.DataFrame) -> pd.DataFrame:
-    """Participant means of toward-chosen level by block and decision-time fifth."""
-    df = trials.assign(bin=trials["fifth"], speed=trials["condition"], dt_s=trials["dt_ms"] / 1000)
-    g = df.groupby(["band", "component", "subject", "bin", "speed"], as_index=False)
-    return g.agg(
-        mean_score=("toward_chosen", "mean"), n_trials=("dt_s", "size"), mean_dt_s=("dt_s", "mean")
-    )
 
 
 def _bin_fast_minus_slow(
@@ -1303,7 +1279,7 @@ def _commit_dt_group_rows(
 
 
 def compute_commitment_dt_regression(
-    cell: str, trials: pd.DataFrame, *, time_shift_s: float = 0.0, toward_chosen: bool = False
+    cell: str, trials: pd.DataFrame, *, time_shift_s: float = 0.0
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Slopes on log decision time of the score before estimated commitment and before the press.
 
@@ -1325,14 +1301,10 @@ def compute_commitment_dt_regression(
     }
     scopes = ("all", const.FAST_CONDITION, const.SLOW_CONDITION)
     levels = ("commit_level", "pretoken_to_commit_rise", "press_level")
-    level, press = trials["level"].where(trials["slope_trial"]), trials["press"]
-    if toward_chosen:
-        levels = ("commit_level", "press_level")
-        level, press = trials["toward_chosen"], trials["toward_chosen_press"]
     trials = trials.assign(
-        commit_level=level.where(trials["in_enter"]),
+        commit_level=trials["level"].where(trials["slope_trial"] & trials["in_enter"]),
         pretoken_to_commit_rise=trials["rise"],
-        press_level=press,
+        press_level=trials["press"],
     )
     slopes = _commit_dt_subject_slopes(cell, trials, levels, scopes, outcome_meta)
     reg_rows = _commit_dt_group_rows(cell, trials, slopes, levels, scopes, outcome_meta)
@@ -1882,6 +1854,5 @@ __all__ = [
     "subject_crossing_curves",
     "summarize_projected_variance",
     "summarize_replication",
-    "toward_chosen_fifths",
     "trial_scores",
 ]

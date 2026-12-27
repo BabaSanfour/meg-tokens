@@ -171,10 +171,8 @@ def analysis_tables(rl_shift: float = 0.0, *, late_choice: bool = False) -> dict
     naming = ss.build_naming_criteria(
         CELL, rep, anat, parcel, urg, choice, align, ev_slopes, signs, pre_ch
     )
-    trials = ss.trial_scores(recs, {"beta": [2]}, signs, choice_components={"beta": [1]})
-    urg_tr, ch_tr = trials.loc[trials["urgency"]], trials.loc[trials["choice"]]
+    urg_tr = ss.trial_scores(recs, {"beta": [2]}, signs)
     commit_reg, slopes = ss.compute_commitment_dt_regression(CELL, urg_tr)
-    ch_reg, ch_slopes = ss.compute_commitment_dt_regression(CELL, ch_tr, toward_chosen=True)
     sep = ss.compute_separation_scaling({"beta": dec}, naming)
     # Fast and Slow condition means differ by 3 +/- 0.3 from 0 to 0.2 s only.
     t, fit = np.arange(-3, 5) / 10.0, np.zeros((12, 4, 8, 1))
@@ -197,9 +195,6 @@ def analysis_tables(rl_shift: float = 0.0, *, late_choice: bool = False) -> dict
         "timecourses/shared_quintile_fast_vs_slow_bins": ss.compute_fast_slow_bins(urg_tr),
         "timecourses/commit_level_vs_dt": commit_reg,
         "timecourses/commit_level_vs_dt_slopes": slopes,
-        "timecourses/toward_chosen_commit_vs_dt": ch_reg,
-        "timecourses/toward_chosen_commit_vs_dt_slopes": ch_slopes,
-        "timecourses/toward_chosen_commit_dt_fifths": ss.toward_chosen_fifths(ch_tr),
         "timecourses/separation_scaling": sep,
         "trajectories/class_paths_3d_axes": paths_axes,
         "trajectories/class_paths_3d.h5": paths_h5,
@@ -242,7 +237,7 @@ def test_naming_assigns_planted_passers(rl_shift: float, pc2_status: str):
     assert ss_plot.component_label(both, "beta", 1)[0] == 'β PC1 "choice/evidence"'
 
 
-def test_fast_minus_slow_slopes_and_toward_chosen_exact():
+def test_fast_minus_slow_and_slopes_exact():
     tables, offsets, betas = analysis_tables(), 0.4 + 0.05 * S, 3.0 + 0.1 * S
     fs = tables["timecourses/shared_quintile_fast_vs_slow"].iloc[0]
     assert (fs["window"], fs["n_subjects"]) == ("pre_500ms", N_SUB)
@@ -256,10 +251,6 @@ def test_fast_minus_slow_slopes_and_toward_chosen_exact():
     )
     assert commit_reg.loc["commit_level", "p"] == pytest.approx(p_b, rel=1e-6)
     assert set(tables["timecourses/commit_level_vs_dt_slopes"]["n_trials"]) == {216, 108}
-    ch = tables["timecourses/toward_chosen_commit_vs_dt"].query("speed_scope == 'all'")
-    ch, cb = ch.set_index("outcome"), (1.0 + 0.1 * S).mean()
-    ch_out = ["commit_level", "press_level", "commit_minus_press"]
-    assert ch.loc[ch_out, "mean_beta_log_dt"].tolist() == pytest.approx([cb, 0.0, cb], abs=1e-9)
 
 
 def test_evidence_cv_r2_and_lateralization_exact():

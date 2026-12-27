@@ -914,20 +914,6 @@ def _cell_commitment_dt(
         urgency_named = stats.components_by_band(
             stats.matched_components(main_naming, matches, "urgency"), ctx.bands
         )
-    choice_named = (
-        stats.components_by_band(primary.query("candidate_label == 'choice'"), ctx.bands)
-        if ctx.full
-        else {}
-    )
-    trials = pd.DataFrame()
-    if any(urgency_named.values()) or any(choice_named.values()):
-        trials = stats.trial_scores(
-            _iter_subject_locks(ctx.steps, ctx.subjects, ("decision", "go", "enter"), ctx.ss.top_k),
-            urgency_named,
-            signs,
-            choice_components=choice_named,
-            time_shift_s=ctx.shift_s,
-        )
     first_condition: dict[str, str] = {}
     if any(urgency_named.values()) or (not ctx.shift_s and ctx.ss.measure == "db_run"):
         order_path = DerivativeLayout(ctx.ss.behavior_root, task=ctx.ss.task).behavior_analysis(
@@ -936,7 +922,12 @@ def _cell_commitment_dt(
         order_df = load_table(require_file(order_path, purpose="behaviour block order"))
         first_condition = dict(zip(order_df["subject"], order_df["first_condition"]))
     if any(urgency_named.values()):
-        urgency_trials = trials.loc[trials["urgency"]]
+        urgency_trials = stats.trial_scores(
+            _iter_subject_locks(ctx.steps, ctx.subjects, ("decision", "go", "enter"), ctx.ss.top_k),
+            urgency_named,
+            signs,
+            time_shift_s=ctx.shift_s,
+        )
         reg_df, slopes_df = stats.compute_commitment_dt_regression(
             ctx.cell, urgency_trials, time_shift_s=ctx.shift_s
         )
@@ -957,18 +948,6 @@ def _cell_commitment_dt(
         )
         emitter.emit("timecourses", "commit_level_vs_dt.tsv", reg_df)
         emitter.emit("timecourses", "commit_level_vs_dt_slopes.tsv", slopes_df)
-    if any(choice_named.values()):
-        choice_trials = trials.loc[trials["choice"]]
-        reg, slopes = stats.compute_commitment_dt_regression(
-            ctx.cell, choice_trials, time_shift_s=ctx.shift_s, toward_chosen=True
-        )
-        emitter.emit("timecourses", "toward_chosen_commit_vs_dt.tsv", reg)
-        emitter.emit("timecourses", "toward_chosen_commit_vs_dt_slopes.tsv", slopes)
-        emitter.emit(
-            "timecourses",
-            "toward_chosen_commit_dt_fifths.tsv",
-            stats.toward_chosen_fifths(choice_trials),
-        )
     return primary, first_condition
 
 
