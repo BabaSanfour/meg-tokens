@@ -45,13 +45,11 @@ EXPECTED_PDF_STEMS = {
     "feedback_components",
     "feedback_regional_maps",
     "feedback_planned_rois",
-    "prepress_dt_regional",
     "decisive_token_slow_errors",
     "token_response",
     "token_response_eye_check",
     "choice_evidence_periods",
     "commitment_timing_scatter",
-    "wholecortex_timing_slopes",
 }
 
 
@@ -240,6 +238,5 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
         "token_response_eye_check",
         "choice_evidence_periods",
         "commitment_timing_scatter",
-        "wholecortex_timing_slopes",
     }
     assert all(p.is_file() for p in written)

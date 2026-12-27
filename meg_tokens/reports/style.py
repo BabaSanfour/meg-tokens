@@ -250,12 +250,6 @@ LOCK_LABELS: Final[Mapping[str, str]] = {
     "decision": "Commitment",
     "enter": "Press",
 }
-HEMISPHERE_LABELS: Final[Mapping[str, str]] = {
-    "unflipped": "Cortical parcels",
-    "contra": "Contralateral",
-    "ipsi": "Ipsilateral",
-    "contra_minus_ipsi": "Contralateral − ipsilateral",
-}
 SENTINEL_LABELS: Final[Mapping[str, str]] = {
     "veog": "Vertical EOG",
     "heog": "Horizontal EOG",

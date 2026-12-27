@@ -12,8 +12,6 @@ import pandas as pd
 from scipy.stats import zscore
 
 from meg_tokens.analysis.lateralization import (
-    attach_cluster_p,
-    covariate_cluster_table,
     pair_difference,
     roi_columns,
     roi_means,
@@ -30,14 +28,9 @@ class TimingInputs:
     """Metadata, reliability thresholds, and optional shift-0 masks for timing regressions."""
 
     subjects: Sequence[str]
-    sources: Sequence[str]
     stems: Sequence[str]
-    adj_360: Any
-    adj_180: Any
     replicated: Mapping[str, Sequence[int]] = field(default_factory=dict)
     display_signs: Mapping[tuple[str, int], float] = field(default_factory=dict)
-    seed: int = const.COMMITMENT_TIMING_SEED
-    n_permutations: int = const.CLUSTER_N_PERMUTATIONS
     min_valid: int = const.COMMITMENT_TIMING_MIN_VALID
     min_median_r: float = const.COMMITMENT_TIMING_MIN_MEDIAN_R
     enter_reliability: Mapping[tuple[Any, ...], bool] | None = None
@@ -52,8 +45,6 @@ class _TargetGroup:
     representation: str
     target_col: str
     targets: Sequence[Any]
-    adjacency: Any = None
-    save_participant_lags: bool = False
 
 
 def hand_motor_baselines_s(trials: pd.DataFrame) -> np.ndarray:
@@ -69,11 +60,11 @@ def hand_motor_baselines_s(trials: pd.DataFrame) -> np.ndarray:
     return out
 
 
-def participant_timing_curves(power: np.ndarray, trials: pd.DataFrame) -> dict[str, np.ndarray]:
-    """Original (uncorrected) Fast/Slow-balanced curves by hand for 360 parcels and 180 pairs.
+def participant_timing_curves(power: np.ndarray, trials: pd.DataFrame) -> np.ndarray:
+    """Original (uncorrected) Fast/Slow-balanced curves by hand for the 180 parcel pairs.
 
-    ``pair_180`` is oriented contralateral minus ipsilateral for each hand (``L - R`` for right
-    hand, ``R - L`` for left hand). Returns arrays of shape ``(2, n_times, n_targets)``.
+    Contralateral minus ipsilateral for each hand (``L - R`` for right hand, ``R - L`` for left
+    hand), of shape ``(2, n_times, 180)``.
     """
     power_tx = np.swapaxes(power, 1, 2)
     n_times = power_tx.shape[1]
@@ -89,11 +80,7 @@ def participant_timing_curves(power: np.ndarray, trials: pd.DataFrame) -> dict[s
                 speed_means.append(np.full((n_times, n_src), np.nan, dtype=float))
         reg_hands[h_i] = 0.5 * (speed_means[0] + speed_means[1])
     hand_signs = np.array([1.0, -1.0], dtype=float)[:, None, None]
-    pair_180 = pair_difference(reg_hands, axis=-1) * hand_signs
-    return {
-        "region_360": reg_hands.astype(np.float32),
-        "pair_180": pair_180.astype(np.float32),
-    }
+    return (pair_difference(reg_hands, axis=-1) * hand_signs).astype(np.float32)
 
 
 def pc_timing_curves(
@@ -354,28 +341,24 @@ def _regress_group_lags(
     baselines_s: np.ndarray,
     inputs: TimingInputs,
     group: _TargetGroup,
-    seed_seq: np.random.SeedSequence,
-) -> dict[str, list[Any]]:
-    """Run OLS lag regressions, hand differences, and primary spatial clusters for one group."""
+) -> tuple[list[dict[str, Any]], list[pd.DataFrame]]:
+    """Lag regression rows with hand differences, and participant lags, for one group."""
     reg_rows: list[dict[str, Any]] = []
-    cl_rows: list[dict[str, Any]] = []
     part_frames: list[pd.DataFrame] = []
     for lock in locks:
-        is_primary = lock == const.COMMITMENT_TIMING_PRIMARY_LOCK
         for h_i, hand in enumerate(const.COMMITMENT_TIMING_HANDS):
             res = lag_store[lock, hand]
             diag = diag_store[lock, hand]
             rel = shared_mask[hand]
             y_valid = np.where(res["valid"], res["lags"], np.nan)
             x_hand = baselines_s[:, h_i]
-            if group.save_participant_lags:
-                head = {
-                    "band": group.band,
-                    "representation": group.representation,
-                    "lock": lock,
-                    "hand": hand,
-                }
-                part_frames.append(_participant_lag_rows(inputs.subjects, x_hand, res, head, group))
+            head = {
+                "band": group.band,
+                "representation": group.representation,
+                "lock": lock,
+                "hand": hand,
+            }
+            part_frames.append(_participant_lag_rows(inputs.subjects, x_hand, res, head, group))
             prefix = {
                 "band": group.band,
                 "lock": lock,
@@ -390,60 +373,23 @@ def _regress_group_lags(
                 reg_rows += _regression_rows_for_targets(
                     x_hand, y_valid, diag, rel, group, prefix, null_slope
                 )
-                if is_primary and group.adjacency is not None:
-                    clusters = covariate_cluster_table(
-                        y_valid,
-                        x_hand,
-                        seed_seq,
-                        adjacency=group.adjacency,
-                        space_labels=group.targets,
-                        n_permutations=inputs.n_permutations,
-                        null_slope=null_slope,
-                        valid_mask=rel,
-                    )
-                    head_cl = {**prefix, "null_slope": null_slope}
-                    cl_rows += [{**head_cl, **row} for row in clusters.to_dict("records")]
         reg_rows += _hand_diff_rows(
             lock, lag_store, diag_store, baselines_s, shared_mask["right_minus_left"], group
         )
-    return {"reg_rows": reg_rows, "cl_rows": cl_rows, "part_frames": part_frames}
+    return reg_rows, part_frames
 
 
-def _adjust_regional_timing(
-    reg_df: pd.DataFrame, cl_rows: list[dict[str, Any]]
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Apply primary BH families to regional timing slopes and spatial clusters."""
-    clusters_df = (
-        adjust_p(
-            pd.DataFrame(cl_rows),
-            ["representation", "hand", "null_slope"],
-            ["band"],
-            p_col="p_cluster",
-        )
-        if cl_rows
-        else pd.DataFrame()
-    )
+def _adjust_primary_lock(reg_df: pd.DataFrame) -> pd.DataFrame:
+    """BH over the primary-lock slopes of each hand and null slope; other rows stay unadjusted."""
     primary = reg_df["lock"].eq(const.COMMITMENT_TIMING_PRIMARY_LOCK) & reg_df["hand"].isin(
         const.COMMITMENT_TIMING_HANDS
     )
-    spatial = primary & reg_df["representation"].isin(("region_360", "pair_180"))
-    roi_pri = primary & reg_df["representation"].eq("roi_pair")
-    parts: list[pd.DataFrame] = []
-    if spatial.any():
-        family = ["band", "representation", "hand", "null_slope"]
-        sp_df = adjust_p(reg_df.loc[spatial], family)
-        parts.append(attach_cluster_p(sp_df, clusters_df, "target", family))
-    if roi_pri.any():
-        parts.append(
-            adjust_p(reg_df.loc[roi_pri], ["representation", "hand", "null_slope"]).assign(
-                cluster_p=np.nan, cluster_q_fdr=np.nan
-            )
-        )
+    parts = []
+    if primary.any():
+        parts.append(adjust_p(reg_df.loc[primary], ["hand", "null_slope"]))
     if (~primary).any():
-        parts.append(
-            reg_df.loc[~primary].assign(q_fdr=np.nan, cluster_p=np.nan, cluster_q_fdr=np.nan)
-        )
-    return pd.concat(parts, ignore_index=True), clusters_df
+        parts.append(reg_df.loc[~primary].assign(q_fdr=np.nan))
+    return pd.concat(parts, ignore_index=True)
 
 
 def _pc_timing_outputs(
@@ -451,7 +397,6 @@ def _pc_timing_outputs(
     times: Mapping[str, np.ndarray],
     baselines_s: np.ndarray,
     inputs: TimingInputs,
-    seed_seq: np.random.SeedSequence,
 ) -> tuple[pd.DataFrame, list[pd.DataFrame]]:
     """Replicated component lag regressions with primary BH adjustment and participant lags."""
     pc_rows: list[dict[str, Any]] = []
@@ -470,81 +415,55 @@ def _pc_timing_outputs(
             representation="pc",
             target_col="component",
             targets=[int(c) for c in comps],
-            save_participant_lags=True,
         )
         lag_store, diag_store, shared = _compute_group_lags(by_lk, times, locks, inputs, group)
-        part = _regress_group_lags(
-            locks, lag_store, diag_store, shared, baselines_s, inputs, group, seed_seq
+        rows, frames = _regress_group_lags(
+            locks, lag_store, diag_store, shared, baselines_s, inputs, group
         )
-        pc_rows += part["reg_rows"]
-        part_frames += part["part_frames"]
+        pc_rows += rows
+        part_frames += frames
     if not pc_rows:
         return pd.DataFrame(), part_frames
-    raw = pd.DataFrame(pc_rows)
-    pri = raw["lock"].eq(const.COMMITMENT_TIMING_PRIMARY_LOCK) & raw["hand"].isin(
-        const.COMMITMENT_TIMING_HANDS
-    )
-    parts = []
-    if pri.any():
-        parts.append(adjust_p(raw.loc[pri], ["hand", "null_slope"]))
-    if (~pri).any():
-        parts.append(raw.loc[~pri].assign(q_fdr=np.nan))
-    return pd.concat(parts, ignore_index=True), part_frames
+    return _adjust_primary_lock(pd.DataFrame(pc_rows)), part_frames
 
 
 def commitment_timing_tables(
-    regional_curves: Mapping[tuple[str, str], Mapping[str, np.ndarray]],
+    pair_curves: Mapping[tuple[str, str], np.ndarray],
     times: Mapping[str, np.ndarray],
     baselines_s: np.ndarray,
     inputs: TimingInputs,
     *,
     pc_curves: Mapping[tuple[str, str], np.ndarray] | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Lag-vs-baseline regressions, primary spatial clusters, and participant lags."""
+    """Lag-vs-baseline regressions and participant lags of cortical regions and components.
+
+    ``pair_curves`` maps (band, lock) to ``(n_subjects, 2, n_times, 180)`` parcel-pair curves.
+    """
     rois = {k: v for k, v in roi_columns(inputs.stems, const.REGIONAL_ROI_STEMS).items() if v.size}
-    roi_names = list(rois)
-    seed_seq = np.random.SeedSequence(inputs.seed)
     reg_rows: list[dict[str, Any]] = []
-    cl_rows: list[dict[str, Any]] = []
     part_frames: list[pd.DataFrame] = []
-    for band in dict.fromkeys(band for band, _ in regional_curves):
-        locks = [lk for lk in const.COMMITMENT_TIMING_LOCKS if (band, lk) in regional_curves]
-        by_rep = {
-            "region_360": {lk: regional_curves[band, lk]["region_360"] for lk in locks},
-            "pair_180": {lk: regional_curves[band, lk]["pair_180"] for lk in locks},
-            "roi_pair": {
-                lk: roi_means(regional_curves[band, lk]["pair_180"], rois) for lk in locks
-            },
-        }
-        groups = (
-            _TargetGroup(band, "region_360", "target", inputs.sources, inputs.adj_360, False),
-            _TargetGroup(band, "pair_180", "target", inputs.stems, inputs.adj_180, False),
-            _TargetGroup(band, "roi_pair", "target", roi_names, None, True),
+    for band in dict.fromkeys(band for band, _ in pair_curves):
+        locks = [lk for lk in const.COMMITMENT_TIMING_LOCKS if (band, lk) in pair_curves]
+        curves = {lk: roi_means(pair_curves[band, lk], rois) for lk in locks}
+        group = _TargetGroup(band, "roi_pair", "target", list(rois))
+        lag_store, diag_store, shared = _compute_group_lags(curves, times, locks, inputs, group)
+        rows, frames = _regress_group_lags(
+            locks, lag_store, diag_store, shared, baselines_s, inputs, group
         )
-        for group in groups:
-            lag_store, diag_store, shared = _compute_group_lags(
-                by_rep[group.representation], times, locks, inputs, group
-            )
-            part = _regress_group_lags(
-                locks, lag_store, diag_store, shared, baselines_s, inputs, group, seed_seq
-            )
-            reg_rows += part["reg_rows"]
-            cl_rows += part["cl_rows"]
-            part_frames += part["part_frames"]
+        reg_rows += rows
+        part_frames += frames
 
     pcs_df = pd.DataFrame()
     if pc_curves and inputs.replicated:
-        pcs_df, pc_parts = _pc_timing_outputs(pc_curves, times, baselines_s, inputs, seed_seq)
+        pcs_df, pc_parts = _pc_timing_outputs(pc_curves, times, baselines_s, inputs)
         part_frames += pc_parts
-    regional_df, clusters_df = _adjust_regional_timing(pd.DataFrame(reg_rows), cl_rows)
     part_df = pd.concat(part_frames, ignore_index=True) if part_frames else pd.DataFrame()
     if "component" in part_df:
         part_df["component"] = part_df["component"].astype("Int64")
     if "target" in part_df:
         part_df["target"] = part_df["target"].fillna("")
     return {
-        "lag_regression_regional": regional_df,
-        "lag_regression_clusters": clusters_df,
+        "lag_regression_regional": _adjust_primary_lock(pd.DataFrame(reg_rows)),
         "lag_regression_pcs": pcs_df,
         "participant_lags": part_df,
     }

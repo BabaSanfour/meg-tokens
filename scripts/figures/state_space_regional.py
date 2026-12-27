@@ -1,4 +1,4 @@
-"""State-space figures for trajectory geometry, tonic baselines, feedback, and pre-press DT."""
+"""State-space figures for trajectory geometry, tonic baselines, feedback, and decisive tokens."""
 
 from __future__ import annotations
 
@@ -448,12 +448,12 @@ def _map_forest_curves_figure(
 ) -> tuple[Path, Path]:
     """Cortical maps inside passing clusters, cortical-region forest, and region time courses.
 
-    ``prefix`` names the ``prepress_dt`` tables; ``labels`` are the map colour bar, the forest
+    ``prefix`` names the ``decisive_token`` tables; ``labels`` are the map colour bar, the forest
     axis, the time axis and the curve axis.
     """
-    maps = ss_plot.load_rows(layout.table("prepress_dt", f"{prefix}_maps.tsv"))
-    rois = ss_plot.load_rows(layout.table("prepress_dt", f"{prefix}_rois.tsv"))
-    curves = ss_plot.load_rows(layout.table("prepress_dt", f"{prefix}_roi_curves.tsv"))
+    maps = ss_plot.load_rows(layout.table("decisive_token", f"{prefix}_maps.tsv"))
+    rois = ss_plot.load_rows(layout.table("decisive_token", f"{prefix}_rois.tsv"))
+    curves = ss_plot.load_rows(layout.table("decisive_token", f"{prefix}_roi_curves.tsv"))
     map_label, forest_label, time_label, curve_label = labels
     with style.meg_style():
         fig = plt.figure(figsize=(7.2, 6.2))
@@ -478,42 +478,23 @@ def _map_forest_curves_figure(
         return style.save_panel(fig, out, stem)
 
 
-def prepress_and_decisive_figures(layout: Layout, out: Path, surfaces, sources) -> list[Path]:
-    """Pre-press slope on log decision time, and Slow errors around the decisive token."""
-    written = list(
-        _map_forest_curves_figure(
-            layout,
-            "regional_logdt",
-            "prepress_dt_regional",
-            "mean_beta_logdt",
-            (
-                "Slope on log DT (dB per log unit)",
-                "Pre-press slope (dB per log unit)",
-                "Time from press (s)",
-                "Slope (dB per log unit)",
-            ),
-            out,
-            surfaces,
-            sources,
-        )
+def decisive_token_figure(layout: Layout, out: Path, surfaces, sources) -> tuple[Path, Path]:
+    """Slow errors against correct trials around the decisive token."""
+    return _map_forest_curves_figure(
+        layout,
+        "decisive_token_slow_errors",
+        "decisive_token_slow_errors",
+        "mean_diff_db",
+        (
+            "Slow Error − Correct (dB)",
+            "EOG-adjusted Error − Correct (dB)",
+            "Time from decisive token (s)",
+            "Error − Correct (dB)",
+        ),
+        out,
+        surfaces,
+        sources,
     )
-    if layout.table("prepress_dt", "decisive_token_slow_errors_maps.tsv").is_file():
-        written += _map_forest_curves_figure(
-            layout,
-            "decisive_token_slow_errors",
-            "decisive_token_slow_errors",
-            "mean_diff_db",
-            (
-                "Slow Error − Correct (dB)",
-                "EOG-adjusted Error − Correct (dB)",
-                "Time from decisive token (s)",
-                "Error − Correct (dB)",
-            ),
-            out,
-            surfaces,
-            sources,
-        )
-    return written
 
 
 def _regional_token_slopes(layout: Layout, table: str) -> pd.DataFrame:
@@ -769,54 +750,6 @@ def commitment_timing_scatter_figure(layout: Layout, out: Path) -> tuple[Path, P
         return style.save_panel(fig, out, "commitment_timing_scatter")
 
 
-def wholecortex_timing_slopes_figure(
-    layout: Layout, out: Path, surfaces, sources
-) -> tuple[Path, Path]:
-    """Whole-cortex press-lock lag-vs-baseline slopes separated by primary null (0 vs -1)."""
-    reg = ss_plot.load_rows(
-        layout.table("commitment_timing", "lag_regression_regional.tsv"),
-        lock=const.COMMITMENT_TIMING_PRIMARY_LOCK,
-    )
-    maps = reg.loc[
-        reg["representation"].isin(("region_360", "pair_180"))
-        & reg["hand"].isin(const.COMMITMENT_TIMING_HANDS)
-        & reg["reliable"].astype(bool)
-    ]
-    rep_lbl = {
-        "region_360": style.REPRESENTATION_LABELS["region_360"],
-        "pair_180": style.REPRESENTATION_LABELS["pair_180_ci"],
-    }
-    null_lbl = {
-        0.0: "Differs from press timing (null 0)",
-        -1.0: "Differs from commitment timing (null −1)",
-    }
-    primary_nulls = const.COMMITMENT_TIMING_NULL_SLOPES[const.COMMITMENT_TIMING_PRIMARY_LOCK]
-    groups = {
-        (
-            f"{style.BAND_SYMBOLS[band]} · {rep_lbl[rep]}\n"
-            f"{style.HAND_LABELS[hand]} · {null_lbl[null]}"
-        ): {
-            "band": band,
-            "representation": rep,
-            "hand": hand,
-            "null_slope": null,
-        }
-        for null in primary_nulls
-        for band in const.BAND_NAMES
-        for rep in ("region_360", "pair_180")
-        for hand in const.COMMITMENT_TIMING_HANDS
-    }
-    rows = ss_plot.cluster_map_rows(maps, "target", "slope", groups)
-    return surface.save_surface_map(
-        out,
-        "wholecortex_timing_slopes",
-        rows,
-        surfaces,
-        sources,
-        "Press-lock lag vs baseline slope (s/s)",
-    )
-
-
 def choice_evidence_periods_figure(
     layout: Layout, naming: pd.DataFrame, out: Path
 ) -> tuple[Path, ...]:
@@ -903,7 +836,7 @@ def choice_evidence_periods_figure(
 def render_regional_figures(
     layout: Layout, steps: Steps, naming: pd.DataFrame, out: Path, surfaces, sources
 ) -> list[Path]:
-    """Render trajectory geometry, tonic, feedback, pre-press, token-kernel, and timing figures."""
+    """Render trajectory geometry, tonic, feedback, decisive-token, token-kernel, and timing figures."""
     written: list[Path] = []
     if layout.table("geometry_stats", "speed_clusters.tsv").exists():
         written += list(trajectory_speed_figure(layout, steps, out))
@@ -913,8 +846,8 @@ def render_regional_figures(
         written += tonic_baseline_figures(layout, out, surfaces, sources)
     if layout.table("feedback", "regional_feedback_maps.tsv").exists():
         written += feedback_figures(layout, naming, out, surfaces, sources)
-    if layout.table("prepress_dt", "regional_logdt_maps.tsv").exists():
-        written += prepress_and_decisive_figures(layout, out, surfaces, sources)
+    if layout.table("decisive_token", "decisive_token_slow_errors_maps.tsv").exists():
+        written += decisive_token_figure(layout, out, surfaces, sources)
     if layout.table("token_kernels", "regional_kernels_summary.tsv").exists():
         written += list(token_response_figure(layout, out))
     if layout.table("token_kernels", "sentinel_kernels.tsv").exists():
@@ -923,5 +856,4 @@ def render_regional_figures(
         written += list(choice_evidence_periods_figure(layout, naming, out))
     if layout.table("commitment_timing", "lag_regression_regional.tsv").exists():
         written += list(commitment_timing_scatter_figure(layout, out))
-        written += list(wholecortex_timing_slopes_figure(layout, out, surfaces, sources))
     return written

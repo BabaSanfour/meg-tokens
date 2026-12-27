@@ -172,13 +172,11 @@ def covariate_cluster_table(
     adjacency: sparse.csr_array,
     space_labels: Sequence[str],
     n_permutations: int,
-    null_slope: float = 0.0,
-    valid_mask: np.ndarray | bool = True,
 ) -> pd.DataFrame:
-    """Spatial cluster permutation test of the slope of ``y`` on ``x`` against ``null_slope``.
+    """Spatial cluster permutation test of the slope of ``y`` on ``x``.
 
     ``y`` is ``(n_subjects, n_targets)``; each target uses its finite values and needs three.
-    Clusters join adjacent targets with slopes on the same side of ``null_slope``. Permutations
+    Clusters join adjacent targets with slopes of the same sign. Permutations
     shuffle ``x`` across participants and keep the largest absolute sum of t. Without a cluster
     the single row has ``cluster_idx`` 0, and ``p_cluster`` 1, or NaN when no target is testable.
     ``roi_tags`` names the cortical regions a cluster touches.
@@ -186,9 +184,9 @@ def covariate_cluster_table(
     seed = int(seed_seq.spawn(1)[0].generate_state(1)[0])
     has_x = np.isfinite(x)
     x = x[has_x]
-    y = y[has_x] - null_slope * x[:, None]
+    y = y[has_x]
     n_values = np.isfinite(y).sum(axis=0)
-    tested = valid_mask & (n_values >= 3)
+    tested = n_values >= 3
     empty = {
         "n_subjects": x.size,
         "cluster_forming_p": const.CLUSTER_FORMING_ALPHA,
@@ -234,7 +232,7 @@ def covariate_cluster_table(
             "n_regions": members.size,
             "peak_region": names[members[np.abs(t[0, members]).argmax()]],
             "regions": regions,
-            "mean_slope": slope[0, members].mean() + null_slope,
+            "mean_slope": slope[0, members].mean(),
             "cluster_mass": mass,
             "p_cluster": (1 + np.sum(max_null >= abs(mass))) / (n_permutations + 1),
             "roi_tags": roi_tags(regions),

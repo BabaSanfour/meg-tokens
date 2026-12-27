@@ -293,8 +293,6 @@ def _prepare_lock_context(
         acc["kernel_sentinels"] = kernels.subject_token_kernels(sent_arr, tr, tk_events)
         acc["times"]["token_kernels"] = tk_events["lags"]
         if not ctx.shift_s:
-            w_dt = window_mask(dec_times, const.PREPRESS_DT_WINDOW_S, tol=const.WINDOW_TOL_S)
-            acc["times"]["prepress_dt"] = dec_times[w_dt]
             dec_prep = regional.subject_decisive_prep(tr, dec_times, s_en, inputs["beh_by_run"])
             acc["times"]["decisive"] = dec_prep["times"]
             acc["decisive_counts"] = dec_prep["counts"]
@@ -327,12 +325,11 @@ def _subject_band_regional(
     power: np.ndarray,
     band: str,
     lock: str,
-    dec_times: np.ndarray,
     lk: dict[str, Any],
     ctx: _SubjectContext,
     acc: dict[str, Any],
 ) -> None:
-    """One band's feedback, pre-press, decisive-token, kernel, and timing effects."""
+    """One band's feedback, decisive-token, kernel, and timing effects."""
     if lock == "feedback":
         basis = ctx.feedback_basis.get(band) if ctx.feedback_basis else None
         acc["feedback"][band] = regional.subject_feedback_band(
@@ -352,14 +349,10 @@ def _subject_band_regional(
                 eye_covariates=lk["tk_eye"],
                 include_lead=True,
             )
-        if not ctx.shift_s:
-            acc["prepress_dt"][band] = regional.subject_prepress_dt_band(
-                power, dec_times, lk["meta"], lk["rois_enter"]
+        if not ctx.shift_s and lk["dec_prep"]["counts"]["usable"]:
+            acc["decisive"][band] = regional.subject_decisive_band(
+                power, lk["dec_prep"], lk["rois_enter"]
             )
-            if lk["dec_prep"]["counts"]["usable"]:
-                acc["decisive"][band] = regional.subject_decisive_band(
-                    power, lk["dec_prep"], lk["rois_enter"]
-                )
     if lock in const.COMMITMENT_TIMING_LOCKS and (not ctx.shift_s or lock == "decision"):
         acc["timing"][band, lock] = timing.participant_timing_curves(
             power[..., lk["keep"]], lk["tr"]
@@ -407,7 +400,7 @@ def _subject_band_power(
             "n_score_trials_dropped": score_dropped,
         }
     )
-    _subject_band_regional(power, band, lock, dec_times, lk, ctx, acc)
+    _subject_band_regional(power, band, lock, lk, ctx, acc)
     if not lk["in_locks"]:
         return
     diff = lateralization.pair_difference(power)
@@ -539,7 +532,6 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "slopes": {},
         "feedback": {},
         "feedback_sentinels": {},
-        "prepress_dt": {},
         "decisive": {},
         "decisive_counts": {},
         "token_kernels": {},
@@ -571,7 +563,6 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "hand_baselines_s": inputs["hand_baselines_s"],
         "feedback": acc["feedback"],
         "feedback_sentinels": acc["feedback_sentinels"],
-        "prepress_dt": acc["prepress_dt"],
         "decisive": acc["decisive"],
         "decisive_counts": acc["decisive_counts"],
         "token_kernels": acc["token_kernels"],
@@ -997,45 +988,31 @@ def _cell_geometry_and_regional(
         emitter.emit("feedback", f"{name}.tsv", df)
 
 
-def _cell_prepress_and_decisive(
+def _cell_decisive(
     ctx: _CellContext, results: list[dict[str, Any]], emitter: _TableEmitter
 ) -> None:
-    """Emit the pre-press slope on log decision time and the decisive-token Slow-error tables."""
+    """Emit the decisive-token Slow-error tables."""
     times = results[0]["times"]
-    regional_effect = partial(
-        regional.regional_effect_tables,
-        sources=ctx.sources,
-        rois=list(regional.rois_360(ctx.sources)),
-        adj_360=ctx.adj_360,
-        n_jobs=ctx.workers,
-    )
-    slope_tables = regional_effect(
-        _stack_results(results, "prepress_dt"),
-        region_times=times["prepress_dt"],
-        roi_times=times["prepress_dt"],
-        window_s=const.LEVEL_WINDOW_S,
-        prefix={},
-        mean_col="mean_beta_logdt",
-        seed_seq=np.random.SeedSequence(const.PREPRESS_DT_SEED),
-    )
-    for key, df in slope_tables.items():
-        emitter.emit("prepress_dt", f"regional_logdt_{key}.tsv", df)
     counts = [{"subject": sub, **res["decisive_counts"]} for sub, res in zip(ctx.subjects, results)]
-    emitter.emit("prepress_dt", "decisive_token_trial_counts.tsv", pd.DataFrame(counts))
+    emitter.emit("decisive_token", "decisive_token_trial_counts.tsv", pd.DataFrame(counts))
     usable = [res for res in results if res["decisive"]]
     if not usable:
         return
-    error_tables = regional_effect(
+    error_tables = regional.regional_effect_tables(
         _stack_results(usable, "decisive"),
         region_times=times["decisive"],
         roi_times=times["decisive"],
         window_s=const.DECISIVE_TOKEN_SCALAR_WINDOW_S,
         prefix={"contrast": "error_minus_correct"},
         mean_col="mean_diff_db",
+        sources=ctx.sources,
+        rois=list(regional.rois_360(ctx.sources)),
+        adj_360=ctx.adj_360,
         seed_seq=np.random.SeedSequence(const.DECISIVE_TOKEN_SEED),
+        n_jobs=ctx.workers,
     )
     for key, df in error_tables.items():
-        emitter.emit("prepress_dt", f"decisive_token_slow_errors_{key}.tsv", df)
+        emitter.emit("decisive_token", f"decisive_token_slow_errors_{key}.tsv", df)
 
 
 def _cell_kernels_and_timing(
@@ -1104,17 +1081,14 @@ def _cell_kernels_and_timing(
             )
     ct_inputs = timing.TimingInputs(
         subjects=ctx.subjects,
-        sources=ctx.sources,
         stems=ctx.stems,
-        adj_360=ctx.adj_360,
-        adj_180=ctx.adj_180,
         replicated=gates["replicated"],
         display_signs=gates["signs"],
         enter_reliability=enter_rel,
         pc_enter_reliability=pc_enter_rel,
     )
     ct_tables = timing.commitment_timing_tables(
-        regional_curves=_stack_results(results, "timing"),
+        pair_curves=_stack_results(results, "timing"),
         times=times,
         baselines_s=np.stack([r["hand_baselines_s"] for r in results]),
         inputs=ct_inputs,
@@ -1196,7 +1170,7 @@ def _run_cell(
         emitter,
     )
     if not ctx.shift_s:
-        _cell_prepress_and_decisive(ctx, results, emitter)
+        _cell_decisive(ctx, results, emitter)
     _cell_kernels_and_timing(ctx, gates, results, emitter)
     return emitter.outputs, {
         "n_replicated": sum(len(v) for v in gates["replicated"].values()),
@@ -1270,11 +1244,9 @@ def run_state_space_analysis(
                         "familywise_auc": const.FAMILYWISE_AUC_SEED,
                         "tonic": const.TONIC_SEED,
                         "feedback": const.FEEDBACK_SEED,
-                        "prepress_dt": const.PREPRESS_DT_SEED,
                         "decisive_token": const.DECISIVE_TOKEN_SEED,
                         "token_kernels": const.TOKEN_KERNEL_SEED,
                         "crossing": const.CROSSING_SEED,
-                        "commitment_timing": const.COMMITMENT_TIMING_SEED,
                     },
                     **health,
                 },
