@@ -327,8 +327,6 @@ def _prepare_lock_context(
         "relative": relative,
         "keep": keep,
         "meta": meta,
-        "fifth": stats.dt_quintile_bins(meta, pooled=True) if meta is not None else None,
-        "dt": meta["dt_ms"] / 1000.0 if meta is not None else None,
         "level": (
             window_mask(relative, const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
             if fit_level
@@ -475,11 +473,10 @@ def _subject_band_power(
         ).astype(np.float32)
     del selected
     if lk["fit_level"]:
-        sl, qu = lateralization.subject_commit_dt_effects(
-            power, lk["level"], lk["meta"], lk["motor"], lk["fifth"], lk["dt"], band, lock
+        slopes = lateralization.subject_commit_dt_effects(
+            power, lk["level"], lk["meta"], lk["motor"], band, lock
         )
-        acc["slopes"].update(sl)
-        acc["quintiles"].update(qu)
+        acc["slopes"].update(slopes)
     if lk["fit_evidence"]:
         arrays, tgts = evidence.evidence_target_slice(
             diff,
@@ -595,7 +592,6 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "pc_lat": {},
         "times": {},
         "slopes": {},
-        "quintiles": {},
         "feedback": {},
         "feedback_sentinels": {},
         "prepress_dt": {},
@@ -625,7 +621,6 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "pc_lat": acc["pc_lat"],
         "times": acc["times"],
         "slopes": acc["slopes"],
-        "quintiles": acc["quintiles"],
         "dt_s": decision["dt_ms"].mean() / 1000.0,
         "fit": fit,
         "targets": target_table,
@@ -945,7 +940,6 @@ def _cell_lock_clusters_and_paths(
         emitter.emit_h5("trajectories", "class_paths_3d.h5", paths, {"cell": ctx.cell})
     power_tables = lateralization.commit_dt_tables(
         _stack_results(results, "slopes"),
-        _stack_results(results, "quintiles"),
         {
             "region_360": ctx.sources,
             "pair_180": ctx.stems,
@@ -955,7 +949,7 @@ def _cell_lock_clusters_and_paths(
         const.LATERALIZATION_DT_SEED,
         ctx.workers,
     )
-    for name in ("maps", "rois", "quintiles"):
+    for name in ("maps", "rois"):
         emitter.emit("lateralization", f"commit_power_vs_dt_{name}.tsv", power_tables[name])
 
 

@@ -37,7 +37,6 @@ EXPECTED_PDF_STEMS = {
     "separation_vs_level",
     "class_paths_3d",
     "choice_lateralization",
-    "motor_beta_commit_vs_dt",
     "lateralization_half_peak_vs_dt",
     "commit_power_vs_dt_maps",
     "trajectory_speed",
@@ -120,7 +119,6 @@ def _write_synthetic_steps(
 
 
 _LAT_BASE = ("band", "frame", "roi_group", "lock")
-_DT_BASE = ("band", "roi_group", "hemisphere_measure", "lock")
 
 
 def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
@@ -172,20 +170,8 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
 
 def _write_commit_dt_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
     lks, hm = ("decision", "enter"), ("contra", "ipsi")
-    m_grid = list(product(C.MOTOR_BETA_ROIS, hm, lks))
     maps_u = (("unflipped", "L_4_ROI-lh"), *((m, "4") for m in (*hm, "contra_minus_ipsi")))
     tables = {
-        "commit_power_vs_dt_quintiles.tsv": (
-            [*_DT_BASE, "speed", "quintile", "mean_dt_s", "mean_value", "within_ci95_half"],
-            [
-                ("beta", *k, "pooled", q, d, -1.0, 0.1)
-                for k, (q, d) in product(m_grid, ((1, 0.7), (2, 1.1)))
-            ],
-        ),
-        "commit_power_vs_dt_rois.tsv": (
-            [*_DT_BASE, "mean_slope", "ci95_low", "ci95_high", "q_fdr"],
-            [("beta", *k, -0.5, -0.8, -0.2, 0.01) for k in m_grid],
-        ),
         "commit_power_vs_dt_maps.tsv": (
             [
                 "band",
