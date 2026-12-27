@@ -820,12 +820,14 @@ def test_token_kernel_press_correction_and_eye_fixture_exact():
         power[i, :, 1] = power[i, :, 0]
     orig_copy = power.copy()
 
-    # Zero eye traces: constant eye columns dropped; recover K(tau) = 2 + tau to 1e-10.
+    # Zero eye traces: constant eye columns dropped; recover K(tau) = 2 + tau, less its
+    # mean before the token, to 1e-10.
     zero_sent = {name: np.zeros((16, q.size), dtype=float) for name in C.SENTINEL_NAMES}
     res_zero = tk.subject_token_kernels(
         power, trials, events, eye_covariates=tk.prepare_eye_covariates(zero_sent, trials, events)
     )
-    np.testing.assert_allclose(res_zero["betas"]["pre"][:, 0], planted_k, atol=1e-10)
+    exp_k = planted_k - planted_k[lags <= 1e-9].mean()  # relative to the slope before the token
+    np.testing.assert_allclose(res_zero["betas"]["pre"][:, 0], exp_k, atol=1e-10)
     np.testing.assert_array_equal(power, orig_copy)
 
     # Non-zero eye traces independent of focal direction: leave K(tau) unchanged (with or without
@@ -842,11 +844,11 @@ def test_token_kernel_press_correction_and_eye_fixture_exact():
     }
     eye_cov = tk.prepare_eye_covariates(sent_nz, trials, events)
     res_indep = tk.subject_token_kernels(power, trials, events, eye_covariates=eye_cov)
-    np.testing.assert_allclose(res_indep["betas"]["pre"][:, 0], planted_k, atol=1e-10)
+    np.testing.assert_allclose(res_indep["betas"]["pre"][:, 0], exp_k, atol=1e-10)
     power_eye = power.copy()
     power_eye[:, :, 0] += 3.0 * heog + 1.5 * veog
     res_eye = tk.subject_token_kernels(power_eye, trials, events, eye_covariates=eye_cov)
-    np.testing.assert_allclose(res_eye["betas"]["pre"][:, 0], planted_k, atol=1e-10)
+    np.testing.assert_allclose(res_eye["betas"]["pre"][:, 0], exp_k, atol=1e-10)
 
     # Original curves preserved for timing.
     c2_curves = ct.participant_timing_curves(np.swapaxes(power, 1, 2), trials)
@@ -1207,7 +1209,9 @@ def test_choice_versus_evidence_four_planted_types_exact():
     ce = tk_out["pc_choice_evidence_tests"].set_index(["component", "coefficient", "period"])
     drop_lags = lags[(lags >= -1e-9) & (lags <= 0.50 + 1e-9)]
     exp_pulse = float(scales.mean() * np.exp(-(((drop_lags - 0.08) / 0.015) ** 2)).mean())
-    exp_efilt_pm = float(scales.mean() * np.exp(-drop_lags / 0.2).mean())
+    # The filtered evidence is 1 at token onset, one of the samples up to the token.
+    before_token = 1.0 / np.sum(lags <= 1e-9)
+    exp_efilt_pm = float(scales.mean() * (np.exp(-drop_lags / 0.2).mean() - before_token))
     exp_lead_pm = float(scales.mean() * np.exp(-(1.05 + drop_lags) / 0.2).mean())
 
     # PC1: categorical choice held after commitment -> focal=0 and lead=0 in all three periods.

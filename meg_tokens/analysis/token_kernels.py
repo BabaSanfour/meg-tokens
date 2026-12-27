@@ -215,8 +215,14 @@ def subject_token_kernels(
     eye_covariates: Mapping[str, np.ndarray] | None = None,
     include_lead: bool = False,
 ) -> dict[str, Any]:
-    """Press-correct ``values`` ``(trials, times, targets)`` and fit period token kernels."""
+    """Press-correct ``values`` ``(trials, times, targets)`` and fit period token kernels.
+
+    Token slopes are relative to their mean up to token onset. The chosen hand is in the regression
+    and depends on the tokens and on earlier preparation, which gives the token slope an offset
+    already present before the token.
+    """
     corrected = subtract_press_mean(values, trials)
+    before_token = np.asarray(events["lags"]) <= const.WINDOW_TOL_S
     n_lags = len(events["lags"])
     n_targets = corrected.shape[2]
     betas: dict[str, np.ndarray] = {}
@@ -242,11 +248,10 @@ def subject_token_kernels(
         coef, n_ret, n_exc = _fit_period_ols(
             y_tok, events["design"][p_mask], rms, signed, columns=columns
         )
+        focal = coef[0] if include_lead else coef
+        betas[period] = focal - focal[before_token].mean(axis=0)
         if include_lead:
-            betas[period] = coef[0]
             lead_betas[period] = coef[1]
-        else:
-            betas[period] = coef
         n_events[period] = n_ret
         n_corr_excluded[period] = n_exc
     out: dict[str, Any] = {
