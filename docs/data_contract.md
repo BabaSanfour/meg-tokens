@@ -406,15 +406,12 @@ choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
   total in `geometry_provenance.json`. Gaussian smoothing uses
   `smooth_sigmas_ms = (25.0, 10.0, 50.0)`, with the first entry (25 ms) as the
   primary sigma used for curvature (`mean_curvature`), turning angle
-  (`mean_turning_angle`), and tortuosity (`tortuosity`). Trajectories are
-  cropped to `turn_window_s` (−1.0 to +0.13 s) and `turn_wide_window_s`
-  (−1.0 to +0.30 s) before smoothing so post-window feedback activity does not
-  enter the hinge turn-time fit. Pairwise metrics use matched-trial-count
+  (`mean_turning_angle`), and tortuosity (`tortuosity`). Pairwise metrics use matched-trial-count
   (equal-N) draws (`equalize_draws = 50`) plus cross-validated split-half
   separation and speed (`cv_separation_sq`, `cv_speed_sq_a`, `cv_speed_sq_b`).
-  `geometry/summary.tsv` records NaN counts under `nan_speed`, `nan_turn`, and
+  `geometry/summary.tsv` records NaN counts under `nan_speed` and
   `nan_centroid_sep` (aggregated in `geometry_provenance.json` as
-  `total_nan_speed`, `total_nan_turn`, and `total_nan_centroid_sep`).
+  `total_nan_speed` and `total_nan_centroid_sep`).
 
 ## Stage 0: Raw BIDSification
 

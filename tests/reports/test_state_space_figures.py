@@ -37,11 +37,9 @@ EXPECTED_PDF_STEMS = {
     "separation_vs_level",
     "class_paths_3d",
     "choice_lateralization",
-    "lateralization_half_peak_vs_dt",
     "commit_power_vs_dt_maps",
     "trajectory_speed",
     "trajectory_separation",
-    "trajectory_turn_times",
     "tonic_baseline_maps",
     "tonic_baseline_summary",
     "feedback_components",
@@ -122,7 +120,7 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
     rois = [(*frame, roi) for frame, roi in product(frames, C.PLANNED_ROI_STEMS)]
     level = ("mean_diff_db", "ci95_low", "ci95_high", "q_fdr")
     r_grid = list(product(rois, lks))
-    roi_tail = ("balanced_vs_zero", -0.4, 0.0, True, 0.8, 0.02)
+    roi_tail = ("balanced_vs_zero", -0.4, 0.0, True)
     tables = {
         "planned_roi_curves.tsv": (
             [*_LAT_BASE, "time_s", "mean_diff_db", "ci95_low", "ci95_high"],
@@ -135,17 +133,8 @@ def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> Non
                 "t_start_s",
                 "t_end_s",
                 "passed",
-                "half_peak_dt_spearman_r",
-                "half_peak_dt_p",
             ],
             [(*sp, lk, *roi_tail) for sp, lk in r_grid],
-        ),
-        "planned_roi_half_peak_subjects.tsv": (
-            [*_LAT_BASE, "subject", "mean_dt_s", "half_peak_s"],
-            [
-                (*sp, lk, s, d, -0.3)
-                for (sp, lk), (s, d) in product(r_grid, (("H01", 0.6), ("H02", 0.9)))
-            ],
         ),
         "pre_commitment_rois.tsv": (
             ["band", "frame", "roi_group", *level],

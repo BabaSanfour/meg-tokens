@@ -285,7 +285,7 @@ decision-time quintiles are formed by `build_quintile_groups` using `pd.qcut`.
   measures use trials complete over the fit window. Per-participant condition
   means are read directly from Step 2's `projections/<lock>/fit_scores` (cropped
   to `fit_window_s` and sliced to `top_k` components) to compute
-  Gaussian-smoothed trajectory speed, hinge turn time, curvature
+  Gaussian-smoothed trajectory speed, curvature
   (`mean_curvature`), turning angle (`mean_turning_angle`), and tortuosity
   (`tortuosity`) via `coco-pipe`, storing Step 2's `fit_counts` as
   `condition_counts` and recording single-trial NaN exclusions in
@@ -295,11 +295,8 @@ decision-time quintiles are formed by `build_quintile_groups` using `pd.qcut`.
   `GEOMETRY_PAIR_SPECS` on Step 2 single-trial projections filtered through
   `FIT_GROUP_QUERIES`. Gaussian smoothing uses
   `smooth_sigmas_ms = (25.0, 10.0, 50.0)` (first entry primary, used for
-  curvature, turning angle, and tortuosity), cropping trajectories to
-  `turn_window_s` (−1.0 to +0.13 s) and `turn_wide_window_s` (−1.0 to +0.30 s)
-  before smoothing so post-window feedback activity cannot leak across the
-  +0.13 s edge. `geometry/summary.tsv` records NaN counts under `nan_speed`,
-  `nan_turn`, and `nan_centroid_sep`.
+  curvature, turning angle, and tortuosity). `geometry/summary.tsv` records NaN counts under `nan_speed` and
+  `nan_centroid_sep`.
 
 **Storage → no single-trial source estimates.** An inverse operator is one
 matrix per run and stream (512 files); each analysis applies it to the data,
