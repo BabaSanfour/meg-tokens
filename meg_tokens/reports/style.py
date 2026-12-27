@@ -272,7 +272,6 @@ FEEDBACK_TEST_LABELS: Final[Mapping[str, str]] = {
     "error_minus_correct": "Error − Correct",
     "beta_spd": "Slope on success prob.",
 }
-TOKEN_RESPONSE_LABELS: Final[tuple[str, str]] = ("before commitment", "after press")
 EVENT_LINE: Final[Mapping[str, Any]] = {"color": INK_MUTED, "linestyle": ":", "linewidth": 0.7}
 COMMIT_TO_PRESS_SPAN: Final[Mapping[str, Any]] = {"color": INK_MUTED, "alpha": 0.15}
 ZERO_LINE: Final[Mapping[str, Any]] = {
@@ -284,6 +283,7 @@ CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "pre": "Before\ncommitment",
     "post_premove": "Commitment\nto press",
     "after_press_slow": "After press\n(Slow)",
+    "pre_slow_minus_after_press_slow": "Before commitment −\nafter press (Slow)",
 }
 HAND_COLORS: Final[Mapping[str, str]] = {
     "right": "#0072b2",

@@ -51,7 +51,6 @@ EXPECTED_PDF_STEMS = {
     "decisive_token_slow_errors",
     "token_response",
     "token_response_eye_check",
-    "choice_evidence_tests",
     "choice_evidence_periods",
     "commitment_timing_scatter",
     "wholecortex_timing_slopes",
@@ -244,9 +243,8 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         written = [
-            *reg_fig.token_response_figure(layout, out, surfaces, SOURCES["beta"]),
+            *reg_fig.token_response_figure(layout, out),
             *reg_fig.token_response_eye_check_figure(layout, out),
-            *reg_fig.choice_evidence_tests_figure(layout, naming, out),
             *reg_fig.choice_evidence_periods_figure(layout, naming, out),
             *reg_fig.commitment_timing_scatter_figure(layout, out),
             *reg_fig.wholecortex_timing_slopes_figure(layout, out, surfaces, SOURCES["beta"]),
@@ -255,7 +253,6 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
     assert stems == {
         "token_response",
         "token_response_eye_check",
-        "choice_evidence_tests",
         "choice_evidence_periods",
         "commitment_timing_scatter",
         "wholecortex_timing_slopes",

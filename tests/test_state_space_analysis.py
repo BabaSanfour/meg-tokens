@@ -497,9 +497,16 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
     b_post[:, :, :2] = 0.5
     b_slow[:, :, :2] = 0.2 + 0.02 * S[:, None, None]
     tk_band = {
-        "betas": {"pre": b_pre, "post": b_post, "post_premove": b_post, "after_press_slow": b_slow},
+        "betas": {
+            "pre": b_pre,
+            "pre_slow": b_pre,
+            "post": b_post,
+            "post_premove": b_post,
+            "after_press_slow": b_slow,
+        },
         "betas_without_eye": {
             "pre": 0.5 * b_pre,
+            "pre_slow": b_pre,
             "post": b_post,
             "post_premove": b_post,
             "after_press_slow": b_slow,
@@ -521,6 +528,7 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
     }
     pc_lead = {
         "pre": np.full((N_SUB, n_lag, 3), 0.4) + 0.02 * S[:, None, None],
+        "pre_slow": np.full((N_SUB, n_lag, 3), 0.4),
         "post": np.full((N_SUB, n_lag, 3), 0.1),
         "post_premove": np.full((N_SUB, n_lag, 3), 0.1),
         "after_press_slow": np.full((N_SUB, n_lag, 3), 0.05),
@@ -858,19 +866,22 @@ def test_token_kernel_press_correction_and_eye_fixture_exact():
 def test_token_kernels_and_commitment_timing_tables_exact():
     tbls = regional_tables()
     exp_drop = float((1.5 + 0.05 * S).mean())
-    response = tbls["token_kernels/regional_token_response"].query(
-        "representation == 'roi_pair' and target == 'M1_S1'"
+    curves, without = (
+        tbls[f"token_kernels/{name}"]
+        .query("representation == 'roi_pair' and target == 'M1_S1' and lag_s == 0.0")
+        .set_index("period")["mean_beta"]
+        for name in ("regional_kernels_summary", "planned_roi_without_eye")
     )
-    response = response.set_index("period_or_contrast")["mean_beta"]
-    assert response["pre_minus_post_premove"] == pytest.approx(exp_drop, abs=1e-9)
-    assert response["pre"] - response["post_premove"] == pytest.approx(exp_drop, abs=1e-9)
-    change = tbls["token_kernels/token_response_eye_change"].query("target == 'M1_S1'")
-    change = change.set_index("period_or_contrast")["mean_beta"]
-    assert change["pre"] == pytest.approx(0.5 * response["pre"], abs=1e-9)
-    assert change["after_press_slow"] == 0.0
-    without = tbls["token_kernels/token_response_without_eye"].query("target == 'M1_S1'")
-    without = without.set_index("period_or_contrast")["mean_beta"]
-    assert without["pre"] == pytest.approx(0.5 * response["pre"], abs=1e-9)
+    assert curves["pre_minus_post_premove"] == pytest.approx(exp_drop, abs=1e-9)
+    assert curves["pre"] - curves["post_premove"] == pytest.approx(exp_drop, abs=1e-9)
+    assert without["pre"] == pytest.approx(0.5 * curves["pre"], abs=1e-9)
+    clusters, change = (
+        tbls[f"token_kernels/planned_roi_{name}"].query("target == 'M1_S1'").set_index("contrast")
+        for name in ("clusters", "eye_change_clusters")
+    )
+    assert clusters.loc["pre", "mean_beta"] == pytest.approx(curves["pre"], abs=1e-9)
+    assert change.loc["pre", "mean_beta"] == pytest.approx(0.5 * curves["pre"], abs=1e-9)
+    assert change.loc["after_press_slow", "cluster_idx"] == 0
     p_drop = tbls["token_kernels/participant_kernel_drop"].query(
         "representation == 'roi_pair' and target == 'M1_S1'"
     )
