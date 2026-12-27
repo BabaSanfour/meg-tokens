@@ -1217,8 +1217,14 @@ def test_choice_versus_evidence_four_planted_types_exact():
     tk_out = tk.token_kernel_tables(
         {"beta": dummy_band}, dummy_band, lags, n4_inputs, pc_by_band={"beta": pc_stacked}
     )
-    ce = tk_out["pc_choice_evidence_tests"].set_index(["component", "coefficient", "period"])
-    drop_lags = lags[(lags >= -1e-9) & (lags <= 0.50 + 1e-9)]
+    lead = tk_out["pc_lead_slopes"].set_index(["component", "period"])["mean"]
+    in_window = (lags >= -1e-9) & (lags <= 0.50 + 1e-9)
+    drop_lags = lags[in_window]
+    focal = {
+        (component, period): pc_stacked["betas"][period][:, in_window, component - 1].mean()
+        for component in (1, 2, 3, 4)
+        for period in C.CHOICE_EVIDENCE_PERIODS
+    }
     exp_pulse = float(scales.mean() * np.exp(-(((drop_lags - 0.08) / 0.015) ** 2)).mean())
     # The filtered evidence is 1 at token onset, one of the samples up to the token.
     before_token = 1.0 / np.sum(lags <= 1e-9)
@@ -1226,42 +1232,32 @@ def test_choice_versus_evidence_four_planted_types_exact():
     exp_lead_pm = float(scales.mean() * np.exp(-(1.05 + drop_lags) / 0.2).mean())
 
     # PC1: categorical choice held after commitment -> focal=0 and lead=0 in all three periods.
-    for coeff in C.CHOICE_EVIDENCE_COEFFICIENTS:
+    for slopes in (focal, lead):
         for period in C.CHOICE_EVIDENCE_PERIODS:
-            assert ce.loc[(1, coeff, period), "mean"] == pytest.approx(0.0, abs=1e-9)
+            assert slopes[1, period] == pytest.approx(0.0, abs=1e-9)
 
     # PC2: filtered evidence continuing after commitment -> exact post_premove focal & lead,
-    # positive focal & lead across periods, and exact D/R definition.
-    assert ce.loc[(2, "focal", "post_premove"), "mean"] == pytest.approx(exp_efilt_pm, abs=1e-9)
-    assert ce.loc[(2, "lead", "post_premove"), "mean"] == pytest.approx(exp_lead_pm, abs=1e-9)
-    assert ce.loc[(2, "focal", "pre"), "mean"] > 0.0
-    assert ce.loc[(2, "focal", "after_press_slow"), "mean"] > 0.0
-    assert ce.loc[(2, "lead", "pre"), "mean"] > 0.0
-    assert ce.loc[(2, "lead", "after_press_slow"), "mean"] > 0.0
-    pm_row = ce.loc[(2, "focal", "post_premove")]
-    exp_dr = max(abs(pm_row["ci90_low"]), abs(pm_row["ci90_high"])) / abs(
-        ce.loc[(2, "focal", "pre"), "mean"]
-    )
-    assert pm_row["d_over_r"] == pytest.approx(exp_dr, abs=1e-12)
+    # positive focal & lead across periods.
+    assert focal[2, "post_premove"] == pytest.approx(exp_efilt_pm, abs=1e-9)
+    assert lead[2, "post_premove"] == pytest.approx(exp_lead_pm, abs=1e-9)
+    assert focal[2, "pre"] > 0.0
+    assert focal[2, "after_press_slow"] > 0.0
+    assert lead[2, "pre"] > 0.0
+    assert lead[2, "after_press_slow"] > 0.0
 
     # PC3: transient lateralized token response -> pulse focal, zero lead in all periods. After the
     # press the pulse of the previous token, 170 ms earlier, falls in the level before the token.
     for period in C.CHOICE_EVIDENCE_PERIODS:
         rel = 0.1 if period == "after_press_slow" else 1e-9
-        assert ce.loc[(3, "focal", period), "mean"] == pytest.approx(exp_pulse, rel=rel)
-        assert ce.loc[(3, "lead", period), "mean"] == pytest.approx(0.0, abs=1e-9)
+        assert focal[3, period] == pytest.approx(exp_pulse, rel=rel)
+        assert lead[3, period] == pytest.approx(0.0, abs=1e-9)
 
     # PC4: unified choice building with evidence until commitment then holding.
-    assert ce.loc[(4, "focal", "pre"), "mean"] == pytest.approx(
-        ce.loc[(2, "focal", "pre"), "mean"], abs=1e-9
-    )
-    assert ce.loc[(4, "lead", "pre"), "mean"] == pytest.approx(
-        ce.loc[(2, "lead", "pre"), "mean"], abs=1e-9
-    )
+    assert focal[4, "pre"] == pytest.approx(focal[2, "pre"], abs=1e-9)
+    assert lead[4, "pre"] == pytest.approx(lead[2, "pre"], abs=1e-9)
     for period in ("post_premove", "after_press_slow"):
-        assert ce.loc[(4, "focal", period), "mean"] == pytest.approx(0.0, abs=1e-9)
-        assert ce.loc[(4, "focal", period), "d_over_r"] == pytest.approx(0.0, abs=1e-9)
-        assert ce.loc[(4, "lead", period), "mean"] == pytest.approx(0.0, abs=1e-9)
+        assert focal[4, period] == pytest.approx(0.0, abs=1e-9)
+        assert lead[4, period] == pytest.approx(0.0, abs=1e-9)
 
     # N3 crossing test across all four planted component types.
     cr_subs = [

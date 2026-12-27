@@ -468,8 +468,6 @@ TOKEN_KERNEL_PERIODS: Final[tuple[str, ...]] = (
 )
 TOKEN_KERNEL_EYE_CHANNELS: Final[tuple[str, str]] = ("veog", "heog")
 CHOICE_EVIDENCE_PERIODS: Final[tuple[str, ...]] = ("pre", "post_premove", "after_press_slow")
-CHOICE_EVIDENCE_COEFFICIENTS: Final[tuple[str, ...]] = ("focal", "lead")
-CHOICE_EVIDENCE_EQ_COVERAGE: Final[float] = 0.90
 CROSSING_SEED: Final[int] = 20262509
 CROSSING_LOCK: Final[str] = "decision"
 CROSSING_WINDOW_S: Final[tuple[float, float]] = (-0.6, 0.3)
