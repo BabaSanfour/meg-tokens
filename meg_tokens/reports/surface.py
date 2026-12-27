@@ -173,7 +173,7 @@ def save_surface_map(
     """Create a multi-row cortical map figure and save as PDF and PNG."""
     with style.meg_style():
         fig, axes = style.figure_grid(
-            len(rows), len(style.CORTICAL_VIEWS), width=4.7, panel_height_in=0.66
+            len(rows), len(style.CORTICAL_VIEWS), width=4.7, panel_height_in=0.62
         )
         render_surface_rows(fig, axes, rows, surfaces, sources, label)
         return style.save_panel(fig, out, stem)
