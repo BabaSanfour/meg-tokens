@@ -13,15 +13,17 @@ from coco_pipe.viz.base import (
     plot_paired_points,
 )
 from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FormatStrFormatter, MaxNLocator, MultipleLocator
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
 from meg_tokens.behavior.math.inference import within_participant_ci95
 from meg_tokens.core import constants as const
 from meg_tokens.io import load_table
-from meg_tokens.reports import style
+from meg_tokens.reports import style, surface
 
 
 def filter_rows(df: pd.DataFrame, **eq: Any) -> pd.DataFrame:
@@ -225,7 +227,77 @@ def plot_forest(
     ax.set(yticks=y, yticklabels=labels, ylim=(len(table) - 0.5, -0.5))
 
 
+# Bands and regions with their own maps and curves, regions from the back of the cortex to the front.
+CURVE_BANDS = ("alpha", "beta")
+CURVE_ROIS = ("visual", "inferior_parietal", "M1_S1")
+
+
+def band_region_figure(
+    measure: str,
+    maps: Mapping[str, pd.DataFrame],
+    forests: Sequence[tuple[str, str, pd.DataFrame]],
+    value: str,
+    surfaces: surface.CorticalSurfaces,
+    sources: Sequence[str],
+) -> tuple[Figure, np.ndarray]:
+    """Lay out one measure of ``CURVE_BANDS`` by region, with one row of maps and curves per band.
+
+    (a) ``value`` of the parcel pairs of ``maps`` that pass, on the left hemisphere; (b) empty axes
+    for the curves of ``CURVE_ROIS``, returned for the caller; (c) one forest of the planned regions
+    per (band, title, rows) of ``forests``.
+    """
+    fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 130 / 25.4), layout="none")
+    passed = [
+        maps[band].loc[maps[band]["q_fdr"].lt(const.FDR_ALPHA)].set_index("pair")[value]
+        for band in CURVE_BANDS
+    ]
+    colors, scale = surface.color_parcels(passed, sources)
+    views = []
+    for band, rgb, bottom in zip(CURVE_BANDS, colors, (0.755, 0.535), strict=True):
+        views.append([fig.add_axes((left, bottom, 0.145, 0.18)) for left in (0.015, 0.16)])
+        for ax, medial in zip(views[-1], (False, True), strict=True):
+            surface.side_view(ax, surfaces, rgb, "lh", medial=medial)
+        fig.text(0.005, bottom + 0.09, style.BAND_SYMBOLS[band], va="center")
+    cax = fig.add_axes((0.085, 0.515, 0.145, 0.012))
+    fig.colorbar(scale, cax=cax, orientation="horizontal", label=f"{measure} (dB)")
+    grid = fig.subplots(
+        len(CURVE_BANDS),
+        len(CURVE_ROIS),
+        sharex=True,
+        sharey=True,
+        gridspec_kw={
+            "left": 0.4, "right": 0.985, "bottom": 0.515, "top": 0.955,
+            "wspace": 0.48, "hspace": 0.16,
+        },
+    )  # fmt: skip
+    for row, band in zip(grid, CURVE_BANDS, strict=True):
+        for ax, roi in zip(row, CURVE_ROIS, strict=True):
+            ax.set_ylabel(f"{style.ROI_LABELS[roi]}\n{style.BAND_SYMBOLS[band]} {measure} (dB)")
+    lower = fig.subplots(
+        1,
+        len(forests),
+        sharex=True,
+        sharey=True,
+        gridspec_kw={
+            "left": 0.14, "right": 0.985, "bottom": 0.095, "top": 0.385, "wspace": 0.12,
+        },
+    )  # fmt: skip
+    rois = list(const.PLANNED_ROI_STEMS)
+    for ax, (band, title, rows) in zip(lower, forests, strict=True):
+        plot_forest(ax, rows.reindex(rois), [style.ROI_LABELS[roi] for roi in rois], value)
+        ax.xaxis.set_major_locator(MaxNLocator(3))
+        ax.set_title(title, loc="center")
+        ax.set_xlabel(f"{style.BAND_SYMBOLS[band]} {measure} (dB)")
+    style.letter(views[0][0], "a", grid[0, 0])
+    style.letter(grid[0, 0], "b")
+    style.letter(lower[0], "c")
+    return fig, grid
+
+
 __all__ = [
+    "CURVE_BANDS",
+    "CURVE_ROIS",
+    "band_region_figure",
     "ci_errors",
     "cluster_map_rows",
     "component_label",
