@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -446,33 +444,20 @@ def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
     signs = {("beta", c): 1.0 for c in (1, 2, 3)}
     fb_t = reg.feedback_tables({"beta": b_fb}, fb_s, t_fb, srcs, REPLICATED, signs, adj, "dss")
     out.update({f"feedback/{k}": v for k, v in fb_t.items()})
-    effect = partial(
-        reg.regional_effect_tables,
-        sources=srcs,
-        rois=list(reg.rois_360(srcs)),
-        adj_360=adj,
-        n_jobs=1,
-    )
-    dt_t = effect(
-        {"beta": planted(1.2, t_dt.size, t_dt.size, n_re)},
-        t_dt,
-        t_dt,
-        C.LEVEL_WINDOW_S,
-        {},
-        "mean_beta_logdt",
-        seed_seq=np.random.SeedSequence(C.PREPRESS_DT_SEED),
-    )
-    out.update({f"prepress_dt/regional_logdt_{k}": v for k, v in dt_t.items()})
-    dec_t = effect(
+    dec_t = reg.regional_effect_tables(
         {"beta": planted(2.0, t_dt.size, t_dt.size, n_re)},
         t_dt,
         t_dt,
         C.DECISIVE_TOKEN_SCALAR_WINDOW_S,
         {"contrast": "error_minus_correct"},
         "mean_diff_db",
-        seed_seq=np.random.SeedSequence(C.DECISIVE_TOKEN_SEED),
+        srcs,
+        list(reg.rois_360(srcs)),
+        adj,
+        np.random.SeedSequence(C.DECISIVE_TOKEN_SEED),
+        1,
     )
-    out.update({f"prepress_dt/decisive_token_slow_errors_{k}": v for k, v in dec_t.items()})
+    out.update({f"decisive_token/decisive_token_slow_errors_{k}": v for k, v in dec_t.items()})
     return out
 
 
@@ -568,25 +553,19 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
         reg_en[:, h_i, :, 1] = p_en
         reg_dec[:, h_i, :, 0] = c_dec
         reg_dec[:, h_i, :, 1] = p_dec
-    pair_en = reg_en[:, :, :, :2].copy()
-    pair_dec = reg_dec[:, :, :, :2].copy()
     pc_en = np.stack([reg_en[:, :, :, 0], reg_en[:, :, :, 1], reg_en[:, :, :, 0]], axis=-1)
     pc_dec = np.stack([reg_dec[:, :, :, 0], reg_dec[:, :, :, 1], reg_dec[:, :, :, 0]], axis=-1)
     ct_inputs = ct.TimingInputs(
         subjects=subs,
-        sources=srcs,
         stems=stems,
-        adj_360=adj4,
-        adj_180=adj2,
         replicated=REPLICATED,
         display_signs=signs,
-        n_permutations=80,
         min_valid=6,
     )
     ct_tbls = ct.commitment_timing_tables(
         {
-            ("beta", "enter"): {"region_360": reg_en, "pair_180": pair_en},
-            ("beta", "decision"): {"region_360": reg_dec, "pair_180": pair_dec},
+            ("beta", "enter"): reg_en[..., :2],
+            ("beta", "decision"): reg_dec[..., :2],
         },
         {"enter": t_ct, "decision": t_ct},
         bases,
@@ -752,7 +731,7 @@ def _pretrial_and_individual_diffs_fixture_tables(subs: list[str]) -> dict[str, 
 
 
 def regional_tables() -> dict[str, Any]:
-    """Planted geometry, tonic, feedback, pre-press, decisive, kernel, and timing tables."""
+    """Planted geometry, tonic, feedback, decisive, kernel, and timing tables."""
     subs = [f"H{s + 1:02d}" for s in S]
     return {
         **_geometry_fixture_tables(subs),
@@ -785,7 +764,7 @@ def test_geometry_and_tonic_tables_exact():
     assert decisive_token_index([1] * 8 + [2] * 7) == 8
 
 
-def test_feedback_prepress_and_decisive_designs_exact():
+def test_feedback_and_decisive_designs_exact():
     srcs = ["L_4_ROI-lh", "L_a24_ROI-lh", "R_4_ROI-rh", "R_a24_ROI-rh"]
     rois_fb, rois_en = reg.rois_360(srcs, frontal_theta=True), reg.rois_360(srcs)
     tr = records()[0]["enter_trials"].copy().assign(run=1, nTrialIndex=np.arange(1, 217))
@@ -807,10 +786,6 @@ def test_feedback_prepress_and_decisive_designs_exact():
     )
     assert np.nanmean(fb["beta_spd"]["regions"]) == pytest.approx(0.8, abs=1e-4)
     t_en = np.round(np.linspace(-1.0, 1.0, 201), 4)
-    y_dt = 1.2 * np.log(tr["dt_ms"].to_numpy(float) / 1e3) + 0.5 * tr["condition"].eq("Fast")
-    p_en = np.broadcast_to(y_dt.to_numpy()[:, None, None], (len(tr), 4, t_en.size))
-    dt_band = reg.subject_prepress_dt_band(p_en, t_en, tr.query(C.SLOPE_TRIAL_QUERY), rois_en)
-    assert dt_band["regions"] == pytest.approx(1.2, abs=1e-4)
     tt = [[200.0 * k for k in range(1, 16)] for _ in range(len(tr))]
     sbeh = {
         (C.SLOW_CONDITION, 1): pd.DataFrame(
@@ -1001,8 +976,9 @@ def test_token_kernel_press_correction_and_eye_fixture_exact():
     np.testing.assert_allclose(res_eye["betas"]["pre"][:, 0], exp_k, atol=1e-10)
 
     # Original curves preserved for timing.
-    c2_curves = ct.participant_timing_curves(np.swapaxes(power, 1, 2), trials)
-    assert np.isclose(c2_curves["region_360"][0, 0, 0], 5.0 + 3.0 * q[0] + 0.2, atol=1e-5)
+    pair_curves = ct.participant_timing_curves(np.swapaxes(power * [1.0, 0.0], 1, 2), trials)
+    expected = [5.0 + 3.0 * q[0] + 0.2, -(-4.0 + q[0] ** 2 + 0.2)]
+    np.testing.assert_allclose(pair_curves[:, 0, 0], expected, atol=1e-5)
 
 
 def test_token_kernels_and_commitment_timing_tables_exact():
@@ -1163,14 +1139,10 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     flat_c = np.zeros((N_SUB, 2, t_ct.size, 4))
     dp4_inputs = ct.TimingInputs(
         subjects=[f"H{s + 1:02d}" for s in S],
-        sources=["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"],
         stems=["4", "FOP4"],
-        adj_360=sparse.eye(4, format="csr"),
-        adj_180=sparse.eye(2, format="csr"),
-        n_permutations=20,
     )
     dp4_out = ct.commitment_timing_tables(
-        {("beta", "enter"): {"region_360": flat_c, "pair_180": flat_c[..., :2]}},
+        {("beta", "enter"): flat_c[..., :2]},
         {"enter": t_ct},
         np.column_stack([np.linspace(0.36, 0.52, N_SUB)] * 2),
         dp4_inputs,
@@ -1179,37 +1151,25 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     assert dp4_out["lag_regression_regional"]["slope"].isna().all()
     dm_r = np.array([-0.03, -0.02, -0.01, 0.0, 0.0, 0.01, 0.02, 0.03])
     dec_curve = np.exp(-(((t_ct[None, :] + 0.25) / 0.12) ** 2))
-    dec_360 = np.zeros((N_SUB, 2, t_ct.size, 4), dtype=float)
-    dec_360[:, :, :, 0] = dec_curve[:, None, :]
-    dec_360[:, :, :, 1] = dec_curve[:, None, :]
-    shift_targets = {
-        "region_360": ["L_4_ROI-lh", "L_FOP4_ROI-lh", "R_4_ROI-rh", "R_FOP4_ROI-rh"],
-        "pair_180": ["4", "FOP4"],
-        "roi_pair": ["M1_S1", "operculum_control"],
-    }
+    dec_curves = np.broadcast_to(dec_curve[:, None, :, None], (N_SUB, 2, t_ct.size, 2))
     shift0_reliable = {
-        ("beta", rep, target, hand): (rep, target, hand) == ("roi_pair", "M1_S1", "right")
-        for rep, targets in shift_targets.items()
-        for target in targets
+        ("beta", "roi_pair", target, hand): (target, hand) == ("M1_S1", "right")
+        for target in ("M1_S1", "operculum_control")
         for hand in C.COMMITMENT_TIMING_HANDS
     }
     shift_inputs = ct.TimingInputs(
         subjects=[f"H{s + 1:02d}" for s in S],
-        sources=shift_targets["region_360"],
-        stems=shift_targets["pair_180"],
-        adj_360=sparse.eye(4, format="csr"),
-        adj_180=sparse.eye(2, format="csr"),
-        n_permutations=20,
+        stems=["4", "FOP4"],
         min_valid=6,
         enter_reliability=shift0_reliable,
     )
     shift_args = (
-        {("beta", "decision"): {"region_360": dec_360, "pair_180": dec_360[..., :2]}},
+        {("beta", "decision"): dec_curves},
         {"decision": t_ct},
         np.column_stack([0.44 + dm_r, 0.44 - dm_r]),
     )
     sh_out = ct.commitment_timing_tables(*shift_args, shift_inputs)
-    incomplete = {k: v for k, v in shift0_reliable.items() if k[1] != "pair_180"}
+    incomplete = {k: v for k, v in shift0_reliable.items() if k[2] != "M1_S1"}
     with pytest.raises(KeyError, match="lacks targets"):
         ct.commitment_timing_tables(
             *shift_args, dataclasses.replace(shift_inputs, enter_reliability=incomplete)
@@ -1760,17 +1720,16 @@ def _covariate_chain() -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     return y, x, {**settings, "n_permutations": 200, "seed_seq": np.random.SeedSequence(3)}
 
 
-@pytest.mark.parametrize(("null_slope", "members"), [(0.0, [0, 1]), (-1.0, [2, 3])])
-def test_covariate_cluster_holds_the_targets_off_the_null_slope(null_slope, members):
+def test_covariate_cluster_holds_the_targets_with_a_slope():
     y, x, settings = _covariate_chain()
-    table = lat.covariate_cluster_table(y, x, **settings, null_slope=null_slope)
+    table = lat.covariate_cluster_table(y, x, **settings)
     (row,) = table.to_dict("records")
     ok = np.isfinite(y)
-    fits = [stats.linregress(x[ok[:, m]], y[ok[:, m], m]) for m in members]
-    assert row["regions"] == ";".join(f"r{m}" for m in members)
+    fits = [stats.linregress(x[ok[:, m]], y[ok[:, m], m]) for m in (0, 1)]
+    assert row["regions"] == "r0;r1"
     assert row["n_regions"] == 2
     assert row["mean_slope"] == pytest.approx(np.mean([fit.slope for fit in fits]))
-    mass = sum((fit.slope - null_slope) / fit.stderr for fit in fits)
+    mass = sum(fit.slope / fit.stderr for fit in fits)
     assert row["cluster_mass"] == pytest.approx(mass)
     assert row["p_cluster"] == pytest.approx(1 / 201)
 
@@ -1778,22 +1737,22 @@ def test_covariate_cluster_holds_the_targets_off_the_null_slope(null_slope, memb
 def test_opposite_slopes_and_untested_targets_separate_covariate_clusters():
     y, x, settings = _covariate_chain()
     y = y[:, [1, 1, 1, 1]] * [1, -1, -1, -1]
-    mask = np.array([True, True, False, True])
-    table = lat.covariate_cluster_table(y, x, **settings, valid_mask=mask)
+    y[:, 2] = np.nan
+    table = lat.covariate_cluster_table(y, x, **settings)
     assert table["regions"].tolist() == ["r1", "r3", "r0"]
     assert table["cluster_idx"].tolist() == [1, 2, 3]
 
 
 @pytest.mark.parametrize(
-    ("valid_mask", "forming_t", "p_cluster"),
+    ("scale", "forming_t", "p_cluster"),
     [
-        pytest.param([False, False, True, True], stats.t.ppf(0.975, 14), 1.0, id="no cluster"),
-        pytest.param([False] * 4, np.nan, np.nan, id="no target to test"),
+        pytest.param(1.0, stats.t.ppf(0.975, 14), 1.0, id="no cluster"),
+        pytest.param(np.nan, np.nan, np.nan, id="no target to test"),
     ],
 )
-def test_covariate_table_without_a_cluster_has_one_row(valid_mask, forming_t, p_cluster):
+def test_covariate_table_without_a_cluster_has_one_row(scale, forming_t, p_cluster):
     y, x, settings = _covariate_chain()
-    table = lat.covariate_cluster_table(y, x, **settings, valid_mask=np.array(valid_mask))
+    table = lat.covariate_cluster_table(scale * y[:, [2, 3, 2, 3]], x, **settings)
     (row,) = table.to_dict("records")
     assert (row["cluster_idx"], row["n_regions"], row["regions"]) == (0, 0, "")
     values = [row["cluster_forming_t"], row["p_cluster"], row["cluster_mass"]]

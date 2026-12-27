@@ -309,18 +309,26 @@ def half_peak_latency_figure(layout: Layout, out: Path):
 
 
 def commit_power_vs_dt_maps_figure(layout: Layout, out: Path, surfaces, sources):
+    """Slope of power before estimated commitment on log decision time, one row per band.
+
+    Bands without a passing cluster have no row.
+    """
     maps = load_table(layout.table("lateralization", "commit_power_vs_dt_maps.tsv"))
     groups = {
-        f"{style.LOCK_LABELS[lk]} · {style.BAND_SYMBOLS[b]}\n{style.HEMISPHERE_LABELS[m]}": {
-            "lock": lk,
-            "band": b,
-            "hemisphere_measure": m,
+        style.BAND_SYMBOLS[band]: {
+            "band": band,
+            "lock": "decision",
+            "hemisphere_measure": "unflipped",
         }
-        for lk in ("decision", "enter")
-        for b in const.BAND_NAMES
-        for m in ("unflipped", "contra", "ipsi", "contra_minus_ipsi")
+        for band in const.BAND_NAMES
     }
     rows = ss_plot.cluster_map_rows(maps, "unit_name", "mean_slope", groups)
+    rows = [(label, values) for label, values in rows if not values.empty]
     return surface.save_surface_map(
-        out, "commit_power_vs_dt_maps", rows, surfaces, sources, "Slope on log decision time (dB)"
+        out,
+        "commit_power_vs_dt_maps",
+        rows,
+        surfaces,
+        sources,
+        "Power slope on log\ndecision time (dB)",
     )

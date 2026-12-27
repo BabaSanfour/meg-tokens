@@ -1,4 +1,4 @@
-"""Whole-cortex regional power analyses: tonic baselines, feedback responses, and pre-press DT."""
+"""Whole-cortex regional power analyses: tonic baselines, feedback responses, and decisive tokens."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from meg_tokens.analysis.lateralization import (
     attach_cluster_p,
     cluster_rows,
     curve_table,
-    fit_log_dt_slope,
     one_sample_table,
     pc_alignment_table,
     roi_columns,
@@ -380,26 +379,6 @@ def feedback_tables(
     return out
 
 
-def subject_prepress_dt_band(
-    power: np.ndarray, times: np.ndarray, meta: pd.DataFrame, rois: Mapping[str, np.ndarray]
-) -> dict[str, np.ndarray]:
-    """One participant and band's slopes on log decision time over the second before the press."""
-    window = window_mask(times, const.PREPRESS_DT_WINDOW_S, tol=const.WINDOW_TOL_S)
-    level = window_mask(times[window], const.LEVEL_WINDOW_S, tol=const.WINDOW_TOL_S)
-    values = np.swapaxes(power[meta.index][:, :, window], 1, 2)
-    slope = fit_log_dt_slope(
-        values.reshape(len(meta), -1), meta, include_speed=True, include_side=True
-    )
-    regions = slope.astype(np.float32).reshape(values.shape[1:])
-    region_window = finite_mean(regions[level])
-    return {
-        "regions": regions,
-        "rois": roi_means(regions, rois),
-        "region_window": region_window,
-        "roi_window": roi_means(region_window, rois),
-    }
-
-
 def _decisive_unsettled_trials(
     trials: pd.DataFrame, behavior_by_run: Mapping[tuple[str, int], pd.DataFrame]
 ) -> tuple[np.ndarray, np.ndarray, int]:
@@ -505,6 +484,5 @@ __all__ = [
     "subject_decisive_prep",
     "subject_feedback_band",
     "subject_feedback_prep",
-    "subject_prepress_dt_band",
     "tonic_baseline_tables",
 ]
