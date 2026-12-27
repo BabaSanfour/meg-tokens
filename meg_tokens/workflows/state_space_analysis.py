@@ -311,7 +311,6 @@ def _subject_band_regional(
     power: np.ndarray,
     band: str,
     lock: str,
-    dec_times: np.ndarray,
     lk: dict[str, Any],
     ctx: _SubjectContext,
     acc: dict[str, Any],
@@ -370,7 +369,7 @@ def _subject_band_power(
             "n_score_trials_dropped": score_dropped,
         }
     )
-    _subject_band_regional(power, band, lock, dec_times, lk, ctx, acc)
+    _subject_band_regional(power, band, lock, lk, ctx, acc)
     if not lk["in_locks"]:
         return
     diff = lateralization.pair_difference(power)
