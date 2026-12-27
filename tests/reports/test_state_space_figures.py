@@ -38,7 +38,6 @@ EXPECTED_PDF_STEMS = {
     "class_paths_3d",
     "choice_lateralization",
     "motor_beta_commit_vs_dt",
-    "choice_commit_vs_dt",
     "lateralization_half_peak_vs_dt",
     "commit_power_vs_dt_maps",
     "trajectory_speed",

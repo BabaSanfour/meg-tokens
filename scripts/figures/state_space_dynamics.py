@@ -297,45 +297,6 @@ def motor_beta_by_dt_figure(layout: Layout, out: Path):
         return style.save_panel(fig, out, "motor_beta_commit_vs_dt")
 
 
-def choice_by_dt_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list[Path]:
-    summary = ss_plot.filter_rows(
-        load_table(layout.table("timecourses", "toward_chosen_commit_vs_dt.tsv")), speed_scope="all"
-    )
-    slopes = ss_plot.filter_rows(
-        load_table(layout.table("timecourses", "toward_chosen_commit_vs_dt_slopes.tsv")),
-        speed_scope="all",
-    )
-    fifths = load_table(layout.table("timecourses", "toward_chosen_commit_dt_fifths.tsv"))
-    groups = summary.groupby(["band", "component"], sort=False)
-    written = []
-    for (band, comp), tests in groups:
-        sub = ss_plot.filter_rows(slopes, band=band, component=comp)
-        wide = sub.pivot(index="subject", columns="outcome", values="beta_log_dt")
-        with style.meg_style():
-            fig = plt.figure(figsize=(4.7, 2.2), layout="none")
-            ax_a = fig.add_axes((0.12, 0.26, 0.47, 0.68))
-            ax_b = fig.add_axes((0.73, 0.26, 0.25, 0.68))
-            ss_plot.plot_matched_bin_lines(
-                ax_a, ss_plot.filter_rows(fifths, band=band, component=comp), by_speed=True
-            )
-            title = ss_plot.component_label(naming, band, comp)[0]
-            ax_a.set_ylabel(f"{title}\nToward-chosen score (a.u.)")
-            ax_b.axhline(0, color=style.INK_MUTED, lw=0.6, ls="--")
-            ss_plot.plot_paired_levels(
-                ax_b,
-                wide,
-                tests.set_index("outcome"),
-                mean="mean_beta_log_dt",
-                ylabel="Slope on log\ndecision time (a.u.)",
-            )
-            style.letter(ax_a, "a")
-            style.letter(ax_b, "b")
-            style.legend_row(fig, [("", ss_plot.speed_legend_entries())], y=0.04, x=0.12)
-        stem = "choice_commit_vs_dt" + (f"_{band}_pc{comp}" if len(groups) > 1 else "")
-        written.extend(style.save_panel(fig, out, stem))
-    return written
-
-
 def half_peak_latency_figure(layout: Layout, out: Path):
     summary = ss_plot.filter_rows(
         load_table(layout.table("lateralization", "planned_roi_summary.tsv")),

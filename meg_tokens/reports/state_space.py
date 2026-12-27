@@ -139,9 +139,7 @@ def cluster_bar_key(color: str, label: str) -> Line2D:
     return Line2D([], [], color=color, lw=3.5, solid_capstyle="butt", label=label)
 
 
-def plot_matched_bin_lines(
-    ax: Axes, bins_df: pd.DataFrame, *, by_speed: bool = False
-) -> np.ndarray:
+def plot_matched_bin_lines(ax: Axes, bins_df: pd.DataFrame) -> np.ndarray:
     """Fast and Slow means per matched DT bin with within-participant 95% CI error bars."""
     scores = bins_df.pivot(index="subject", columns=["speed", "bin"], values="mean_score").dropna()
     if scores.empty or not set(const.TASK_CONDITIONS).issubset(scores.columns.get_level_values(0)):
@@ -149,11 +147,10 @@ def plot_matched_bin_lines(
     stack = np.stack([scores[sp].to_numpy() for sp in const.TASK_CONDITIONS], axis=1)
     half = within_participant_ci95(stack.reshape(len(scores), -1)).reshape(stack.shape[1:])
     in_stack = bins_df["subject"].isin(scores.index)
-    keys = ["speed", "bin"] if by_speed else ["bin"]
-    bin_dt = bins_df.loc[in_stack].groupby(keys)["mean_dt_s"].mean()
+    bin_dt = bins_df.loc[in_stack].groupby("bin")["mean_dt_s"].mean()
     for sp_i, (speed, offset) in enumerate(zip(const.TASK_CONDITIONS, (-0.012, 0.012))):
         plot_line(
-            (bin_dt[speed] if by_speed else bin_dt).to_numpy() + offset,
+            bin_dt.to_numpy() + offset,
             stack[:, sp_i].mean(axis=0),
             yerr=half[sp_i],
             error_style="bar",
