@@ -281,15 +281,6 @@ def test_evidence_cv_r2_and_lateralization_exact():
     t_r = np.linspace(-0.5, 0.0, 6)
     ramp = (t_r[None, :] >= t_r[1:5, None]).astype(float)
     lat_r = {("beta", "decision", "choice"): np.broadcast_to(ramp[:, None, :, None], (4, 2, 6, 1))}
-    dt_r = pd.Series(np.arange(4.0), index=[f"H0{i}" for i in range(1, 5)])
-    roi_s, half_s = lat.roi_summary_table(
-        lat_r, {"decision": t_r}, {"M1_S1": np.array([0])}, dt_r, np.random.SeedSequence(0), 1
-    )
-    bal = roi_s.query("contrast == 'balanced_vs_zero'").iloc[0]
-    assert bal["half_peak_dt_spearman_r"] == pytest.approx(1.0)
-    assert half_s["subject"].tolist() == dt_r.index.tolist()
-    assert half_s["half_peak_s"].to_numpy() == pytest.approx(t_r[1:5])
-    assert half_s["mean_dt_s"].to_numpy() == pytest.approx(dt_r.to_numpy())
     motor = {roi: np.array([0]) for roi in C.MOTOR_BETA_ROIS}
     level_r, level_p = lat.level_tables(lat_r, {"decision": t_r}, motor, ["4"])
     exp_level = ramp.mean(axis=1)
@@ -344,20 +335,10 @@ def test_settings_and_command_line(tmp_path: Path):
 
 
 def _geometry_fixture_tables(subs: list[str]) -> dict[str, Any]:
-    naming = pd.DataFrame(
-        [("beta", 1, "choice", "primary"), ("beta", 3, "evidence", "primary")],
-        columns=["band", "component", "candidate_label", "gate_status"],
-    )
-    motor_ms = {sub: 200.0 + 40.0 * s for s, sub in enumerate(subs)}
-    commit = np.array([-motor_ms[sub] / 1000.0 for sub in subs])
     t, st = np.linspace(-0.5, 0.2, 8), np.linspace(-0.45, 0.15, 7)
-    turn = np.broadcast_to((commit + 0.10)[:, None], (N_SUB, 4)).copy()
-    turn[0, :] = -0.90
     sp_tc = np.zeros((N_SUB, 4, st.size))
     sp_tc[:, :2, 2:5] = 2.0 + 0.05 * S[:, None, None]
     cm = {"speed_timecourse_sigma25ms": sp_tc}
-    for tag in ("sigma25ms", "sigma10ms", "sigma50ms", "wide"):
-        cm[f"turn_time_hinge_{tag}"], cm[f"turn_r2_hinge_{tag}"] = turn, np.full((N_SUB, 4), 0.9)
     a_sp = np.zeros((N_SUB, 4))
     a_sp[:, :2] = 2.0 + 0.05 * S[:, None]
     for tag in ("sigma25ms", "sigma10ms", "sigma50ms"):
@@ -377,7 +358,7 @@ def _geometry_fixture_tables(subs: list[str]) -> dict[str, Any]:
         "condition_metrics": {k: cm for k in ("top4", "pc1", "pc2", "pc3")},
         "pair_metrics": {k: pm for k in ("top4", "pc1", "pc2", "pc3")},
     }
-    g0 = ss.compute_geometry_stats({"beta": g_b}, REPLICATED, motor_ms, naming, n_permutations=40)
+    g0 = ss.compute_geometry_stats({"beta": g_b}, REPLICATED, n_permutations=40)
     out: dict[str, Any] = {f"geometry_stats/{k}": v for k, v in g0.items()}
     ent = single_lock(records(), "enter")
     out["geometry_stats/familywise_separation_auc"] = ss.compute_familywise_separation_auc(
@@ -462,9 +443,6 @@ def regional_tables() -> dict[str, Any]:
 
 def test_geometry_and_tonic_tables_exact():
     tbls = regional_tables()
-    q_vc = "space == 'top4' and window_tag == 'narrow' and sigma_ms == 25.0"
-    vc = tbls["geometry_stats/turn_time_vs_commitment"].query(q_vc).iloc[0]
-    assert vc["frac_boundary"] == pytest.approx(1.0 / N_SUB)
     q_sc = (
         "space == 'top4' and sigma_ms == 25.0 and scalar_metric == 'auc' "
         "and contrast == 'fast_minus_slow'"

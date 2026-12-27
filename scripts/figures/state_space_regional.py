@@ -66,18 +66,15 @@ def _roi_curves_by_band(
             ax.legend(ncol=2)
 
 
-def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Path, Path]:
+def trajectory_speed_figure(
+    layout: Layout, steps: Steps, out: Path, press_s: float
+) -> tuple[Path, Path]:
     """Press-locked top-4 trajectory speed time courses and scalar speed contrasts."""
     main = {"space": "top4", "sigma_ms": const.SMOOTH_SIGMAS_MS[0]}
     clusters = ss_plot.load_rows(layout.table("geometry_stats", "speed_clusters.tsv"), **main)
     all_scalars = ss_plot.load_rows(layout.table("geometry_stats", "speed_scalars.tsv"), **main)
     scalars = ss_plot.filter_rows(all_scalars, scalar_metric="auc")
     peaks = ss_plot.filter_rows(all_scalars, scalar_metric="peak_time", contrast="fast_minus_slow")
-    commitment = ss_plot.load_rows(
-        layout.table("geometry_stats", "turn_time_vs_commitment.tsv"),
-        window_tag="narrow",
-        **main,
-    )
     bands = [band for band in const.BAND_NAMES if steps.geometry_band(band=band).exists()]
     with style.meg_style():
         fig = plt.figure(figsize=(7.2, 3.6))
@@ -123,21 +120,21 @@ def trajectory_speed_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Pa
         ax_forest.set_xlabel("Speed AUC contrast (a.u.)")
         style.letter(ax_forest, "b")
         ax_peak = fig.add_subplot(bottom[0, 1])
-        _speed_peak_vs_commitment(ax_peak, peaks, commitment)
+        _speed_peak_vs_commitment(ax_peak, peaks, press_s)
         style.letter(ax_peak, "c")
         return style.save_panel(fig, out, "trajectory_speed")
 
 
-def _speed_peak_vs_commitment(ax, peaks: pd.DataFrame, commitment: pd.DataFrame) -> None:
+def _speed_peak_vs_commitment(ax, peaks: pd.DataFrame, press_s: float) -> None:
     """Group mean time of peak trajectory speed in each speed block, and estimated commitment."""
     bands = [band for band in const.BAND_NAMES if band in set(peaks.get("band", ()))]
     y = np.arange(len(bands))
-    peaks, commitment = (table.set_index("band").reindex(bands) for table in (peaks, commitment))
+    peaks = peaks.set_index("band").reindex(bands)
     for column, condition in (("mean_a", const.FAST_CONDITION), ("mean_b", const.SLOW_CONDITION)):
         color = style.SPEED_COLORS[condition]
         ax.scatter(peaks[column], y, s=12, color=color, label=f"Speed peak · {condition}")
     ax.scatter(
-        commitment["mean_commit_rel_press_s"],
+        np.full(len(bands), -press_s),
         y,
         s=24,
         marker="|",
@@ -222,74 +219,6 @@ def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tup
             ax_auc.legend()
         style.letter(ax_auc, "c")
         return style.save_panel(fig, out, "trajectory_separation")
-
-
-def trajectory_turn_times_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
-    """Hinge turn time against estimated commitment and turn-time contrasts."""
-    main = {"window_tag": "narrow", "sigma_ms": const.SMOOTH_SIGMAS_MS[0]}
-    versus = ss_plot.load_rows(
-        layout.table("geometry_stats", "turn_time_vs_commitment.tsv"), space="top4", **main
-    )
-    subjects = ss_plot.load_rows(
-        layout.table("geometry_stats", "turn_time_subjects.tsv"), space="top4", **main
-    )
-    tests = ss_plot.load_rows(layout.table("geometry_stats", "turn_time_tests.tsv"), **main)
-    wide = ss_plot.load_rows(
-        layout.table("geometry_stats", "turn_time_vs_commitment.tsv"),
-        space="top4",
-        window_tag="wide",
-        sigma_ms=const.SMOOTH_SIGMAS_MS[0],
-    )
-    tests = tests.loc[tests["n_subjects"].gt(0)] if not tests.empty else tests
-    bands = [band for band in const.BAND_NAMES if band in set(versus["band"])]
-    seconds = {"ci95_low_s": "ci95_low", "ci95_high_s": "ci95_high"}
-    with style.meg_style():
-        fig = plt.figure(figsize=(7.2, 3.8))
-        gs = fig.add_gridspec(2, len(bands), height_ratios=[1.1, 1.0], hspace=0.58, wspace=0.32)
-        for col, band in enumerate(bands):
-            ax = fig.add_subplot(gs[0, col])
-            points = ss_plot.filter_rows(subjects, band=band)
-            commit = points["commit_rel_press_s"].to_numpy(dtype=float)
-            turn = points["turn_time_s"].to_numpy(dtype=float)
-            ax.scatter(commit, turn, s=10, color=style.INK, alpha=0.75)
-            low = min(np.nanmin(commit), np.nanmin(turn)) if commit.size else -0.6
-            high = max(np.nanmax(commit), np.nanmax(turn)) if commit.size else 0.0
-            grid = np.linspace(low, high, 20)
-            ax.plot(grid, grid, color=style.INK_GREY, ls="--", lw=0.7)
-            fit = ss_plot.filter_rows(versus, band=band).iloc[0]
-            if np.isfinite(fit["ols_slope"]) and np.isfinite(fit["ols_intercept"]):
-                line = fit["ols_intercept"] + fit["ols_slope"] * grid
-                ax.plot(grid, line, color=style.FIT_LINE_COLOR, lw=1.1)
-            ax.set(
-                title=f"{style.BAND_SYMBOLS[band]} (boundary={fit['frac_boundary']:.0%})",
-                xlabel="Estimated commitment from press (s)",
-            )
-            if col == 0:
-                ax.set_ylabel("Turn time from press (s)")
-                style.letter(ax, "a")
-        bottom = gs[1, :].subgridspec(1, 3, wspace=0.6)
-        for slot, (table, window, letter) in enumerate(
-            ((versus, "Main window", "b"), (wide, "Wide window", "d"))
-        ):
-            ax_delta = fig.add_subplot(bottom[0, 2 * slot])
-            delta = table.rename(columns=seconds)
-            band_labels = [
-                f"{style.BAND_SYMBOLS[r.band]} (boundary {r.frac_boundary:.0%})"
-                for r in delta.itertuples()
-            ]
-            ss_plot.plot_forest(ax_delta, delta, band_labels, "mean_delta_s")
-            ax_delta.set(xlabel="Turn − estimated commitment (s)", title=window)
-            style.letter(ax_delta, letter)
-        ax_tests = fig.add_subplot(bottom[0, 1])
-        if not tests.empty:
-            tests = tests.rename(columns=seconds)
-            labels = [
-                f"{r.band} {r.space} {r.contrast.replace('_', ' ')}" for r in tests.itertuples()
-            ]
-            ss_plot.plot_forest(ax_tests, tests, labels, "mean_diff_s")
-        ax_tests.set_xlabel("Turn-time difference (s)")
-        style.letter(ax_tests, "c")
-        return style.save_panel(fig, out, "trajectory_turn_times")
 
 
 def tonic_baseline_figures(layout: Layout, out: Path, surfaces, sources) -> list[Path]:
@@ -496,14 +425,13 @@ def decisive_token_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
 
 
 def render_regional_figures(
-    layout: Layout, steps: Steps, naming: pd.DataFrame, out: Path, surfaces, sources
+    layout: Layout, steps: Steps, naming: pd.DataFrame, out: Path, surfaces, sources, press_s: float
 ) -> list[Path]:
     """Render trajectory geometry, tonic baseline, feedback, and decisive-token figures."""
     written: list[Path] = []
     if layout.table("geometry_stats", "speed_clusters.tsv").exists():
-        written += list(trajectory_speed_figure(layout, steps, out))
+        written += list(trajectory_speed_figure(layout, steps, out, press_s))
         written += list(trajectory_separation_figure(layout, steps, out))
-        written += list(trajectory_turn_times_figure(layout, out))
     if layout.table("tonic", "regions.tsv").exists():
         written += tonic_baseline_figures(layout, out, surfaces, sources)
     if layout.table("feedback", "regional_feedback_maps.tsv").exists():

@@ -263,51 +263,6 @@ def choice_lateralization_figure(
         return style.save_panel(fig, out, "choice_lateralization")
 
 
-def half_peak_latency_figure(layout: Layout, out: Path):
-    summary = ss_plot.filter_rows(
-        load_table(layout.table("lateralization", "planned_roi_summary.tsv")),
-        lock="decision",
-        contrast="balanced_vs_zero",
-    ).drop_duplicates(["band", "frame", "roi_group"])
-    subjects = ss_plot.filter_rows(
-        load_table(layout.table("lateralization", "planned_roi_half_peak_subjects.tsv")),
-        lock="decision",
-    )
-    if summary.empty:
-        return []
-    rois, bands = list(const.PLANNED_ROI_STEMS), list(const.BAND_NAMES)
-    sz = (style.WIDTH_DOUBLE_IN, 1.05 * len(rois) + 0.5)
-    with style.meg_style():
-        fig, axes = plt.subplots(len(rois), len(bands), sharex=True, sharey=True, figsize=sz)
-        for row_i, roi in enumerate(rois):
-            frame = "evidence_window" if roi == "visual" else "choice"
-            for col_i, band in enumerate(bands):
-                ax = axes[row_i, col_i]
-                ax.axhline(0.0, color=style.INK_MUTED, ls=":", lw=0.6)
-                pts = ss_plot.filter_rows(subjects, band=band, frame=frame, roi_group=roi)
-                ax.scatter(
-                    pts["mean_dt_s"], pts["half_peak_s"], s=8, color=style.INK, alpha=0.7, lw=0
-                )
-                sub = ss_plot.filter_rows(summary, band=band, frame=frame, roi_group=roi)
-                if not sub.empty:
-                    r = sub.iloc[0]
-                    rho, pval = float(r["half_peak_dt_spearman_r"]), float(r["half_peak_dt_p"])
-                    if np.isfinite(rho) and np.isfinite(pval):
-                        txt = f"r = {rho:+.2f}\np = {pval:.2g}"
-                        ax.text(0.04, 0.04, txt, color=style.INK_SECONDARY, transform=ax.transAxes)
-                if row_i == 0:
-                    ax.set_title(style.BAND_SYMBOLS[band])
-                if col_i == 0:
-                    lbl = (
-                        "Visual cortex\n(token lead)" if roi == "visual" else style.ROI_LABELS[roi]
-                    )
-                    ax.set_ylabel(lbl)
-                ax.label_outer()
-        fig.supxlabel("Mean decision time (s)")
-        fig.supylabel("Half-peak latency before commitment (s)")
-        return style.save_panel(fig, out, "lateralization_half_peak_vs_dt")
-
-
 def commit_power_vs_dt_maps_figure(layout: Layout, out: Path, surfaces, sources):
     """Slope of power before estimated commitment on log decision time, one row per band.
 

@@ -140,32 +140,6 @@ def test_compute_band_geometry_returns_known_distance_and_speed(tmp_path):
     assert_allclose(cm["tortuosity"], 1.0, atol=1e-12)
 
 
-def test_compute_band_geometry_cuts_turn_window_before_smoothing(tmp_path):
-    subjects = ["H01"]
-    group_names = list(C.FIT_GROUP_QUERIES)
-    counts = {g: 4 for g in group_names}
-    times = np.round(np.arange(-1.0, 0.35 + C.WINDOW_TOL_S, 0.01), 6)
-    tau_true = -0.30
-    hinge = np.column_stack([np.minimum(times - tau_true, 0.0), np.maximum(times - tau_true, 0.0)])
-    spiked = hinge.copy()
-    spiked[np.isclose(times, 0.15)] += 1e4  # outside TURN_WINDOW_S, inside TURN_WIDE_WINDOW_S
-    cfg = _config(tmp_path, smooth_sigmas_ms=(25.0, 50.0), equalize_draws=2, equalize_seed=0)
-
-    def run(traj):
-        trajs = {g: traj + i for i, g in enumerate(group_names)}
-        m, c = _geometry_inputs(subjects, group_names, trajs, counts, times)
-        geom = compute_band_geometry(m, c, subjects, group_names, config=cfg)
-        return geom["condition_metrics"]["top2"]
-
-    clean_cm = run(hinge)
-    spiked_cm = run(spiked)
-    for tag in ("sigma25ms", "sigma50ms"):
-        for metric in ("turn_time_hinge", "turn_angle_hinge", "turn_r2_hinge"):
-            assert_array_equal(spiked_cm[f"{metric}_{tag}"], clean_cm[f"{metric}_{tag}"])
-        assert_allclose(spiked_cm[f"turn_time_hinge_{tag}"], tau_true, atol=1e-12)
-    assert not np.allclose(spiked_cm["turn_time_hinge_wide"], clean_cm["turn_time_hinge_wide"])
-
-
 def test_join_trial_table_keeps_every_trial_once():
     meg = pd.DataFrame(
         {

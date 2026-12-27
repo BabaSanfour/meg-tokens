@@ -24,16 +24,11 @@ def compute_band_geometry(
     times = container.coords["time"]
     k_dims = container.shape[-1]
     sigma_s = config.smooth_sigmas_ms[0] / 1000.0
-    step_s = config.turn_step_ms / 1000.0
     spaces = [
         (f"top{k_dims}", slice(0, k_dims)),
         *((f"pc{i + 1}", slice(i, i + 1)) for i in range(k_dims)),
     ]
     sigma_tags = [(f"sigma{int(round(s))}ms", s) for s in config.smooth_sigmas_ms]
-    turn_fits = [
-        *((tag, config.turn_window_s, s) for tag, s in sigma_tags),
-        ("wide", config.turn_wide_window_s, config.smooth_sigmas_ms[0]),
-    ]
 
     by_subject = [container.select(subject=s) for s in subjects]
     pair_inputs = []
@@ -68,18 +63,6 @@ def compute_band_geometry(
             cm["mean_turning_angle"] = dr.trajectory_turning_angle(sm0).mean(axis=-1)
             cm["tortuosity"] = dr.trajectory_tortuosity(sm0)
 
-        for suffix, window, sigma_ms in turn_fits:
-            mask = dr.window_mask(times, window, tol=const.WINDOW_TOL_S)
-            t_win = times[mask]
-            sm_win = dr.smooth_trajectory(
-                space_means[..., mask, :], sigma=sigma_ms / 1000.0, time=t_win
-            )
-            tau, det = dr.trajectory_turn_time(
-                sm_win, time=t_win, window=window, margin=config.turn_margin_s, step=step_s
-            )
-            cm[f"turn_time_hinge_{suffix}"] = tau
-            cm[f"turn_angle_hinge_{suffix}"] = det["turn_angle"]
-            cm[f"turn_r2_hinge_{suffix}"] = det["r2"]
         condition_metrics[space_name] = cm
 
         pm: dict[str, dict[str, np.ndarray]] = {}

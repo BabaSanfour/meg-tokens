@@ -144,10 +144,6 @@ def compute_state_space_geometry(
                 "lock": lock,
                 "analysis_window_s": list(config.fit_window_s),
                 "smooth_sigmas_ms": list(config.smooth_sigmas_ms),
-                "turn_window_s": list(config.turn_window_s),
-                "turn_margin_s": float(config.turn_margin_s),
-                "turn_step_ms": float(config.turn_step_ms),
-                "turn_wide_window_s": list(config.turn_wide_window_s),
                 "equalize_draws": int(config.equalize_draws),
                 "equalize_seed": int(config.equalize_seed),
             },
@@ -167,7 +163,6 @@ def compute_state_space_geometry(
                     "n_pairs": len(pm),
                     "n_times": n_times,
                     "nan_speed": int(np.isnan(cm[f"speed_timecourse_{geom['sigma_tag']}"]).sum()),
-                    "nan_turn": int(np.isnan(cm[f"turn_time_hinge_{geom['sigma_tag']}"]).sum()),
                     "nan_centroid_sep": int(
                         sum(np.isnan(p["centroid_separation"]).sum() for p in pm.values())
                     ),
@@ -194,7 +189,6 @@ def compute_state_space_geometry(
                 b: int(c.sum()) for b, c in zip(bands, dropped_counts_by_band, strict=True)
             },
             "total_nan_speed": int(summary_df["nan_speed"].sum()),
-            "total_nan_turn": int(summary_df["nan_turn"].sum()),
             "total_nan_centroid_sep": int(summary_df["nan_centroid_sep"].sum()),
         },
     )

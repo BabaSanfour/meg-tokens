@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from itertools import product
 from typing import Any
 
 from coco_pipe.dim_reduction import match_components, window_mask
@@ -15,7 +14,6 @@ from coco_pipe.dim_reduction.evaluation import (
 import numpy as np
 import pandas as pd
 from scipy import stats
-import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import cluster_rows, fit_log_dt_slope
 from meg_tokens.behavior.math.inference import (
@@ -1235,125 +1233,12 @@ def summarize_projected_variance(
     return pd.DataFrame(rows)
 
 
-def _paired_row(values_a: np.ndarray, values_b: np.ndarray, unit: str = "") -> dict[str, Any]:
-    """Both means and the paired difference with its 95% interval; ``unit`` ends those names."""
+def _paired_row(values_a: np.ndarray, values_b: np.ndarray) -> dict[str, Any]:
+    """Both means and the paired difference with its 95% interval and test."""
     stat = paired_subject_statistics(values_a, values_b)
     stat["mean_diff"] = stat["mean_difference"]
-    in_unit = ("mean_a", "mean_b", "mean_diff", "ci95_low", "ci95_high")
-    return {
-        "n_subjects": stat["n_subjects"],
-        **{f"{key}{unit}": stat[key] for key in in_unit},
-        **{key: stat[key] for key in ("t", "p", "cohens_dz")},
-    }
-
-
-def _at_window_boundary(
-    turn_times: np.ndarray, window: tuple[float, float], margin: float
-) -> np.ndarray:
-    """Boolean mask of participants with any hinge turn time sitting on a fit boundary."""
-    lower = window[0] + margin
-    upper = window[1] - margin
-    flat = turn_times.reshape(turn_times.shape[0], -1)
-    tol = const.WINDOW_TOL_S
-    at_low = np.abs(flat - lower) <= tol
-    at_high = np.abs(flat - upper) <= tol
-    return (at_low | at_high).any(axis=1)
-
-
-def _turn_comparison_row(
-    head: Mapping[str, Any],
-    window: tuple[float, float],
-    margin: float,
-    arm_a: tuple[np.ndarray, np.ndarray],
-    arm_b: tuple[np.ndarray, np.ndarray],
-) -> dict[str, Any]:
-    """Paired turn-time comparison row between two sets of hinge fits (turn times, R2)."""
-    (tau_a, r2_a), (tau_b, r2_b) = arm_a, arm_b
-    turn_a, turn_b = tau_a.mean(axis=1), tau_b.mean(axis=1)
-    ok = np.isfinite(turn_a) & np.isfinite(turn_b)
-    at_edge = _at_window_boundary(np.hstack([tau_a, tau_b]), window, margin)
-    mean_r2 = 0.5 * (r2_a.mean(axis=1) + r2_b.mean(axis=1))
-    return {
-        **head,
-        **_paired_row(turn_a, turn_b, unit="_s"),
-        "mean_r2": finite_mean(mean_r2[ok]),
-        "frac_boundary": finite_mean(at_edge[ok].astype(float)),
-    }
-
-
-def _ols_turn_vs_commitment(commit: np.ndarray, turn: np.ndarray) -> dict[str, float]:
-    """Across-participant OLS of hinge turn time on commitment time, testing slope != 1."""
-    if commit.size < 3 or np.ptp(commit) <= 0.0:
-        return {}
-    fit = sm.OLS(turn, sm.add_constant(commit)).fit()
-    (intercept_low, intercept_high), (slope_low, slope_high) = fit.conf_int()
-    slope_ne1 = fit.t_test("x1 = 1")
-    return {
-        "ols_slope": fit.params[1],
-        "slope_ci95_low": slope_low,
-        "slope_ci95_high": slope_high,
-        "p_slope_ne0": fit.pvalues[1],
-        "t_slope_ne1": float(slope_ne1.tvalue.item()),
-        "p_slope_ne1": float(slope_ne1.pvalue),
-        "ols_intercept": fit.params[0],
-        "intercept_ci95_low": intercept_low,
-        "intercept_ci95_high": intercept_high,
-        "t_intercept": fit.tvalues[0],
-        "p_intercept": fit.pvalues[0],
-    }
-
-
-def _geometry_turn_rows(
-    base: Mapping[str, Any],
-    subjects: Sequence[str],
-    commit: np.ndarray,
-    cm: Mapping[str, np.ndarray],
-    arms: tuple[list[int], list[int]],
-    fit_specs: Sequence[tuple[str, str, float, tuple[float, float]]],
-    margin: float,
-) -> tuple[list[dict[str, Any]], list[pd.DataFrame], list[dict[str, Any]]]:
-    """Turn time against commitment, per participant, and Fast minus Slow, for each hinge fit."""
-    vs_commit: list[dict[str, Any]] = []
-    subject_frames: list[pd.DataFrame] = []
-    tests: list[dict[str, Any]] = []
-    for suffix, window_tag, sigma_ms, window in fit_specs:
-        tau, r2 = cm[f"turn_time_hinge_{suffix}"], cm[f"turn_r2_hinge_{suffix}"]
-        turn, mean_r2 = tau.mean(axis=1), r2.mean(axis=1)
-        ok = np.isfinite(turn) & np.isfinite(commit)
-        at_edge = _at_window_boundary(tau, window, margin)
-        delta = one_sample_statistics(turn[ok] - commit[ok])
-        head = {**base, "window_tag": window_tag, "sigma_ms": sigma_ms}
-        vs_commit.append(
-            {
-                **head,
-                "n_subjects": delta["n_subjects"],
-                "mean_turn_s": finite_mean(turn[ok]),
-                "mean_commit_rel_press_s": finite_mean(commit[ok]),
-                "mean_delta_s": delta["mean"],
-                "ci95_low_s": delta["ci95_low"],
-                "ci95_high_s": delta["ci95_high"],
-                **{key: delta[key] for key in ("t", "p", "cohens_dz")},
-                **_ols_turn_vs_commitment(commit[ok], turn[ok]),
-                "mean_r2": finite_mean(mean_r2[ok]),
-                "frac_boundary": finite_mean(at_edge[ok].astype(float)),
-            }
-        )
-        values = {
-            "subject": subjects,
-            "turn_time_s": turn,
-            "commit_rel_press_s": commit,
-            "delta_s": turn - commit,
-            "turn_r2": mean_r2,
-            "at_boundary": at_edge,
-        }
-        subject_frames.append(pd.DataFrame({**head, **values}))
-        fast, slow = ((tau[:, cols], r2[:, cols]) for cols in arms)
-        tests.append(
-            _turn_comparison_row(
-                {**head, "contrast": "fast_minus_slow"}, window, margin, fast, slow
-            )
-        )
-    return vs_commit, subject_frames, tests
+    names = ("n_subjects", "mean_a", "mean_b", "mean_diff", "ci95_low", "ci95_high")
+    return {key: stat[key] for key in (*names, "t", "p", "cohens_dz")}
 
 
 def _geometry_speed_stats(
@@ -1419,55 +1304,12 @@ def _geometry_separation_stats(
     return clusters, scalars
 
 
-def _geometry_cross_turn_rows(
-    geom: Mapping[str, Mapping[str, Any]],
-    replicated: Mapping[str, Sequence[int]],
-    naming: pd.DataFrame,
-    fit_specs: Sequence[tuple[str, str, float, tuple[float, float]]],
-    margin: float,
-) -> list[dict[str, Any]]:
-    """Turn times of the components named "evidence" minus those named "choice".
-
-    No row when a name is missing or one component holds both names.
-    """
-    metrics = {band: values["condition_metrics"] for band, values in geom.items()}
-    pairs = []
-    primary = naming.query("gate_status == 'primary'").set_index("candidate_label")
-    named = {
-        label: list(
-            primary.loc[primary.index == label, ["band", "component"]].itertuples(index=False)
-        )
-        for label in ("evidence", "choice")
-    }
-    for (band_e, comp_e), (band_c, comp_c) in product(named["evidence"], named["choice"]):
-        if (band_e, comp_e) == (band_c, comp_c):
-            continue
-        same_band = band_e == band_c
-        head = {
-            "band": band_e if same_band else f"{band_e}_vs_{band_c}",
-            "space": f"pc{comp_e}_minus_pc{comp_c}",
-            "n_replicated": len(replicated[band_e]) if same_band else np.nan,
-            "contrast": "evidence_minus_choice",
-        }
-        pairs.append((head, metrics[band_e][f"pc{comp_e}"], metrics[band_c][f"pc{comp_c}"]))
-    rows = []
-    for suffix, window_tag, sigma_ms, window in fit_specs:
-        keys = (f"turn_time_hinge_{suffix}", f"turn_r2_hinge_{suffix}")
-        for head, cm_a, cm_b in pairs:
-            fit = {**head, "window_tag": window_tag, "sigma_ms": sigma_ms}
-            arm_a, arm_b = (tuple(cm[key] for key in keys) for cm in (cm_a, cm_b))
-            rows.append(_turn_comparison_row(fit, window, margin, arm_a, arm_b))
-    return rows
-
-
 def _adjusted_geometry_tables(
     rows: Mapping[str, list[Any]],
 ) -> dict[str, pd.DataFrame]:
     """Geometry tables with ``q_fdr`` within each family of bands and component spaces."""
     tables = {name: pd.DataFrame(values) for name, values in rows.items() if values}
     families = {
-        "turn_time_vs_commitment": ["window_tag", "sigma_ms"],
-        "turn_time_tests": ["window_tag", "sigma_ms", "contrast"],
         "speed_scalars": ["scalar_metric", "sigma_ms", "contrast"],
         "separation_scalars": ["comparison", "scalar_metric"],
     }
@@ -1485,14 +1327,12 @@ def _adjusted_geometry_tables(
 def compute_geometry_stats(
     geom: Mapping[str, Mapping[str, Any]],
     replicated: Mapping[str, Sequence[int]],
-    motor_baseline_ms: Mapping[str, float],
-    naming: pd.DataFrame,
     *,
     seed: int = const.GEOMETRY_STATS_SEED,
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
     n_jobs: int = 1,
 ) -> dict[str, pd.DataFrame]:
-    """Group statistics on Step 3 trajectory speed, pairwise separation, and hinge turn times."""
+    """Group statistics on Step 3 trajectory speed and pairwise separation."""
     cluster_settings = {
         "seed_seq": np.random.SeedSequence(seed),
         "n_jobs": n_jobs,
@@ -1500,35 +1340,15 @@ def compute_geometry_stats(
     }
     first_band = next(iter(geom.values()))
     sigmas = tuple(float(s) for s in first_band.get("smooth_sigmas_ms", const.SMOOTH_SIGMAS_MS))
-    sigma_main = sigmas[0]
-    narrow_window = tuple(first_band.get("turn_window_s", const.TURN_WINDOW_S))
-    wide_window = tuple(first_band.get("turn_wide_window_s", const.TURN_WIDE_WINDOW_S))
-    margin = float(first_band.get("turn_margin_s", const.TURN_MARGIN_S))
-    fit_specs = [(f"sigma{int(round(s))}ms", "narrow", s, narrow_window) for s in sigmas]
-    fit_specs.append(("wide", "wide", sigma_main, wide_window))
 
     rows: dict[str, list[Any]] = defaultdict(list)
-    subject_frames: list[pd.DataFrame] = []
     for band, band_geom in geom.items():
         metrics, reps = band_geom["condition_metrics"], replicated.get(band, ())
-        commit = np.array([-motor_baseline_ms[s] / 1000.0 for s in band_geom["subjects"]])
         arms_map = _fit_contrast_arms(band_geom["groups"])
         spaces = [s for s in metrics if s.startswith("top")] + [f"pc{comp}" for comp in reps]
         for space in spaces:
             cm, pm = metrics[space], band_geom["pair_metrics"][space]
             head = {"band": band, "space": space, "n_replicated": len(reps)}
-            vs_commit, frames, tests = _geometry_turn_rows(
-                head,
-                band_geom["subjects"],
-                commit,
-                cm,
-                arms_map["fast_minus_slow"],
-                fit_specs,
-                margin,
-            )
-            rows["turn_time_vs_commitment"] += vs_commit
-            rows["turn_time_tests"] += tests
-            subject_frames += frames
             clusters, scalars = _geometry_speed_stats(
                 head, cm, band_geom, arms_map, sigmas, cluster_settings
             )
@@ -1539,11 +1359,7 @@ def compute_geometry_stats(
             )
             rows["separation_clusters"] += clusters
             rows["separation_scalars"] += scalars
-    rows["turn_time_tests"] += _geometry_cross_turn_rows(
-        geom, replicated, naming, fit_specs, margin
-    )
-    tables = _adjusted_geometry_tables(rows)
-    return {**tables, "turn_time_subjects": pd.concat(subject_frames, ignore_index=True)}
+    return _adjusted_geometry_tables(rows)
 
 
 def compute_familywise_separation_auc(
