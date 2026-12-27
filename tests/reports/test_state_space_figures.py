@@ -21,7 +21,7 @@ from meg_tokens.io import (
 from meg_tokens.reports import surface
 from state_space import render_figures
 import state_space_regional as reg_fig
-from tests.test_state_space_analysis import SOURCES, analysis_tables, regional_tables
+from tests.test_state_space_analysis import analysis_tables, regional_tables
 
 
 EXPECTED_PDF_STEMS = {
@@ -216,12 +216,6 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
     layout = StateSpaceAnalysisLayout(analysis_root)
     _write_analysis_tables(layout)
     naming = load_table(layout.table("components", "naming_criteria.tsv"))
-    rr_lh = np.array([[-2.0, 0, 0], [-1.0, 1, 0], [-1.0, 0, 1], [-2.0, 1, 1]])
-    tris = np.array([[0, 1, 2], [1, 2, 3]], np.int32)
-    sulc = np.array([1.0, 1, -1, -1])
-    lh = (rr_lh, tris, np.array([0, 0, 0, 1], np.int32), sulc)
-    rh = (rr_lh + [3.0, 0, 0], tris, np.array([2, 2, 2, 3], np.int32), sulc)
-    surfaces = (lh, rh)
     out = tmp_path / "figures"
     with warnings.catch_warnings():
         warnings.simplefilter("error")
