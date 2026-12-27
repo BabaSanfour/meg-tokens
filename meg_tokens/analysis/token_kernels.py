@@ -118,7 +118,6 @@ def prepare_token_events(
             )
             period_flags["pre"].append(e_k < commit_rel)
             period_flags["pre_slow"].append((not is_fast) and e_k < commit_rel)
-            period_flags["post"].append(e_k >= commit_rel)
             period_flags["post_premove"].append(
                 commit_rel <= e_k <= -const.TOKEN_KERNEL_PREMOVE_MARGIN_S
             )
@@ -269,7 +268,6 @@ def _period_contrasts(betas: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
         "pre": betas["pre"],
         "post_premove": betas["post_premove"],
         "after_press_slow": betas["after_press_slow"],
-        "pre_minus_post": betas["pre"] - betas["post"],
         "pre_minus_post_premove": betas["pre"] - betas["post_premove"],
         "pre_slow_minus_after_press_slow": betas["pre_slow"] - betas["after_press_slow"],
     }

@@ -500,14 +500,12 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
         "betas": {
             "pre": b_pre,
             "pre_slow": b_pre,
-            "post": b_post,
             "post_premove": b_post,
             "after_press_slow": b_slow,
         },
         "betas_without_eye": {
             "pre": 0.5 * b_pre,
             "pre_slow": b_pre,
-            "post": b_post,
             "post_premove": b_post,
             "after_press_slow": b_slow,
         },
@@ -521,7 +519,6 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
     sent_res = {**tk_band, "betas": sent_b}
     pc_b = {
         "pre": np.full((N_SUB, n_lag, 3), 2.0) + 0.05 * S[:, None, None],
-        "post": np.full((N_SUB, n_lag, 3), 0.5),
         "post_premove": np.full((N_SUB, n_lag, 3), 0.5),
         "after_press_slow": np.full((N_SUB, n_lag, 3), 0.1),
         "pre_slow": np.full((N_SUB, n_lag, 3), 1.0) + 0.05 * S[:, None, None],
@@ -529,7 +526,6 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
     pc_lead = {
         "pre": np.full((N_SUB, n_lag, 3), 0.4) + 0.02 * S[:, None, None],
         "pre_slow": np.full((N_SUB, n_lag, 3), 0.4),
-        "post": np.full((N_SUB, n_lag, 3), 0.1),
         "post_premove": np.full((N_SUB, n_lag, 3), 0.1),
         "after_press_slow": np.full((N_SUB, n_lag, 3), 0.05),
     }

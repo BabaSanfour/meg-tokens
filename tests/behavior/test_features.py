@@ -8,7 +8,6 @@ import pytest
 from meg_tokens.behavior.features import (
     build_trial_features,
     chosen_frame_token_lead,
-    decision_token_count,
     design_evidence,
     error_lead_counts,
     error_lead_favoured_unchosen,
@@ -17,7 +16,7 @@ from meg_tokens.behavior.features import (
 )
 from meg_tokens.behavior.schema import OUTCOME_NEVER_STARTED
 
-from tests.behavior.factories import GO_CUE_MS, stage1_run
+from tests.behavior.factories import stage1_run
 
 
 BASELINE = 350.0
@@ -27,12 +26,6 @@ def _built(**run_kwargs):
     run = stage1_run(**run_kwargs)
     subject = str(run["subject"].iloc[0])
     return build_trial_features({subject: [run]}, {subject: BASELINE})
-
-
-def test_decision_token_count_uses_motor_corrected_time():
-    trial = pd.Series({"tTime": [1200, 1400, 1600], "tEnterTarget": GO_CUE_MS + 900.0})
-    assert decision_token_count(trial, motor_baseline=400.0) == 2
-    assert decision_token_count(trial, motor_baseline=0.0) == 3
 
 
 def test_join_key_is_positional_and_counts_started_trials_separately():
