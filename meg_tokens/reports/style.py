@@ -285,13 +285,6 @@ CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "post_premove": "Commitment\nto press",
     "after_press_slow": "After press\n(Slow)",
 }
-# Axis name, unit, and factor from the stored unit (V or T²) of the eye and muscle signals.
-SENTINEL_TOKEN_AXES: Final[Mapping[str, tuple[str, str, float]]] = {
-    "heog": ("Horizontal eye", "µV", 1e6),
-    "veog": ("Vertical eye", "µV", 1e6),
-    "rim_65_100": ("Muscle 65–100 Hz", "fT²", 1e30),
-    "rim_110_140": ("Muscle 110–140 Hz", "fT²", 1e30),
-}
 HAND_COLORS: Final[Mapping[str, str]] = {
     "right": "#0072b2",
     "left": "#d55e00",
