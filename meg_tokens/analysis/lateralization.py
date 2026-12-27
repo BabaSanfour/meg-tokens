@@ -24,7 +24,6 @@ from meg_tokens.behavior.math.inference import (
     one_sample_array_statistics,
     one_sample_statistics,
     subject_summary_row,
-    within_participant_ci95,
 )
 from meg_tokens.behavior.math.probability import TOTAL_TOKENS
 from meg_tokens.behavior.schema import parse_token_directions
@@ -457,46 +456,17 @@ def _commit_dt_paired_rois(
     return paired
 
 
-def _commit_dt_quintiles(
-    quintiles: Mapping[tuple[str, str, str, str, str], np.ndarray],
-) -> pd.DataFrame:
-    quint_rows = []
-    for (band, roi, measure, lock, speed), arr in quintiles.items():
-        within = within_participant_ci95(arr[:, :, 1])
-        for q in range(arr.shape[1]):
-            st = one_sample_statistics(arr[:, q, 1])
-            quint_rows.append(
-                {
-                    "band": band,
-                    "roi_group": roi,
-                    "hemisphere_measure": measure,
-                    "lock": lock,
-                    "speed": speed,
-                    "quintile": q + 1,
-                    "n_subjects": st["n_subjects"],
-                    "mean_dt_s": float(finite_mean(arr[:, q, 0])),
-                    "mean_value": st["mean"],
-                    "ci95_low": st["ci95_low"],
-                    "ci95_high": st["ci95_high"],
-                    "within_ci95_half": float(within[q]),
-                }
-            )
-    return pd.DataFrame(quint_rows)
-
-
 def commit_dt_tables(
     slopes: Mapping[tuple[str, str, str, str], np.ndarray],
-    quintiles: Mapping[tuple[str, str, str, str, str], np.ndarray],
     labels: Mapping[str, Sequence[str]],
     adjacency: Mapping[str, Any],
     seed: int,
     n_jobs: int,
 ) -> dict[str, pd.DataFrame]:
-    """Slopes of power at commitment on log decision time, and decision-time-quintile means.
+    """Slopes of power at commitment on log decision time.
 
     ``slopes`` maps (band, map_space, hemisphere_measure, lock) to ``(n_subjects, n_units)`` for
-    map spaces ``region_360``, ``pair_180`` and ``roi``; ``quintiles`` maps (band, roi, measure,
-    lock, speed) to ``(n_subjects, 5, 2)`` (mean decision time s, mean power).
+    map spaces ``region_360``, ``pair_180`` and ``roi``.
     """
     seed_seq = np.random.SeedSequence(seed)
     roi_rows, cl_rows, maps = [], [], []
@@ -544,7 +514,7 @@ def commit_dt_tables(
     keys = ["band", "map_space", "hemisphere_measure", "lock"]
     maps_df = adjust_p(pd.concat(maps, ignore_index=True), keys)
     maps_df = attach_cluster_p(maps_df, clusters, "unit_name", keys)
-    return {"rois": rois, "quintiles": _commit_dt_quintiles(quintiles), "maps": maps_df}
+    return {"rois": rois, "maps": maps_df}
 
 
 def fit_log_dt_slope(
@@ -573,39 +543,21 @@ def subject_commit_dt_effects(
     level_mask: np.ndarray,
     meta: pd.DataFrame,
     motor_rois: Mapping[str, np.ndarray],
-    fifth: pd.Series,
-    dt_s: pd.Series,
     band: str,
     lock: str,
-) -> tuple[
-    dict[tuple[str, str, str, str], np.ndarray], dict[tuple[str, str, str, str, str], np.ndarray]
-]:
-    """Compute one participant's log-DT power slopes (360, 180, ROI) and motor-beta fifths."""
+) -> dict[tuple[str, str, str, str], np.ndarray]:
+    """Compute one participant's log-DT power slopes (360, 180, ROI)."""
     slopes: dict[tuple[str, str, str, str], np.ndarray] = {}
-    quintiles: dict[tuple[str, str, str, str, str], np.ndarray] = {}
     values = power[..., level_mask].mean(-1)[meta.index]
     slopes[band, "region_360", "unflipped", lock] = fit_log_dt_slope(
         values, meta, include_speed=True, include_side=True
     )
     for measure, vals in hemisphere_measures(values, meta["choice_side"].to_numpy()).items():
         slopes[band, "pair_180", measure, lock] = fit_log_dt_slope(vals, meta, include_speed=True)
-        roi_vals = pd.DataFrame(
-            roi_means(vals, motor_rois), index=meta.index, columns=list(motor_rois)
-        )
         slopes[band, "roi", measure, lock] = fit_log_dt_slope(
-            roi_vals.to_numpy(), meta, include_speed=True
+            roi_means(vals, motor_rois), meta, include_speed=True
         )
-        if band != "beta" or measure not in ("contra", "ipsi"):
-            continue
-        bins = (
-            roi_vals.assign(dt=dt_s)
-            .groupby(fifth)
-            .mean()
-            .reindex(range(1, const.QUINTILE_COUNT + 1))
-        )
-        for roi in motor_rois:
-            quintiles[band, roi, measure, lock, "pooled"] = bins[["dt", roi]].to_numpy()
-    return slopes, quintiles
+    return slopes
 
 
 def _concat_locks(curves: Sequence[np.ndarray]) -> np.ndarray:

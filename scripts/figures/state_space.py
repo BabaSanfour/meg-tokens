@@ -668,7 +668,6 @@ def render_figures(
         written += dyn.class_paths_figure(layout, out, base, smooth_s=smooth_s)
         written += dyn.choice_lateralization_figure(layout, out, surfaces, sources, press_s)
         written += dyn.half_peak_latency_figure(layout, out)
-        written += dyn.motor_beta_by_dt_figure(layout, out)
         written += dyn.commit_power_vs_dt_maps_figure(layout, out, surfaces, sources)
         written += reg.render_regional_figures(layout, steps, naming, out, surfaces, sources)
     for cell in (c for c in pool if c != base):

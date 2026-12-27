@@ -263,40 +263,6 @@ def choice_lateralization_figure(
         return style.save_panel(fig, out, "choice_lateralization")
 
 
-def motor_beta_by_dt_figure(layout: Layout, out: Path):
-    bins = load_table(layout.table("lateralization", "commit_power_vs_dt_quintiles.tsv"))
-    bins = bins.query("band == 'beta' and speed == 'pooled'")
-    rois = ss_plot.filter_rows(
-        load_table(layout.table("lateralization", "commit_power_vs_dt_rois.tsv")), band="beta"
-    )
-    with style.meg_style():
-        fig, axes = style.figure_grid(1, 3, panel_height_in=3.2)
-        for ax, roi in zip(axes[0], const.MOTOR_BETA_ROIS):
-            for (m, lk), rows in ss_plot.filter_rows(bins, roi_group=roi).groupby(
-                ["hemisphere_measure", "lock"]
-            ):
-                r = rows.sort_values("quintile")
-                errorbar_style = {
-                    "yerr": r["within_ci95_half"],
-                    "color": style.HEMISPHERE_COLORS[m],
-                    "ls": "-" if lk == "decision" else "--",
-                    "label": f"{style.HEMISPHERE_LABELS[m]} · {style.LOCK_LABELS[lk]}",
-                }
-                ax.errorbar(r["mean_dt_s"], r["mean_value"], **errorbar_style)
-            ax.set(
-                title=style.ROI_LABELS[roi], xlabel="Decision time (s)", ylabel="Beta power (dB)"
-            )
-        axes[0, 0].legend()
-        labels = [
-            f"{style.ROI_LABELS[r.roi_group]} · {style.HEMISPHERE_LABELS[r.hemisphere_measure]}"
-            f" · {style.LOCK_LABELS[r.lock]}"
-            for r in rois.itertuples()
-        ]
-        ss_plot.plot_forest(axes[0, 2], rois, labels, "mean_slope")
-        axes[0, 2].set_xlabel("Slope on log decision time (dB)")
-        return style.save_panel(fig, out, "motor_beta_commit_vs_dt")
-
-
 def half_peak_latency_figure(layout: Layout, out: Path):
     summary = ss_plot.filter_rows(
         load_table(layout.table("lateralization", "planned_roi_summary.tsv")),
