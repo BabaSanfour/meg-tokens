@@ -23,7 +23,7 @@ from meg_tokens.reports import surface
 from meg_tokens.reports.style import PNG_DPI
 from state_space import render_figures
 import state_space_regional as reg_fig
-from tests.test_state_space_analysis import analysis_tables, regional_tables
+from tests.test_state_space_analysis import SOURCES, analysis_tables, regional_tables
 
 
 EXPECTED_PDF_STEMS = {
