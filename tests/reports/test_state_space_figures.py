@@ -18,8 +18,7 @@ from meg_tokens.io import (
     save_table,
     write_h5,
 )
-from meg_tokens.reports import surface
-from state_space import render_figures
+import state_space
 import state_space_regional as reg_fig
 from tests.test_state_space_analysis import analysis_tables, regional_tables
 
@@ -192,8 +191,8 @@ def test_every_figure_is_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     lh = (rr_lh, tris, np.array([0, 0, 0, 1], np.int32), sulc)
     rh = (rr_lh + [3.0, 0, 0], tris, np.array([2, 2, 2, 3], np.int32), sulc)
 
-    monkeypatch.setattr(surface, "load_fsaverage_surfaces", lambda *_: (lh, rh))
-    written = render_figures(analysis_root, steps_root, subjects_dir=tmp_path)
+    monkeypatch.setattr(state_space, "load_cortical_surfaces", lambda *_: (lh, rh))
+    written = state_space.render_figures(analysis_root, steps_root, subjects_dir=tmp_path)
 
     assert {p.stem for p in written if p.suffix == ".pdf"} == EXPECTED_PDF_STEMS
     assert all(p.is_file() for p in written)

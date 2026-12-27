@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from coco_pipe.dim_reduction import apply_pca_score_baseline
+from coco_pipe.viz.surface import CorticalSurfaces, color_regions, plot_cortical_view
 from matplotlib.colors import to_rgb
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
@@ -181,7 +182,7 @@ def class_paths_figure(
 def choice_lateralization_figure(
     layout: Layout,
     out: Path,
-    surfaces: surface.CorticalSurfaces,
+    surfaces: CorticalSurfaces,
     sources: Sequence[str],
     press_s: float,
 ):
@@ -206,14 +207,15 @@ def choice_lateralization_figure(
     passed = level_pairs.loc[level_pairs["q_fdr"].lt(const.FDR_ALPHA)].set_index("pair")
     with style.meg_style():
         fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 130 / 25.4), layout="none")
-        colors, scale = surface.color_parcels(
-            [ss_plot.filter_rows(passed, band=band)["mean_diff_db"] for band in bands], sources
+        maps = [ss_plot.filter_rows(passed, band=band)["mean_diff_db"] for band in bands]
+        colors, scale = color_regions(
+            [surface.parcel_values(values, sources) for values in maps], cmap=style.LOADING_CMAP
         )
         views = []
         for band, rgb, bottom in zip(bands, colors, (0.755, 0.535), strict=True):
             views.append([fig.add_axes((left, bottom, 0.145, 0.18)) for left in (0.015, 0.16)])
             for ax, medial in zip(views[-1], (False, True), strict=True):
-                surface.side_view(ax, surfaces, rgb, "lh", medial=medial)
+                plot_cortical_view(surfaces, rgb, "lh", medial=medial, ax=ax)
             fig.text(0.005, bottom + 0.09, style.BAND_SYMBOLS[band], va="center")
         cax = fig.add_axes((0.085, 0.515, 0.145, 0.012))
         fig.colorbar(scale, cax=cax, orientation="horizontal", label=f"{measure} (dB)")
@@ -278,7 +280,7 @@ def commit_power_vs_dt_maps_figure(layout: Layout, out: Path, surfaces, sources)
         for band in const.BAND_NAMES
     }
     rows = ss_plot.cluster_map_rows(maps, "unit_name", "mean_slope", groups)
-    rows = [(label, values) for label, values in rows if not values.empty]
+    rows = {label: values for label, values in rows.items() if not values.empty}
     return surface.save_surface_map(
         out,
         "commit_power_vs_dt_maps",
