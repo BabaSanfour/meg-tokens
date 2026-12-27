@@ -181,18 +181,7 @@ class DerivativeLayout:
         which writes its own subject-level table and, where it has one, a
         matching group-statistics table.
         """
-        if not name or not name.isalnum():
-            raise ValueError(
-                "Behavior analysis names must be non-empty and alphanumeric "
-                f"so that they stay valid BIDS description entities: {name!r}"
-            )
-        return self.path(
-            subject="group",
-            datatype="beh",
-            description=name,
-            suffix="beh",
-            extension=".tsv",
-        )
+        return self.behavior_subject_analysis("group", name)
 
     def behavior_subject_analysis(self, subject: str, name: str) -> Path:
         """Return one subject's own table for a named behavior analysis.

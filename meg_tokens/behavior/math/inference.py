@@ -500,6 +500,20 @@ def label_permutation_p(
     return np.where(valid & np.isfinite(t_observed), (1.0 + hits) / (n_permutations + 1.0), np.nan)
 
 
+def one_sample_summary(values, *, null: float = 0.0, coverage: float = 0.95) -> dict:
+    """Mean, t-interval on the measured scale, and one-sample test against ``null``."""
+    centred = np.asarray(values, dtype=float) - null
+    statistics = one_sample_statistics(centred)
+    low, high = t_confidence_interval(centred, coverage=coverage)
+    return {
+        "estimate": statistics["mean"] + null,
+        "ci_low": low + null,
+        "ci_high": high + null,
+        "coverage": coverage,
+        **{k: statistics[k] for k in ("n_subjects", "t", "p", "df", "cohens_dz")},
+    }
+
+
 def adjust_p(
     table: pd.DataFrame,
     family: Sequence[str] = (),

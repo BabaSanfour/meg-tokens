@@ -76,14 +76,6 @@ def calculate_motor_baseline_by_side(rt_dfs: list[pd.DataFrame]) -> dict[int, fl
     return {side: float(np.mean(means)) for side, means in per_side.items()}
 
 
-def decision_token_count(trial: pd.Series, motor_baseline: float) -> int:
-    """Count token jumps at or before ``tEnterTarget - motor_baseline``."""
-    return tokens_seen_at_decision(
-        trial["tTime"],
-        decision_time=float(trial["tEnterTarget"]) - float(motor_baseline),
-    )
-
-
 def design_spd_at_decision(
     token_directions: object,
     *,

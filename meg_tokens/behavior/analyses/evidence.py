@@ -20,12 +20,12 @@ from statsmodels.tools.sm_exceptions import (
 
 from meg_tokens.behavior.math.evidence import FIRST_ORDER_TOKEN_LOG_LR
 from meg_tokens.behavior.math.inference import (
+    one_sample_summary,
     departure_from_linearity,
     equivalence_bound,
     one_sample_statistics,
     paired_subject_statistics,
     repeated_measures_anova,
-    t_confidence_interval,
 )
 from meg_tokens.behavior.math.regression import firth_logistic
 from meg_tokens.behavior.schema import (
@@ -69,20 +69,6 @@ def _distinct_levels(values, decimals: int = 12) -> int:
     array = np.asarray(values, dtype=float)
     array = array[np.isfinite(array)]
     return int(len(np.unique(np.round(array, decimals))))
-
-
-def _one_sample_summary(values, *, null: float = 0.0, coverage: float = 0.95) -> dict:
-    """Mean, t-interval on the measured scale, and one-sample test against ``null``."""
-    centred = np.asarray(values, dtype=float) - null
-    statistics = one_sample_statistics(centred)
-    low, high = t_confidence_interval(centred, coverage=coverage)
-    return {
-        "estimate": statistics["mean"] + null,
-        "ci_low": low + null,
-        "ci_high": high + null,
-        "coverage": coverage,
-        **{k: statistics[k] for k in ("n_subjects", "t", "p", "df", "cohens_dz")},
-    }
 
 
 def _decision_columns(trials: pd.DataFrame, **extra) -> pd.DataFrame:
@@ -231,7 +217,7 @@ def reverse_correlation_statistics(kernels: pd.DataFrame) -> pd.DataFrame:
                     "n_jumps_tested": n_jumps,
                     "p_threshold": threshold,
                     **paired,
-                    **_one_sample_summary(differences),
+                    **one_sample_summary(differences),
                 }
             )
     return pd.DataFrame(rows)
@@ -697,7 +683,7 @@ def criterion_scale_comparison_statistics(
                 "term": "slope",
                 "condition": "all",
                 "test": "one_sample_vs_zero",
-                **_one_sample_summary(pooled),
+                **one_sample_summary(pooled),
             }
         )
 
@@ -711,7 +697,7 @@ def criterion_scale_comparison_statistics(
                     "term": "fast_minus_slow",
                     "condition": "fast_vs_slow",
                     "test": "one_sample_vs_zero",
-                    **_one_sample_summary(differences, coverage=0.90),
+                    **one_sample_summary(differences, coverage=0.90),
                     **equivalence_bound(differences),
                 }
             )

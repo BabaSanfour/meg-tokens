@@ -462,7 +462,6 @@ TOKEN_KERNEL_MAX_FOLLOWING_SLOTS: Final[int] = 3
 TOKEN_KERNEL_PERIODS: Final[tuple[str, ...]] = (
     "pre",
     "pre_slow",
-    "post",
     "post_premove",
     "after_press_slow",
 )

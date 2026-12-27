@@ -10,7 +10,7 @@ import pandas as pd
 from scipy import stats
 
 from meg_tokens.behavior.math.inference import (
-    one_sample_statistics,
+    one_sample_summary,
     paired_subject_statistics,
     t_confidence_interval,
 )
@@ -304,19 +304,12 @@ def decision_time_geometry_statistics(
         }
 
         def _add(term: str, values, *, coverage: float = 0.95, null: float = 0.0):
-            centred = np.asarray(values, dtype=float) - null
-            statistics = one_sample_statistics(centred)
-            low, high = t_confidence_interval(centred, coverage=coverage)
             rows.append(
                 {
                     **common,
                     "term": term,
                     "test": "one_sample_vs_zero" if not null else "one_sample_vs_null",
-                    "estimate": statistics["mean"] + null,
-                    "ci_low": low + null,
-                    "ci_high": high + null,
-                    "coverage": coverage,
-                    **{key: statistics[key] for key in ("n_subjects", "t", "p", "df", "cohens_dz")},
+                    **one_sample_summary(values, null=null, coverage=coverage),
                 }
             )
 
