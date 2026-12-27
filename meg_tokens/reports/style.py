@@ -90,13 +90,6 @@ SURFACE: Final[str] = "#ffffff"
 PARTICIPANT_COLOR: Final[str] = INK_LIGHT
 CI_BAND_ALPHA: Final[float] = 0.15
 LOADING_CMAP: Final = colormaps["RdBu_r"]
-# (hemisphere, medial) of each cortical view, in drawing order.
-CORTICAL_VIEWS: Final[tuple[tuple[Literal["lh", "rh"], bool], ...]] = (
-    ("lh", False),
-    ("rh", False),
-    ("lh", True),
-    ("rh", True),
-)
 
 WIDTH_SINGLE_IN: Final[float] = 3.42  # 87 mm, single column
 WIDTH_DOUBLE_IN: Final[float] = 7.09  # 180 mm, double column

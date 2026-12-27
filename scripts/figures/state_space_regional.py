@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from coco_pipe.viz.base import plot_line
+from coco_pipe.viz.surface import CORTICAL_VIEWS
 from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
 import numpy as np
@@ -384,14 +385,14 @@ def _map_forest_curves_figure(
     map_label, forest_label, time_label, curve_label = labels
     with style.meg_style():
         fig = plt.figure(figsize=(7.2, 6.2))
-        n_bands, n_views = len(const.BAND_NAMES), len(style.CORTICAL_VIEWS)
+        n_bands, n_views = len(const.BAND_NAMES), len(CORTICAL_VIEWS)
         ratios = [*([0.6] * n_bands), 1.35, 1.15]
         gs = fig.add_gridspec(n_bands + 2, n_views, height_ratios=ratios, hspace=0.5, wspace=0.25)
         views = np.array(
             [[fig.add_subplot(gs[r, c]) for c in range(n_views)] for r in range(n_bands)]
         )
         rows = ss_plot.cluster_map_rows(maps, "region_name", value, _band_groups())
-        surface.render_surface_rows(fig, views, rows, surfaces, sources, map_label)
+        surface.plot_parcel_maps(views, rows, surfaces, sources, map_label)
         style.letter(views[0, 0], "a")
         ax_forest = fig.add_subplot(gs[-2, :])
         ss_plot.plot_forest(ax_forest, rois, _band_roi_labels(rois), value)
