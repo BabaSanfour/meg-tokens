@@ -11,6 +11,7 @@ from coco_pipe.viz.base import (
     plot_interval_bars,
     plot_line,
     plot_paired_points,
+    plot_references,
 )
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
@@ -42,13 +43,12 @@ def load_rows(path: Path, **eq: Any) -> pd.DataFrame:
 
 def cluster_map_rows(
     maps: pd.DataFrame, name_col: str, value: str, groups: Mapping[str, Mapping[str, Any]]
-) -> list[tuple[str, pd.Series]]:
+) -> dict[str, pd.Series]:
     """Parcel values inside the clusters that pass, for each labelled group of map rows."""
     passed = maps.loc[maps[["cluster_p", "cluster_q_fdr"]].lt(const.FDR_ALPHA).all(axis=1)]
-    return [
-        (label, filter_rows(passed, **eq).set_index(name_col)[value])
-        for label, eq in groups.items()
-    ]
+    return {
+        label: filter_rows(passed, **eq).set_index(name_col)[value] for label, eq in groups.items()
+    }
 
 
 def component_name(band: str, comp: int) -> str:
@@ -207,7 +207,7 @@ def plot_forest(
     p_col: str = "q_fdr",
 ) -> None:
     """Means with their Student-t 95% CIs, one row each; filled markers where ``p_col`` < 0.05."""
-    ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
+    plot_references(ax, 0.0, style={**style.EVENT_LINE, "linestyle": "--"})
     y = np.arange(len(table))
     passed = table[p_col].lt(const.FDR_ALPHA).to_numpy()
     for filled in dict.fromkeys(passed.tolist()):

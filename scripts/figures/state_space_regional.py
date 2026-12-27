@@ -6,10 +6,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from coco_pipe.viz.base import plot_error_points, plot_line
+from coco_pipe.viz.base import plot_error_points, plot_heatmap, plot_line, plot_references
+from coco_pipe.viz.surface import CORTICAL_VIEWS
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
-from matplotlib.patches import Rectangle
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -387,14 +387,14 @@ def _map_forest_curves_figure(
     map_label, forest_label, time_label, curve_label = labels
     with style.meg_style():
         fig = plt.figure(figsize=(7.2, 6.2))
-        n_bands, n_views = len(const.BAND_NAMES), len(style.CORTICAL_VIEWS)
+        n_bands, n_views = len(const.BAND_NAMES), len(CORTICAL_VIEWS)
         ratios = [*([0.6] * n_bands), 1.35, 1.15]
         gs = fig.add_gridspec(n_bands + 2, n_views, height_ratios=ratios, hspace=0.5, wspace=0.25)
         views = np.array(
             [[fig.add_subplot(gs[r, c]) for c in range(n_views)] for r in range(n_bands)]
         )
         rows = ss_plot.cluster_map_rows(maps, "region_name", value, _band_groups())
-        surface.render_surface_rows(fig, views, rows, surfaces, sources, map_label)
+        surface.plot_parcel_maps(views, rows, surfaces, sources, map_label)
         style.letter(views[0, 0], "a")
         ax_forest = fig.add_subplot(gs[-2, :])
         ss_plot.plot_forest(ax_forest, rois, _band_roi_labels(rois), value)
@@ -488,26 +488,26 @@ def token_response_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
             },
         )  # fmt: skip
         for ax, ((band, period), table) in zip(lower, slopes.items(), strict=True):
-            image = ax.imshow(
+            tests = ss_plot.filter_rows(clusters, band=band, contrast=period, passed=True)
+            plot_heatmap(
                 table,
+                y_labels=[style.ROI_LABELS[roi] for roi in rois],
+                x_range=const.TOKEN_KERNEL_WINDOW_S,
+                row_intervals=[
+                    ss_plot.filter_rows(tests, target=roi)[["t_start_s", "t_end_s"]].to_numpy()
+                    for roi in rois
+                ],
                 cmap=style.LOADING_CMAP,
                 vmin=-limit,
                 vmax=limit,
-                aspect="auto",
-                interpolation="none",
-                extent=(*const.TOKEN_KERNEL_WINDOW_S, len(rois) - 0.5, -0.5),
+                colorbar=False,
+                xlabel=f"{style.BAND_SYMBOLS[band]}, time from\ntoken (s)",
+                ax=ax,
             )
-            tests = ss_plot.filter_rows(clusters, band=band, contrast=period, passed=True)
-            for y, roi in enumerate(rois):
-                for row in ss_plot.filter_rows(tests, target=roi).itertuples():
-                    width = row.t_end_s - row.t_start_s
-                    ax.add_patch(Rectangle((row.t_start_s, y - 0.5), width, 1, fill=False, lw=0.9))
-            ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
+            plot_references(ax, 0.0, style=style.EVENT_LINE)
             ax.set_title(style.CHOICE_EVIDENCE_PERIOD_LABELS[period], loc="center")
-            ax.set_xlabel(f"{style.BAND_SYMBOLS[band]}, time from\ntoken (s)")
-            ax.set(yticks=range(len(rois)), yticklabels=[style.ROI_LABELS[roi] for roi in rois])
         cax = fig.add_axes((0.915, 0.1, 0.012, 0.285))
-        fig.colorbar(image, cax=cax, label=f"{measure} (dB)")
+        fig.colorbar(lower[0].images[0], cax=cax, label=f"{measure} (dB)")
         style.letter(grid[0, 0], "a")
         style.letter(lower[0], "b")
         return style.save_panel(fig, out, "token_response")
@@ -562,8 +562,15 @@ def token_response_eye_check_figure(layout: Layout, out: Path) -> tuple[Path, Pa
                     label="With eye signals",
                 )
                 rows = ss_plot.filter_rows(without_eye, band=band, target=roi)
-                line = {"color": style.INK, "ls": "--", "lw": 1.2}
-                ax.plot(rows["lag_s"], rows["mean_beta"], label="Without eye signals", **line)
+                plot_line(
+                    rows["lag_s"],
+                    rows["mean_beta"],
+                    label="Without eye signals",
+                    color=style.INK,
+                    linestyle="--",
+                    linewidth=1.2,
+                    ax=ax,
+                )
         for ax in (eyes[-1], *grid[-1]):
             ax.set_xlabel("Time from token (s)")
         fig.legend(
@@ -637,9 +644,10 @@ def choice_evidence_periods_figure(
                 yerr=ss_plot.ci_errors(lead, "mean"),
                 color=style.INK,
                 capsize=0,
+                reference_y=0.0,
+                reference_style={**style.ZERO_LINE, "zorder": 0},
                 ax=row[-1],
             )
-            row[-1].axhline(0.0, zorder=0, **style.ZERO_LINE)
             for ax in row:
                 ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
             row[0].set_ylabel(f"{name}\ntoken slope (a.u.)")
@@ -762,7 +770,7 @@ def _pretrial_composite_figure(
     sources,
 ) -> tuple[Path, Path]:
     """One-GridSpec pretrial figure: 5-band maps, region x band grid, mid forest, dz sentinels."""
-    n_bands, n_views = len(const.BAND_NAMES), len(style.CORTICAL_VIEWS)
+    n_bands, n_views = len(const.BAND_NAMES), len(CORTICAL_VIEWS)
     roi_keys, sent_keys = list(const.REGIONAL_ROI_STEMS), list(const.PRETRIAL_SENTINEL_NAMES)
     mid_keys, mid_labels, mid_key_col, mid_xlabel, mid_contrasts = mid_spec
     ratios = [*([0.62] * n_bands), 0.2, 2.8, 0.2 * len(mid_keys) + 0.75, 1.85]
@@ -776,7 +784,7 @@ def _pretrial_composite_figure(
             ]
         )
         rows = ss_plot.cluster_map_rows(maps, "target", "mean_beta", _band_groups())
-        surface.render_surface_rows(fig, views, rows, surfaces, sources, map_label)
+        surface.plot_parcel_maps(views, rows, surfaces, sources, map_label)
         style.letter(views[0, 0], "a")
         ax_key = fig.add_subplot(gs[n_bands, :])
         ax_key.axis("off")

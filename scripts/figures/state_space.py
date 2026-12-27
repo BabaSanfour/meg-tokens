@@ -15,10 +15,24 @@ from pathlib import Path
 from typing import Any
 
 from coco_pipe.dim_reduction import smooth_trajectory, window_mask
-from coco_pipe.viz.base import panel_letter, plot_heatmap, plot_line
+from coco_pipe.viz.base import (
+    panel_letter,
+    plot_distribution_groups,
+    plot_error_points,
+    plot_heatmap,
+    plot_line,
+    plot_references,
+)
+from coco_pipe.viz.surface import (
+    CORTICAL_VIEWS,
+    CorticalSurfaces,
+    color_regions,
+    load_cortical_surfaces,
+    plot_cortical_view,
+)
 import matplotlib
 from matplotlib.axes import Axes
-from matplotlib.colors import LogNorm, Normalize
+from matplotlib.colors import LogNorm
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
@@ -36,7 +50,7 @@ from meg_tokens.io import (
     read_trial_table,
     require_file,
 )
-from meg_tokens.reports import state_space as ss_plot, style, surface
+from meg_tokens.reports import state_space as ss_plot, style
 
 
 def _commit_to_press_s(steps: Steps) -> float:
@@ -75,9 +89,13 @@ def _component_grid(
         for ax in axes.ravel()[len(pairs) :]:
             ax.set_axis_off()
         for ax, (band, comp) in zip(axes.ravel(), pairs):
-            if press_s is not None:
-                ax.axvspan(0.0, press_s, lw=0, zorder=0, **style.COMMIT_TO_PRESS_SPAN)
-            ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
+            plot_references(
+                ax,
+                0.0,
+                span_x=None if press_s is None else (0.0, press_s),
+                style=style.EVENT_LINE,
+                span_style=style.COMMIT_TO_PRESS_SPAN,
+            )
             title, sign = ss_plot.component_label(naming_df, band, comp)
             draw(ax, band, comp, sign)
             ax.set_title(title)
@@ -105,18 +123,26 @@ def _draw_replication(sub: Any, layout: Layout, steps_root: str | Path) -> np.nd
             b_df = ss_plot.filter_rows(cell_sum, band=band).sort_values("component")
             arr = read_pca_replication(steps, band)
             ax = axes[row_i, col_i]
-            for g_val in gates:
-                ax.axhline(g_val, color=style.INK, ls="--", lw=0.6)
+            plot_references(ax, y=gates, style={"color": style.INK, "linewidth": 0.6})
+            plot_distribution_groups(
+                arr[:, : len(b_df)].T,
+                [f"PC{int(c)}" for c in b_df["component"]],
+                kind="points",
+                point_color=style.INK_MUTED,
+                point_alpha=0.35,
+                point_size=3,
+                xtick_rotation=0,
+                xtick_ha="center",
+                ax=ax,
+            )
             for pos, row in enumerate(b_df.itertuples(index=False), 1):
-                x_j = pos + np.linspace(-0.14, 0.14, arr.shape[0])
-                ax.scatter(x_j, arr[:, pos - 1], s=3, color=style.INK_MUTED, alpha=0.35, lw=0)
-                ax.scatter(
+                plot_error_points(
                     [pos],
                     [row.split_half_median_abs_cos],
-                    s=22,
-                    color=style.INK if row.split_half_pass else style.SURFACE,
-                    edgecolor=style.INK,
-                    zorder=4,
+                    markersize=4.7,
+                    markerfacecolor=style.INK if row.split_half_pass else style.SURFACE,
+                    color=style.INK,
+                    ax=ax,
                 )
             pr = float(b_df["participation_ratio"].iloc[0])
             ax.text(
@@ -141,8 +167,6 @@ def _draw_replication(sub: Any, layout: Layout, steps_root: str | Path) -> np.nd
             ax.set(
                 ylim=(0.0, 1.05),
                 yticks=(0.0, 0.5, 1.0),
-                xticks=range(1, len(b_df) + 1),
-                xticklabels=[f"PC{int(c)}" for c in b_df["component"]],
                 title=style.STATE_SPACE_CELL_LABELS[cell] if col_i == 0 else "",
             )
             ax.label_outer()
@@ -182,7 +206,11 @@ def _draw_agreement(
     n_checks = sum(
         style.STATE_SPACE_CELL_LABELS[c] in matches for c in const.GROUP_STATE_SPACE_CELLS
     )
-    ax.axvline(len(matches) - n_checks - 0.5, color=style.SURFACE, lw=3)
+    plot_references(
+        ax,
+        len(matches) - n_checks - 0.5,
+        style={"color": style.SURFACE, "linestyle": "-", "linewidth": 3},
+    )
 
 
 def _draw_anatomy(ax: Axes, layout: Layout, pairs: Sequence[tuple[str, int]]) -> None:
@@ -218,8 +246,7 @@ def _draw_anatomy(ax: Axes, layout: Layout, pairs: Sequence[tuple[str, int]]) ->
         ("Prefrontal", 4),
     )
     ends = np.cumsum([n for _, n in groups])
-    for end in ends[:-1]:
-        ax.axvline(end - 0.5, color=style.INK, lw=0.6, ls=":")
+    plot_references(ax, ends[:-1] - 0.5, style={**style.EVENT_LINE, "color": style.INK})
     # Group names go below the section names: offset by the height of the tick labels.
     dpi = ax.figure.dpi
     below_pt = ax.xaxis.get_tightbbox(ax.figure.canvas.get_renderer()).height * 72 / dpi + 4
@@ -263,7 +290,7 @@ def loading_maps_figure(
     layout: Layout,
     naming_df: pd.DataFrame,
     out_dir: Path,
-    surfaces: surface.CorticalSurfaces,
+    surfaces: CorticalSurfaces,
     sources: Sequence[str],
     *,
     cell: str = const.DEFAULT_STATE_SPACE_CELL,
@@ -274,8 +301,16 @@ def loading_maps_figure(
     if not pairs or parcel_df.empty:
         return []
     weights = parcel_df.set_index(["band", "component", "source"])["weight"].sort_index()
+    maps = []
+    for pair in pairs:
+        _, sign = ss_plot.component_label(naming_df, *pair)
+        vals = sign * weights.loc[pair].reindex(sources)
+        # The 10% of parcels with the largest loadings, divided by the largest one.
+        maps.append((vals / vals.abs().max()).where(vals.abs().rank(pct=True) > 0.9))
+    colors, scale = color_regions(maps, cmap=style.LOADING_CMAP)
+    colors = dict(zip(pairs, colors, strict=True))
     # Left column one row longer than the right; the colour bar takes the right's free row.
-    n_rows, n_views = len(pairs) // 2 + 1, len(style.CORTICAL_VIEWS)
+    n_rows, n_views = len(pairs) // 2 + 1, len(CORTICAL_VIEWS)
     with style.meg_style():
         fig = plt.figure(figsize=(style.WIDTH_DOUBLE_IN, 0.55 * n_rows + 0.3))
         # One grid, so every brain has the same size; the middle column holds the right labels.
@@ -286,16 +321,15 @@ def loading_maps_figure(
             ax.set_axis_off()
         columns = ((grid[:, :n_views], pairs[:n_rows]), (grid[:, n_views + 1 :], pairs[n_rows:]))
         for axes, chunk in columns:
-            for ax, (hemi, medial) in zip(axes[0], style.CORTICAL_VIEWS, strict=True):
+            for ax, (hemi, medial) in zip(axes[0], CORTICAL_VIEWS, strict=True):
                 side = "Left" if hemi == "lh" else "Right"
                 ax.set_title(
                     f"{side} {'medial' if medial else 'lateral'}",
                     fontweight="bold",
                 )
             for r_i, (band, comp) in enumerate(chunk):
-                _, sign = ss_plot.component_label(naming_df, band, comp)
-                vals = sign * weights.loc[band, comp].reindex(sources)
-                surface.render_loading_views(axes[r_i], surfaces, vals, top_fraction=0.10)
+                for ax, (hemi, medial) in zip(axes[r_i], CORTICAL_VIEWS, strict=True):
+                    plot_cortical_view(surfaces, colors[band, comp], hemi, medial=medial, ax=ax)
                 label = axes[r_i, 0].text(
                     -0.05,
                     0.5,
@@ -310,8 +344,7 @@ def loading_maps_figure(
         free = columns[1][0][len(columns[1][1]), 1]
         cax = free.inset_axes((0.0, 0.45, 2.0, 0.15))
         cax.set_in_layout(False)
-        sm = plt.cm.ScalarMappable(norm=Normalize(-1.0, 1.0), cmap=style.LOADING_CMAP)
-        cbar = fig.colorbar(sm, cax=cax, orientation="horizontal", label="Scaled loading")
+        cbar = fig.colorbar(scale, cax=cax, orientation="horizontal", label="Scaled loading")
         cbar.set_ticks((-1.0, 0.0, 1.0))
         return list(style.save_panel(fig, out_dir, "loading_maps"))
 
@@ -439,7 +472,11 @@ def _draw_fifths_panel(
     for curve, color in zip(curves, colors, strict=True):
         plot_line(times[keep], curve, color=color, linewidth=None, ax=ax)
     if lock == "go":
-        ax.axvline(const.FIRST_TOKEN_S, color=style.INK_MUTED, lw=0.5)
+        plot_references(
+            ax,
+            const.FIRST_TOKEN_S,
+            style={"color": style.INK_MUTED, "linestyle": "-", "linewidth": 0.5},
+        )
     ss_plot.draw_cluster_bars(
         ax, ss_plot.filter_rows(clusters, band=band, component=comp), bar_colors
     )
@@ -536,7 +573,7 @@ def urgency_fast_slow_figure(layout: Layout, out_dir: Path) -> list[Path]:
                 ),
             ):
                 tests = ss_plot.filter_rows(table, band=band, component=comp).set_index("outcome")
-                ax.axhline(0.0, color=style.ZERO_LINE_COLOR, lw=0.6)
+                plot_references(ax, y=0.0, style=style.ZERO_LINE)
                 ss_plot.plot_paired_levels(ax, values, tests, mean=mean, ylabel=ylabel)
             for ax, text in zip((ax_a, ax_b, ax_c, ax_d), "abcd"):
                 style.letter(ax, text)
@@ -649,7 +686,7 @@ def render_figures(
     written: list[Path] = []
     parcels = load_table(layout.table("components", "parcel_loadings.tsv", pool[0]))
     sources = parcels["source"].drop_duplicates().tolist()
-    surfaces = surface.load_fsaverage_surfaces(subjects_dir, sources)
+    surfaces = load_cortical_surfaces(subjects_dir, sources)
     if base in pool:
         naming = load_table(layout.table("components", "naming_criteria.tsv"))
         steps = layout.steps_layout(base, base_steps_root=steps_root)
