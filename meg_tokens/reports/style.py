@@ -273,16 +273,6 @@ CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "after_press_slow": "After press\n(Slow)",
     "pre_slow_minus_after_press_slow": "Before commitment −\nafter press (Slow)",
 }
-HAND_COLORS: Final[Mapping[str, str]] = {
-    "right": "#0072b2",
-    "left": "#d55e00",
-    "right_minus_left": "#52514e",
-}
-HAND_LABELS: Final[Mapping[str, str]] = {
-    "right": "Right hand",
-    "left": "Left hand",
-    "right_minus_left": "Right − Left",
-}
 PRETRIAL_CONTRAST_LABELS: Final[Mapping[str, str]] = {
     "post_error": "Post-error − post-correct",
     "error_neighbors": "Trial after − trial before error",
@@ -292,7 +282,7 @@ PRETRIAL_CONTRAST_LABELS: Final[Mapping[str, str]] = {
 PRETRIAL_CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "post_error": OUTCOME_COLORS["error"],
     "error_neighbors": "#5c2d91",
-    "prev_hand": HAND_COLORS["right"],
+    "prev_hand": "#0072b2",
     "right_choice": CHOICE_CONTRAST_COLOR,
 }
 PRETRIAL_SENTINEL_LABELS: Final[Mapping[str, str]] = {
@@ -332,11 +322,6 @@ INDIVIDUAL_UNAVAILABLE_LABELS: Final[Mapping[str, str]] = {
     "insufficient_tonic_subjects": "Too few subjects",
     "insufficient_valid_subjects": "Too few subjects",
 }
-REGIONAL_EXAMPLE_PANELS: Final[tuple[tuple[str, str], ...]] = (
-    ("beta", "M1_S1"),
-    ("beta", "PMd"),
-    ("alpha", "visual"),
-)
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "theta": "θ",

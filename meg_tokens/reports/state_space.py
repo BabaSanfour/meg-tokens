@@ -83,11 +83,9 @@ def replicated_pairs(naming_df: pd.DataFrame) -> list[tuple[str, int]]:
     )
 
 
-def ci_errors(
-    table: pd.DataFrame, mean: str, *, low: str = "ci95_low", high: str = "ci95_high"
-) -> np.ndarray:
-    """Distances from ``mean`` down to ``low`` and up to ``high``, one column per row."""
-    errors = np.stack([table[mean] - table[low], table[high] - table[mean]])
+def ci_errors(table: pd.DataFrame, mean: str) -> np.ndarray:
+    """Distances from ``mean`` down to and up to the ends of its 95% CI, one column per row."""
+    errors = np.stack([table[mean] - table["ci95_low"], table["ci95_high"] - table[mean]])
     # An interval of zero width can miss its mean by a rounding error.
     return errors.round(12)
 
@@ -207,26 +205,20 @@ def plot_forest(
     value: str,
     *,
     p_col: str = "q_fdr",
-    low_col: str = "ci95_low",
-    high_col: str = "ci95_high",
-    colors: Sequence[str] | None = None,
-    ref_lines: Sequence[tuple[float, str, str]] = ((0.0, style.INK_MUTED, "--"),),
 ) -> None:
     """Means with their Student-t 95% CIs, one row each; filled markers where ``p_col`` < 0.05."""
-    for x_val, col, ls in ref_lines:
-        ax.axvline(x_val, color=col, ls=ls, lw=0.7)
+    ax.axvline(0.0, color=style.INK_MUTED, ls="--", lw=0.7)
     y = np.arange(len(table))
-    row_colors = np.array([style.INK] * len(table) if colors is None else list(colors))
     passed = table[p_col].lt(const.FDR_ALPHA).to_numpy()
-    for color, filled in dict.fromkeys(zip(row_colors.tolist(), passed.tolist(), strict=True)):
-        rows = (row_colors == color) & (passed == filled)
+    for filled in dict.fromkeys(passed.tolist()):
+        rows = passed == filled
         plot_error_points(
             table.loc[rows, value],
             y[rows],
-            xerr=ci_errors(table.loc[rows], value, low=low_col, high=high_col),
+            xerr=ci_errors(table.loc[rows], value),
             markersize=3.7,
-            markerfacecolor=color if filled else style.SURFACE,
-            color=color,
+            markerfacecolor=style.INK if filled else style.SURFACE,
+            color=style.INK,
             capsize=0,
             ax=ax,
         )

@@ -305,19 +305,13 @@ def read_sentinel_signals(
         return {name: grp[name][:] for name in const.SENTINEL_NAMES}
 
 
-def read_timing_reliability_mask(
-    path: Path,
-    key_cols: Sequence[str],
-    *,
-    lock: str = const.COMMITMENT_TIMING_PRIMARY_LOCK,
-) -> dict[tuple[Any, ...], bool]:
-    """Read per-target reliability flags for ``lock`` from a shift-0 lag-regression table."""
+def read_timing_reliability_mask(path: Path) -> dict[tuple[str, int, str], bool]:
+    """Press-lock reliability by (band, component, hand) from a saved lag-regression table."""
+    lock = const.COMMITMENT_TIMING_PRIMARY_LOCK
     df = load_table(require_file(path, purpose=f"shift-0 {lock} lag regression"))
-    sub = df.loc[df["lock"].eq(lock)].drop_duplicates(list(key_cols))
-    return {
-        tuple(row[:-1]): bool(row[-1])
-        for row in sub[[*key_cols, "reliable"]].itertuples(index=False, name=None)
-    }
+    keys = ["band", "component", "hand"]
+    sub = df.loc[df["lock"].eq(lock)].drop_duplicates(keys)
+    return sub.set_index(keys)["reliable"].astype(bool).to_dict()
 
 
 def read_participant_kernel_drop(path: Path) -> pd.DataFrame:

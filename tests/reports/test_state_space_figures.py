@@ -49,7 +49,6 @@ EXPECTED_PDF_STEMS = {
     "token_response",
     "token_response_eye_check",
     "choice_evidence_periods",
-    "commitment_timing_scatter",
     "post_error_pretrial",
     "previous_hand_carryover",
     "responder_associations",
@@ -219,14 +218,12 @@ def test_prd_figures_draw_without_warnings(tmp_path: Path) -> None:
             *reg_fig.token_response_figure(layout, out),
             *reg_fig.token_response_eye_check_figure(layout, out),
             *reg_fig.choice_evidence_periods_figure(layout, naming, out),
-            *reg_fig.commitment_timing_scatter_figure(layout, out),
         ]
     stems = {p.stem for p in written if p.suffix == ".pdf"}
     assert stems == {
         "token_response",
         "token_response_eye_check",
         "choice_evidence_periods",
-        "commitment_timing_scatter",
     }
     assert all(p.is_file() for p in written)
 
