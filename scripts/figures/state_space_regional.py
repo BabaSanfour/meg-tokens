@@ -9,6 +9,7 @@ from typing import Any
 from coco_pipe.viz.base import plot_error_points, plot_line
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
+from matplotlib.patches import Rectangle
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -527,24 +528,19 @@ def token_response_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
 
     The regression also contains the chosen hand and the token lead. (a) Curves of tokens before
     estimated commitment with their clusters against zero; (b) every planned region in each period,
-    coloured at the times of its clusters.
+    with its clusters outlined.
     """
     curves = _regional_token_slopes(layout, "regional_kernels_summary")
     clusters = ss_plot.load_rows(layout.table("token_kernels", "planned_roi_clusters.tsv"))
     bands, periods = ss_plot.CURVE_BANDS, const.CHOICE_EVIDENCE_PERIODS
     rois, measure = list(const.PLANNED_ROI_STEMS), "token slope"
-    slopes = {}
-    for band in bands:
-        for period in periods:
-            terms = {"band": band, "period": period}
-            table = ss_plot.filter_rows(curves, **terms).pivot(
-                index="target", columns="lag_s", values="mean_beta"
-            )
-            shown = pd.DataFrame(False, index=table.index, columns=table.columns)
-            tests = ss_plot.filter_rows(clusters, band=band, contrast=period, passed=True)
-            for row in tests.itertuples():
-                shown.loc[row.target, row.t_start_s - 1e-6 : row.t_end_s + 1e-6] = True
-            slopes[band, period] = table.where(shown).reindex(rois)
+    slopes = {
+        (band, period): ss_plot.filter_rows(curves, band=band, period=period)
+        .pivot(index="target", columns="lag_s", values="mean_beta")
+        .reindex(rois)
+        for band in bands
+        for period in periods
+    }
     limit = max(t.abs().fillna(0.0).to_numpy().max(initial=0.0) for t in slopes.values()) or 1.0
     with style.meg_style():
         fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 125 / 25.4), layout="none")
@@ -591,6 +587,11 @@ def token_response_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
                 interpolation="none",
                 extent=(*const.TOKEN_KERNEL_WINDOW_S, len(rois) - 0.5, -0.5),
             )
+            tests = ss_plot.filter_rows(clusters, band=band, contrast=period, passed=True)
+            for y, roi in enumerate(rois):
+                for row in ss_plot.filter_rows(tests, target=roi).itertuples():
+                    width = row.t_end_s - row.t_start_s
+                    ax.add_patch(Rectangle((row.t_start_s, y - 0.5), width, 1, fill=False, lw=0.9))
             ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
             ax.set_title(style.CHOICE_EVIDENCE_PERIOD_LABELS[period], loc="center")
             ax.set_xlabel(f"{style.BAND_SYMBOLS[band]}, time from\ntoken (s)")
@@ -609,9 +610,9 @@ def token_response_eye_check_figure(layout: Layout, out: Path) -> tuple[Path, Pa
     ``token_response_figure`` from the regression with and without the eye signals.
     """
     signals = ss_plot.load_rows(layout.table("token_kernels", "sentinel_kernels.tsv"), period="pre")
-    versions = (
-        ("regional_kernels_summary", "With eye signals", {"color": style.CURVE_COLOR}),
-        ("planned_roi_without_eye", "Without eye signals", {"color": style.INK, "ls": "--"}),
+    with_eye, without_eye = (
+        ss_plot.filter_rows(_regional_token_slopes(layout, table), period="pre")
+        for table in ("regional_kernels_summary", "planned_roi_without_eye")
     )
     with style.meg_style():
         fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 75 / 25.4), layout="none")
@@ -638,15 +639,21 @@ def token_response_eye_check_figure(layout: Layout, out: Path) -> tuple[Path, Pa
         grid = ss_plot.band_region_axes(
             fig, "token slope", left=0.36, right=0.985, bottom=0.16, top=0.9
         )
-        for table, label, line in versions:
-            curves = ss_plot.filter_rows(_regional_token_slopes(layout, table), period="pre")
-            for row, band in zip(grid, ss_plot.CURVE_BANDS, strict=True):
-                for ax, roi in zip(row, ss_plot.CURVE_ROIS, strict=True):
-                    rows = ss_plot.filter_rows(curves, band=band, target=roi)
-                    ax.plot(rows["lag_s"], rows["mean_beta"], lw=1.2, label=label, **line)
-        for ax in grid.flat:
-            ax.axhline(0.0, zorder=0, **style.ZERO_LINE)
-            ax.axvline(0.0, color=style.INK_MUTED, ls=":", lw=0.7)
+        for row, band in zip(grid, ss_plot.CURVE_BANDS, strict=True):
+            for ax, roi in zip(row, ss_plot.CURVE_ROIS, strict=True):
+                ss_plot.plot_mean_curve(
+                    ax,
+                    ss_plot.filter_rows(with_eye, band=band, target=roi),
+                    "lag_s",
+                    "mean_beta",
+                    reference_lines=True,
+                    color=style.CURVE_COLOR,
+                    linewidth=1.2,
+                    label="With eye signals",
+                )
+                rows = ss_plot.filter_rows(without_eye, band=band, target=roi)
+                line = {"color": style.INK, "ls": "--", "lw": 1.2}
+                ax.plot(rows["lag_s"], rows["mean_beta"], label="Without eye signals", **line)
         for ax in (eyes[-1], *grid[-1]):
             ax.set_xlabel("Time from token (s)")
         fig.legend(
@@ -816,9 +823,7 @@ def choice_evidence_periods_figure(
         layout.table("token_kernels", "regional_kernels_summary.tsv"), representation="pc"
     )
     clusters = ss_plot.load_rows(layout.table("token_kernels", "pc_kernels_clusters.tsv"))
-    leads = ss_plot.load_rows(
-        layout.table("token_kernels", "pc_choice_evidence_tests.tsv"), coefficient="lead"
-    )
+    leads = ss_plot.load_rows(layout.table("token_kernels", "pc_lead_slopes.tsv"))
     periods = const.CHOICE_EVIDENCE_PERIODS
     columns = (*periods, "pre_slow_minus_after_press_slow")
     labels = [style.CHOICE_EVIDENCE_PERIOD_LABELS[column] for column in columns]
@@ -1301,7 +1306,7 @@ def render_regional_figures(
         written += list(token_response_figure(layout, out))
     if layout.table("token_kernels", "sentinel_kernels.tsv").exists():
         written += list(token_response_eye_check_figure(layout, out))
-    if layout.table("token_kernels", "pc_choice_evidence_tests.tsv").exists():
+    if layout.table("token_kernels", "pc_lead_slopes.tsv").exists():
         written += list(choice_evidence_periods_figure(layout, naming, out))
     if layout.table("commitment_timing", "lag_regression_regional.tsv").exists():
         written += list(commitment_timing_scatter_figure(layout, out))

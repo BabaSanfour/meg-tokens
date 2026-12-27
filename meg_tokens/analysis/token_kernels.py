@@ -13,6 +13,7 @@ import pandas as pd
 from meg_tokens.analysis.lateralization import (
     cluster_rows,
     curve_table,
+    one_sample_table,
     pair_difference,
     roi_columns,
     roi_means,
@@ -23,7 +24,6 @@ from meg_tokens.behavior.math.inference import (
     adjust_p,
     finite_mean,
     ols_beta,
-    one_sample_array_statistics,
     root_mean_square,
 )
 from meg_tokens.behavior.math.probability import TOTAL_TOKENS
@@ -336,57 +336,32 @@ def _participant_drop_rows(
     )
 
 
-def _pc_choice_evidence_rows(
-    band: str,
-    comps: Sequence[int],
-    coeff_betas: Mapping[str, Mapping[str, np.ndarray]],
-    drop_mask: np.ndarray,
+def _curve_clusters(
+    betas: Mapping[str, np.ndarray],
+    lags: np.ndarray,
+    targets: Sequence[Any],
+    prefix: Mapping[str, Any],
+    cluster_kw: Mapping[str, Any],
+    *,
+    target_col: str = "target",
 ) -> list[dict[str, Any]]:
-    """0-0.5 s participant means, 95%/90% CIs, and D/R ratios for focal and lead coefficients."""
-    w0 = const.TOKEN_KERNEL_DROP_WINDOW_S[0]
-    w1 = const.TOKEN_KERNEL_DROP_WINDOW_S[1]
-    rows: list[dict[str, Any]] = []
-    for coeff_name in const.CHOICE_EVIDENCE_COEFFICIENTS:
-        by_period = coeff_betas.get(coeff_name)
-        if by_period is None:
-            continue
-        period_stats: dict[str, dict[str, np.ndarray]] = {}
-        period_ci90: dict[str, dict[str, np.ndarray]] = {}
-        for period in const.CHOICE_EVIDENCE_PERIODS:
-            vals = finite_mean(by_period[period][:, drop_mask, :], axis=1)
-            period_stats[period] = one_sample_array_statistics(vals, coverage=0.95)
-            period_ci90[period] = one_sample_array_statistics(
-                vals, coverage=const.CHOICE_EVIDENCE_EQ_COVERAGE
-            )
-        pre_abs = np.abs(period_stats["pre"]["mean"])
-        for c_i, comp in enumerate(comps):
-            ref = float(pre_abs[c_i])
-            for period in const.CHOICE_EVIDENCE_PERIODS:
-                st95 = period_stats[period]
-                st90 = period_ci90[period]
-                lo90 = float(st90["ci95_low"][c_i])
-                hi90 = float(st90["ci95_high"][c_i])
-                d_over_r = np.nan
-                if period != "pre" and np.isfinite(lo90) and np.isfinite(hi90) and ref > 0.0:
-                    d_over_r = float(max(abs(lo90), abs(hi90)) / ref)
-                rows.append(
-                    {
-                        "band": band,
-                        "component": int(comp),
-                        "coefficient": coeff_name,
-                        "period": period,
-                        "n_subjects": int(st95["n_subjects"][c_i]),
-                        "mean": float(st95["mean"][c_i]),
-                        "ci95_low": float(st95["ci95_low"][c_i]),
-                        "ci95_high": float(st95["ci95_high"][c_i]),
-                        "ci90_low": lo90,
-                        "ci90_high": hi90,
-                        "d_over_r": d_over_r,
-                        "window_start_s": w0,
-                        "window_end_s": w1,
-                    }
-                )
-    return rows
+    """Clusters over time of every period contrast, one target at a time."""
+    return [
+        row
+        for i, target in enumerate(targets)
+        for contrast, arr in _period_contrasts(betas).items()
+        for row in cluster_rows(
+            arr[..., i], lags, {**prefix, target_col: target, "contrast": contrast}, **cluster_kw
+        )
+    ]
+
+
+def _cluster_table(
+    rows: list[dict[str, Any]], family: Sequence[str], unit: Sequence[str]
+) -> pd.DataFrame:
+    """Clusters with p values adjusted across the ``unit`` tests of each ``family``."""
+    table = pd.DataFrame(rows).rename(columns={"mean_diff": "mean_beta"})
+    return adjust_p(table, family, unit, p_col="p_cluster") if rows else table
 
 
 def _pc_kernel_outputs(
@@ -396,10 +371,10 @@ def _pc_kernel_outputs(
     inputs: KernelInputs,
     cluster_kw: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Replicated component clusters, curves, drops, and choice-vs-evidence N1/N2 rows."""
+    """Replicated components: clusters and curves of the token slope, and mean lead slopes."""
     cl_rows: list[dict[str, Any]] = []
     curves: list[pd.DataFrame] = []
-    ce_rows: list[dict[str, Any]] = []
+    leads: list[pd.DataFrame] = []
     for band, comps in inputs.replicated.items():
         if not comps or band not in pc_by_band:
             continue
@@ -408,33 +383,25 @@ def _pc_kernel_outputs(
         int_comps = [int(c) for c in comps]
         signs = np.array([inputs.display_signs.get((band, c), 1.0) for c in comps], dtype=float)
         betas = {p: res["betas"][p][..., idx] * signs for p in const.TOKEN_KERNEL_PERIODS}
-        contrasts = _period_contrasts(betas)
         prefix = {"band": band, "representation": "pc"}
-        for c_i, comp in enumerate(int_comps):
-            for cname, arr in contrasts.items():
-                head = {"band": band, "component": comp, "contrast": cname}
-                cl_rows += cluster_rows(arr[..., c_i], lags, head, **cluster_kw)
-        curves.append(_period_curves(betas, res, lags, int_comps, prefix, target_col="component"))
-        coeff_betas: dict[str, Mapping[str, np.ndarray]] = {"focal": betas}
-        if "lead_betas" in res:
-            coeff_betas["lead"] = {
-                p: res["lead_betas"][p][..., idx] * signs for p in const.TOKEN_KERNEL_PERIODS
-            }
-        ce_rows += _pc_choice_evidence_rows(band, int_comps, coeff_betas, drop_mask)
-    pc_clusters = (
-        adjust_p(
-            pd.DataFrame(cl_rows).rename(columns={"mean_diff": "mean_beta"}),
-            ["contrast"],
-            ["band", "component"],
-            p_col="p_cluster",
+        cl_rows += _curve_clusters(
+            betas, lags, int_comps, {"band": band}, cluster_kw, target_col="component"
         )
-        if cl_rows
-        else pd.DataFrame()
-    )
+        curves.append(_period_curves(betas, res, lags, int_comps, prefix, target_col="component"))
+        leads += [
+            one_sample_table(
+                finite_mean(res["lead_betas"][period][:, drop_mask][..., idx], axis=1) * signs,
+                int_comps,
+                {"band": band, "period": period},
+                "mean",
+                "component",
+            )
+            for period in const.CHOICE_EVIDENCE_PERIODS
+        ]
     return {
-        "pc_clusters": pc_clusters,
+        "pc_clusters": _cluster_table(cl_rows, ["contrast"], ["band", "component"]),
         "curves": curves,
-        "choice_evidence": pd.DataFrame(ce_rows),
+        "lead_slopes": pd.concat(leads, ignore_index=True) if leads else pd.DataFrame(),
     }
 
 
@@ -480,14 +447,7 @@ def _band_kernel_outputs(
     }
     eye_change = {p: b_roi[p] - arr for p, arr in without_eye.items()}
     roi_clusters, eye_clusters = (
-        [
-            row
-            for i, roi in enumerate(roi_names)
-            for cname, arr in _period_contrasts(betas).items()
-            for row in cluster_rows(
-                arr[..., i], lags, {"band": band, "target": roi, "contrast": cname}, **cluster_kw
-            )
-        ]
+        _curve_clusters(betas, lags, roi_names, {"band": band}, cluster_kw)
         for betas in (b_roi, eye_change)
     )
     drops.append(
@@ -511,7 +471,7 @@ def token_kernel_tables(
     *,
     pc_by_band: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Group token-sensitivity kernel clusters, summaries, drops, sentinels, and N1/N2."""
+    """Group token-sensitivity kernel clusters, summaries, drops, sentinels, and lead slopes."""
     cluster_kw = {
         "seed_seq": np.random.SeedSequence(inputs.seed),
         "n_jobs": inputs.n_jobs,
@@ -539,19 +499,13 @@ def token_kernel_tables(
         without_eye += part["without_eye"]
 
     pc_clusters = pd.DataFrame()
-    ce_tests = pd.DataFrame()
+    lead_slopes = pd.DataFrame()
     if pc_by_band and inputs.replicated:
         pc_out = _pc_kernel_outputs(pc_by_band, lags, drop_mask, inputs, cluster_kw)
         pc_clusters = pc_out["pc_clusters"]
-        ce_tests = pc_out["choice_evidence"]
+        lead_slopes = pc_out["lead_slopes"]
         curves.extend(pc_out["curves"])
 
-    clusters_df = adjust_p(
-        pd.DataFrame(reg_clusters).rename(columns={"mean_diff": "mean_beta"}),
-        ["representation", "contrast"],
-        ["band"],
-        p_col="p_cluster",
-    )
     summary_df = pd.concat(curves, ignore_index=True)
     if "component" in summary_df:
         summary_df["component"] = summary_df["component"].astype("Int64")
@@ -566,23 +520,20 @@ def token_kernel_tables(
         target_col="sentinel",
     )
     return {
-        "regional_kernels_clusters": clusters_df,
+        "regional_kernels_clusters": _cluster_table(
+            reg_clusters, ["representation", "contrast"], ["band"]
+        ),
         "pc_kernels_clusters": pc_clusters,
         "regional_kernels_summary": summary_df,
         # Planned regions one by one; "eye_change": with minus without the eye signals.
         **{
-            f"planned_roi_{name}": adjust_p(
-                pd.DataFrame(rows).rename(columns={"mean_diff": "mean_beta"}),
-                ["contrast"],
-                ["band", "target"],
-                p_col="p_cluster",
-            )
+            f"planned_roi_{name}": _cluster_table(rows, ["contrast"], ["band", "target"])
             for name, rows in (("clusters", roi_clusters), ("eye_change_clusters", eye_clusters))
         },
         "planned_roi_without_eye": pd.concat(without_eye, ignore_index=True),
         "participant_kernel_drop": pd.concat(drops, ignore_index=True),
         "sentinel_kernels": sentinel_df,
-        "pc_choice_evidence_tests": ce_tests,
+        "pc_lead_slopes": lead_slopes,
     }
 
 
