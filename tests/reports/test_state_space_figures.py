@@ -127,7 +127,7 @@ _DT_BASE = ("band", "roi_group", "hemisphere_measure", "lock")
 
 def _write_lateralization_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
     lks = ("decision", "enter")
-    frames = (("beta", "choice"), ("alpha", "evidence_window"))
+    frames = (("beta", "choice"), ("alpha", "choice"), ("alpha", "evidence_window"))
     rois = [(*frame, roi) for frame, roi in product(frames, C.PLANNED_ROI_STEMS)]
     level = ("mean_diff_db", "ci95_low", "ci95_high", "q_fdr")
     r_grid = list(product(rois, lks))

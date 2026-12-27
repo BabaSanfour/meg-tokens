@@ -516,102 +516,78 @@ def prepress_and_decisive_figures(layout: Layout, out: Path, surfaces, sources) 
     return written
 
 
-# Regions with their own token-response curves, from the back of the cortex to the front.
-TOKEN_CURVE_ROIS = ("visual", "inferior_parietal", "M1_S1")
-
-
 def token_response_figure(layout: Layout, out: Path, surfaces, sources) -> tuple[Path, Path]:
-    """Beta token slope by region: power opposite minus on the side of the token, per token.
+    """Alpha and beta token slope by region: power opposite minus on the side of the token.
 
     The regression also contains the chosen hand and the token lead. (a) Tokens before estimated
-    commitment, mean over ``TOKEN_RESPONSE_WINDOW_S`` in the parcel pairs that pass, left
-    hemisphere; (b) curves of ``TOKEN_CURVE_ROIS`` in each period; (c) the same mean in every
-    cortical region, in each period and for the change at commitment.
+    commitment, mean over ``TOKEN_RESPONSE_WINDOW_S`` in the parcel pairs that pass; (b) curves of
+    the same tokens; (c) the same mean in every planned region, in each period.
     """
-    name = "β token slope"
     curves = ss_plot.load_rows(
         layout.table("token_kernels", "regional_kernels_summary.tsv"),
         representation="roi_pair",
-        band="beta",
+        period="pre",
     )
-    means = ss_plot.load_rows(
-        layout.table("token_kernels", "regional_token_response.tsv"), band="beta"
-    )
-    periods, rois = const.CHOICE_EVIDENCE_PERIODS, list(const.PLANNED_ROI_STEMS)
+    means = ss_plot.load_rows(layout.table("token_kernels", "regional_token_response.tsv"))
+    pairs = ss_plot.filter_rows(means, representation="pair_180", period_or_contrast="pre")
+    levels = ss_plot.filter_rows(means, representation="roi_pair").set_index("target")
+    bands = ss_plot.CURVE_BANDS
     with style.meg_style():
-        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 145 / 25.4), layout="none")
-        views = [fig.add_axes((0.0, bottom, 0.235, 0.19)) for bottom in (0.755, 0.57)]
-        pairs = ss_plot.filter_rows(means, representation="pair_180", period_or_contrast="pre")
-        passed = pairs.loc[pairs["q_fdr"].lt(const.FDR_ALPHA)].set_index("target")["mean_beta"]
-        (colors,), scale = surface.color_parcels([passed], sources)
-        for ax, medial in zip(views, (False, True), strict=True):
-            surface.side_view(ax, surfaces, colors, "lh", medial=medial)
-        cax = fig.add_axes((0.045, 0.555, 0.145, 0.011))
-        fig.colorbar(
-            scale, cax=cax, orientation="horizontal", label=f"{name}\nbefore commitment (dB)"
-        )
-        grid = fig.subplots(
-            len(TOKEN_CURVE_ROIS),
-            len(periods),
-            sharex=True,
-            sharey=True,
-            gridspec_kw={
-                "left": 0.35, "right": 0.985, "bottom": 0.475, "top": 0.945,
-                "wspace": 0.12, "hspace": 0.16,
+        fig, grid = ss_plot.band_region_figure(
+            "token slope",
+            {
+                band: ss_plot.filter_rows(pairs, band=band).rename(columns={"target": "pair"})
+                for band in bands
             },
-        )  # fmt: skip
-        for row, roi in zip(grid, TOKEN_CURVE_ROIS, strict=True):
-            for ax, period in zip(row, periods, strict=True):
+            [
+                (
+                    band,
+                    style.CHOICE_EVIDENCE_PERIOD_LABELS[period],
+                    ss_plot.filter_rows(levels, band=band, period_or_contrast=period),
+                )
+                for band in bands
+                for period in const.CHOICE_EVIDENCE_PERIODS
+            ],
+            "mean_beta",
+            surfaces,
+            sources,
+        )
+        for row, band in zip(grid, bands, strict=True):
+            for ax, roi in zip(row, ss_plot.CURVE_ROIS, strict=True):
                 ss_plot.plot_mean_curve(
                     ax,
-                    ss_plot.filter_rows(curves, target=roi, period=period).sort_values("lag_s"),
+                    ss_plot.filter_rows(curves, band=band, target=roi).sort_values("lag_s"),
                     "lag_s",
                     "mean_beta",
                     reference_lines=True,
                     color=style.CURVE_COLOR,
                     linewidth=1.2,
                 )
-            row[0].set_ylabel(f"{style.ROI_LABELS[roi]}\n{name} (dB)")
-        for ax, period in zip(grid[0], periods, strict=True):
-            label = style.CHOICE_EVIDENCE_PERIOD_LABELS[period].replace("\n", " ")
-            ax.set_title(label, loc="center")
         for ax in grid[-1]:
             ax.set_xlabel("Time from token (s)")
-        lower = fig.subplots(
-            1,
-            len(const.TOKEN_RESPONSE_COLUMNS),
-            sharex=True,
-            sharey=True,
-            gridspec_kw={
-                "left": 0.14, "right": 0.985, "bottom": 0.135, "top": 0.375, "wspace": 0.12,
-            },
-        )  # fmt: skip
-        levels = ss_plot.filter_rows(means, representation="roi_pair")
-        for ax, column in zip(lower, const.TOKEN_RESPONSE_COLUMNS, strict=True):
-            rows = ss_plot.filter_rows(levels, period_or_contrast=column)
-            rows = rows.set_index("target").reindex(rois)
-            ss_plot.plot_forest(ax, rows, [style.ROI_LABELS[roi] for roi in rois], "mean_beta")
-            ax.xaxis.set_major_locator(MaxNLocator(3))
-            ax.set_xlabel(f"{name}\n{style.TOKEN_RESPONSE_COLUMN_LABELS[column]} (dB)")
-        fig.align_ylabels(grid[:, 0])
-        style.letter(views[0], "a", grid[0, 0])
-        style.letter(grid[0, 0], "b")
-        style.letter(lower[0], "c")
         return style.save_panel(fig, out, "token_response")
+
+
+# Band and region of the largest alpha and beta token responses.
+EYE_CHECK_PANELS = (
+    ("alpha", "visual"),
+    ("alpha", "inferior_parietal"),
+    ("beta", "inferior_parietal"),
+    ("beta", "M1_S1"),
+)
 
 
 def token_response_eye_check_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
     """Eye movements and muscle activity after a token, and their effect on the token response.
 
     Tokens before estimated commitment. (a) Token slope of the two eye signals and of the occipital
-    muscle power; (b) each participant's beta token slope, mean over ``TOKEN_RESPONSE_WINDOW_S``,
+    muscle power; (b) each participant's token slope in ``EYE_CHECK_PANELS``, mean over ``TOKEN_RESPONSE_WINDOW_S``,
     with against without the eye signals in the regression.
     """
     signals = ss_plot.load_rows(layout.table("token_kernels", "sentinel_kernels.tsv"), period="pre")
     participants = ss_plot.load_rows(
-        layout.table("token_kernels", "token_response_eye_participants.tsv"), band="beta"
+        layout.table("token_kernels", "token_response_eye_participants.tsv")
     )
-    rois = (*TOKEN_CURVE_ROIS, "PMd")
     with style.meg_style():
         fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 98 / 25.4), layout="none")
         columns = {"left": 0.085, "right": 0.985, "wspace": 0.62}
@@ -641,13 +617,14 @@ def token_response_eye_check_figure(layout: Layout, out: Path) -> tuple[Path, Pa
         lower = fig.subplots(
             1, 4, sharex=True, sharey=True, gridspec_kw={**columns, "bottom": 0.13, "top": 0.43}
         )
-        for ax, roi in zip(lower, rois, strict=True):
-            rows = ss_plot.filter_rows(participants, target=roi)
+        for ax, (band, roi) in zip(lower, EYE_CHECK_PANELS, strict=True):
+            rows = ss_plot.filter_rows(participants, band=band, target=roi)
+            name = f"{style.BAND_SYMBOLS[band]} token"
             ax.axline((0.0, 0.0), slope=1.0, zorder=0, **style.ZERO_LINE)
             ax.plot(rows["without_eye"], rows["with_eye"], "o", color=style.INK, markeredgewidth=0)
             ax.set(
-                xlabel="β token slope\nwithout eye signals (dB)",
-                ylabel=f"{style.ROI_LABELS[roi]} β token\nslope with eye signals (dB)",
+                xlabel=f"{name} slope\nwithout eye signals (dB)",
+                ylabel=f"{style.ROI_LABELS[roi]} {name}\nslope with eye signals (dB)",
             )
         style.letter(upper[0], "a")
         style.letter(lower[0], "b")

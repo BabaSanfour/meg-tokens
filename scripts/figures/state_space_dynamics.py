@@ -178,10 +178,6 @@ def class_paths_figure(
 
 
 # Regions with their own curve, from the back of the cortex to the front.
-CURVE_ROIS = ("visual", "inferior_parietal", "superior_parietal", "M1_S1", "PMd", "dlPFC")
-LEVEL_BANDS = ("alpha", "beta", "gamma")
-
-
 def choice_lateralization_figure(
     layout: Layout,
     out: Path,
@@ -189,13 +185,11 @@ def choice_lateralization_figure(
     sources: Sequence[str],
     press_s: float,
 ):
-    """Power opposite minus on the side of the chosen hand.
+    """Alpha and beta power opposite minus on the side of the chosen hand.
 
-    (a) Beta, mean over the 0.5 s before estimated commitment in the parcel pairs that pass, left
-    hemisphere; (b) beta curves of ``CURVE_ROIS`` around commitment with their clusters against
-    zero; (c) the same mean in every cortical region, in ``LEVEL_BANDS``.
+    (a) Mean over the 0.5 s before estimated commitment in the parcel pairs that pass; (b) curves
+    around commitment with their clusters against zero; (c) the same mean in every planned region.
     """
-    name = "β contra − ipsi"
     curves, clusters, level_rois, level_pairs = (
         ss_plot.filter_rows(
             load_table(layout.table("lateralization", f"{table}.tsv")), frame="choice"
@@ -207,32 +201,28 @@ def choice_lateralization_figure(
             "pre_commitment_pairs",
         )
     )
-    rois = list(const.PLANNED_ROI_STEMS)
+    bands = ss_plot.CURVE_BANDS
     with style.meg_style():
-        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 128 / 25.4), layout="none")
-        views = [fig.add_axes((0.0, bottom, 0.235, 0.21)) for bottom in (0.755, 0.55)]
-        pairs = ss_plot.filter_rows(level_pairs, band="beta")
-        passed = pairs.loc[pairs["q_fdr"].lt(const.FDR_ALPHA)].set_index("pair")["mean_diff_db"]
-        (colors,), scale = surface.color_parcels([passed], sources)
-        for ax, medial in zip(views, (False, True), strict=True):
-            surface.side_view(ax, surfaces, colors, "lh", medial=medial)
-        cax = fig.add_axes((0.045, 0.535, 0.145, 0.012))
-        fig.colorbar(scale, cax=cax, orientation="horizontal", label=f"{name} (dB)")
-        grid = fig.subplots(
-            2,
-            3,
-            sharex=True,
-            sharey=True,
-            gridspec_kw={
-                "left": 0.32, "right": 0.995, "bottom": 0.52, "top": 0.965,
-                "wspace": 0.42, "hspace": 0.16,
-            },
-        )  # fmt: skip
-        terms = {"band": "beta", "lock": "decision"}
-        for ax, roi in zip(grid.ravel(), CURVE_ROIS, strict=True):
+        fig, grid = ss_plot.band_region_figure(
+            "contra − ipsi",
+            {band: ss_plot.filter_rows(level_pairs, band=band) for band in bands},
+            [
+                (band, "", ss_plot.filter_rows(level_rois, band=band).set_index("roi_group"))
+                for band in bands
+            ],
+            "mean_diff_db",
+            surfaces,
+            sources,
+        )
+        panels = [
+            (ax, {"band": band, "roi_group": roi, "lock": "decision"})
+            for row, band in zip(grid, bands, strict=True)
+            for ax, roi in zip(row, ss_plot.CURVE_ROIS, strict=True)
+        ]
+        for ax, terms in panels:
             ss_plot.plot_mean_curve(
                 ax,
-                ss_plot.filter_rows(curves, roi_group=roi, **terms),
+                ss_plot.filter_rows(curves, **terms),
                 "time_s",
                 "mean_diff_db",
                 reference_lines=True,
@@ -240,30 +230,13 @@ def choice_lateralization_figure(
                 linewidth=1.2,
                 span_x=(0.0, press_s),
                 span_style=style.COMMIT_TO_PRESS_SPAN,
-                ylabel=f"{style.ROI_LABELS[roi]}\n{name} (dB)",
             )
-        for ax in grid[1]:
-            ax.set_xlabel("Time from commitment (s)")
         # The bars sit at the bottom of the shared y axis, final once every curve is drawn.
-        for ax, roi in zip(grid.ravel(), CURVE_ROIS, strict=True):
-            rows = ss_plot.filter_rows(clusters, roi_group=roi, **terms)
+        for ax, terms in panels:
+            rows = ss_plot.filter_rows(clusters, **terms)
             ss_plot.draw_cluster_bars(ax, rows, {"balanced_vs_zero": style.INK})
-        lower = fig.subplots(
-            1,
-            len(LEVEL_BANDS),
-            sharey=True,
-            gridspec_kw={
-                "left": 0.14, "right": 0.985, "bottom": 0.125, "top": 0.415, "wspace": 0.12,
-            },
-        )  # fmt: skip
-        for ax, band in zip(lower, LEVEL_BANDS, strict=True):
-            rows = ss_plot.filter_rows(level_rois, band=band).set_index("roi_group").reindex(rois)
-            ss_plot.plot_forest(ax, rows, [style.ROI_LABELS[roi] for roi in rois], "mean_diff_db")
-            ax.xaxis.set_major_locator(MaxNLocator(4))
-            ax.set_xlabel(f"{style.BAND_SYMBOLS[band]} contra − ipsi (dB)")
-        style.letter(views[0], "a", grid[0, 0])
-        style.letter(grid[0, 0], "b")
-        style.letter(lower[0], "c")
+        for ax in grid[-1]:
+            ax.set_xlabel("Time from commitment (s)")
         return style.save_panel(fig, out, "choice_lateralization")
 
 

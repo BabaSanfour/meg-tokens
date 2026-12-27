@@ -285,12 +285,6 @@ CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "post_premove": "Commitment\nto press",
     "after_press_slow": "After press\n(Slow)",
 }
-TOKEN_RESPONSE_COLUMN_LABELS: Final[Mapping[str, str]] = {
-    "pre": "before commitment",
-    "post_premove": "commitment to press",
-    "after_press_slow": "after press, Slow",
-    "pre_minus_post_premove": "before commitment −\ncommitment to press",
-}
 # Axis name, unit, and factor from the stored unit (V or T²) of the eye and muscle signals.
 SENTINEL_TOKEN_AXES: Final[Mapping[str, tuple[str, str, float]]] = {
     "heog": ("Horizontal eye", "µV", 1e6),
