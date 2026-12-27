@@ -132,10 +132,6 @@ class StateSpaceConfig:
     smooth_sigmas_ms: Tuple[float, ...] = const.SMOOTH_SIGMAS_MS
     equalize_draws: int = const.EQUALIZE_DRAWS
     equalize_seed: int = const.EQUALIZE_SEED
-    turn_window_s: Tuple[float, float] = const.TURN_WINDOW_S
-    turn_margin_s: float = const.TURN_MARGIN_S
-    turn_step_ms: float = const.TURN_STEP_MS
-    turn_wide_window_s: Tuple[float, float] = const.TURN_WIDE_WINDOW_S
 
     def __post_init__(self) -> None:
         for key in ("bids_root", "behavior_root", "output_root"):
@@ -151,9 +147,8 @@ class StateSpaceConfig:
         object.__setattr__(self, "bands", tuple(self.bands))
         object.__setattr__(self, "project_locks", tuple(self.project_locks))
         object.__setattr__(self, "smooth_sigmas_ms", tuple(float(s) for s in self.smooth_sigmas_ms))
-        for key in ("fit_window_s", "turn_window_s", "turn_wide_window_s"):
-            lo, hi = getattr(self, key)
-            object.__setattr__(self, key, (float(lo), float(hi)))
+        lo, hi = self.fit_window_s
+        object.__setattr__(self, "fit_window_s", (float(lo), float(hi)))
 
         for name, allowed in (
             ("stream", STREAMS),
@@ -188,17 +183,6 @@ class StateSpaceConfig:
                 raise ValueError(f"{key} must be in [0, 1], got {val!r}")
         if not self.smooth_sigmas_ms or any(s < 0 for s in self.smooth_sigmas_ms):
             raise ValueError("smooth_sigmas_ms must be non-empty and non-negative")
-        if self.turn_margin_s < 0:
-            raise ValueError("turn_margin_s must be non-negative")
-        turn_windows = (
-            ("turn_window_s", self.turn_window_s),
-            ("turn_wide_window_s", self.turn_wide_window_s),
-        )
-        for label, win in turn_windows:
-            if not win[0] + 2 * self.turn_margin_s < win[1]:
-                raise ValueError(f"{label} {win} too narrow for turn_margin_s={self.turn_margin_s}")
-        if self.turn_step_ms <= 0:
-            raise ValueError("turn_step_ms must be positive")
 
     @property
     def source_variant(self) -> Optional[str]:

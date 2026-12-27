@@ -20,7 +20,6 @@ from scipy.sparse.csgraph import connected_components
 from meg_tokens.behavior.analyses.sequential_sampling.models import TOKEN_INTERVAL_S
 from meg_tokens.behavior.math.inference import (
     adjust_p,
-    finite_mean,
     ols_beta,
     one_sample_array_statistics,
     one_sample_statistics,
@@ -371,63 +370,25 @@ def roi_summary_table(
     lat: Mapping[tuple[str, str, str], np.ndarray],
     times: Mapping[str, np.ndarray],
     rois: Mapping[str, np.ndarray],
-    dt_s: pd.Series,
     seed_seq: np.random.SeedSequence,
     n_jobs: int,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Cortical-region lateralization clusters over time, with half-peak latency vs mean DT.
-
-    ``dt_s`` holds each participant's mean decision time, indexed by participant. Returns the
-    cluster table and one row per participant with the half-peak latency and mean decision time.
-    """
+) -> pd.DataFrame:
+    """Cortical-region lateralization clusters over time."""
     rows: list[dict[str, Any]] = []
-    half_rows: list[pd.DataFrame] = []
-    dt = dt_s.to_numpy(dtype=float)
     for (band, lock, frame), arr in lat.items():
         t = times[lock]
-        pre = t <= const.WINDOW_TOL_S
         roi_curves = roi_means(arr, rois)
         for roi_i, roi in enumerate(rois):
             curves = roi_curves[..., roi_i]
             balanced = 0.5 * (curves[:, 0] + curves[:, 1])
-            # Token-side frames have no data before the first token or after the press;
-            # average only over pre-lock samples where at least one participant has data.
-            has_data = np.isfinite(balanced).any(axis=0) & (t <= 0)
-            pre_mean = finite_mean(balanced[:, has_data], axis=0) if has_data.any() else np.empty(0)
-            sign = np.sign(np.nansum(pre_mean)) or 1.0
-            half = np.array(
-                [
-                    float(t[pre][np.argmax(v >= 0.5 * np.nanmax(v))])
-                    if np.isfinite(v).any() and np.nanmax(v) > 0
-                    else np.nan
-                    for v in sign * balanced[:, pre]
-                ]
-            )
-            ok = np.isfinite(half) & np.isfinite(dt)
-            rho = stats.spearmanr(half[ok], dt[ok]) if ok.sum() > 2 else None
             key = {"band": band, "frame": frame, "roi_group": roi, "lock": lock}
-            half_rows.append(
-                pd.DataFrame(
-                    {**key, "subject": dt_s.index[ok], "mean_dt_s": dt[ok], "half_peak_s": half[ok]}
-                )
-            )
             for contrast, data in (
                 ("balanced_vs_zero", balanced),
                 ("fast_minus_slow", curves[:, 0] - curves[:, 1]),
             ):
-                has_rho = rho is not None and contrast == "balanced_vs_zero"
-                prefix = {
-                    **key,
-                    "contrast": contrast,
-                    "half_peak_dt_spearman_r": rho.statistic if has_rho else np.nan,
-                    "half_peak_dt_p": rho.pvalue if has_rho else np.nan,
-                }
-                rows += cluster_rows(data, t, prefix, seed_seq, n_jobs)
+                rows += cluster_rows(data, t, {**key, "contrast": contrast}, seed_seq, n_jobs)
     table = pd.DataFrame(rows).rename(columns={"mean_diff": "mean_diff_db"})
-    summary = adjust_p(
-        table, ["frame", "contrast"], ["band", "roi_group", "lock"], p_col="p_cluster"
-    )
-    return summary, pd.concat(half_rows, ignore_index=True)
+    return adjust_p(table, ["frame", "contrast"], ["band", "roi_group", "lock"], p_col="p_cluster")
 
 
 def one_sample_table(

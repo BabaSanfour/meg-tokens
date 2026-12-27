@@ -208,7 +208,6 @@ def _load_subject_inputs(subject: str, ctx: _SubjectContext) -> dict[str, Any]:
         for lock in score_locks
     }
     press = trials["enter"].set_index("trial_id")["model_time_at_lock_zero_s"]
-    motor_ms = float(trials["enter"]["motor_baseline_ms"].dropna().iloc[0])
     hand_baselines_s = timing.hand_motor_baselines_s(trials["enter"])
     refs: dict[str, np.ndarray] = {}
     centers: dict[str, np.ndarray] = {}
@@ -243,7 +242,6 @@ def _load_subject_inputs(subject: str, ctx: _SubjectContext) -> dict[str, Any]:
         "scores": scores,
         "trials": trials,
         "press": press,
-        "motor_ms": motor_ms,
         "hand_baselines_s": hand_baselines_s,
         "refs": refs,
         "centers": centers,
@@ -556,10 +554,8 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "pc_lat": acc["pc_lat"],
         "times": acc["times"],
         "slopes": acc["slopes"],
-        "dt_s": decision["dt_ms"].mean() / 1000.0,
         "fit": fit,
         "targets": target_table,
-        "motor_baseline_ms": inputs["motor_ms"],
         "hand_baselines_s": inputs["hand_baselines_s"],
         "feedback": acc["feedback"],
         "feedback_sentinels": acc["feedback_sentinels"],
@@ -699,7 +695,6 @@ def _cell_lateralization(
     rois = lateralization.roi_columns(ctx.stems)
     seq = np.random.SeedSequence(const.LATERALIZATION_SEED)
     choice_lat = {k: v for k, v in lat.items() if k[2] == "choice"}
-    dt_s = pd.Series([r["dt_s"] for r in results], index=ctx.subjects)
     emitter.emit(
         "lateralization",
         "frame_choice_clusters.tsv",
@@ -707,11 +702,8 @@ def _cell_lateralization(
             choice_lat, times, ctx.adj_180, ctx.stems, seq, ctx.workers
         ),
     )
-    roi_summary, half_peak = lateralization.roi_summary_table(
-        lat, times, rois, dt_s, seq, ctx.workers
-    )
+    roi_summary = lateralization.roi_summary_table(lat, times, rois, seq, ctx.workers)
     emitter.emit("lateralization", "planned_roi_summary.tsv", roi_summary)
-    emitter.emit("lateralization", "planned_roi_half_peak_subjects.tsv", half_peak)
     curves = lateralization.roi_curve_table(lat, times, rois)
     emitter.emit("lateralization", "planned_roi_curves.tsv", curves)
     empty_curves = curves.loc[curves["n_subjects"].eq(0)]
@@ -938,7 +930,6 @@ def _cell_commitment_dt(
 
 def _cell_geometry_and_regional(
     ctx: _CellContext,
-    naming_df: pd.DataFrame,
     replicated: dict[str, list[int]],
     signs: dict[tuple[str, int], float],
     first_condition: dict[str, str],
@@ -948,11 +939,8 @@ def _cell_geometry_and_regional(
     """Emit geometry, familywise AUC, tonic baseline and feedback tables."""
     times = results[0]["times"]
     if not ctx.shift_s:
-        motor_ms = {s: r["motor_baseline_ms"] for s, r in zip(ctx.subjects, results)}
         geom = {band: read_geometry_band(ctx.steps, band) for band in ctx.bands}
-        geom_tables = stats.compute_geometry_stats(
-            geom, replicated, motor_ms, naming=naming_df, n_jobs=ctx.workers
-        )
+        geom_tables = stats.compute_geometry_stats(geom, replicated, n_jobs=ctx.workers)
         for name, df in geom_tables.items():
             emitter.emit("geometry_stats", f"{name}.tsv", df)
         if ctx.full:
@@ -1162,7 +1150,6 @@ def _run_cell(
     primary, first_condition = _cell_commitment_dt(ctx, naming_df, gates["signs"], emitter)
     _cell_geometry_and_regional(
         ctx,
-        naming_df,
         gates["replicated"],
         gates["signs"],
         first_condition,
