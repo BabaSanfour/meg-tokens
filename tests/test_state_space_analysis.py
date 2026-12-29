@@ -18,6 +18,7 @@ from meg_tokens.analysis import (
     state_space_stats as ss,
     token_kernels as tk,
     trials as tr_mod,
+    trial_paths as tp,
 )
 from meg_tokens.behavior.features import design_spd_at_decision
 from meg_tokens.behavior.math.inference import ols_slope_summary, t_confidence_interval
@@ -313,6 +314,53 @@ def test_separation_scaling_and_class_paths_3d_exact():
     h5 = tables["trajectories/class_paths_3d.h5"]["beta"]
     assert h5["paths"].shape == (6, TIMES["decision"].size, 3)
     assert not h5["first_token_clipped"].any()
+
+
+PATH_GAINS = {"easy": 4.0, "ambiguous": 0.0, "misleading": 2.0}
+
+
+def path_tables() -> dict[str, Any]:
+    """Trials whose Right - Left grows evenly from the first token to ``PATH_GAINS`` at commitment.
+
+    Every trial starts at its own level, which must not enter the paths.
+    """
+    times, components = np.linspace(-1.6, 1.0, 261), [("beta", c) for c in (1, 2, 3)]
+    grid = [C.TASK_CONDITIONS, C.TRIAL_CLASSES, (1, 2), np.arange(700.0, 1300.0, 100.0)]
+    names = ["condition", "trial_class_name", "choice_side", "dt_ms"]
+    trials = pd.MultiIndex.from_product(grid, names=names).to_frame(index=False)
+    trials = trials.assign(primary_analysis_eligible=True, motor_baseline_ms=400.0)
+    side = np.where(trials["choice_side"].eq(1), 0.5, -0.5)
+    first = C.FIRST_TOKEN_S - trials["dt_ms"].to_numpy()[:, None] / 1000
+    recs = []
+    for s in S:
+        start = np.random.default_rng(s).normal(size=(len(trials), 1))
+        gain = (trials["trial_class_name"].map(PATH_GAINS) + 0.1 * (-1) ** s) * side
+        scores = start + gain.to_numpy()[:, None] * (times - first) / -first
+        scores = np.repeat(scores[None, ..., None], len(components), axis=-1)
+        recs.append({"trials": trials, "times": times, "bands": ["beta"], "scores": scores})
+    paths = tp.group_paths(recs, components, dict.fromkeys(components, 1.0))
+    tables = tp.path_tables(paths, components, n_jobs=1)
+    return {
+        "trajectories/trial_paths.h5": paths,
+        **{f"trajectories/trial_path_{name}": table for name, table in tables.items()},
+    }
+
+
+def test_trial_paths_recover_the_planted_separation():
+    tables, commitment = path_tables(), C.PATH_SAMPLES_TO_COMMITMENT - 1
+    paths = tables["trajectories/trial_paths.h5"]
+    assert paths["times"][[0, commitment, -1]] == pytest.approx([-0.736, 0.0, 0.4])
+    difference = paths["trial_type"][:, :, 0] - paths["trial_type"][:, :, 1]
+    assert difference[:, :, 0] == pytest.approx(0.0, abs=1e-9)
+    for level, gain in enumerate(PATH_GAINS.values()):
+        assert difference[:, level, commitment].mean() == pytest.approx(gain, abs=1e-6)
+    clusters = tables["trajectories/trial_path_clusters"].query("grouping == 'trial_type'")
+    assert set(clusters.loc[clusters["passed"], "level"]) == {"easy", "misleading"}
+    contrasts = tables["trajectories/trial_path_contrasts"].query(
+        "grouping == 'trial_type' and window == 'first_token_to_commitment'"
+    )
+    # The mean of an even growth from 0 is half its end.
+    assert contrasts["mean_diff"].iloc[:3].tolist() == pytest.approx([2.0, 1.0, -1.0], abs=1e-6)
 
 
 def test_cluster_found_where_fast_and_slow_differ():
