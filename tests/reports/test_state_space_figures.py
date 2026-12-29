@@ -12,7 +12,7 @@ import pytest
 from meg_tokens.core import constants as C
 from meg_tokens.io import StateSpaceAnalysisLayout, StateSpaceLayout, save_table, write_h5
 import state_space
-from tests.test_state_space_analysis import analysis_tables, regional_tables
+from tests.test_state_space_analysis import analysis_tables, path_tables, regional_tables
 
 
 EXPECTED_PDF_STEMS = {
@@ -25,6 +25,8 @@ EXPECTED_PDF_STEMS = {
     "urgency_checks",
     "separation_vs_level",
     "class_paths_3d",
+    "trajectory_trial_type",
+    "trajectory_speed_block",
     "choice_lateralization",
     "commit_power_vs_dt_maps",
     "trajectory_speed",
@@ -157,7 +159,7 @@ def test_every_figure_is_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     steps_root, analysis_root = tmp_path / "steps", tmp_path / "analysis"
     steps, layout = StateSpaceLayout(steps_root), StateSpaceAnalysisLayout(analysis_root)
     _write_synthetic_steps(steps, layout, steps_root)
-    for path, val in {**analysis_tables(), **regional_tables()}.items():
+    for path, val in {**analysis_tables(), **regional_tables(), **path_tables()}.items():
         if path.startswith("_") or (isinstance(val, pd.DataFrame) and val.empty):
             continue
         if isinstance(val, pd.DataFrame):

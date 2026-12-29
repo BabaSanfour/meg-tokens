@@ -6,8 +6,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from coco_pipe.dim_reduction import apply_pca_score_baseline
+from coco_pipe.viz.base import plot_references
+from coco_pipe.viz.dim_reduction import plot_trajectory
 from coco_pipe.viz.surface import CorticalSurfaces, color_regions, plot_cortical_view
 from matplotlib.colors import to_rgb
+from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
@@ -23,6 +26,7 @@ from meg_tokens.io import (
     load_table,
     read_class_paths_3d,
     read_pca_band,
+    read_trial_paths,
 )
 from meg_tokens.reports import state_space as ss_plot, style, surface
 
@@ -176,6 +180,151 @@ def class_paths_figure(
             stem = "class_paths_3d" + (f"_{row.band}" if len(axes) > 1 else "")
             written.extend(style.save_panel(fig, out, stem))
     return written
+
+
+def _draw_paths(ax, paths: np.ndarray, colors, end: int, names: Sequence[str], **options) -> None:
+    """Paths (levels x sides x samples x components) up to the sample ``end``, with their events."""
+    labels = [(level, side) for level in colors for side in const.SIDE_LABELS]
+    commitment = const.PATH_SAMPLES_TO_COMMITMENT - 1
+    events = {"o": commitment} if end == commitment else {"o": commitment, "D": end}
+    plot_trajectory(
+        paths[:, :, : end + 1].reshape(len(labels), end + 1, -1),
+        labels=[f"{level}-{side}" for level, side in labels],
+        color_map={f"{level}-{side}": colors[level] for level, side in labels},
+        linestyle_map={f"{level}-{side}": style.SIDE_LINESTYLES[side] for level, side in labels},
+        markers=events,
+        markersize=5,
+        linewidth=style.PATH_LINE_WIDTH,
+        dimensions=paths.shape[-1],
+        title=None,
+        axis_labels=list(names),
+        showlegend=False,
+        ax=ax,
+        **options,
+    )
+    ax.plot(*np.zeros((paths.shape[-1], 1)), marker="s", ms=5, color=style.INK, zorder=9)
+
+
+def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors):
+    """Single trials followed from the first token to the press, by the levels of ``grouping``.
+
+    (a) Paths of the three components; (b) "urgency" and "choice" up to estimated commitment;
+    (c) "urgency" and "movement" up to the press; (d, e) Right - Left of the "choice" and
+    "movement" components against time, with the clusters against zero.
+    """
+    if not (path := layout.table("trajectories", "trial_paths.h5")).is_file():
+        return []
+    stored = read_trial_paths(path)
+    curves, clusters = (
+        ss_plot.filter_rows(
+            load_table(layout.table("trajectories", f"trial_path_{name}.tsv")), grouping=grouping
+        )
+        for name in ("curves", "clusters")
+    )
+    times, paths = stored["times"], stored[grouping].mean(axis=0)
+    components = list(curves[["band", "component"]].drop_duplicates().itertuples(index=False))
+    names = [f"{ss_plot.component_label(naming, *pc)[0]} (a.u.)" for pc in components]
+    press, commitment = times.size - 1, const.PATH_SAMPLES_TO_COMMITMENT - 1
+    size = (style.NATURE_WIDTH_IN, 6.6)
+    with style.meg_style():
+        fig = plt.figure(figsize=size, layout="none")
+        box = fig.add_axes((0.0, 0.295, 0.6, 0.652), projection="3d", computed_zorder=False)
+        for axis in (box.xaxis, box.yaxis, box.zaxis):
+            axis.set_pane_color(style.BOX_WALL_COLOR)
+        box.set_proj_type("ortho")
+        low, high = 1.03 * paths.min(axis=(0, 1, 2)), 1.03 * paths.max(axis=(0, 1, 2))
+        _draw_paths(
+            box,
+            paths,
+            colors,
+            press,
+            names,
+            plane_z=0.0,
+            view=(24, -70),
+            box_aspect=(1.6, 2.2, 1.2),
+            zoom=1.18,
+            axes_kws=dict(zip(("xlim", "ylim", "zlim"), zip(low, high), strict=True)),
+        )
+        # Average path up to estimated commitment, as a straight line from the first token.
+        mean = paths[:, :, : commitment + 1].mean(axis=(0, 1))
+        slope = (mean[:, 0] @ mean[:, 1]) / (mean[:, 0] @ mean[:, 0])
+        reach = np.array([0.0, box.get_xlim()[1]])
+        box.plot(reach, slope * reach, 0 * reach, color=style.INK_MUTED, lw=0.7, zorder=1)
+        box.grid(False)
+        box.tick_params(pad=-2)
+        for axis, pad in zip((box.xaxis, box.yaxis, box.zaxis), (-6, -5, -7), strict=True):
+            axis.labelpad = pad
+            axis.set_major_locator(MaxNLocator(4, steps=[1, 2, 5, 10]))
+        for artist in box.get_children():
+            artist.set_clip_on(False)
+        flat = [fig.add_axes((0.76, bottom, 0.21, 0.22)) for bottom in (0.7, 0.379)]
+        for ax, axis, end in zip(flat, (1, 2), (commitment, press), strict=True):
+            _draw_paths(ax, paths[..., [0, axis]], colors, end, [names[0], names[axis]])
+            plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
+            ax.yaxis.set_major_locator(MaxNLocator(4, steps=[1, 2, 5, 10]))
+            ax.yaxis.set_label_coords(-0.2, 0.5)
+        lower = [fig.add_axes((left, 0.064, 0.365, 0.197)) for left in (0.075, 0.58)]
+        for ax, (band, component) in zip(lower, components[1:], strict=True):
+            terms = {"band": band, "component": component}
+            for level, color in colors.items():
+                rows = ss_plot.filter_rows(curves, level=level, **terms)
+                ss_plot.plot_mean_curve(
+                    ax, rows, "time_s", "mean_diff", color=color, linewidth=style.PATH_LINE_WIDTH
+                )
+                for sample, marker in ((commitment, "o"), (press, "D")):
+                    ax.plot(
+                        times[sample],
+                        rows["mean_diff"].iloc[sample],
+                        marker,
+                        ms=5,
+                        color=color,
+                        mec="white",
+                        mew=0.4,
+                        zorder=8,
+                        clip_on=False,
+                    )
+            ax.plot(times[0], 0, "s", ms=5, color=style.INK, zorder=9, clip_on=False)
+            plot_references(ax, 0.0, 0.0, style=style.EVENT_LINE, y_style=style.ZERO_LINE)
+            bars = ss_plot.filter_rows(clusters, **terms).rename(columns={"level": "contrast"})
+            ss_plot.draw_cluster_bars(ax, bars, dict(reversed(colors.items())))
+            ax.yaxis.set_major_locator(MaxNLocator(6, steps=[1, 2, 5, 10]))
+            ax.set(
+                xlim=(times[0] - 0.02, times[-1] + 0.02),
+                xticks=times[[0, commitment, press]],
+                xticklabels=["First token", "Commitment", "Press"],
+                xlabel="Time from first token to press",
+                ylabel=f"{ss_plot.component_name(band, component)} Right − Left (a.u.)",
+            )
+            ax.yaxis.set_label_coords(-0.095, 0.5)
+        for text, x, y in (
+            ("a", 0.01, 0.942), ("b", 0.685, 0.942), ("c", 0.685, 0.617),
+            ("d", 0.01, 0.273), ("e", 0.535, 0.273),
+        ):  # fmt: skip
+            fig.text(x, y, text, fontweight="bold")
+        line = {"lw": style.PATH_LINE_WIDTH}
+        fig.legend(
+            handles=[
+                Line2D([], [], color=c, label=k.capitalize(), **line) for k, c in colors.items()
+            ],
+            loc="upper center",
+            ncols=len(colors),
+        )
+        sides = [
+            Line2D([], [], color=style.INK, ls=ls, label=side.capitalize(), **line)
+            for side, ls in style.SIDE_LINESTYLES.items()
+        ]
+        events = [
+            Line2D([], [], ls="", marker=marker, ms=5, color=style.INK, label=label)
+            for marker, label in (("s", "First token"), ("o", "Commitment"), ("D", "Press"))
+        ]
+        fig.legend(
+            handles=sides + events,
+            loc="upper left",
+            bbox_to_anchor=(0.03, 0.927),
+            labelspacing=0.45,
+            handlelength=2.2,
+        )
+        return style.save_panel(fig, out, f"trajectory_{grouping}")
 
 
 # Regions with their own curve, from the back of the cortex to the front.
