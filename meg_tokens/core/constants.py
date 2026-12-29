@@ -331,6 +331,18 @@ COMMITMENT_SHIFT_S: Final[float] = 0.1
 COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)
 FIRST_TOKEN_S: Final[float] = 0.214
 CLASS_PATH_SMOOTH_S: Final[float] = 0.2
+# Single trials followed from the first token to estimated commitment and the press: time of the
+# first token before estimated commitment (s), path samples, and Gaussian smoothing of the scores.
+PATH_FIRST_TOKEN_S: Final[tuple[float, float]] = (0.3, 1.4)
+PATH_SAMPLES_TO_COMMITMENT: Final[int] = 61
+PATH_SAMPLES_TO_PRESS: Final[int] = 44
+PATH_SMOOTH_S: Final[float] = 0.075
+PATH_SEED: Final[int] = 20262029
+# Trial-table column and levels of each grouping of the paths.
+PATH_GROUPINGS: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
+    "trial_type": ("trial_class_name", TRIAL_CLASSES),
+    "speed_block": ("condition", TASK_CONDITIONS),
+}
 SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
     "pre_post200": (-1.0, 0.2),
     "pre_only": (-1.25, 0.0),

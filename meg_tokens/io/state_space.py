@@ -289,6 +289,12 @@ def read_class_paths_3d(path: Path) -> dict[str, dict[str, Any]]:
         return _read_h5_tree(handle)
 
 
+def read_trial_paths(path: Path) -> dict[str, np.ndarray]:
+    """Read ``trial_paths.h5``: participants' paths by grouping, and the time of each sample."""
+    with h5py.File(require_file(path, purpose="single-trial paths"), "r") as handle:
+        return _read_h5_tree(handle)
+
+
 def read_sentinel_signals(
     path: str | Path, lock: str, trial_ids: Sequence[str]
 ) -> dict[str, np.ndarray]:
@@ -338,6 +344,7 @@ __all__ = [
     "read_subject_run_baselines",
     "read_timing_reliability_mask",
     "read_trial_features",
+    "read_trial_paths",
     "read_trial_table",
     "write_analysis_dataset_description",
     "write_h5",

@@ -24,6 +24,7 @@ from meg_tokens.analysis import (
     state_space_regional as regional,
     state_space_stats as stats,
     token_kernels as kernels,
+    trial_paths,
 )
 from meg_tokens.analysis.adjacency import build_hcpmmp1_adjacency
 from meg_tokens.analysis.trials import (
@@ -987,6 +988,23 @@ def _cell_commitment_dt(
     return primary, first_condition
 
 
+def _cell_trial_paths(
+    ctx: _CellContext,
+    naming_df: pd.DataFrame,
+    signs: dict[tuple[str, int], float],
+    emitter: _TableEmitter,
+) -> None:
+    """Emit the paths of single trials from the first token to the press, and their tests."""
+    components = trial_paths.path_components(naming_df)
+    if not components:
+        return
+    records = _iter_subject_locks(ctx.steps, ctx.subjects, ("decision",), ctx.ss.top_k)
+    paths = trial_paths.group_paths(records, components, signs)
+    for name, table in trial_paths.path_tables(paths, components, ctx.workers).items():
+        emitter.emit("trajectories", f"trial_path_{name}.tsv", table)
+    emitter.emit_h5("trajectories", "trial_paths.h5", paths, {"cell": ctx.cell})
+
+
 def _cell_geometry_and_regional(
     ctx: _CellContext,
     replicated: dict[str, list[int]],
@@ -1260,6 +1278,8 @@ def _run_cell(
         ctx, naming_df, gates["replicated"], gates["signs"], results, emitter
     )
     primary, first_condition = _cell_commitment_dt(ctx, naming_df, gates["signs"], emitter)
+    if full and not shift_s:
+        _cell_trial_paths(ctx, naming_df, gates["signs"], emitter)
     _cell_geometry_and_regional(
         ctx,
         gates["replicated"],
@@ -1341,6 +1361,7 @@ def run_state_space_analysis(
                         "lateralization": const.LATERALIZATION_SEED,
                         "lateralization_dt": const.LATERALIZATION_DT_SEED,
                         "geometry_stats": const.GEOMETRY_STATS_SEED,
+                        "trial_paths": const.PATH_SEED,
                         "familywise_auc": const.FAMILYWISE_AUC_SEED,
                         "tonic": const.TONIC_SEED,
                         "feedback": const.FEEDBACK_SEED,

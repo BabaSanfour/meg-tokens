@@ -703,6 +703,11 @@ def render_figures(
         written += urgency_checks_figure(layout, out, pool)
         written += dyn.separation_figure(layout, steps, naming, out, press_s)
         written += dyn.class_paths_figure(layout, out, base, smooth_s=smooth_s)
+        for grouping, colors in (
+            ("trial_type", style.TRIAL_CLASS_COLORS),
+            ("speed_block", style.SPEED_COLORS),
+        ):
+            written += dyn.trial_paths_figure(layout, naming, out, grouping, colors)
         written += dyn.choice_lateralization_figure(layout, out, surfaces, sources, press_s)
         written += dyn.commit_power_vs_dt_maps_figure(layout, out, surfaces, sources)
         written += reg.render_regional_figures(

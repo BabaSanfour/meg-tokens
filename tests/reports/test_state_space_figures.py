@@ -22,7 +22,12 @@ from meg_tokens.io import (
 from meg_tokens.reports.style import PNG_DPI
 import state_space
 import state_space_regional as reg_fig
-from tests.test_state_space_analysis import SOURCES, analysis_tables, regional_tables
+from tests.test_state_space_analysis import (
+    SOURCES,
+    analysis_tables,
+    path_tables,
+    regional_tables,
+)
 
 
 EXPECTED_PDF_STEMS = {
@@ -35,6 +40,8 @@ EXPECTED_PDF_STEMS = {
     "urgency_checks",
     "separation_vs_level",
     "class_paths_3d",
+    "trajectory_trial_type",
+    "trajectory_speed_block",
     "choice_lateralization",
     "commit_power_vs_dt_maps",
     "trajectory_speed",
@@ -172,7 +179,7 @@ def _write_commit_dt_figure_tables(layout: StateSpaceAnalysisLayout) -> None:
 
 
 def _write_analysis_tables(layout: StateSpaceAnalysisLayout) -> None:
-    tables = {**analysis_tables(), **regional_tables()}
+    tables = {**analysis_tables(), **regional_tables(), **path_tables()}
     naming = tables["components/naming_criteria"]
     # PC1 carries both "choice" and "evidence", like the named components of the real data.
     swap = naming["component"].where(naming["candidate_label"].ne("evidence"))

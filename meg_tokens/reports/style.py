@@ -316,6 +316,8 @@ INDIVIDUAL_UNAVAILABLE_LABELS: Final[Mapping[str, str]] = {
     "insufficient_valid_subjects": "Too few subjects",
 }
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
+PATH_LINE_WIDTH: Final[float] = 1.2
+BOX_WALL_COLOR: Final[str] = "#fcfcfb"  # walls of a 3D panel
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "theta": "θ",
     "alpha": "α",
