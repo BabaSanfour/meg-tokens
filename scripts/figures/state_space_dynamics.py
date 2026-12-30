@@ -208,8 +208,8 @@ def _draw_paths(ax, paths: np.ndarray, colors, events, names: Sequence[str], **o
 
 
 def _draw_first_token(ax, *point) -> None:
-    """Open square, so that a path ending near its start stays visible."""
-    ax.plot(*point, "s", ms=5, mfc="none", color=style.INK, zorder=9, clip_on=False)
+    """Square behind the paths, so that a path ending near its start stays visible."""
+    ax.plot(*point, "s", ms=5, color=style.INK, zorder=1.5, clip_on=False)
 
 
 def _path_key(color: str, events) -> list[Line2D]:
@@ -219,16 +219,7 @@ def _path_key(color: str, events) -> list[Line2D]:
         for side, ls in style.SIDE_LINESTYLES.items()
     ]
     return sides + [
-        Line2D(
-            [],
-            [],
-            ls="",
-            marker=marker,
-            ms=5,
-            color=style.INK,
-            mfc="none" if marker == "s" else style.INK,
-            label=label,
-        )
+        Line2D([], [], ls="", marker=marker, ms=5, color=style.INK, label=label)
         for marker, label in events.items()
     ]
 
