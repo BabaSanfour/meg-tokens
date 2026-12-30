@@ -27,6 +27,7 @@ EXPECTED_PDF_STEMS = {
     "class_paths_3d",
     "trajectory_trial_type",
     "trajectory_speed_block",
+    "trajectory_after_press",
     "choice_lateralization",
     "commit_power_vs_dt_maps",
     "trajectory_speed",

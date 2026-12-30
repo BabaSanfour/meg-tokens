@@ -319,9 +319,9 @@ PATH_GAINS = {"easy": 4.0, "ambiguous": 0.0, "misleading": 2.0}
 def path_tables() -> dict[str, Any]:
     """Trials whose Right - Left grows evenly from the first token to ``PATH_GAINS`` at commitment.
 
-    Every trial starts at its own level, which must not enter the paths.
+    From 0.3 s after the press, Right - Left is 3 in Fast and -2 in Slow. Every trial starts at its own level, which must not enter the paths.
     """
-    times, components = np.linspace(-1.6, 1.0, 261), [("beta", c) for c in (1, 2, 3)]
+    times, components = np.linspace(-1.6, 2.6, 421), [("beta", c) for c in (1, 2, 3)]
     grid = [C.TASK_CONDITIONS, C.TRIAL_CLASSES, (1, 2), np.arange(700.0, 1300.0, 100.0)]
     names = ["condition", "trial_class_name", "choice_side", "dt_ms"]
     trials = pd.MultiIndex.from_product(grid, names=names).to_frame(index=False)
@@ -332,7 +332,11 @@ def path_tables() -> dict[str, Any]:
     for s in S:
         start = np.random.default_rng(s).normal(size=(len(trials), 1))
         gain = (trials["trial_class_name"].map(PATH_GAINS) + 0.1 * (-1) ** s) * side
-        scores = start + gain.to_numpy()[:, None] * (times - first) / -first
+        scores = gain.to_numpy()[:, None] * (times - first) / -first
+        late = trials["condition"].map({"Fast": 3.0, "Slow": -2.0}).to_numpy() * side
+        scores = start + np.where(
+            times > 0.7, late[:, None] + 0.1 * (-1) ** s * side[:, None], scores
+        )
         scores = np.repeat(scores[None, ..., None], len(components), axis=-1)
         recs.append({"trials": trials, "times": times, "bands": ["beta"], "scores": scores})
     paths = tp.group_paths(recs, components, dict.fromkeys(components, 1.0))
@@ -358,6 +362,14 @@ def test_trial_paths_recover_the_planted_separation():
     )
     # The mean of an even growth from 0 is half its end.
     assert contrasts["mean_diff"].iloc[:3].tolist() == pytest.approx([2.0, 1.0, -1.0], abs=1e-6)
+
+
+def test_after_the_press_only_slow_trials_are_followed():
+    tables = path_tables()
+    curves = tables["trajectories/trial_path_curves"].query("grouping == 'after_press'")
+    assert set(curves["level"]) == {"Slow"}
+    assert curves["time_s"].agg(["min", "max"]).tolist() == [0.0, C.PATH_AFTER_PRESS_S]
+    assert curves.loc[curves["time_s"].gt(0.7), "mean_diff"].to_numpy() == pytest.approx(-2.0)
 
 
 def test_cluster_found_where_fast_and_slow_differ():
