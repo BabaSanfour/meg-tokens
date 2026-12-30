@@ -84,55 +84,51 @@ def cluster_rows(
     alpha = const.CLUSTER_FORMING_ALPHA / (1 if tail else 2)
     threshold = float(stats.t.isf(alpha, n - 1)) * (tail or 1)
     seed = int(seed_seq.spawn(1)[0].generate_state(1)[0])
-    test = (
-        mne.stats.permutation_cluster_1samp_test
-        if data.ndim == 2
-        else mne.stats.spatio_temporal_cluster_1samp_test
-    )
-    t_obs, clusters, p_values = np.empty(0), [], []
+    head = {**prefix, "n_subjects": n, "cluster_forming_p": const.CLUSTER_FORMING_ALPHA}
+    head["cluster_forming_t"] = threshold
+    rows = []
     if n > 1:
+        # Participants x times x space, with one time or one location when that axis is absent.
+        cube = data[:, None] if times is None else data.reshape(n, len(times), -1)
         with warnings.catch_warnings():
             # A test without a cluster is an expected result: it gets the cluster_idx 0 row.
             warnings.filterwarnings("ignore", message="No clusters found")
-            t_obs, clusters, p_values, _ = test(
-                data,
+            result = mne.stats.cluster_test(
+                pd.DataFrame({"data": [cube], "sample": ["all"]}),
+                "data ~ sample",
                 threshold=threshold,
                 n_permutations=n_permutations,
                 tail=tail,
-                adjacency=adjacency,
+                adjacency="auto" if adjacency is None else adjacency,
                 n_jobs=n_jobs,
-                out_type="indices",
                 rng=np.random.default_rng(seed),
                 verbose=False,
             )
-    head = {**prefix, "n_subjects": n, "cluster_forming_p": const.CLUSTER_FORMING_ALPHA}
-    head["cluster_forming_t"] = threshold
-    if len(clusters) == 0:
-        row = {**head, "cluster_idx": 0}
-        if adjacency is not None:
-            row |= {"n_regions": 0, "peak_region": "", "regions": ""}
-        if times is not None:
-            row |= dict.fromkeys(("t_start_s", "t_end_s", "peak_t_s"), np.nan)
-        row |= {"mean_diff": np.nan, "cluster_mass": np.nan, "p_cluster": 1.0 if n > 1 else np.nan}
-        return [row | ({} if adjacency is None else {"roi_tags": ""})]
-    rows = []
-    for idx, (cluster, p) in enumerate(zip(clusters, p_values, strict=True), start=1):
-        t_values = t_obs[cluster]
-        peak = np.argmax(np.abs(t_values))
-        row = {**head, "cluster_idx": idx}
-        if adjacency is not None:
-            members = [space_labels[i] for i in np.unique(cluster[-1])]
-            row |= {"n_regions": len(members), "peak_region": space_labels[cluster[-1][peak]]}
-            row["regions"] = ";".join(members)
-        if times is not None:
-            t = times[cluster[0]]
-            row |= {"t_start_s": t.min(), "t_end_s": t.max(), "peak_t_s": t[peak]}
-        row["mean_diff"] = data[(slice(None), *cluster)].mean()
-        row |= {"cluster_mass": t_values.sum(), "p_cluster": p}
-        if adjacency is not None:
-            row["roi_tags"] = roi_tags(row["regions"])
-        rows.append(row)
-    return rows
+        info = mne.create_info(list(space_labels) or ["all"], sfreq=1.0)
+        table = result.to_data_frame(info, [0.0] if times is None else times)
+        clusters = zip(result.clusters, table.itertuples(), strict=True)
+        for idx, ((space, time), cluster) in enumerate(clusters, start=1):
+            row = {**head, "cluster_idx": idx}
+            if adjacency is not None:
+                row |= {"n_regions": len(cluster.channels), "peak_region": cluster.peak_channel}
+                row["regions"] = ";".join(cluster.channels)
+            if times is not None:
+                row |= {"t_start_s": cluster.tmin, "t_end_s": cluster.tmax}
+                row["peak_t_s"] = cluster.peak_time
+            row["mean_diff"] = cube[:, time, space].mean()
+            row |= {"cluster_mass": cluster.mass, "p_cluster": cluster.p_value}
+            if adjacency is not None:
+                row["roi_tags"] = roi_tags(row["regions"])
+            rows.append(row)
+    if rows:
+        return rows
+    row = {**head, "cluster_idx": 0}
+    if adjacency is not None:
+        row |= {"n_regions": 0, "peak_region": "", "regions": ""}
+    if times is not None:
+        row |= dict.fromkeys(("t_start_s", "t_end_s", "peak_t_s"), np.nan)
+    row |= {"mean_diff": np.nan, "cluster_mass": np.nan, "p_cluster": 1.0 if n > 1 else np.nan}
+    return [row | ({} if adjacency is None else {"roi_tags": ""})]
 
 
 def _slope_t(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
