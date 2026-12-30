@@ -249,7 +249,7 @@ def _draw_side_difference(ax, curves, clusters, band: str, component: int, color
     ax.margins(y=0.1)  # room for the bars below the intervals
     bars = ss_plot.filter_rows(clusters, **terms).rename(columns={"level": "contrast"})
     ss_plot.draw_cluster_bars(ax, bars, dict(reversed(colors.items())))
-    ax.yaxis.set_major_locator(MaxNLocator(6, steps=[1, 2, 5, 10]))
+    ax.yaxis.set_major_locator(MaxNLocator(8, steps=[1, 2, 5, 10]))
     ax.set_ylabel(f"{ss_plot.component_name(band, component)} Right − Left (a.u.)")
 
 
