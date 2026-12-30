@@ -94,7 +94,9 @@ def group_paths(
     """Paths of every participant by grouping, and the mean time of each sample.
 
     Uses the trials whose first token falls ``PATH_FIRST_TOKEN_S`` before estimated commitment.
-    ``after_press`` holds the Slow trials alone, with samples after the press as well.
+    ``after_press`` holds the Slow trials alone, with samples after the press as well. ``mean``
+    holds the average over participants, and ``choice_per_urgency`` the slope of the straight line
+    from the first token along the average path up to estimated commitment.
     """
     paths = {grouping: [] for grouping in (*const.PATH_GROUPINGS, "after_press")}
     event_times = []
@@ -130,9 +132,17 @@ def group_paths(
             )
         )
         event_times.append([first[use][complete].mean(), press[complete].mean()])
+    paths = {grouping: np.stack(stack) for grouping, stack in paths.items()}
+    means = {grouping: values.mean(axis=0) for grouping, values in paths.items()}
+    slopes = {}
+    for grouping in const.PATH_GROUPINGS:
+        before = means[grouping][:, :, : const.PATH_SAMPLES_TO_COMMITMENT].mean(axis=(0, 1))
+        slopes[grouping] = (before[:, 0] @ before[:, 1]) / (before[:, 0] @ before[:, 0])
     return {
         "times": path_times(*np.mean(event_times, axis=0)[:, None])[0, to_press],
-        **{grouping: np.stack(stack) for grouping, stack in paths.items()},
+        **paths,
+        "mean": means,
+        "choice_per_urgency": slopes,
     }
 
 

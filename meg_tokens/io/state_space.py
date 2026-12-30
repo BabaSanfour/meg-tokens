@@ -289,8 +289,8 @@ def read_class_paths_3d(path: Path) -> dict[str, dict[str, Any]]:
         return _read_h5_tree(handle)
 
 
-def read_trial_paths(path: Path) -> dict[str, np.ndarray]:
-    """Read ``trial_paths.h5``: participants' paths by grouping, and the time of each sample."""
+def read_trial_paths(path: Path) -> dict[str, Any]:
+    """Read ``trial_paths.h5``: participants' and mean paths by grouping, and the sample times."""
     with h5py.File(require_file(path, purpose="single-trial paths"), "r") as handle:
         return _read_h5_tree(handle)
 

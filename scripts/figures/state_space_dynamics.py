@@ -224,6 +224,35 @@ def _path_key(color: str, events) -> list[Line2D]:
     ]
 
 
+def _path_tables(layout: Layout, naming, grouping: str):
+    """Curves and clusters of ``grouping``, its components, and their axis names."""
+    curves, clusters = (
+        ss_plot.filter_rows(
+            load_table(layout.table("trajectories", f"trial_path_{name}.tsv")), grouping=grouping
+        )
+        for name in ("curves", "clusters")
+    )
+    components = list(curves[["band", "component"]].drop_duplicates().itertuples(index=False))
+    names = [f"{ss_plot.component_label(naming, *pc)[0]} (a.u.)" for pc in components]
+    return curves, clusters, components, names
+
+
+def _draw_side_difference(ax, curves, clusters, band: str, component: int, colors) -> None:
+    """Right - Left of a component against time by level, with the clusters against zero."""
+    terms = {"band": band, "component": component}
+    for level, color in colors.items():
+        rows = ss_plot.filter_rows(curves, level=level, **terms)
+        ss_plot.plot_mean_curve(
+            ax, rows, "time_s", "mean_diff", color=color, linewidth=style.PATH_LINE_WIDTH
+        )
+    plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
+    ax.margins(y=0.1)  # room for the bars below the intervals
+    bars = ss_plot.filter_rows(clusters, **terms).rename(columns={"level": "contrast"})
+    ss_plot.draw_cluster_bars(ax, bars, dict(reversed(colors.items())))
+    ax.yaxis.set_major_locator(MaxNLocator(6, steps=[1, 2, 5, 10]))
+    ax.set_ylabel(f"{ss_plot.component_name(band, component)} Right − Left (a.u.)")
+
+
 def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors):
     """Single trials followed from the first token to the press, by the levels of ``grouping``.
 
@@ -234,15 +263,8 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
     if not (path := layout.table("trajectories", "trial_paths.h5")).is_file():
         return []
     stored = read_trial_paths(path)
-    curves, clusters = (
-        ss_plot.filter_rows(
-            load_table(layout.table("trajectories", f"trial_path_{name}.tsv")), grouping=grouping
-        )
-        for name in ("curves", "clusters")
-    )
-    times, paths = stored["times"], stored[grouping].mean(axis=0)
-    components = list(curves[["band", "component"]].drop_duplicates().itertuples(index=False))
-    names = [f"{ss_plot.component_label(naming, *pc)[0]} (a.u.)" for pc in components]
+    curves, clusters, components, names = _path_tables(layout, naming, grouping)
+    times, paths = stored["times"], stored["mean"][grouping]
     press, commitment = times.size - 1, const.PATH_SAMPLES_TO_COMMITMENT - 1
     size = (style.NATURE_WIDTH_IN, 6.6)
     with style.meg_style():
@@ -265,10 +287,9 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             axes_kws=dict(zip(("xlim", "ylim", "zlim"), zip(low, high), strict=True)),
         )
         # Average path up to estimated commitment, as a straight line from the first token.
-        mean = paths[:, :, : commitment + 1].mean(axis=(0, 1))
-        slope = (mean[:, 0] @ mean[:, 1]) / (mean[:, 0] @ mean[:, 0])
         reach = np.array([0.0, box.get_xlim()[1]])
-        box.plot(reach, slope * reach, 0 * reach, color=style.INK_MUTED, lw=0.7, zorder=1)
+        line = stored["choice_per_urgency"][grouping] * reach
+        box.plot(reach, line, 0 * reach, color=style.INK_MUTED, lw=0.7, zorder=1)
         box.grid(False)
         box.tick_params(pad=-2)
         for axis, pad in zip((box.xaxis, box.yaxis, box.zaxis), (-6, -5, -7), strict=True):
@@ -287,12 +308,9 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             ax.yaxis.set_label_coords(-0.2, 0.5)
         lower = [fig.add_axes((left, 0.064, 0.365, 0.197)) for left in (0.075, 0.58)]
         for ax, (band, component) in zip(lower, components[1:], strict=True):
-            terms = {"band": band, "component": component}
+            _draw_side_difference(ax, curves, clusters, band, component, colors)
             for level, color in colors.items():
-                rows = ss_plot.filter_rows(curves, level=level, **terms)
-                ss_plot.plot_mean_curve(
-                    ax, rows, "time_s", "mean_diff", color=color, linewidth=style.PATH_LINE_WIDTH
-                )
+                rows = ss_plot.filter_rows(curves, level=level, band=band, component=component)
                 for sample, marker in ((commitment, "o"), (press, "D")):
                     ax.plot(
                         times[sample],
@@ -306,16 +324,12 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
                         clip_on=False,
                     )
             _draw_first_token(ax, times[0], 0)
-            plot_references(ax, 0.0, 0.0, style=style.EVENT_LINE, y_style=style.ZERO_LINE)
-            bars = ss_plot.filter_rows(clusters, **terms).rename(columns={"level": "contrast"})
-            ss_plot.draw_cluster_bars(ax, bars, dict(reversed(colors.items())))
-            ax.yaxis.set_major_locator(MaxNLocator(6, steps=[1, 2, 5, 10]))
+            plot_references(ax, 0.0, style=style.EVENT_LINE)
             ax.set(
                 xlim=(times[0] - 0.02, times[-1] + 0.02),
                 xticks=times[[0, commitment, press]],
                 xticklabels=["First token", "Commitment", "Press"],
                 xlabel="Time from first token to press",
-                ylabel=f"{ss_plot.component_name(band, component)} Right − Left (a.u.)",
             )
             ax.yaxis.set_label_coords(-0.095, 0.5)
         for text, x, y in (
@@ -349,48 +363,25 @@ def after_press_figure(layout: Layout, naming, out: Path):
     """
     if not (path := layout.table("trajectories", "trial_paths.h5")).is_file():
         return []
-    curves, clusters = (
-        ss_plot.filter_rows(
-            load_table(layout.table("trajectories", f"trial_path_{name}.tsv")),
-            grouping="after_press",
-        )
-        for name in ("curves", "clusters")
-    )
-    paths = read_trial_paths(path)["after_press"].mean(axis=0)[..., [0, 2]]
-    components = list(curves[["band", "component"]].drop_duplicates().itertuples(index=False))
-    names = [f"{ss_plot.component_label(naming, *components[i])[0]} (a.u.)" for i in (0, 2)]
+    curves, clusters, components, names = _path_tables(layout, naming, "after_press")
+    paths = read_trial_paths(path)["mean"]["after_press"][..., [0, 2]]
     press = const.PATH_SAMPLES_TO_COMMITMENT + const.PATH_SAMPLES_TO_PRESS - 1
-    slow, color = const.SLOW_CONDITION, style.SPEED_COLORS[const.SLOW_CONDITION]
-    pale = tuple(1 - 0.35 * (1 - np.array(to_rgb(color))))
+    slow = const.SLOW_CONDITION
+    colors, pale = {slow: style.SPEED_COLORS[slow]}, {slow: style.PATH_BEFORE_PRESS_COLOR}
     events = {"s": "First token", "D": "Press", "^": f"{const.PATH_AFTER_PRESS_S:g} s after press"}
     with style.meg_style():
         fig, axes = style.figure_grid(1, 3, width=style.NATURE_WIDTH_IN, panel_height_in=2.15)
         ax, *lower = axes[0]
-        _draw_paths(ax, paths[:, :, : press + 1], {slow: pale}, {}, names)
-        _draw_paths(ax, paths[:, :, press:], {slow: color}, {"D": 0, "^": -1}, names)
+        _draw_paths(ax, paths[:, :, : press + 1], pale, {}, names[::2])
+        _draw_paths(ax, paths[:, :, press:], colors, {"D": 0, "^": -1}, names[::2])
         plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
         for ax, (band, component) in zip(lower, components[1:], strict=True):
-            terms = {"band": band, "component": component}
-            ss_plot.plot_mean_curve(
-                ax,
-                ss_plot.filter_rows(curves, **terms),
-                "time_s",
-                "mean_diff",
-                color=color,
-                linewidth=style.PATH_LINE_WIDTH,
-            )
-            plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
-            bars = ss_plot.filter_rows(clusters, **terms).rename(columns={"level": "contrast"})
-            ax.margins(y=0.1)  # room for the bars below the interval
-            ss_plot.draw_cluster_bars(ax, bars, {slow: color})
-            ax.set(
-                xlabel="Time from press (s)",
-                ylabel=f"{ss_plot.component_name(band, component)} Right − Left (a.u.)",
-            )
+            _draw_side_difference(ax, curves, clusters, band, component, colors)
+            ax.set_xlabel("Time from press (s)")
         for ax, text in zip(axes[0], "abc", strict=True):
             ax.yaxis.set_major_locator(MaxNLocator(5, steps=[1, 2, 5, 10]))
             style.letter(ax, text)
-        fig.legend(handles=_path_key(color, events), loc="outside upper center", ncols=5)
+        fig.legend(handles=_path_key(colors[slow], events), loc="outside upper center", ncols=5)
         return style.save_panel(fig, out, "trajectory_after_press")
 
 
