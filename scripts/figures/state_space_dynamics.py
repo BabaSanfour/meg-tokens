@@ -182,16 +182,18 @@ def class_paths_figure(
     return written
 
 
-def _draw_paths(ax, paths: np.ndarray, colors, end: int, names: Sequence[str], **options) -> None:
-    """Paths (levels x sides x samples x components) up to the sample ``end``, with their events."""
+PATH_EVENT_MARKERS = {"s": "First token", "o": "Commitment", "D": "Press"}
+
+
+def _draw_paths(ax, paths: np.ndarray, colors, events, names: Sequence[str], **options) -> None:
+    """Paths (levels x sides x samples x components) with a marker at the sample of each event."""
     labels = [(level, side) for level in colors for side in const.SIDE_LABELS]
-    commitment = const.PATH_SAMPLES_TO_COMMITMENT - 1
-    events = {"o": commitment} if end == commitment else {"o": commitment, "D": end}
     plot_trajectory(
-        paths[:, :, : end + 1].reshape(len(labels), end + 1, -1),
+        paths.reshape(len(labels), *paths.shape[2:]),
         labels=[f"{level}-{side}" for level, side in labels],
         color_map={f"{level}-{side}": colors[level] for level, side in labels},
         linestyle_map={f"{level}-{side}": style.SIDE_LINESTYLES[side] for level, side in labels},
+        show_markers=False,
         markers=events,
         markersize=5,
         linewidth=style.PATH_LINE_WIDTH,
@@ -202,7 +204,33 @@ def _draw_paths(ax, paths: np.ndarray, colors, end: int, names: Sequence[str], *
         ax=ax,
         **options,
     )
-    ax.plot(*np.zeros((paths.shape[-1], 1)), marker="s", ms=5, color=style.INK, zorder=9)
+    _draw_first_token(ax, *np.zeros((paths.shape[-1], 1)))
+
+
+def _draw_first_token(ax, *point) -> None:
+    """Open square, so that a path ending near its start stays visible."""
+    ax.plot(*point, "s", ms=5, mfc="none", color=style.INK, zorder=9, clip_on=False)
+
+
+def _path_key(color: str, events) -> list[Line2D]:
+    """Legend entries of the two sides, in ``color``, and of the events (marker to label)."""
+    sides = [
+        Line2D([], [], color=color, lw=style.PATH_LINE_WIDTH, ls=ls, label=side.capitalize())
+        for side, ls in style.SIDE_LINESTYLES.items()
+    ]
+    return sides + [
+        Line2D(
+            [],
+            [],
+            ls="",
+            marker=marker,
+            ms=5,
+            color=style.INK,
+            mfc="none" if marker == "s" else style.INK,
+            label=label,
+        )
+        for marker, label in events.items()
+    ]
 
 
 def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors):
@@ -237,7 +265,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             box,
             paths,
             colors,
-            press,
+            {"o": commitment, "D": press},
             names,
             plane_z=0.0,
             view=(24, -70),
@@ -258,8 +286,11 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
         for artist in box.get_children():
             artist.set_clip_on(False)
         flat = [fig.add_axes((0.76, bottom, 0.21, 0.22)) for bottom in (0.7, 0.379)]
-        for ax, axis, end in zip(flat, (1, 2), (commitment, press), strict=True):
-            _draw_paths(ax, paths[..., [0, axis]], colors, end, [names[0], names[axis]])
+        for ax, axis, events in zip(
+            flat, (1, 2), ({"o": commitment}, {"o": commitment, "D": press}), strict=True
+        ):
+            shown = paths[:, :, : max(events.values()) + 1][..., [0, axis]]
+            _draw_paths(ax, shown, colors, events, [names[0], names[axis]])
             plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
             ax.yaxis.set_major_locator(MaxNLocator(4, steps=[1, 2, 5, 10]))
             ax.yaxis.set_label_coords(-0.2, 0.5)
@@ -283,7 +314,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
                         zorder=8,
                         clip_on=False,
                     )
-            ax.plot(times[0], 0, "s", ms=5, color=style.INK, zorder=9, clip_on=False)
+            _draw_first_token(ax, times[0], 0)
             plot_references(ax, 0.0, 0.0, style=style.EVENT_LINE, y_style=style.ZERO_LINE)
             bars = ss_plot.filter_rows(clusters, **terms).rename(columns={"level": "contrast"})
             ss_plot.draw_cluster_bars(ax, bars, dict(reversed(colors.items())))
@@ -301,30 +332,75 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             ("d", 0.01, 0.273), ("e", 0.535, 0.273),
         ):  # fmt: skip
             fig.text(x, y, text, fontweight="bold")
-        line = {"lw": style.PATH_LINE_WIDTH}
         fig.legend(
             handles=[
-                Line2D([], [], color=c, label=k.capitalize(), **line) for k, c in colors.items()
+                Line2D([], [], color=c, label=k.capitalize(), lw=style.PATH_LINE_WIDTH)
+                for k, c in colors.items()
             ],
             loc="upper center",
             ncols=len(colors),
         )
-        sides = [
-            Line2D([], [], color=style.INK, ls=ls, label=side.capitalize(), **line)
-            for side, ls in style.SIDE_LINESTYLES.items()
-        ]
-        events = [
-            Line2D([], [], ls="", marker=marker, ms=5, color=style.INK, label=label)
-            for marker, label in (("s", "First token"), ("o", "Commitment"), ("D", "Press"))
-        ]
         fig.legend(
-            handles=sides + events,
+            handles=_path_key(style.INK, PATH_EVENT_MARKERS),
             loc="upper left",
             bbox_to_anchor=(0.03, 0.927),
             labelspacing=0.45,
             handlelength=2.2,
         )
         return style.save_panel(fig, out, f"trajectory_{grouping}")
+
+
+def after_press_figure(layout: Layout, naming, out: Path):
+    """Slow trials after the press, where tokens keep moving at one speed.
+
+    (a) Paths of "urgency" and "movement", pale up to the press; (b, c) Right - Left of the
+    "choice" and "movement" components from the press on, with the clusters against zero.
+    """
+    if not (path := layout.table("trajectories", "trial_paths.h5")).is_file():
+        return []
+    curves, clusters = (
+        ss_plot.filter_rows(
+            load_table(layout.table("trajectories", f"trial_path_{name}.tsv")),
+            grouping="after_press",
+        )
+        for name in ("curves", "clusters")
+    )
+    paths = read_trial_paths(path)["after_press"].mean(axis=0)[..., [0, 2]]
+    components = list(curves[["band", "component"]].drop_duplicates().itertuples(index=False))
+    names = [f"{ss_plot.component_label(naming, *components[i])[0]} (a.u.)" for i in (0, 2)]
+    press = const.PATH_SAMPLES_TO_COMMITMENT + const.PATH_SAMPLES_TO_PRESS - 1
+    slow, color = const.SLOW_CONDITION, style.SPEED_COLORS[const.SLOW_CONDITION]
+    pale = tuple(1 - 0.35 * (1 - np.array(to_rgb(color))))
+    events = {"s": "First token", "D": "Press", "^": f"{const.PATH_AFTER_PRESS_S:g} s after press"}
+    with style.meg_style():
+        fig, axes = style.figure_grid(1, 3, width=style.NATURE_WIDTH_IN, panel_height_in=2.15)
+        ax, *lower = axes[0]
+        _draw_paths(ax, paths[:, :, : press + 1], {slow: pale}, {}, names)
+        _draw_paths(ax, paths[:, :, press:], {slow: color}, {"D": 0, "^": -1}, names)
+        plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
+        for ax, (band, component) in zip(lower, components[1:], strict=True):
+            terms = {"band": band, "component": component}
+            ss_plot.plot_mean_curve(
+                ax,
+                ss_plot.filter_rows(curves, **terms),
+                "time_s",
+                "mean_diff",
+                color=color,
+                linewidth=style.PATH_LINE_WIDTH,
+            )
+            plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
+            bars = ss_plot.filter_rows(clusters, **terms).rename(columns={"level": "contrast"})
+            ax.margins(y=0.1)  # room for the bars below the interval
+            ss_plot.draw_cluster_bars(ax, bars, {slow: color})
+            ax.set(
+                xlabel="Time from press (s)",
+                ylabel=f"{ss_plot.component_name(band, component)} Right − Left (a.u.)",
+            )
+        for ax, text in zip(axes[0], "abc", strict=True):
+            ax.yaxis.set_major_locator(MaxNLocator(5, steps=[1, 2, 5, 10]))
+            style.letter(ax, text)
+        fig.legend(handles=_path_key(color, events), loc="outside upper center", ncols=5)
+        return style.save_panel(fig, out, "trajectory_after_press")
 
 
 # Regions with their own curve, from the back of the cortex to the front.

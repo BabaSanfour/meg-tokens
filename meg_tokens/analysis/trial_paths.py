@@ -1,8 +1,9 @@
-"""Component scores of single trials from the first token to estimated commitment and the press.
+"""Component scores of single trials from the first token to the press, and after it in Slow.
 
 Every trial is followed from its own first token: equal fractions of the time to estimated
 commitment, then equal fractions of the time to the press. Paths hold the change from the first
-token, for each level of a grouping (trial type or speed block) and each choice side.
+token, for each level of a grouping (trial type or speed block) and each choice side. The Slow
+trials alone are also followed for a fixed time after the press.
 """
 
 from __future__ import annotations
@@ -39,8 +40,11 @@ def path_components(naming: pd.DataFrame) -> list[tuple[str, int]]:
 def path_times(first_token_s: np.ndarray, press_s: np.ndarray) -> np.ndarray:
     """Time from estimated commitment of every path sample (trials x samples)."""
     before = np.linspace(1.0, 0.0, const.PATH_SAMPLES_TO_COMMITMENT)
-    after = np.linspace(0.0, 1.0, const.PATH_SAMPLES_TO_PRESS + 1)[1:]
-    return np.hstack([np.outer(first_token_s, before), np.outer(press_s, after)])
+    to_press = np.linspace(0.0, 1.0, const.PATH_SAMPLES_TO_PRESS + 1)[1:]
+    after = np.linspace(0.0, const.PATH_AFTER_PRESS_S, const.PATH_SAMPLES_AFTER_PRESS + 1)[1:]
+    return np.hstack(
+        [np.outer(first_token_s, before), np.outer(press_s, to_press), press_s[:, None] + after]
+    )
 
 
 def follow_trials(scores: np.ndarray, times: np.ndarray, sample_times: np.ndarray) -> np.ndarray:
@@ -53,14 +57,16 @@ def follow_trials(scores: np.ndarray, times: np.ndarray, sample_times: np.ndarra
     )
 
 
-def participant_paths(values: np.ndarray, trials: pd.DataFrame, grouping: str) -> np.ndarray:
+def participant_paths(
+    values: np.ndarray, trials: pd.DataFrame, grouping: str, levels: Sequence[str]
+) -> np.ndarray:
     """Levels x sides (Right, Left) x samples x components, as the change from the first token.
 
     A regression over trials for each sample and component: one mean and one Right - Left per
     level, with the other grouping, log decision time (and its product with the side) and the
     first-token score as covariates.
     """
-    column, levels = const.PATH_GROUPINGS[grouping]
+    column = const.PATH_GROUPINGS[grouping][0]
     (other, other_levels) = next(v for k, v in const.PATH_GROUPINGS.items() if k != grouping)
     side = np.where(trials["choice_side"].eq(const.SIDE_CODE_BY_LABEL["right"]), 0.5, -0.5)
     member = np.stack([trials[column].eq(level) for level in levels], axis=1).astype(float)
@@ -88,8 +94,11 @@ def group_paths(
     """Paths of every participant by grouping, and the mean time of each sample.
 
     Uses the trials whose first token falls ``PATH_FIRST_TOKEN_S`` before estimated commitment.
+    ``after_press`` holds the Slow trials alone, with samples after the press as well.
     """
-    paths, event_times = {grouping: [] for grouping in const.PATH_GROUPINGS}, []
+    paths = {grouping: [] for grouping in (*const.PATH_GROUPINGS, "after_press")}
+    event_times = []
+    to_press = slice(const.PATH_SAMPLES_TO_COMMITMENT + const.PATH_SAMPLES_TO_PRESS)
     for record in subject_records:
         trials = record["trials"]
         first = const.FIRST_TOKEN_S - trials["dt_ms"].to_numpy(dtype=float) / 1000
@@ -107,13 +116,22 @@ def group_paths(
         smooth = smooth_trajectory(scores, const.PATH_SMOOTH_S, time=record["times"])
         press = trials.loc[use, "motor_baseline_ms"].to_numpy(dtype=float) / 1000
         values = follow_trials(smooth, record["times"], path_times(first[use], press))
-        complete = np.isfinite(values).all(axis=(1, 2))
-        for grouping, stack in paths.items():
-            kept = trials.loc[use].loc[complete]
-            stack.append(participant_paths(values[complete], kept, grouping))
+        complete = np.isfinite(values[:, to_press]).all(axis=(1, 2))
+        kept = trials.loc[use].loc[complete]
+        for grouping, (_, levels) in const.PATH_GROUPINGS.items():
+            paths[grouping].append(
+                participant_paths(values[complete][:, to_press], kept, grouping, levels)
+            )
+        slow = np.isfinite(values).all(axis=(1, 2))
+        slow &= trials.loc[use, "condition"].eq(const.SLOW_CONDITION).to_numpy()
+        paths["after_press"].append(
+            participant_paths(
+                values[slow], trials.loc[use].loc[slow], "speed_block", [const.SLOW_CONDITION]
+            )
+        )
         event_times.append([first[use][complete].mean(), press[complete].mean()])
     return {
-        "times": path_times(*np.mean(event_times, axis=0)[:, None])[0],
+        "times": path_times(*np.mean(event_times, axis=0)[:, None])[0, to_press],
         **{grouping: np.stack(stack) for grouping, stack in paths.items()},
     }
 
@@ -124,22 +142,26 @@ def path_tables(
     """Right - Left along the path: curves, clusters against zero, and differences of levels.
 
     Clusters are adjusted over the components and levels of a grouping; the differences between
-    two levels, averaged before or after estimated commitment, over the pairs of levels.
+    two levels, averaged before or after estimated commitment, over the pairs of levels. The
+    grouping ``after_press`` holds the Slow trials from the press on, in seconds from the press.
     """
     times, seeds = paths["times"], np.random.SeedSequence(const.PATH_SEED)
     before = np.arange(times.size) < const.PATH_SAMPLES_TO_COMMITMENT
     windows = {"first_token_to_commitment": before, "commitment_to_press": ~before}
     curves, clusters, contrasts = [], [], []
+
+    def add_curve(values: np.ndarray, times: np.ndarray, prefix: dict[str, Any], first: int):
+        curves.append(curve_table(values, times, prefix, "mean_diff"))
+        clusters.extend(cluster_rows(values[:, first:], times[first:], prefix, seeds, n_jobs))
+
     for grouping, (_, levels) in const.PATH_GROUPINGS.items():
         difference = paths[grouping][:, :, 0] - paths[grouping][:, :, 1]
         for position, (band, component) in enumerate(components):
             values = difference[..., position]
             key = {"grouping": grouping, "band": band, "component": component}
             for index, level in enumerate(levels):
-                prefix = {**key, "level": level}
-                curves.append(curve_table(values[:, index], times, prefix, "mean_diff"))
                 # Every path starts at zero, so the first sample has no variance to test.
-                clusters += cluster_rows(values[:, index, 1:], times[1:], prefix, seeds, n_jobs)
+                add_curve(values[:, index], times, {**key, "level": level}, first=1)
             for window, mask in windows.items():
                 mean = values[..., mask].mean(axis=-1)
                 pairs = list(combinations(range(len(levels)), 2))
@@ -152,6 +174,16 @@ def path_tables(
                         "contrast",
                     )
                 )
+    slow = paths["after_press"][:, 0, :, times.size - 1 :]
+    from_press = np.linspace(0.0, const.PATH_AFTER_PRESS_S, slow.shape[2])
+    for position, (band, component) in enumerate(components):
+        key = {"grouping": "after_press", "band": band, "component": component}
+        add_curve(
+            (slow[:, 0] - slow[:, 1])[..., position],
+            from_press,
+            {**key, "level": const.SLOW_CONDITION},
+            first=0,
+        )
     return {
         "curves": pd.concat(curves, ignore_index=True),
         "clusters": adjust_p(

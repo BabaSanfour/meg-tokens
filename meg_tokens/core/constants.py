@@ -337,6 +337,11 @@ PATH_FIRST_TOKEN_S: Final[tuple[float, float]] = (0.3, 1.4)
 PATH_SAMPLES_TO_COMMITMENT: Final[int] = 61
 PATH_SAMPLES_TO_PRESS: Final[int] = 44
 PATH_SMOOTH_S: Final[float] = 0.075
+# Slow trials are followed on after the press (s from the press), up to the end of the epoch of the
+# participant with the longest motor baseline. Tokens then move every 170 ms in Slow and every
+# 20 ms in Fast, so the blocks are neither compared nor averaged after the press.
+PATH_AFTER_PRESS_S: Final[float] = 1.4
+PATH_SAMPLES_AFTER_PRESS: Final[int] = 140
 PATH_SEED: Final[int] = 20262029
 # Trial-table column and levels of each grouping of the paths.
 PATH_GROUPINGS: Final[dict[str, tuple[str, tuple[str, ...]]]] = {

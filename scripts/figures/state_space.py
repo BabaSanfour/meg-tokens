@@ -708,6 +708,7 @@ def render_figures(
             ("speed_block", style.SPEED_COLORS),
         ):
             written += dyn.trial_paths_figure(layout, naming, out, grouping, colors)
+        written += dyn.after_press_figure(layout, naming, out)
         written += dyn.choice_lateralization_figure(layout, out, surfaces, sources, press_s)
         written += dyn.commit_power_vs_dt_maps_figure(layout, out, surfaces, sources)
         written += reg.render_regional_figures(
