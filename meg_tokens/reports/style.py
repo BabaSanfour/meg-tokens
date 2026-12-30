@@ -268,6 +268,7 @@ CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
 }
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
 PATH_LINE_WIDTH: Final[float] = 1.2
+PATH_BEFORE_PRESS_COLOR: Final[str] = "#c0bae0"  # the Slow colour, paler
 BOX_WALL_COLOR: Final[str] = "#fcfcfb"  # walls of a 3D panel
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
     "theta": "θ",
