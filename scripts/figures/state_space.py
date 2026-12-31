@@ -14,7 +14,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from coco_pipe.dim_reduction import smooth_trajectory, window_mask
 from coco_pipe.viz.base import (
     panel_letter,
     plot_distribution_groups,
@@ -42,25 +41,10 @@ import pandas as pd
 from meg_tokens.core import ProjectConfig, StateSpaceAnalysisConfig, constants as const
 from meg_tokens.io import (
     StateSpaceAnalysisLayout as Layout,
-    StateSpaceLayout as Steps,
-    index_by_name,
     load_table,
-    read_pca_band,
     read_pca_replication,
-    read_trial_table,
-    require_file,
 )
 from meg_tokens.reports import state_space as ss_plot, style
-
-
-def _commit_to_press_s(steps: Steps) -> float:
-    """Mean over participants of the motor baseline (estimated commitment to press), in s."""
-    summary = load_table(require_file(steps.trial_summary(), purpose="Step 1 trial summary"))
-    per_subject = [
-        read_trial_table(steps, sub, "decision")["motor_baseline_ms"].mean()
-        for sub in ss_plot.filter_rows(summary, lock="decision")["subject"].astype(str)
-    ]
-    return float(np.mean(per_subject)) / 1000.0
 
 
 def _component_grid(
@@ -73,10 +57,13 @@ def _component_grid(
     event: str,
     xticks: Sequence[float],
     press_s: float | None = None,
+    first_token_s: float | None = None,
+    xlim: tuple[float, float] | None = None,
 ) -> tuple[Path, Path]:
     """One small plot per replicated component, 5 per row, dotted line at time 0 (``event``).
 
-    press_s, when given, shades commitment to press (time 0 at estimated commitment).
+    press_s, when given, shades commitment to press (time 0 at estimated commitment);
+    first_token_s adds a solid line at the first token.
     """
     pairs = ss_plot.replicated_pairs(naming_df)
     n_cols = 5
@@ -96,10 +83,15 @@ def _component_grid(
                 style=style.EVENT_LINE,
                 span_style=style.COMMIT_TO_PRESS_SPAN,
             )
-            title, sign = ss_plot.component_label(naming_df, band, comp)
-            draw(ax, band, comp, sign)
-            ax.set_title(title)
-            ax.set_xticks(xticks)
+            if first_token_s is not None:
+                plot_references(
+                    ax,
+                    first_token_s,
+                    style={"color": style.INK_MUTED, "linestyle": "-", "linewidth": 0.5},
+                )
+            draw(ax, band, comp)
+            ax.set_title(ss_plot.component_label(naming_df, band, comp)[0])
+            ax.set(xticks=xticks, xlim=xlim)
             # Whole-number y ticks in steps of 1, 2, 5 or 10, three to five per panel.
             ax.yaxis.set_major_locator(
                 MaxNLocator(nbins=5, steps=(1, 2, 5, 10), integer=True, min_n_ticks=3)
@@ -349,84 +341,56 @@ def loading_maps_figure(
         return list(style.save_panel(fig, out_dir, "loading_maps"))
 
 
-def _display_scores(scores: np.ndarray, times: np.ndarray, band: str) -> np.ndarray:
-    """Scores to plot: gamma and high-gamma smoothed; clusters were tested without smoothing."""
-    if band not in ("gamma", "highgamma"):
-        return scores
-    return smooth_trajectory(scores, const.SMOOTH_SIGMAS_MS[0] / 1000.0, time=times)
-
-
-def _read_bands(steps: Steps, naming_df: pd.DataFrame, lock: str) -> dict[str, dict[str, Any]]:
-    """Projections of one lock for each band with a replicated component."""
-    bands = dict.fromkeys(band for band, _ in ss_plot.replicated_pairs(naming_df))
-    return {b: read_pca_band(steps, b, locks=(lock,), load_basis=False) for b in bands}
-
-
-def _draw_timecourse_panel(
+def _draw_curves_panel(
     ax: Axes,
     band: str,
     comp: int,
-    sign: float,
     *,
-    pca_by_band: dict[str, dict[str, Any]],
-    conditions: Sequence[tuple[str, str, str]],
+    curves: pd.DataFrame,
+    lines: dict[str, dict[str, Any]],
     clusters: pd.DataFrame,
     bar_colors: dict[str, str],
+    band_shown: bool,
 ) -> None:
-    pca = pca_by_band[band]
-    grp = pca["projections"]["decision"]
-    f_idx, times = index_by_name(pca["fit_groups"]), grp["times"]
-    sc = sign * _display_scores(grp["fit_scores"], times, band)[..., comp - 1]
-    curves = [
-        (
-            sc[:, f_idx[f"{key}-{side}"]],
-            {"color": style.SPEED_COLORS[label], "linestyle": style.SIDE_LINESTYLES[side]},
-        )
-        for key, label, side in conditions
-    ]
-    ss_plot.plot_condition_curves(ax, times, curves)
+    """Curves of one component, one per entry of ``lines``, with the bars of its clusters."""
+    rows = ss_plot.filter_rows(curves, band=band, component=comp)
+    for group, line in lines.items():
+        curve = ss_plot.filter_rows(rows, group=group)
+        if band_shown:
+            ss_plot.plot_mean_curve(ax, curve, "time_s", "mean_score", linewidth=None, **line)
+        else:
+            plot_line(curve["time_s"], curve["mean_score"], linewidth=None, ax=ax, **line)
     ss_plot.draw_cluster_bars(
         ax, ss_plot.filter_rows(clusters, band=band, component=comp), bar_colors
     )
 
 
 def timecourses_figure(
-    layout: Layout, steps: Steps, naming_df: pd.DataFrame, out_dir: Path, press_s: float
+    layout: Layout, naming_df: pd.DataFrame, out_dir: Path, curves: pd.DataFrame
 ) -> tuple[Path, Path]:
-    """Condition time courses, time 0 at estimated commitment, with cluster bars."""
-    clusters = load_table(layout.table("timecourses", "lock-decision_clusters.tsv"))
-    bar_colors = {
-        contrast: style.CONTRAST_COLORS[contrast]
-        for contrast in ("fast_minus_slow", "right_minus_left")
-    }
-    conditions = [
-        (key, const.CONDITION_BY_KEY[key], side)
+    """Condition time courses, time 0 at estimated commitment, with Right - Left cluster bars."""
+    contrast = "right_minus_left"
+    lines = {
+        f"{key}-{side}": {
+            "color": style.SPEED_COLORS[const.CONDITION_BY_KEY[key]],
+            "linestyle": style.SIDE_LINESTYLES[side],
+        }
         for key in const.TASK_CONDITION_KEYS
         for side in const.SIDE_LABELS
-    ]
+    }
     draw = partial(
-        _draw_timecourse_panel,
-        pca_by_band=_read_bands(steps, naming_df, "decision"),
-        conditions=conditions,
-        clusters=clusters,
-        bar_colors=bar_colors,
+        _draw_curves_panel,
+        curves=curves,
+        lines=lines,
+        clusters=load_table(layout.table("timecourses", "lock-decision_clusters.tsv")),
+        bar_colors={contrast: style.CONTRAST_COLORS[contrast]},
+        band_shown=True,
     )
     key = [
-        Line2D(
-            [],
-            [],
-            color=style.SPEED_COLORS[label],
-            ls=style.SIDE_LINESTYLES[side],
-            label=f"{label} {side}",
-        )
-        for _, label, side in conditions
-    ] + [
-        ss_plot.cluster_bar_key(bar_colors[contrast], label)
-        for contrast, label in (
-            ("fast_minus_slow", "Fast − Slow"),
-            ("right_minus_left", "Right − Left"),
-        )
+        Line2D([], [], label=group.replace("-", " ").capitalize(), **line)
+        for group, line in lines.items()
     ]
+    key.append(ss_plot.cluster_bar_key(style.CONTRAST_COLORS[contrast], "Right − Left"))
     return _component_grid(
         naming_df,
         out_dir,
@@ -434,92 +398,49 @@ def timecourses_figure(
         draw,
         key,
         event="commitment",
-        xticks=(-1.0, 0.0, 1.0, 2.0),
-        press_s=press_s,
+        xticks=(-1.0, -0.5, 0.0, 0.5),
+        press_s=curves["press_s"].iloc[0],
     )
-
-
-def _fifth_means(values: np.ndarray, names: Sequence[str]) -> np.ndarray:
-    """Mean of the Fast and Slow blocks, fastest to slowest fifth on the second axis."""
-    idx = index_by_name(names)
-    fast, slow = (
-        values[:, [idx[f"{key}-q{k}"] for k in range(1, const.QUINTILE_COUNT + 1)]]
-        for key in const.TASK_CONDITION_KEYS
-    )
-    return 0.5 * (fast + slow)
-
-
-def _draw_fifths_panel(
-    ax: Axes,
-    band: str,
-    comp: int,
-    sign: float,
-    *,
-    pca_by_band: dict[str, dict[str, Any]],
-    lock: str,
-    window: tuple[float, float],
-    colors: np.ndarray,
-    clusters: pd.DataFrame,
-    bar_colors: dict[str, str],
-) -> None:
-    grp = pca_by_band[band]["projections"][lock]
-    times = grp["times"]
-    keep = window_mask(times, window, tol=const.WINDOW_TOL_S)
-    scores = _fifth_means(
-        _display_scores(grp["quintile_scores"], times, band), grp["quintile_names"]
-    )
-    curves = sign * np.nanmean(scores[:, :, keep, comp - 1], axis=0)
-    for curve, color in zip(curves, colors, strict=True):
-        plot_line(times[keep], curve, color=color, linewidth=None, ax=ax)
-    if lock == "go":
-        plot_references(
-            ax,
-            const.FIRST_TOKEN_S,
-            style={"color": style.INK_MUTED, "linestyle": "-", "linewidth": 0.5},
-        )
-    ss_plot.draw_cluster_bars(
-        ax, ss_plot.filter_rows(clusters, band=band, component=comp), bar_colors
-    )
-    ax.set_xlim(window)
 
 
 def fifths_figure(
-    layout: Layout, steps: Steps, naming_df: pd.DataFrame, out_dir: Path, lock: str
+    layout: Layout, naming_df: pd.DataFrame, out_dir: Path, lock: str
 ) -> tuple[Path, Path]:
     """Mean scores per fifth of decision time, time 0 at the go cue or at the press."""
-    clusters = load_table(layout.table("timecourses", f"lock-{lock}_clusters.tsv"))
     contrast = "q5_minus_q1_pooled"
     bar_color = style.CONTRAST_COLORS[contrast]
-    stem, event, window, xticks = {
-        "go": ("fifths_go", "go cue", const.WINDOWS["go"], (-0.5, 0.0, 0.5, 1.0)),
-        # Clusters are tested over the whole press window; the plot ends 0.5 s after the press.
-        "enter": (
-            "fifths_press",
-            "press",
-            (const.WINDOWS["enter"][0], 0.5),
-            (-1.0, -0.5, 0.0, 0.5),
-        ),
+    stem, event, xticks, first_token_s = {
+        "go": ("fifths_go", "go cue", (-0.5, 0.0, 0.5, 1.0), const.FIRST_TOKEN_S),
+        "enter": ("fifths_press", "press", (-1.5, -1.0, -0.5, 0.0), None),
     }[lock]
-    colors = matplotlib.colormaps["Greys"](np.linspace(0.3, 0.8, const.QUINTILE_COUNT))
-    pca_by_band = _read_bands(steps, naming_df, lock)
-    # Decision time per fifth is the same in every band file.
-    grp = next(iter(pca_by_band.values()))["projections"][lock]
-    dt_s = np.nanmean(_fifth_means(grp["quintile_dt_ms"], grp["quintile_names"]), axis=0) / 1000
+    curves = load_table(layout.table("timecourses", f"lock-{lock}_curves.tsv"))
+    dt_s = curves.groupby("group")["mean_dt_s"].first()
+    greys = matplotlib.colormaps["Greys"](np.linspace(0.3, 0.8, len(dt_s)))
+    lines = {group: {"color": color} for group, color in zip(dt_s.index, greys, strict=True)}
     draw = partial(
-        _draw_fifths_panel,
-        pca_by_band=pca_by_band,
-        lock=lock,
-        window=window,
-        colors=colors,
-        clusters=clusters,
+        _draw_curves_panel,
+        curves=curves,
+        lines=lines,
+        clusters=load_table(layout.table("timecourses", f"lock-{lock}_clusters.tsv")),
         bar_colors={contrast: bar_color},
+        band_shown=False,
     )
     key = [
-        Line2D([], [], color=color, label=f"Fifth {k}: {dt:.2f} s")
-        for k, (color, dt) in enumerate(zip(colors, dt_s, strict=True), 1)
+        Line2D([], [], label=f"Fifth {k}: {dt_s[group]:.2f} s", **line)
+        for k, (group, line) in enumerate(lines.items(), 1)
     ]
     key.append(ss_plot.cluster_bar_key(bar_color, f"Fifth {const.QUINTILE_COUNT} − Fifth 1"))
-    return _component_grid(naming_df, out_dir, stem, draw, key, event=event, xticks=xticks)
+    return _component_grid(
+        naming_df,
+        out_dir,
+        stem,
+        draw,
+        key,
+        event=event,
+        xticks=xticks,
+        first_token_s=first_token_s,
+        xlim=(curves["time_s"].min(), curves["time_s"].max()),
+    )
 
 
 def urgency_fast_slow_figure(layout: Layout, out_dir: Path) -> list[Path]:
@@ -691,14 +612,15 @@ def render_figures(
         naming = load_table(layout.table("components", "naming_criteria.tsv"))
         steps = layout.steps_layout(base, base_steps_root=steps_root)
         out = layout.cell_dir(base) / "figures"
-        press_s = _commit_to_press_s(steps)
+        curves = load_table(layout.table("timecourses", "lock-decision_curves.tsv"))
+        press_s = curves["press_s"].iloc[0]
         comp_idx = pd.MultiIndex.from_frame(naming[["band", "component"]])
         shown = naming.loc[~comp_idx.isin(exclude_components)]
         written += components_figure(layout, steps_root, naming, out, pool)
         written += loading_maps_figure(layout, shown, out, surfaces, sources)
-        written += timecourses_figure(layout, steps, shown, out, press_s)
+        written += timecourses_figure(layout, shown, out, curves)
         for lock in const.QUINTILE_LOCKS:
-            written += fifths_figure(layout, steps, naming, out, lock)
+            written += fifths_figure(layout, naming, out, lock)
         written += urgency_fast_slow_figure(layout, out)
         written += urgency_checks_figure(layout, out, pool)
         written += dyn.separation_figure(layout, steps, naming, out, press_s)

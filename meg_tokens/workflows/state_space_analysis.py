@@ -820,22 +820,40 @@ def _cell_lock_clusters_and_paths(
     """Emit lock timecourse clusters, separation scaling, 3D class paths, and commit power DT."""
     projs = ctx.bundle["projections"]
     decision_clusters = pd.DataFrame()
+    trials = [read_trial_table(ctx.steps, s, "decision") for s in ctx.subjects]
+    # Mean over participants of the time from estimated commitment to the press. After the press
+    # tokens move faster in Fast than in Slow, so the tests stop there.
+    press_s = float(np.mean([t["motor_baseline_ms"].mean() for t in trials])) / 1000
+    test_ends = {"decision": press_s, "enter": 0.0}
+    curve_ends = {
+        "go": const.WINDOWS["go"][1],
+        "decision": press_s + const.TIMECOURSE_AFTER_PRESS_S,
+        "enter": 0.0,
+    }
     for lock_pos, lock in enumerate(ctx.locks):
         lk_shift = ctx.shift_s if lock == "decision" else 0.0
-        eval_wins = const.SCORE_EVAL_WINDOWS_S if (lock == "enter" and not ctx.shift_s) else None
         clusters = stats.compute_lock_timecourse_clusters(
             lock,
             projs[lock],
             replicated,
             display_signs=signs,
             time_shift_s=lk_shift,
-            eval_windows_s=eval_wins,
+            end_s=test_ends.get(lock, np.inf),
             seed=const.CLUSTER_PERMUTATION_SEED + lock_pos * 10,
             n_jobs=ctx.workers,
         )
         emitter.emit("timecourses", f"lock-{lock}_clusters.tsv", clusters)
         if lock == "decision":
             decision_clusters = clusters
+        if ctx.full and not ctx.shift_s and lock in curve_ends:
+            curves = stats.compute_lock_curves(
+                projs[lock],
+                replicated,
+                signs,
+                (const.WINDOWS[lock][0], curve_ends[lock]),
+                fifths=lock in const.QUINTILE_LOCKS,
+            )
+            emitter.emit("timecourses", f"lock-{lock}_curves.tsv", curves.assign(press_s=press_s))
     emitter.emit(
         "timecourses",
         "separation_scaling.tsv",
@@ -845,7 +863,7 @@ def _cell_lock_clusters_and_paths(
         paths, axes = stats.build_class_paths_3d(
             ctx.cell,
             projs["decision"],
-            [read_trial_table(ctx.steps, s, "decision") for s in ctx.subjects],
+            trials,
             naming_df,
             decision_clusters,
         )

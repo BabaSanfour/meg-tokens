@@ -382,6 +382,29 @@ def test_cluster_found_where_fast_and_slow_differ():
     assert row["mean_diff"] == pytest.approx(3.0) and row["q_fdr"] < 0.05
 
 
+def test_curves_average_the_blocks_and_tests_stop_at_the_end_time():
+    times = np.arange(-3, 5) / 10.0
+    names = [f"{sp}-q{k}" for sp in C.TASK_CONDITION_KEYS for k in range(1, C.QUINTILE_COUNT + 1)]
+    scores = np.arange(10.0)[None, :, None, None] + np.zeros((4, 10, 8, 1))
+    proj = {"times": times, "quintile_scores": scores, "quintile_names": names}
+    proj["quintile_dt_ms"] = np.tile(np.arange(10.0) * 1000, (4, 1))
+    curves = ss.compute_lock_curves(
+        {"beta": proj}, {"beta": [1]}, {("beta", 1): -1.0}, (-0.3, 0.0), fifths=True
+    )
+    assert curves["time_s"].max() == 0.0
+    q1 = curves.query("group == 'q1'")
+    assert q1["mean_score"].to_numpy() == pytest.approx(-2.5) and q1["mean_dt_s"].eq(2.5).all()
+
+    fit = np.zeros((12, 4, 8, 1))
+    fit[:, :2, 2:, 0] = 3.0 + np.linspace(-0.3, 0.3, 12)[:, None, None]
+    decision = {"times": times, "fit_scores": fit, "fit_names": list(C.FIT_GROUP_QUERIES)}
+    out = ss.compute_lock_timecourse_clusters(
+        "decision", {"beta": decision}, {"beta": [1]}, end_s=0.1, n_permutations=200
+    )
+    row = out.query("contrast == 'fast_minus_slow'").iloc[0]
+    assert (row["t_start_s"], row["t_end_s"]) == pytest.approx((-0.1, 0.1), abs=1e-12)
+
+
 def test_settings_and_command_line(tmp_path: Path):
     toml = tmp_path / "ss.toml"
     paths = '[paths]\nbids_root = "b"\nbehavior_root = "b"\noutput_root = "steps"\n'
