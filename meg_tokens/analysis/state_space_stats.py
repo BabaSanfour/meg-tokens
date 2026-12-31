@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from coco_pipe.dim_reduction import match_components, window_mask
+from coco_pipe.dim_reduction import match_components, smooth_trajectory, window_mask
 from coco_pipe.dim_reduction.evaluation import (
     TrajectoryResult,
     permutation_familywise_separation_auc,
@@ -32,6 +32,7 @@ from meg_tokens.behavior.math.inference import (
     paired_subject_statistics,
     subject_summary_row,
     t_confidence_interval,
+    within_participant_ci95,
 )
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
@@ -628,19 +629,10 @@ def _lock_contrasts(
     lock: str,
     proj: Mapping[str, Any],
     t_mask: np.ndarray,
-    t_use: np.ndarray,
-    eval_windows_s: Mapping[str, tuple[float, float]] | None,
-) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    fit_map = fit_contrasts(
+) -> dict[str, np.ndarray]:
+    contrasts = fit_contrasts(
         np.asarray(proj["fit_scores"], dtype=float)[:, :, t_mask], proj["fit_names"]
     )
-    contrasts: dict[str, tuple[np.ndarray, np.ndarray]] = {
-        name: (arr, t_use) for name, arr in fit_map.items()
-    }
-    for w_name, win in (eval_windows_s or {}).items():
-        w_mask = window_mask(t_use, win, tol=const.WINDOW_TOL_S)
-        for name, arr in fit_map.items():
-            contrasts[f"{name}__{w_name}"] = (arr[:, w_mask], t_use[w_mask])
     if "class12_scores" in proj and lock in ("decision", "enter"):
         c12 = np.asarray(proj["class12_scores"], dtype=float)[:, :, t_mask]
         cidx = index_by_name(proj["class12_names"])
@@ -663,17 +655,17 @@ def _lock_contrasts(
             ].mean(axis=1)
             for cls in ("easy", "misleading")
         }
-        contrasts["sep_easy_minus_misleading"] = (sep["easy"] - sep["misleading"], t_use)
-        contrasts["sep_easy_minus_ambiguous"] = (sep["easy"] - sep["ambiguous"], t_use)
-        contrasts["easy_minus_misleading"] = (mean["easy"] - mean["misleading"], t_use)
+        contrasts["sep_easy_minus_misleading"] = sep["easy"] - sep["misleading"]
+        contrasts["sep_easy_minus_ambiguous"] = sep["easy"] - sep["ambiguous"]
+        contrasts["easy_minus_misleading"] = mean["easy"] - mean["misleading"]
     if "quintile_scores" in proj and lock in const.QUINTILE_LOCKS:
         qsc = np.asarray(proj["quintile_scores"], dtype=float)[:, :, t_mask]
         qidx = index_by_name(proj["quintile_names"])
         qf = qsc[:, qidx["fast-q5"]] - qsc[:, qidx["fast-q1"]]
         qs = qsc[:, qidx["slow-q5"]] - qsc[:, qidx["slow-q1"]]
-        contrasts["q5_minus_q1_fast"] = (qf, t_use)
-        contrasts["q5_minus_q1_slow"] = (qs, t_use)
-        contrasts["q5_minus_q1_pooled"] = (0.5 * (qf + qs), t_use)
+        contrasts["q5_minus_q1_fast"] = qf
+        contrasts["q5_minus_q1_slow"] = qs
+        contrasts["q5_minus_q1_pooled"] = 0.5 * (qf + qs)
     return contrasts
 
 
@@ -684,15 +676,15 @@ def compute_lock_timecourse_clusters(
     *,
     display_signs: Mapping[tuple[str, int], float] | None = None,
     time_shift_s: float = 0.0,
-    eval_windows_s: Mapping[str, tuple[float, float]] | None = None,
+    end_s: float = np.inf,
     seed: int = const.CLUSTER_PERMUTATION_SEED,
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
     n_jobs: int = 1,
 ) -> pd.DataFrame:
     """Temporal cluster tests of the fit, 12-class and decision-time-fifth contrasts.
 
-    ``eval_windows_s`` repeats the fit contrasts on parts of the epoch. With ``time_shift_s``,
-    times move by the shift and only the commitment-shift range is tested. ``q_fdr``:
+    Times after ``end_s`` are not tested. With ``time_shift_s``, times and ``end_s`` move by the
+    shift and only the commitment-shift range is tested. ``q_fdr``:
     Benjamini-Hochberg across components, per lock and contrast, of each component's smallest
     cluster p-value (1 without a cluster).
     """
@@ -701,14 +693,15 @@ def compute_lock_timecourse_clusters(
     for band, comps in replicated_components.items():
         proj = projections_by_band[band]
         times, t_mask = shift_time_window(proj["times"], time_shift_s)
-        contrasts = _lock_contrasts(lock, proj, t_mask, times[t_mask], eval_windows_s)
+        t_mask = t_mask & (times <= end_s - time_shift_s + const.WINDOW_TOL_S)
+        contrasts = _lock_contrasts(lock, proj, t_mask)
         for comp in comps:
             sign = 1.0 if display_signs is None else display_signs.get((band, comp), 1.0)
-            for c_name, (arr, t_seg) in contrasts.items():
+            for c_name, arr in contrasts.items():
                 scores = sign * arr[:, :, comp - 1]
                 rows += cluster_rows(
                     scores[np.isfinite(scores).all(axis=1)],
-                    t_seg,
+                    times[t_mask],
                     {"band": band, "component": comp, "lock": lock, "contrast": c_name},
                     seed_seq,
                     n_jobs,
@@ -718,6 +711,56 @@ def compute_lock_timecourse_clusters(
     if df.empty:
         return df
     return adjust_p(df, ["lock", "contrast"], ["band", "component"], p_col="p_cluster")
+
+
+def compute_lock_curves(
+    projections_by_band: Mapping[str, Mapping[str, Any]],
+    replicated_components: Mapping[str, Sequence[int]],
+    signs: Mapping[tuple[str, int], float],
+    window_s: tuple[float, float],
+    *,
+    fifths: bool,
+) -> pd.DataFrame:
+    """Mean score and within-participant 95% CI per condition and time in ``window_s``.
+
+    The conditions are the four speed x side groups or, with ``fifths``, the decision-time fifths
+    averaged over the Fast and Slow blocks. Gamma and high-gamma are smoothed for display.
+    """
+    tables = []
+    for band, comps in replicated_components.items():
+        proj = projections_by_band[band]
+        times = np.asarray(proj["times"], dtype=float)
+        if fifths:
+            names = [f"q{k}" for k in range(1, const.QUINTILE_COUNT + 1)]
+            idx = index_by_name(proj["quintile_names"])
+            order = [[idx[f"{key}-{q}"] for q in names] for key in const.TASK_CONDITION_KEYS]
+            scores = proj["quintile_scores"][:, order].mean(axis=1)
+            mean_dt_s = finite_mean(proj["quintile_dt_ms"][:, order].mean(axis=1), 0) / 1000
+        else:
+            names, scores = list(proj["fit_names"]), proj["fit_scores"]
+            mean_dt_s = np.full(len(names), np.nan)
+        if band in ("gamma", "highgamma"):
+            scores = smooth_trajectory(scores, const.SMOOTH_SIGMAS_MS[0] / 1000, time=times)
+        keep = window_mask(times, window_s, tol=const.WINDOW_TOL_S)
+        for comp in comps:
+            values = signs[band, comp] * scores[:, :, keep, comp - 1]
+            mean, half = finite_mean(values, 0), within_participant_ci95(values)
+            tables += [
+                pd.DataFrame(
+                    {
+                        "band": band,
+                        "component": comp,
+                        "group": name,
+                        "mean_dt_s": mean_dt_s[i],
+                        "time_s": times[keep],
+                        "mean_score": mean[i],
+                        "ci95_low": mean[i] - half[i],
+                        "ci95_high": mean[i] + half[i],
+                    }
+                )
+                for i, name in enumerate(names)
+            ]
+    return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
 
 
 def _speed_bins(trials: pd.DataFrame, query: str) -> np.ndarray:

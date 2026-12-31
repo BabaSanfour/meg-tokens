@@ -348,10 +348,8 @@ PATH_GROUPINGS: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
     "trial_type": ("trial_class_name", TRIAL_CLASSES),
     "speed_block": ("condition", TASK_CONDITIONS),
 }
-SCORE_EVAL_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
-    "pre_post200": (-1.0, 0.2),
-    "pre_only": (-1.25, 0.0),
-}
+# Time courses around commitment are shown up to this time after the mean press, tested up to it.
+TIMECOURSE_AFTER_PRESS_S: Final[float] = 0.4
 
 # Lateralization: cortical regions (HCP-MMP1 stems) reported inside the parcel maps.
 LATERALIZATION_SEED: Final[int] = 20261909
