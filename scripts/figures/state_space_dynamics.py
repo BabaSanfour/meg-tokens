@@ -269,7 +269,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
     size = (style.NATURE_WIDTH_IN, 6.6)
     with style.meg_style():
         fig = plt.figure(figsize=size, layout="none")
-        box = fig.add_axes((0.0, 0.295, 0.6, 0.652), projection="3d", computed_zorder=False)
+        box = fig.add_axes((0.04, 0.285, 0.6, 0.652), projection="3d", computed_zorder=False)
         for axis in (box.xaxis, box.yaxis, box.zaxis):
             axis.set_pane_color(style.BOX_WALL_COLOR)
         box.set_proj_type("ortho")
@@ -281,9 +281,9 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             {"o": commitment, "D": press},
             names,
             plane_z=0.0,
-            view=(24, -70),
-            box_aspect=(1.6, 2.2, 1.2),
-            zoom=1.18,
+            view=(38, -110),
+            box_aspect=(1.6, 1.6, 1.15),
+            zoom=1.1,
             axes_kws=dict(zip(("xlim", "ylim", "zlim"), zip(low, high), strict=True)),
         )
         # Average path up to estimated commitment, as a straight line from the first token.
@@ -295,6 +295,8 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
         for axis, pad in zip((box.xaxis, box.yaxis, box.zaxis), (-6, -5, -7), strict=True):
             axis.labelpad = pad
             axis.set_major_locator(MaxNLocator(4, steps=[1, 2, 5, 10]))
+        # A number at the front corner would touch the first one of the "urgency" axis.
+        box.set_yticks((-6, -4, -2, 0))
         for artist in box.get_children():
             artist.set_clip_on(False)
         flat = [fig.add_axes((0.76, bottom, 0.21, 0.22)) for bottom in (0.7, 0.379)]
@@ -337,21 +339,12 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             ("d", 0.01, 0.273), ("e", 0.535, 0.273),
         ):  # fmt: skip
             fig.text(x, y, text, fontweight="bold")
-        fig.legend(
-            handles=[
-                Line2D([], [], color=c, label=k.capitalize(), lw=style.PATH_LINE_WIDTH)
-                for k, c in colors.items()
-            ],
-            loc="upper center",
-            ncols=len(colors),
-        )
-        fig.legend(
-            handles=_path_key(style.INK, PATH_EVENT_MARKERS),
-            loc="upper left",
-            bbox_to_anchor=(0.03, 0.927),
-            labelspacing=0.45,
-            handlelength=2.2,
-        )
+        levels = [
+            Line2D([], [], color=color, label=level.capitalize(), lw=style.PATH_LINE_WIDTH)
+            for level, color in colors.items()
+        ]
+        key = [*levels, *_path_key(style.INK, PATH_EVENT_MARKERS)]
+        fig.legend(handles=key, loc="upper center", ncols=len(key))
         return style.save_panel(fig, out, f"trajectory_{grouping}")
 
 
