@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from meg_tokens.analysis import state_space_stats as ss
 from meg_tokens.core import constants as C
 from meg_tokens.io import StateSpaceAnalysisLayout, StateSpaceLayout, save_table, write_h5
 import state_space
@@ -48,13 +49,15 @@ def _write_synthetic_steps(
     proj = dict(
         times=np.linspace(-0.5, 0.5, 11),
         fit_scores=np.ones((4, 4, 11, 3)),
+        fit_names=np.array(list(C.FIT_GROUP_QUERIES)),
         class12_scores=np.ones((4, 12, 11, 3)),
         class12_names=np.array(C.TWELVE_CONDITIONS, "S"),
         quintile_scores=np.ones((4, 10, 11, 3)),
-        quintile_names=np.array(q_names, "S"),
+        quintile_names=np.array(q_names),
         quintile_dt_ms=np.tile(np.linspace(600.0, 1400.0, 5), (4, 2)),
     )
-    groups = {f"projections/{lk}": proj for lk in ("decision", *C.QUINTILE_LOCKS)}
+    stored = {k: v.astype("S") if v.dtype.kind == "U" else v for k, v in proj.items()}
+    groups = {"projections/decision": stored}
     groups["fit_groups"] = np.array(list(C.FIT_GROUP_QUERIES), "S")
     for band in ("beta", C.BAND_NAMES[0]):
         write_h5(steps.pca_band(band=band), groups, {"band": band})
@@ -69,11 +72,14 @@ def _write_synthetic_steps(
         "pair_metrics/top4/right_vs_left/cv_separation_sq": np.full((4, g_t.size), 0.5),
     }
     write_h5(steps.geometry_band(band="beta"), g_h5, {"band": "beta"})
-    save_table(steps.trial_summary(), pd.DataFrame({"subject": ["H01"], "lock": "decision"}))
-    save_table(
-        steps.trial_table(subject="H01", lock="decision"),
-        pd.DataFrame({"motor_baseline_ms": [450.0]}),
-    )
+    comps, signs = {"beta": [1, 2, 3]}, {("beta", c): 1.0 for c in (1, 2, 3)}
+    for lk in ("decision", *C.QUINTILE_LOCKS):
+        curves = ss.compute_lock_curves(
+            {"beta": proj}, comps, signs, (-0.5, 0.5), fifths=lk in C.QUINTILE_LOCKS
+        )
+        save_table(
+            layout.table("timecourses", f"lock-{lk}_curves.tsv"), curves.assign(press_s=0.45)
+        )
     split_half = {"split_half": {"abs_cosines": np.full((6, 3), 0.92)}}
     cols = [
         "band",
