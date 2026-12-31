@@ -105,6 +105,9 @@ class _CellContext:
     workers: int
     bundle: dict[str, Any]
     subjects: list[str]
+    # End of the tests per lock: the press, at its mean time from estimated commitment for
+    # "decision". After it tokens move faster in Fast than in Slow.
+    test_ends: Mapping[str, float]
     ref_components: Mapping[str, np.ndarray] | None
     ref_sources: Mapping[str, list[str]] | None
     sources: list[str]
@@ -754,17 +757,23 @@ def _cell_lateralization(
     lat, times = _stack_results(results, "lat"), results[0]["times"]
     rois = lateralization.roi_columns(ctx.stems)
     seq = np.random.SeedSequence(const.LATERALIZATION_SEED)
-    choice_lat = {k: v for k, v in lat.items() if k[2] == "choice"}
+    keep = {}
+    for lock in {k[1] for k in lat}:
+        end_s = ctx.test_ends.get(lock, np.inf) - (ctx.shift_s if lock == "decision" else 0.0)
+        keep[lock] = times[lock] <= end_s + const.WINDOW_TOL_S
+    test_lat = {k: v[:, :, keep[k[1]]] for k, v in lat.items()}
+    test_times = {lock: times[lock][mask] for lock, mask in keep.items()}
+    choice_lat = {k: v for k, v in test_lat.items() if k[2] == "choice"}
     emitter.emit(
         "lateralization",
         "frame_choice_clusters.tsv",
         lateralization.frame_cluster_table(
-            choice_lat, times, ctx.adj_180, ctx.stems, seq, ctx.workers
+            choice_lat, test_times, ctx.adj_180, ctx.stems, seq, ctx.workers
         ),
     )
-    roi_summary = lateralization.roi_summary_table(lat, times, rois, seq, ctx.workers)
+    roi_summary = lateralization.roi_summary_table(test_lat, test_times, rois, seq, ctx.workers)
     emitter.emit("lateralization", "planned_roi_summary.tsv", roi_summary)
-    curves = lateralization.roi_curve_table(lat, times, rois)
+    curves = lateralization.roi_curve_table(test_lat, test_times, rois)
     emitter.emit("lateralization", "planned_roi_curves.tsv", curves)
     empty_curves = curves.loc[curves["n_subjects"].eq(0)]
     emitter.empty_roi_curve_rows = {
@@ -885,11 +894,7 @@ def _cell_lock_clusters_and_paths(
     """Emit lock timecourse clusters, separation scaling, 3D class paths, and commit power DT."""
     projs = ctx.bundle["projections"]
     decision_clusters = pd.DataFrame()
-    trials = [read_trial_table(ctx.steps, s, "decision") for s in ctx.subjects]
-    # Mean over participants of the time from estimated commitment to the press. After the press
-    # tokens move faster in Fast than in Slow, so the tests stop there.
-    press_s = float(np.mean([t["motor_baseline_ms"].mean() for t in trials])) / 1000
-    test_ends = {"decision": press_s, "enter": 0.0}
+    press_s = ctx.test_ends["decision"]
     curve_ends = {
         "go": const.WINDOWS["go"][1],
         "decision": press_s + const.TIMECOURSE_AFTER_PRESS_S,
@@ -903,7 +908,7 @@ def _cell_lock_clusters_and_paths(
             replicated,
             display_signs=signs,
             time_shift_s=lk_shift,
-            end_s=test_ends.get(lock, np.inf),
+            end_s=ctx.test_ends.get(lock, np.inf),
             seed=const.CLUSTER_PERMUTATION_SEED + lock_pos * 10,
             n_jobs=ctx.workers,
         )
@@ -928,7 +933,7 @@ def _cell_lock_clusters_and_paths(
         paths, axes = stats.build_class_paths_3d(
             ctx.cell,
             projs["decision"],
-            trials,
+            [read_trial_table(ctx.steps, s, "decision") for s in ctx.subjects],
             naming_df,
             decision_clusters,
         )
@@ -1267,6 +1272,9 @@ def _run_cell(
             else ()
         )
     )
+    motor_ms = [
+        read_trial_table(steps, s, "decision")["motor_baseline_ms"].mean() for s in subjects
+    ]
     ctx = _CellContext(
         **_cortical_parcels(ss, subjects[0]),
         config=config,
@@ -1282,6 +1290,7 @@ def _run_cell(
         workers=workers,
         bundle=bundle,
         subjects=subjects,
+        test_ends={"decision": float(np.mean(motor_ms)) / 1000, "enter": 0.0},
         ref_components=ref_components,
         ref_sources=ref_sources,
         pretrial_windows=pretrial_windows,
