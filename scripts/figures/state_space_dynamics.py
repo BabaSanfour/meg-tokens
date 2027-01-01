@@ -249,8 +249,13 @@ def _path_tables(layout: Layout, naming, grouping: str):
     return curves, clusters, components, names
 
 
-def _draw_side_difference(ax, curves, clusters, band: str, component: int, colors) -> None:
-    """Right - Left of a component against time by level, with the clusters against zero."""
+def _draw_side_difference(
+    ax, curves, clusters, band: str, component: int, colors, events=None
+) -> None:
+    """Right - Left of a component against time by level, with the clusters against zero.
+
+    ``events`` maps a marker to the sample where it is drawn.
+    """
     terms = {"band": band, "component": component}
     for level, color in colors.items():
         rows = ss_plot.filter_rows(curves, level=level, **terms)
@@ -262,6 +267,8 @@ def _draw_side_difference(ax, curves, clusters, band: str, component: int, color
             color=color,
             linestyle=style.SIDE_DIFFERENCE_LINESTYLE,
             linewidth=style.PATH_LINE_WIDTH,
+            markers=events,
+            markersize=5,
         )
     plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
     ax.margins(y=0.1)  # room for the bars below the intervals
@@ -287,6 +294,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
     size = (style.NATURE_WIDTH_IN, 6.6)
     with style.meg_style():
         fig = plt.figure(figsize=size, layout="none")
+        to_press = {"o": commitment, "D": press}
         box = fig.add_axes((0.04, 0.285, 0.6, 0.652), projection="3d", computed_zorder=False)
         for axis in (box.xaxis, box.yaxis, box.zaxis):
             axis.set_pane_color(style.BOX_WALL_COLOR)
@@ -296,7 +304,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             box,
             paths,
             colors,
-            {"o": commitment, "D": press},
+            to_press,
             names,
             plane_z=0.0,
             view=(38, -110),
@@ -318,9 +326,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
         for artist in box.get_children():
             artist.set_clip_on(False)
         flat = [fig.add_axes((0.76, bottom, 0.21, 0.22)) for bottom in (0.7, 0.379)]
-        for ax, axis, events in zip(
-            flat, (1, 2), ({"o": commitment}, {"o": commitment, "D": press}), strict=True
-        ):
+        for ax, axis, events in zip(flat, (1, 2), ({"o": commitment}, to_press), strict=True):
             shown = paths[:, :, : max(events.values()) + 1][..., [0, axis]]
             _draw_paths(ax, shown, colors, events, [names[0], names[axis]])
             plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
@@ -328,21 +334,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             ax.yaxis.set_label_coords(-0.2, 0.5)
         lower = [fig.add_axes((left, 0.064, 0.365, 0.197)) for left in (0.075, 0.58)]
         for ax, (band, component) in zip(lower, components[1:], strict=True):
-            _draw_side_difference(ax, curves, clusters, band, component, colors)
-            for level, color in colors.items():
-                rows = ss_plot.filter_rows(curves, level=level, band=band, component=component)
-                for sample, marker in ((commitment, "o"), (press, "D")):
-                    ax.plot(
-                        times[sample],
-                        rows["mean_diff"].iloc[sample],
-                        marker,
-                        ms=5,
-                        color=color,
-                        mec="white",
-                        mew=0.4,
-                        zorder=8,
-                        clip_on=False,
-                    )
+            _draw_side_difference(ax, curves, clusters, band, component, colors, to_press)
             _draw_first_token(ax, times[0], 0)
             plot_references(ax, 0.0, style=style.EVENT_LINE)
             ax.set(
