@@ -531,7 +531,7 @@ def alignment_curves(
     pc_lat: Mapping[tuple[str, str, str], np.ndarray] | None,
     rois: Mapping[str, np.ndarray],
     bands: Sequence[str],
-    samples: Mapping[str, np.ndarray | slice],
+    samples: Mapping[str, np.ndarray],
     *,
     full: bool,
 ) -> tuple[dict[tuple[str, str, str], np.ndarray], dict[tuple[str, str], np.ndarray]]:
