@@ -66,7 +66,7 @@ it leads to (`analysis_hypotheses.md`) are planning notes kept outside the
 repository, in the PhD hub `handoff/meg_tokens_notes/`.
 
 **State-space analysis.** Implemented in `meg_tokens/analysis/` and
-`meg_tokens/workflows/{trial_tables,state_space,geometry}.py` using `coco-pipe`
+`meg_tokens/workflows/{trial_tables,state_space}.py` using `coco-pipe`
 and configured through `config/state_space.toml.template`.
 
 ---
@@ -234,13 +234,13 @@ vertices; the same function, `band_power.matrix_power`, applies the LCMV
 filters), and slices validated epoch windows.
 
 **State-space analyses → coco-pipe.** The state-space pipeline
-(`meg_tokens/workflows/{trial_tables,state_space,geometry}.py`, configured
+(`meg_tokens/workflows/{trial_tables,state_space}.py`, configured
 through `config/state_space.toml.template` with default
 `output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`) runs
 through `coco-pipe` (pinned in `pyproject.toml`, which requires
 `mne-bids>=0.21`), while this repository handles MEG preprocessing, source
 inversion, band power, and storage. When `subjects` is omitted from the TOML
-file, Steps 1–3 discover participants with staged MEG via
+file, Steps 1–2 discover participants with staged MEG via
 `meg_bids.staged_subjects`, which delegates to
 `mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom",`
 `ignore_datatypes=("beh", "anat"))` (returning all 32 participants `H01`–`H32`
@@ -260,7 +260,7 @@ decision-time quintiles are formed by `build_quintile_groups` using `pd.qcut`.
   `evidence_side_at_decision`, and renames the joined model filtered-evidence
   column to `{model}_filtered_evidence_at_decision` so `decision_variable`
   consistently refers to filtered evidence multiplied by urgency across
-  Steps 1–3.
+  Steps 1–2.
 - Step 2 (`state-space pca`) computes per-run linear baselines once per
   participant (`_subject_run_baselines`) when `measure = "db_run"`, aggregating
   pre-go (−0.5 to −0.2 s) power directly by `(condition, run)` (`Fast`/`Slow`
@@ -280,23 +280,6 @@ decision-time quintiles are formed by `build_quintile_groups` using `pd.qcut`.
   `coco-pipe` `match_components` and evaluate the leading `top_k` (default 4)
   components. Projected split scores (`*_scores`) are stored in `float64` while
   centred 20-component `single_trials` stay `float32` on disk.
-- Step 3 (`state-space geometry`) applies two trial-selection rules: Condition
-  means use every eligible trial at each sample where it has data; single-trial
-  measures use trials complete over the fit window. Per-participant condition
-  means are read directly from Step 2's `projections/<lock>/fit_scores` (cropped
-  to `fit_window_s` and sliced to `top_k` components) to compute
-  Gaussian-smoothed trajectory speed, curvature
-  (`mean_curvature`), turning angle (`mean_turning_angle`), and tortuosity
-  (`tortuosity`) via `coco-pipe`, storing Step 2's `fit_counts` as
-  `condition_counts` and recording single-trial NaN exclusions in
-  `condition_dropped_nan_counts` (with the per-band dropped-trial total in
-  provenance). Pairwise matched-trial-count (equal-N) and cross-validated
-  split-half separation and speed evaluate the 6 fixed pairs in
-  `GEOMETRY_PAIR_SPECS` on Step 2 single-trial projections filtered through
-  `FIT_GROUP_QUERIES`. Gaussian smoothing uses
-  `smooth_sigmas_ms = (25.0, 10.0, 50.0)` (first entry primary, used for
-  curvature, turning angle, and tortuosity). `geometry/summary.tsv` records NaN counts under `nan_speed` and
-  `nan_centroid_sep`.
 
 **Storage → no single-trial source estimates.** An inverse operator is one
 matrix per run and stream (512 files); each analysis applies it to the data,

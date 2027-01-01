@@ -206,8 +206,6 @@ CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "fast_minus_slow": INK_MUTED,
     "right_minus_left": CHOICE_CONTRAST_COLOR,
     "q5_minus_q1_pooled": "#7a4419",  # brown, distinct from the grey fifths
-    "fast_vs_slow": INK_MUTED,
-    "right_vs_left": CHOICE_CONTRAST_COLOR,
 }
 OUTCOME_COLORS: Final[Mapping[str, str]] = {"error": "#6e0f2d", "correct": "#0090a8"}
 FIT_LINE_COLOR: Final[str] = "#b2182b"

@@ -108,18 +108,6 @@ def plot_mean_curve(
     plot_line(table[x], table[mean], errors, band_alpha=style.CI_BAND_ALPHA, ax=ax, **line)
 
 
-def plot_condition_curves(
-    ax: Axes, times: np.ndarray, curves: Sequence[tuple[np.ndarray, dict]]
-) -> None:
-    """Mean curves with within-participant 95% CI bands (Cousineau-Morey) across ``curves``."""
-    stack = np.stack([vals for vals, _ in curves], axis=1)
-    half = within_participant_ci95(stack)
-    with np.errstate(all="ignore"):
-        means = np.nanmean(stack, axis=0)
-    for mean, hw, (_, kw) in zip(means, half, curves, strict=True):
-        plot_line(times, mean, hw, linewidth=None, band_alpha=style.CI_BAND_ALPHA, ax=ax, **kw)
-
-
 def draw_cluster_bars(ax: Axes, clusters_df: pd.DataFrame, colors: dict[str, str]) -> None:
     """Draw horizontal significance bars along the axes bottom for FDR-passing clusters."""
     if clusters_df.empty:
@@ -257,7 +245,6 @@ __all__ = [
     "draw_cluster_bars",
     "filter_rows",
     "load_rows",
-    "plot_condition_curves",
     "plot_forest",
     "plot_matched_bin_lines",
     "plot_mean_curve",

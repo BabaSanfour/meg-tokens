@@ -249,19 +249,6 @@ def read_subject_run_baselines(
     return stored["bands"], by_run
 
 
-def read_geometry_band(steps: StateSpaceLayout, band: str) -> dict[str, Any]:
-    """Read Step 3 ``band-{band}_geometry.h5`` metrics and attributes."""
-    path = require_file(steps.geometry_band(band=band), purpose=f"Step 3 {band} geometry.h5")
-    with h5py.File(path, "r") as handle:
-        return {**_read_h5_tree(handle), **handle.attrs}
-
-
-def read_class_paths_3d(path: Path) -> dict[str, dict[str, Any]]:
-    """Read ``class_paths_3d.h5`` by band."""
-    with h5py.File(require_file(path, purpose="3D class paths"), "r") as handle:
-        return _read_h5_tree(handle)
-
-
 def read_trial_paths(path: Path) -> dict[str, Any]:
     """Read ``trial_paths.h5``: participants' and mean paths by grouping, and the sample times."""
     with h5py.File(require_file(path, purpose="single-trial paths"), "r") as handle:
@@ -297,8 +284,6 @@ __all__ = [
     "band_power_path",
     "read_band_power",
     "read_band_power_meta",
-    "read_class_paths_3d",
-    "read_geometry_band",
     "read_pca_band",
     "read_pca_replication",
     "read_run_baselines",

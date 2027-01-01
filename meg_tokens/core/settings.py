@@ -17,7 +17,7 @@ __all__ = [
     "StateSpaceConfig",
 ]
 
-_STATE_SPACE_SECTIONS: Tuple[str, ...] = ("paths", "data", "pca", "geometry")
+_STATE_SPACE_SECTIONS: Tuple[str, ...] = ("paths", "data", "pca")
 
 
 def _read_state_space_toml(path: str | Path) -> tuple[dict[str, Any], Path]:
@@ -35,7 +35,7 @@ def _resolve_toml_path(value: str | Path, root: Path) -> Path:
 
 
 def _parse_state_space_tables(values: Mapping[str, Any], root: Path) -> dict[str, Any]:
-    """Validate and parse [paths], [data], [pca], and [geometry] TOML tables."""
+    """Validate and parse [paths], [data], and [pca] TOML tables."""
     unknown_sections = sorted(set(values) - set(_STATE_SPACE_SECTIONS))
     if unknown_sections:
         raise ValueError(f"Unknown state-space config sections: {unknown_sections}")
@@ -128,11 +128,6 @@ class StateSpaceConfig:
     split_half_median_min: float = const.SPLIT_HALF_MEDIAN_MIN
     split_half_q05_min: float = const.SPLIT_HALF_Q05_MIN
 
-    # [geometry]
-    smooth_sigmas_ms: Tuple[float, ...] = const.SMOOTH_SIGMAS_MS
-    equalize_draws: int = const.EQUALIZE_DRAWS
-    equalize_seed: int = const.EQUALIZE_SEED
-
     def __post_init__(self) -> None:
         for key in ("bids_root", "behavior_root", "output_root"):
             object.__setattr__(self, key, Path(getattr(self, key)).expanduser())
@@ -146,7 +141,6 @@ class StateSpaceConfig:
 
         object.__setattr__(self, "bands", tuple(self.bands))
         object.__setattr__(self, "project_locks", tuple(self.project_locks))
-        object.__setattr__(self, "smooth_sigmas_ms", tuple(float(s) for s in self.smooth_sigmas_ms))
         lo, hi = self.fit_window_s
         object.__setattr__(self, "fit_window_s", (float(lo), float(hi)))
 
@@ -165,15 +159,8 @@ class StateSpaceConfig:
                 raise ValueError(f"{name} must be a non-empty subset of {allowed}, got {vals}")
         if not self.fit_window_s[0] < self.fit_window_s[1]:
             raise ValueError(f"fit_window_s must satisfy tmin < tmax, got {self.fit_window_s}")
-        if (
-            self.n_components < 1
-            or self.single_trial_components < 1
-            or self.top_k < 1
-            or self.equalize_draws < 1
-        ):
-            raise ValueError(
-                "n_components, single_trial_components, top_k, and equalize_draws must be positive"
-            )
+        if self.n_components < 1 or self.single_trial_components < 1 or self.top_k < 1:
+            raise ValueError("n_components, single_trial_components, and top_k must be positive")
         if self.split_half_n < 1:
             raise ValueError("split_half_n must be positive")
         for key in ("split_half_median_min", "split_half_q05_min"):
@@ -181,8 +168,6 @@ class StateSpaceConfig:
             object.__setattr__(self, key, val)
             if not 0.0 <= val <= 1.0:
                 raise ValueError(f"{key} must be in [0, 1], got {val!r}")
-        if not self.smooth_sigmas_ms or any(s < 0 for s in self.smooth_sigmas_ms):
-            raise ValueError("smooth_sigmas_ms must be non-empty and non-negative")
 
     @property
     def source_variant(self) -> Optional[str]:

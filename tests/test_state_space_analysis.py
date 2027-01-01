@@ -177,8 +177,6 @@ def analysis_tables(rl_shift: float = 0.0, *, late_choice: bool = False) -> dict
     fit[:, :2, (t >= 0.0) & (t <= 0.2), 0] = 3.0 + np.linspace(-0.3, 0.3, 12)[:, None, None]
     proj = {"beta": {"times": t, "fit_scores": fit, "fit_names": list(C.FIT_GROUP_QUERIES)}}
     cl = ss.compute_lock_timecourse_clusters("decision", proj, {"beta": [1]}, n_permutations=200)
-    dec_tr = [r["decision_trials"] for r in recs]
-    paths_h5, paths_axes = ss.build_class_paths_3d(CELL, {"beta": dec}, dec_tr, naming, cl)
     return {
         "components/replication_summary": rep,
         "components/anatomical_loadings": anat,
@@ -194,8 +192,6 @@ def analysis_tables(rl_shift: float = 0.0, *, late_choice: bool = False) -> dict
         "timecourses/commit_level_vs_dt": commit_reg,
         "timecourses/commit_level_vs_dt_slopes": slopes,
         "timecourses/separation_scaling": sep,
-        "trajectories/class_paths_3d_axes": paths_axes,
-        "trajectories/class_paths_3d.h5": paths_h5,
         **{f"timecourses/lock-{lk}_clusters": cl for lk in ("decision", *C.QUINTILE_LOCKS)},
     }
 
@@ -302,18 +298,11 @@ def test_evidence_cv_r2_and_lateralization_exact():
     assert dec_out[0] == pytest.approx(decimate_complete(raw_dec[:1], factor=6)[0][0])
 
 
-def test_separation_scaling_and_class_paths_3d_exact():
-    tables = analysis_tables()
+def test_separation_scaling_exact():
     q = "level_band == 'beta' and level_component == 2 and separation_component == 1"
-    sep = tables["timecourses/separation_scaling"].query(q).iloc[0]
+    sep = analysis_tables()["timecourses/separation_scaling"].query(q).iloc[0]
     exp = 2.0 + 0.2 * S
     assert sep["mean_slope"] == pytest.approx(exp.mean(), abs=1e-9) and sep["q_fdr"] < 0.05
-    axes = tables["trajectories/class_paths_3d_axes"].iloc[0]
-    cols = ["band", "urgency_component", "choice_component", "third_component"]
-    assert axes[cols].tolist() == ["beta", 2, 1, 3]
-    h5 = tables["trajectories/class_paths_3d.h5"]["beta"]
-    assert h5["paths"].shape == (6, TIMES["decision"].size, 3)
-    assert not h5["first_token_clipped"].any()
 
 
 PATH_GAINS = {"easy": 4.0, "ambiguous": 0.0, "misleading": 2.0}
@@ -418,39 +407,6 @@ def test_settings_and_command_line(tmp_path: Path):
     assert (args.domain, args.state_space_command) == ("state-space", "analyze")
     s_args = build_parser().parse_args(["--config", str(toml), "state-space", "sentinels"])
     assert (s_args.domain, s_args.state_space_command) == ("state-space", "sentinels")
-
-
-def _geometry_fixture_tables(subs: list[str]) -> dict[str, Any]:
-    t, st = np.linspace(-0.5, 0.2, 8), np.linspace(-0.45, 0.15, 7)
-    sp_tc = np.zeros((N_SUB, 4, st.size))
-    sp_tc[:, :2, 2:5] = 2.0 + 0.05 * S[:, None, None]
-    cm = {"speed_timecourse_sigma25ms": sp_tc}
-    a_sp = np.zeros((N_SUB, 4))
-    a_sp[:, :2] = 2.0 + 0.05 * S[:, None]
-    for tag in ("sigma25ms", "sigma10ms", "sigma50ms"):
-        for mn in ("mean", "peak", "peak_time", "auc"):
-            cm[f"speed_{mn}_{tag}"] = a_sp
-    pm = {}
-    for pn, _, _ in C.GEOMETRY_PAIR_SPECS:
-        v = 3.0 if pn == "fast_vs_slow" else 1.0
-        pm[pn] = {
-            "cv_separation_sq": np.full((N_SUB, t.size), v) + 0.05 * S[:, None],
-        }
-    g_b = {
-        "subjects": subs,
-        "groups": list(C.FIT_GROUP_QUERIES),
-        "times": t,
-        "speed_times": st,
-        "condition_metrics": {k: cm for k in ("top4", "pc1", "pc2", "pc3")},
-        "pair_metrics": {k: pm for k in ("top4", "pc1", "pc2", "pc3")},
-    }
-    g0 = ss.compute_geometry_stats({"beta": g_b}, REPLICATED, n_permutations=40)
-    out: dict[str, Any] = {f"geometry_stats/{k}": v for k, v in g0.items()}
-    ent = single_lock(records(), "enter")
-    out["geometry_stats/familywise_separation_auc"] = ss.compute_familywise_separation_auc(
-        ent, ["beta"], REPLICATED, n_permutations=20
-    )
-    return out
 
 
 def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
@@ -625,24 +581,21 @@ def _kernels_and_timing_fixture_tables(subs: list[str]) -> dict[str, Any]:
 
 
 def regional_tables() -> dict[str, Any]:
-    """Planted geometry, tonic, feedback, decisive, kernel, and timing tables."""
+    """Separation, tonic, feedback, decisive, kernel, and timing tables."""
     subs = [f"H{s + 1:02d}" for s in S]
+    auc = ss.compute_familywise_separation_auc(
+        single_lock(records(), "enter"), ["beta"], REPLICATED, n_permutations=20
+    )
     return {
-        **_geometry_fixture_tables(subs),
+        "trajectories/familywise_separation_auc": auc,
         **_regional_power_fixture_tables(subs),
         **_kernels_and_timing_fixture_tables(subs),
     }
 
 
-def test_geometry_and_tonic_tables_exact():
+def test_separation_and_tonic_tables_exact():
     tbls = regional_tables()
-    q_sc = (
-        "space == 'top4' and sigma_ms == 25.0 and scalar_metric == 'auc' "
-        "and contrast == 'fast_minus_slow'"
-    )
-    sc = tbls["geometry_stats/speed_scalars"].query(q_sc).iloc[0]
-    assert sc["mean_diff"] == pytest.approx((2.0 + 0.05 * S).mean(), rel=1e-6)
-    fw = tbls["geometry_stats/familywise_separation_auc"]
+    fw = tbls["trajectories/familywise_separation_auc"]
     assert (
         set(fw["contrast"]) == {"fast_vs_slow", "right_vs_left"} and (fw["n_replicated"] == 3).all()
     )
