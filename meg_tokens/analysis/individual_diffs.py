@@ -12,8 +12,8 @@ import pandas as pd
 import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import attach_cluster_p, covariate_cluster_table
-from meg_tokens.analysis.state_space_regional import rois_360
-from meg_tokens.behavior.math.inference import adjust_p, finite_mean, ols_slope_summary
+from meg_tokens.analysis.state_space_regional import log_run_baselines, rois_360
+from meg_tokens.behavior.math.inference import adjust_p, ols_slope_summary
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
 
@@ -130,32 +130,17 @@ def _tonic_baseline_maps(
     run_baselines: Mapping[str, Any], subjects: Sequence[str], target_sources: Sequence[str]
 ) -> tuple[dict[str, np.ndarray], np.ndarray]:
     """Participant Fast/Slow-balanced log10 baseline maps (per band) and M1/S1 beta Fast-Slow T."""
-    power = np.asarray(run_baselines["b_run_linear"], dtype=float)
-    log_p = np.log10(np.where(power > 0.0, power, np.nan))
-    sub_arr = np.asarray(run_baselines["subject"], dtype=str)
-    cond_arr = np.asarray(run_baselines["condition"], dtype=str)
-    bands = [str(b) for b in run_baselines["bands"]]
-    sources = [str(s) for s in run_baselines["sources"]]
-    src_pos = index_by_name(sources)
-    col_order = [src_pos[s] for s in target_sources]
-    log_p = log_p[:, :, col_order]
-    n_sub = len(subjects)
-    n_src = len(target_sources)
-    mean_maps = {b: np.full((n_sub, n_src), np.nan, dtype=float) for b in bands}
-    t_vals = np.full(n_sub, np.nan, dtype=float)
-    t_band = bands.index(const.INDIVIDUAL_DIFFS_T_BAND)
+    log_power, runs = log_run_baselines(run_baselines)
+    source_pos = index_by_name(run_baselines["sources"])
+    log_power = log_power[..., [source_pos[source] for source in target_sources]]
+    fast, slow = (
+        np.stack([log_power[runs[subject][speed]].mean(0) for subject in subjects])
+        for speed in range(2)
+    )
+    bands = list(run_baselines["bands"])
     t_cols = rois_360(target_sources)[const.INDIVIDUAL_DIFFS_T_ROI]
-    for s_i, sub in enumerate(subjects):
-        fast_m = (sub_arr == sub) & (cond_arr == const.FAST_CONDITION)
-        slow_m = (sub_arr == sub) & (cond_arr == const.SLOW_CONDITION)
-        if not (fast_m.any() and slow_m.any()):
-            raise ValueError(f"{sub} has no Fast or no Slow run baselines")
-        fast_mean = finite_mean(log_p[fast_m], axis=0)
-        slow_mean = finite_mean(log_p[slow_m], axis=0)
-        for b_i, band in enumerate(bands):
-            mean_maps[band][s_i] = 0.5 * (fast_mean[b_i] + slow_mean[b_i])
-        t_vals[s_i] = float(finite_mean(fast_mean[t_band, t_cols] - slow_mean[t_band, t_cols]))
-    return mean_maps, t_vals
+    t_vals = (fast - slow)[:, bands.index(const.INDIVIDUAL_DIFFS_T_BAND), t_cols].mean(-1)
+    return dict(zip(bands, np.moveaxis(0.5 * (fast + slow), 1, 0))), t_vals
 
 
 def _kernel_drop_values(

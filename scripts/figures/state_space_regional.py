@@ -8,6 +8,7 @@ from typing import Any
 
 from coco_pipe.viz.base import plot_error_points, plot_heatmap, plot_line, plot_references
 from coco_pipe.viz.surface import CORTICAL_VIEWS
+from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
 import numpy as np
