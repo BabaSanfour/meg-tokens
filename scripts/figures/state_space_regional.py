@@ -1,4 +1,4 @@
-"""State-space figures for decisive tokens."""
+"""State-space figures for decisive tokens and token kernels."""
 
 from __future__ import annotations
 
