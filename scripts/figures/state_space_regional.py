@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from pathlib import Path
 
 from coco_pipe.viz.base import plot_error_points, plot_heatmap, plot_line, plot_references
-from coco_pipe.viz.surface import CORTICAL_VIEWS
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
 import numpy as np
@@ -16,7 +14,7 @@ from meg_tokens.core import constants as const
 from meg_tokens.io import (
     StateSpaceAnalysisLayout as Layout,
 )
-from meg_tokens.reports import state_space as ss_plot, style, surface
+from meg_tokens.reports import state_space as ss_plot, style
 
 
 def _regional_token_slopes(layout: Layout, table: str) -> pd.DataFrame:
