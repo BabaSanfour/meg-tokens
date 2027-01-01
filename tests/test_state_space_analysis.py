@@ -19,7 +19,6 @@ from meg_tokens.analysis import (
     trial_paths as tp,
 )
 from meg_tokens.behavior.features import design_spd_at_decision
-from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.cli.main import build_parser
 from meg_tokens.core import StateSpaceAnalysisConfig, constants as C
 from meg_tokens.meg.band_power import decimate_complete
@@ -432,16 +431,15 @@ def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
     comp = {"beta": np.array([[0.5, 0.5, 0.5, 0.5]])}
     t_in = (rb, comp, {"beta": srcs}, {"beta": [1]}, {("beta", 1): -1.0}, first, adj)
     out.update({f"tonic/{k}": v for k, v in reg.tonic_baseline_tables(*t_in).items()})
-    t_fb, t_dt = np.round(np.linspace(-0.5, 1.0, 16), 4), np.round(np.linspace(-1.0, 0.0, 11), 4)
+    t_fb = np.round(np.linspace(-0.5, 1.0, 16), 4)
     n_cluster = int(((t_fb >= 0.0) & (t_fb <= 1.0)).sum())
-    n_rf, n_re = len(reg.rois_360(srcs, frontal_theta=True)), len(reg.rois_360(srcs))
+    n_rf = len(reg.rois_360(srcs, frontal_theta=True))
 
     def planted(level: float, n_times: int, n_rois: int) -> dict[str, Any]:
         """Participant effects at ``level`` plus 0.1 per participant index."""
         spread = level + 0.1 * S
         return {
             "regions": np.broadcast_to(spread[:, None, None], (N_SUB, n_times, 4)),
-            "rois": np.broadcast_to(spread[:, None, None], (N_SUB, n_times, n_rois)),
             "region_window": np.broadcast_to(spread[:, None], (N_SUB, 4)),
             "roi_window": np.broadcast_to(spread[:, None], (N_SUB, n_rois)),
         }
@@ -459,24 +457,11 @@ def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
     shown = {band: [component] for band, component in C.FEEDBACK_COMPONENTS}
     fb_t = reg.feedback_tables(dict.fromkeys(shown, b_fb), fb_s, t_fb, srcs, shown, {}, adj, "dss")
     out.update({f"feedback/{k}": v for k, v in fb_t.items()})
-    dec_t = reg.regional_effect_tables(
-        {"beta": planted(2.0, t_dt.size, n_re)},
-        t_dt,
-        C.DECISIVE_TOKEN_SCALAR_WINDOW_S,
-        {"contrast": "error_minus_correct"},
-        "mean_diff_db",
-        srcs,
-        list(reg.rois_360(srcs)),
-        adj,
-        np.random.SeedSequence(C.DECISIVE_TOKEN_SEED),
-        1,
-    )
-    out.update({f"decisive_token/decisive_token_slow_errors_{k}": v for k, v in dec_t.items()})
     return out
 
 
 def regional_tables() -> dict[str, Any]:
-    """Separation, tonic, feedback, and decisive-token tables."""
+    """Separation, tonic, and feedback tables."""
     subs = [f"H{s + 1:02d}" for s in S]
     auc = ss.compute_familywise_separation_auc(
         single_lock(records(), "enter"), ["beta"], REPLICATED, n_permutations=20
@@ -495,16 +480,13 @@ def test_separation_and_tonic_tables_exact():
     assert r_op["order_adj_mean"] == pytest.approx(4.0, abs=1e-9)
     pc = tbls["tonic/pcs"].query("component == 1").iloc[0]
     assert pc["order_adj_mean"] == pytest.approx(-8.0, abs=1e-6)
-    assert decisive_token_index([1] * 8 + [2] * 7) == 8
 
 
-def test_feedback_and_decisive_designs_exact():
+def test_feedback_design_exact():
     srcs = ["L_4_ROI-lh", "L_a24_ROI-lh", "R_4_ROI-rh", "R_a24_ROI-rh"]
-    rois_fb, rois_en = reg.rois_360(srcs, frontal_theta=True), reg.rois_360(srcs)
-    tr = records()[0]["enter_trials"].copy().assign(run=1, nTrialIndex=np.arange(1, 217))
+    rois_fb = reg.rois_360(srcs, frontal_theta=True)
+    tr = records()[0]["enter_trials"].copy()
     tr["spd"] = np.linspace(0.55, 0.95, len(tr))
-    tr["design_time_alignment_valid"], tr["token_log_short"] = True, False
-    tr["token_directions"] = "111111112222222"
     t_fb, rng = np.round(np.linspace(-0.5, 1.5, 21), 4), np.random.default_rng(7)
     is_err = (~tr["isCorrect"].astype(bool)).to_numpy(float)
     veog = (1.0 * is_err + rng.normal(0, 0.3, len(tr)))[:, None] * np.ones((1, t_fb.size))
@@ -522,19 +504,6 @@ def test_feedback_and_decisive_designs_exact():
     error, correct = np.moveaxis(fb["pc_scores"], 1, 0)
     assert error.shape == (len(C.TASK_CONDITIONS), prep["times"].size, 1)
     assert np.allclose(error - correct, 1.5 + 0.8 * spd[is_err == 1].mean(), atol=0.15)
-    t_en = np.round(np.linspace(-1.0, 1.0, 201), 4)
-    tt = [[200.0 * k for k in range(1, 16)] for _ in range(len(tr))]
-    sbeh = {
-        (C.SLOW_CONDITION, 1): pd.DataFrame(
-            {"nTrialIndex": tr["nTrialIndex"], "tTime": tt, "tEnterTarget": 1200.0}
-        )
-    }
-    s_en = {k: np.zeros((len(tr), t_en.size)) for k in C.SENTINEL_NAMES}
-    dprep = reg.subject_decisive_prep(tr, t_en, s_en, sbeh)
-    assert dprep["counts"]["usable"] and dprep["counts"]["settled_excluded"] == 0
-    p_d = np.broadcast_to((2.0 * is_err)[:, None, None], (len(tr), 4, t_en.size))
-    db = reg.subject_decisive_band(p_d, dprep, rois_en)
-    assert np.nanmean(db["region_window"]) == pytest.approx(2.0, abs=1e-4)
 
 
 def test_commit_scalars_and_spd_at_shift_exact():

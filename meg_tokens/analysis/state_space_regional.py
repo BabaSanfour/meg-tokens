@@ -1,4 +1,4 @@
-"""Whole-cortex regional power analyses: tonic baselines, feedback responses, and decisive tokens."""
+"""Whole-cortex regional power analyses: tonic baselines and feedback responses."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from meg_tokens.analysis.lateralization import (
     roi_columns,
     roi_means,
 )
-from meg_tokens.analysis.trials import join_stage1_token_times, nearest_samples
 from meg_tokens.behavior.math.inference import (
     adjust_p,
     finite_mean,
@@ -26,8 +25,6 @@ from meg_tokens.behavior.math.inference import (
     label_permutation_p,
     ols_beta,
 )
-from meg_tokens.behavior.math.probability import decisive_token_index
-from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.core import constants as const
 from meg_tokens.io import index_by_name
 
@@ -50,31 +47,28 @@ def _root_mean_square(traces: Sequence[np.ndarray], window: np.ndarray) -> np.nd
     return np.column_stack([np.sqrt(finite_mean(tr[:, window] ** 2, axis=1)) for tr in traces])
 
 
-def regional_effect_tables(
+def _feedback_region_tables(
     by_band: Mapping[str, Mapping[str, np.ndarray]],
     times: np.ndarray,
-    window_s: tuple[float, float],
-    prefix: Mapping[str, Any],
-    mean_col: str,
+    test_name: str,
     sources: Sequence[str],
-    rois: Sequence[str],
     adj_360: Any,
     seed_seq: np.random.SeedSequence,
     n_jobs: int,
 ) -> dict[str, pd.DataFrame]:
-    """Group tables of one regional effect in every band.
+    """Group tables of one feedback effect on parcels and cortical regions in every band.
 
-    Each band holds participant effects: ``regions`` (participants x ``times`` x 360), their
-    values over ``window_s``, ``region_window`` and ``roi_window``, and optionally ``rois``
-    (participants x ``times`` x cortical regions). Returns spatiotemporal ``clusters`` (BH across
-    bands), window ``maps`` with each parcel's cluster p (BH over parcels within band), window
-    ``rois`` (BH over bands and cortical regions) and, from ``rois``, ``roi_curves``.
+    Each band holds participant effects: ``regions`` (participants x ``times`` x 360) and their
+    averages over ``FEEDBACK_SCALAR_WINDOW_S``, ``region_window`` and ``roi_window``. Returns
+    spatiotemporal ``clusters`` (BH across bands), window ``maps`` with each parcel's cluster p (BH
+    over parcels within band) and window ``rois`` (BH over bands and cortical regions).
     """
     cluster_list: list[dict[str, Any]] = []
     frames: dict[str, list[pd.DataFrame]] = defaultdict(list)
-    window = {"window_start_s": window_s[0], "window_end_s": window_s[1]}
+    start_s, end_s = const.FEEDBACK_SCALAR_WINDOW_S
+    rois = list(rois_360(sources, frontal_theta=True))
     for band, effect in by_band.items():
-        head = {"band": band, **prefix}
+        head = {"band": band, "test_name": test_name}
         cluster_list += cluster_rows(
             effect["regions"],
             times,
@@ -84,25 +78,22 @@ def regional_effect_tables(
             adjacency=adj_360,
             space_labels=sources,
         )
+        head |= {"window_start_s": start_s, "window_end_s": end_s}
         regions = one_sample_table(
-            effect["region_window"], sources, {**head, **window}, mean_col, "region_name"
+            effect["region_window"], sources, head, "mean_val", "region_name"
         )
         frames["maps"].append(regions.assign(roi_group=_region_roi_groups(sources)))
         frames["rois"].append(
-            one_sample_table(effect["roi_window"], rois, {**head, **window}, mean_col, "roi_group")
+            one_sample_table(effect["roi_window"], rois, head, "mean_val", "roi_group")
         )
-        if "rois" in effect:
-            frames["roi_curves"] += [
-                curve_table(effect["rois"][..., i], times, {**head, "roi_group": roi}, mean_col)
-                for i, roi in enumerate(rois)
-            ]
-    tables = {name: pd.concat(parts, ignore_index=True) for name, parts in frames.items()}
-    clusters = pd.DataFrame(cluster_list).rename(columns={"mean_diff": mean_col})
-    tables["clusters"] = adjust_p(clusters, unit=["band"], p_col="p_cluster")
-    maps = adjust_p(tables["maps"], ["band"])
-    tables["maps"] = attach_cluster_p(maps, tables["clusters"], "region_name", ["band"])
-    tables["rois"] = adjust_p(tables["rois"])
-    return tables
+    clusters = pd.DataFrame(cluster_list).rename(columns={"mean_diff": "mean_val"})
+    clusters = adjust_p(clusters, unit=["band"], p_col="p_cluster")
+    maps = adjust_p(pd.concat(frames["maps"], ignore_index=True), ["band"])
+    return {
+        "maps": attach_cluster_p(maps, clusters, "region_name", ["band"]),
+        "rois": adjust_p(pd.concat(frames["rois"], ignore_index=True)),
+        "clusters": clusters,
+    }
 
 
 def log_run_baselines(
@@ -358,17 +349,9 @@ def feedback_tables(
         head |= {"window_start_s": window_s[0], "window_end_s": window_s[1]}
         table = one_sample_table(values, const.SENTINEL_NAMES, head, "mean_val", "sentinel")
         parts["sentinel_feedback_summary"].append(adjust_p(table))
-        tables = regional_effect_tables(
-            {band: data[name] for band, data in by_band.items()},
-            times[cluster],
-            window_s,
-            {"test_name": name},
-            "mean_val",
-            sources,
-            list(rois_360(sources, frontal_theta=True)),
-            adj_360,
-            seed_seq,
-            n_jobs,
+        effects = {band: data[name] for band, data in by_band.items()}
+        tables = _feedback_region_tables(
+            effects, times[cluster], name, sources, adj_360, seed_seq, n_jobs
         )
         for key, frame in tables.items():
             parts[f"regional_feedback_{key}"].append(frame)
@@ -378,110 +361,10 @@ def feedback_tables(
     return out
 
 
-def _decisive_unsettled_trials(
-    trials: pd.DataFrame, behavior_by_run: Mapping[tuple[str, int], pd.DataFrame]
-) -> tuple[np.ndarray, np.ndarray, int]:
-    """Slow trials pressed before the decisive token: rows, token time from press (s).
-
-    The third value counts the Slow trials pressed after it, which are left out.
-    """
-    joined = join_stage1_token_times(trials, behavior_by_run)
-    usable = (
-        trials.eval(const.ELIGIBLE_QUERY).to_numpy(dtype=bool)
-        & trials["condition"].eq(const.SLOW_CONDITION).to_numpy(dtype=bool)
-        & trials["design_time_alignment_valid"].astype(bool).to_numpy(dtype=bool)
-        & (~trials["token_log_short"].astype(bool)).to_numpy(dtype=bool)
-        & trials["isCorrect"].notna().to_numpy(dtype=bool)
-        & (trials["dt_ms"].to_numpy(dtype=float) > 0)
-        & trials["spd"].notna().to_numpy(dtype=bool)
-        & joined["tTime"].notna().to_numpy(dtype=bool)
-        & np.isfinite(joined["tEnterTarget"].to_numpy(dtype=float))
-    )
-    rows = np.flatnonzero(usable)
-    from_press = np.array(
-        [
-            (row.tTime[decisive_token_index(parse_token_directions(row.token_directions)) - 1])
-            - row.tEnterTarget
-            for row in joined.iloc[rows].itertuples()
-        ],
-        dtype=float,
-    )
-    unsettled = from_press > 0.0
-    return rows[unsettled], from_press[unsettled] / 1000.0, int((~unsettled).sum())
-
-
-def subject_decisive_prep(
-    trials: pd.DataFrame,
-    times: np.ndarray,
-    sentinels: Mapping[str, np.ndarray],
-    behavior_by_run: Mapping[tuple[str, int], pd.DataFrame],
-) -> dict[str, Any]:
-    """Trials, sample times and design of Slow errors against correct around the decisive token.
-
-    ``counts`` holds the numbers of trials and whether both outcomes reach the minimum.
-    """
-    start, end = const.DECISIVE_TOKEN_WINDOW_S
-    step = float(np.median(np.diff(times)))
-    grid = np.round(start + np.arange(round((end - start) / step) + 1) * step, 6)
-    window = window_mask(grid, const.DECISIVE_TOKEN_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
-    rows, token_s, settled = _decisive_unsettled_trials(trials, behavior_by_run)
-    sampling = {
-        "start_s": times[0],
-        "step_s": step,
-        "wanted_s": grid[None, :] + token_s[:, None],
-        "edge": const.WINDOW_TOL_S / step,
-    }
-    used = trials.iloc[rows]
-    is_error = (~used["isCorrect"].astype(bool)).to_numpy(dtype=float)
-    eye = [nearest_samples(sentinels[name][rows], **sampling) for name in ("veog", "heog")]
-    eye_power = _root_mean_square(eye, window)
-    recorded = np.isfinite(eye_power).all(axis=1)
-    n_error = int((is_error[recorded] == 1).sum())
-    n_correct = int((is_error[recorded] == 0).sum())
-    log_dt = np.log(used["dt_ms"].to_numpy(dtype=float) / 1000.0)
-    spd = used["spd"].to_numpy(dtype=float)
-    return {
-        "times": grid,
-        "window": window,
-        "rows": rows,
-        "sampling": sampling,
-        "design": np.column_stack([is_error, spd, log_dt, eye_power]),
-        "counts": {
-            "usable": min(n_error, n_correct) >= const.DECISIVE_TOKEN_MIN_TRIALS,
-            "n_err": n_error,
-            "n_cor": n_correct,
-            "settled_excluded": settled,
-        },
-    }
-
-
-def subject_decisive_band(
-    power: np.ndarray, prep: Mapping[str, Any], rois: Mapping[str, np.ndarray]
-) -> dict[str, np.ndarray]:
-    """One participant and band's Slow error minus correct around the decisive token."""
-    at_press = np.swapaxes(power[prep["rows"]], 1, 2)
-    regions = nearest_samples(at_press, **prep["sampling"])
-    roi_power = roi_means(regions, rois)
-    values = {
-        "regions": regions,
-        "rois": roi_power,
-        "region_window": finite_mean(regions[:, prep["window"]], axis=1),
-        "roi_window": finite_mean(roi_power[:, prep["window"]], axis=1),
-    }
-    min_grp = const.DECISIVE_TOKEN_MIN_TRIALS
-    return {
-        name: ols_beta(arr, prep["design"], min_grp=min_grp).astype(np.float32)
-        for name, arr in values.items()
-    }
-
-
 __all__ = [
     "log_run_baselines",
     "feedback_tables",
-    "regional_effect_tables",
     "rois_360",
-    "subject_decisive_band",
-    "subject_decisive_prep",
     "subject_feedback_band",
     "subject_feedback_prep",
     "tonic_baseline_tables",

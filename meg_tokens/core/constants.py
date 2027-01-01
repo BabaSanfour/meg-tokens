@@ -415,7 +415,6 @@ COMMIT_LATENTS: Final[dict[str, tuple[str, str]]] = {
 FAMILYWISE_AUC_SEED: Final[int] = 20261659
 TONIC_SEED: Final[int] = 20261809
 FEEDBACK_SEED: Final[int] = 20262009
-DECISIVE_TOKEN_SEED: Final[int] = 20262069
 OPERCULUM_CONTROL_STEMS: Final[tuple[str, ...]] = ("FOP4", "FOP5")
 REGIONAL_ROI_STEMS: Final[dict[str, tuple[str, ...]]] = {
     **PLANNED_ROI_STEMS,
@@ -432,9 +431,6 @@ FEEDBACK_CURVE_WINDOW_S: Final[tuple[float, float]] = (-0.5, 1.0)
 # Components of the feedback figure: in theta, alpha and beta, the replicated component with the
 # most consistent error - correct difference (mean / SD over participants).
 FEEDBACK_COMPONENTS: Final[tuple[tuple[str, int], ...]] = (("theta", 4), ("alpha", 2), ("beta", 3))
-DECISIVE_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-1.0, 1.0)
-DECISIVE_TOKEN_SCALAR_WINDOW_S: Final[tuple[float, float]] = (0.0, 0.5)
-DECISIVE_TOKEN_MIN_TRIALS: Final[int] = 10
 # Eye-movement (EOG) and occipital-rim muscle signals kept next to the source power.
 SENTINEL_EOG_BAND_HZ: Final[tuple[float, float]] = (1.0, 40.0)
 SENTINEL_RIM_BANDS_HZ: Final[dict[str, tuple[float, float]]] = {

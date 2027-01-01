@@ -227,7 +227,7 @@ def _load_subject_inputs(subject: str, ctx: _SubjectContext) -> dict[str, Any]:
             beh, subject, [trials[lk] for lk in power_locks], const.TASK_CONDITIONS
         )
         if ctx.shift_s
-        else read_stage1_behavior(beh, subject, [trials["enter"]], (const.SLOW_CONDITION,))
+        else None
     )
     sent_path = StateSpaceLayout(ctx.sentinels_root).sentinels(subject=subject, stream=cfg.stream)
     return {
@@ -269,7 +269,7 @@ def _prepare_lock_context(
     sides = lateralization.trial_sides(
         tr.iloc[rows], dec_times[keep], press_s, evidence=lock != "feedback"
     )
-    fb_prep = dec_prep = None
+    fb_prep = None
     if lock == "feedback":
         spd = (
             spd_at_shift(tr, inputs["beh_by_run"], shift_s=ctx.shift_s)
@@ -280,11 +280,6 @@ def _prepare_lock_context(
         fb_prep = regional.subject_feedback_prep(tr, dec_times, s_fb, spd, shift_s=ctx.shift_s)
         acc["times"]["feedback_curve"] = fb_prep["times"]
         acc["feedback_sentinels"] = fb_prep["sentinels"]
-    if lock == "enter" and not ctx.shift_s:
-        s_en = read_sentinel_signals(inputs["sent_path"], "enter", tr["trial_id"].astype(str))
-        dec_prep = regional.subject_decisive_prep(tr, dec_times, s_en, inputs["beh_by_run"])
-        acc["times"]["decisive"] = dec_prep["times"]
-        acc["decisive_counts"] = dec_prep["counts"]
     meta = tr.query(const.SLOPE_TRIAL_QUERY) if fit_level else None
     return {
         "tr": tr,
@@ -304,7 +299,6 @@ def _prepare_lock_context(
             else None
         ),
         "fb_prep": fb_prep,
-        "dec_prep": dec_prep,
     }
 
 
@@ -316,17 +310,12 @@ def _subject_band_regional(
     ctx: _SubjectContext,
     acc: dict[str, Any],
 ) -> None:
-    """One band's feedback and decisive-token effects for one participant."""
+    """One band's feedback effects for one participant."""
     if lock == "feedback":
         basis = ctx.feedback_basis.get(band) if ctx.feedback_basis else None
         acc["feedback"][band] = regional.subject_feedback_band(
             power, lk["fb_prep"], ctx.rois_fb, basis
         )
-    if lock == "enter" and not ctx.shift_s:
-        if lk["dec_prep"]["counts"]["usable"]:
-            acc["decisive"][band] = regional.subject_decisive_band(
-                power, lk["dec_prep"], lk["rois_enter"]
-            )
 
 
 def _subject_band_power(
@@ -415,7 +404,6 @@ def _subject_lock_power(
     dec_times = info["times"][:: const.LATERALIZATION_DECIMATE_FACTOR]
     lk = _prepare_lock_context(lock, dec_times, inputs, ctx, acc)
     lk["motor"] = {name: ctx.rois[name] for name in const.MOTOR_BETA_ROIS}
-    lk["rois_enter"] = {k: v for k, v in ctx.rois_fb.items() if k != "frontal_theta"}
     band_pos = index_by_name(info["bands"])
     cortex = ~np.isin(info["sources"], VOLUME_LABELS)
     lk["pc"] = lk["pc_dropped"] = lk["pc_bands"] = lk["window"] = None
@@ -487,8 +475,6 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "slopes": {},
         "feedback": {},
         "feedback_sentinels": {},
-        "decisive": {},
-        "decisive_counts": {},
         "dropped_trials": [],
         "targets": [],
         "evidence_scores": [],
@@ -510,8 +496,6 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "targets": target_table,
         "feedback": acc["feedback"],
         "feedback_sentinels": acc["feedback_sentinels"],
-        "decisive": acc["decisive"],
-        "decisive_counts": acc["decisive_counts"],
         "dropped_trials": acc["dropped_trials"],
     }
 
@@ -941,32 +925,6 @@ def _cell_separation_and_regional(
         emitter.emit("feedback", f"{name}.tsv", df)
 
 
-def _cell_decisive(
-    ctx: _CellContext, results: list[dict[str, Any]], emitter: _TableEmitter
-) -> None:
-    """Emit the decisive-token Slow-error tables."""
-    times = results[0]["times"]
-    counts = [{"subject": sub, **res["decisive_counts"]} for sub, res in zip(ctx.subjects, results)]
-    emitter.emit("decisive_token", "decisive_token_trial_counts.tsv", pd.DataFrame(counts))
-    usable = [res for res in results if res["decisive"]]
-    if not usable:
-        return
-    error_tables = regional.regional_effect_tables(
-        _stack_results(usable, "decisive"),
-        times=times["decisive"],
-        window_s=const.DECISIVE_TOKEN_SCALAR_WINDOW_S,
-        prefix={"contrast": "error_minus_correct"},
-        mean_col="mean_diff_db",
-        sources=ctx.sources,
-        rois=list(regional.rois_360(ctx.sources)),
-        adj_360=ctx.adj_360,
-        seed_seq=np.random.SeedSequence(const.DECISIVE_TOKEN_SEED),
-        n_jobs=ctx.workers,
-    )
-    for key, df in error_tables.items():
-        emitter.emit("decisive_token", f"decisive_token_slow_errors_{key}.tsv", df)
-
-
 def _emit_dropped_trials(results: list[dict[str, Any]], emitter: _TableEmitter) -> dict[str, Any]:
     dropped_df = pd.DataFrame([row for res in results for row in res["dropped_trials"]])
     emitter.emit("decimation", "dropped_trial_bands.tsv", dropped_df)
@@ -1043,8 +1001,6 @@ def _run_cell(
         results,
         emitter,
     )
-    if not ctx.shift_s:
-        _cell_decisive(ctx, results, emitter)
     return emitter.outputs, {
         "n_replicated": sum(len(v) for v in gates["replicated"].values()),
         "n_primary_by_label": primary["candidate_label"].value_counts().to_dict(),
@@ -1118,7 +1074,6 @@ def run_state_space_analysis(
                         "familywise_auc": const.FAMILYWISE_AUC_SEED,
                         "tonic": const.TONIC_SEED,
                         "feedback": const.FEEDBACK_SEED,
-                        "decisive_token": const.DECISIVE_TOKEN_SEED,
                     },
                     **health,
                 },
