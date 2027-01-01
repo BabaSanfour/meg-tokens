@@ -720,10 +720,10 @@ def _cell_lateralization(
     emitter.emit("lateralization", "pre_commitment_rois.tsv", level_rois)
     emitter.emit("lateralization", "pre_commitment_pairs.tsv", level_pairs)
     pc_lat = _stack_results(results, "pc_lat") if ctx.full else None
-    # The "choice" naming test uses both locks in full; the second table the time up to commitment.
+    # The "choice" naming test uses both locks up to the press; the second table stops at commitment.
     alignments = {}
     for name, lock, samples in (
-        ("", "decision+enter", dict.fromkeys(const.LEVEL_LOCKS, slice(None))),
+        ("", "decision+enter", {lock: keep[lock] for lock in const.LEVEL_LOCKS}),
         ("_pre_commitment", "decision", {"decision": times["decision"] <= 0}),
     ):
         roi_curves, pc_curves = lateralization.alignment_curves(
