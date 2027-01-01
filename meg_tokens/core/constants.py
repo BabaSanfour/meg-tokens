@@ -428,7 +428,10 @@ FRONTAL_THETA_ROI_STEMS: Final[tuple[str, ...]] = (
 )
 FEEDBACK_CLUSTER_WINDOW_S: Final[tuple[float, float]] = (0.0, 1.0)
 FEEDBACK_SCALAR_WINDOW_S: Final[tuple[float, float]] = (0.2, 0.7)
-FEEDBACK_CURVE_WINDOW_S: Final[tuple[float, float]] = (-0.5, 1.5)
+FEEDBACK_CURVE_WINDOW_S: Final[tuple[float, float]] = (-0.5, 1.0)
+# Components of the feedback figure: in theta, alpha and beta, the replicated component with the
+# most consistent error - correct difference (mean / SD over participants).
+FEEDBACK_COMPONENTS: Final[tuple[tuple[str, int], ...]] = (("theta", 4), ("alpha", 2), ("beta", 3))
 DECISIVE_TOKEN_WINDOW_S: Final[tuple[float, float]] = (-1.0, 1.0)
 DECISIVE_TOKEN_SCALAR_WINDOW_S: Final[tuple[float, float]] = (0.0, 0.5)
 DECISIVE_TOKEN_MIN_TRIALS: Final[int] = 10

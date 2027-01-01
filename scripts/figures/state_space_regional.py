@@ -1,11 +1,10 @@
-"""State-space figures for feedback and decisive tokens."""
+"""State-space figures for decisive tokens."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
 
-from coco_pipe.viz.base import plot_line
 from coco_pipe.viz.surface import CORTICAL_VIEWS
 import matplotlib.pyplot as plt
 import numpy as np
@@ -61,108 +60,6 @@ def _roi_curves_by_band(
         if col == 0:
             ax.set_ylabel(ylabel)
             ax.legend(ncol=2)
-
-
-def _feedback_components_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list[Path]:
-    """Error and correct scores of the replicated components, and their frontal-theta match."""
-    curves = ss_plot.load_rows(layout.table("feedback", "pc_error_vs_correct_curves.tsv"))
-    clusters = ss_plot.load_rows(layout.table("feedback", "pc_error_vs_correct_clusters.tsv"))
-    theta = ss_plot.load_rows(layout.table("feedback", "frontal_theta_vs_pc_corr.tsv"))
-    pcs = ss_plot.replicated_pairs(naming)
-    with style.meg_style():
-        n_cols = max(2, len(pcs) + 1)
-        fig, axes = plt.subplots(1, n_cols, figsize=(7.2, 2.2), gridspec_kw={"wspace": 0.38})
-        for col, (band, comp) in enumerate(pcs):
-            ax = axes[col]
-            for outcome in ("error", "correct"):
-                rows = ss_plot.filter_rows(
-                    curves, band=band, component=comp, condition_label=outcome
-                ).sort_values("time_s")
-                plot_line(
-                    rows["time_s"],
-                    rows["mean_score"],
-                    rows["within_ci95_half"],
-                    band_alpha=style.CI_BAND_ALPHA,
-                    ax=ax,
-                    color=style.OUTCOME_COLORS[outcome],
-                    linewidth=1.1,
-                    label=outcome.capitalize() if col == 0 else None,
-                )
-            ax.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
-            ss_plot.draw_cluster_bars(
-                ax,
-                ss_plot.filter_rows(clusters, band=band, component=comp),
-                {"error_minus_correct": style.OUTCOME_COLORS["error"]},
-            )
-            ax.set(
-                title=ss_plot.component_label(naming, band, comp)[0],
-                xlabel="Time from feedback (s)",
-            )
-            if col == 0:
-                ax.set_ylabel("Score (a.u.)")
-                ax.legend()
-                style.letter(ax, "a")
-        ax_theta = axes[-1]
-        if not theta.empty:
-            labels = [
-                ss_plot.component_name(r.pc_band, int(r.component)) for r in theta.itertuples()
-            ]
-            ss_plot.plot_forest(ax_theta, theta, labels, "mean_r")
-        ax_theta.set(xlabel="r with frontal θ", title="Frontal θ alignment")
-        style.letter(ax_theta, "b")
-        return list(style.save_panel(fig, out, "feedback_components"))
-
-
-def _feedback_rois_figure(layout: Layout, out: Path) -> list[Path]:
-    """Error minus correct in the cortical regions, and the sentinel feedback effects."""
-    error = {"test_name": "error_minus_correct"}
-    curves = ss_plot.load_rows(
-        layout.table("feedback", "regional_feedback_roi_curves.tsv"), **error
-    )
-    rois = ss_plot.load_rows(layout.table("feedback", "regional_feedback_rois.tsv"), **error)
-    sentinels = ss_plot.load_rows(layout.table("feedback", "sentinel_feedback_summary.tsv"))
-    effect_label = "EOG-adjusted Error − Correct (dB)"
-    with style.meg_style():
-        fig = plt.figure(figsize=(7.2, 4.4))
-        gs = fig.add_gridspec(2, 2, height_ratios=[1.05, 1.15], hspace=0.55, wspace=0.45)
-        feedback_rois = ("frontal_theta", *const.REGIONAL_ROI_STEMS)
-        _roi_curves_by_band(
-            fig, gs[0, :], curves, "mean_val", feedback_rois, "Time from feedback (s)", effect_label
-        )
-        style.letter(fig.axes[0], "a")
-        ax_rois = fig.add_subplot(gs[1, 0])
-        ss_plot.plot_forest(ax_rois, rois, _band_roi_labels(rois), "mean_val")
-        ax_rois.set_xlabel(effect_label)
-        style.letter(ax_rois, "b")
-        ax_sentinels = fig.add_subplot(gs[1, 1])
-        labels = [
-            f"{style.SENTINEL_LABELS[r.sentinel]} ({style.FEEDBACK_TEST_LABELS[r.test_name]})"
-            for r in sentinels.itertuples()
-        ]
-        ss_plot.plot_forest(ax_sentinels, sentinels, labels, "mean_val")
-        ax_sentinels.set_xlabel("Sentinel feedback effect")
-        style.letter(ax_sentinels, "c")
-        return list(style.save_panel(fig, out, "feedback_planned_rois"))
-
-
-def feedback_figures(
-    layout: Layout, naming: pd.DataFrame, out: Path, surfaces, sources
-) -> list[Path]:
-    """Feedback component curves, eye-movement-adjusted cortical maps, regions and sentinels."""
-    written = _feedback_components_figure(layout, naming, out)
-    maps = ss_plot.load_rows(layout.table("feedback", "regional_feedback_maps.tsv"))
-    groups = {
-        f"{style.BAND_SYMBOLS[band]}\n{label}": {"band": band, "test_name": test}
-        for band in const.BAND_NAMES
-        for test, label in style.FEEDBACK_TEST_LABELS.items()
-    }
-    rows = ss_plot.cluster_map_rows(maps, "region_name", "mean_val", groups)
-    written += list(
-        surface.save_surface_map(
-            out, "feedback_regional_maps", rows, surfaces, sources, "Feedback effect (dB)"
-        )
-    )
-    return written + _feedback_rois_figure(layout, out)
 
 
 def _map_forest_curves_figure(
@@ -226,13 +123,9 @@ def decisive_token_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
     )
 
 
-def render_regional_figures(
-    layout: Layout, naming: pd.DataFrame, out: Path, surfaces, sources
-) -> list[Path]:
-    """Render feedback and decisive-token figures."""
+def render_regional_figures(layout: Layout, out: Path, surfaces, sources) -> list[Path]:
+    """Render decisive-token figures."""
     written: list[Path] = []
-    if layout.table("feedback", "regional_feedback_maps.tsv").exists():
-        written += feedback_figures(layout, naming, out, surfaces, sources)
     if layout.table("decisive_token", "decisive_token_slow_errors_maps.tsv").exists():
         written += decisive_token_figure(layout, out, surfaces, sources)
     return written

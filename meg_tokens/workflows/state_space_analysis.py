@@ -953,8 +953,7 @@ def _cell_decisive(
         return
     error_tables = regional.regional_effect_tables(
         _stack_results(usable, "decisive"),
-        region_times=times["decisive"],
-        roi_times=times["decisive"],
+        times=times["decisive"],
         window_s=const.DECISIVE_TOKEN_SCALAR_WINDOW_S,
         prefix={"contrast": "error_minus_correct"},
         mean_col="mean_diff_db",

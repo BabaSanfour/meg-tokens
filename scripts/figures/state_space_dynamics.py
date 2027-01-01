@@ -25,14 +25,22 @@ from meg_tokens.reports import state_space as ss_plot, style, surface
 PATH_EVENT_MARKERS = {"s": "First token", "o": "Commitment", "D": "Press"}
 
 
-def _draw_paths(ax, paths: np.ndarray, colors, events, names: Sequence[str], **options) -> None:
-    """Paths (levels x sides x samples x components) with a marker at the sample of each event."""
-    labels = [(level, side) for level in colors for side in const.SIDE_LABELS]
+def _draw_paths(
+    ax,
+    paths: np.ndarray,
+    colors,
+    events,
+    names: Sequence[str],
+    lines=style.SIDE_LINESTYLES,
+    **options,
+) -> None:
+    """Paths (levels x ``lines`` x samples x components) with a marker at the sample of each event."""
+    labels = [(level, line) for level in colors for line in lines]
     plot_trajectory(
         paths.reshape(len(labels), *paths.shape[2:]),
-        labels=[f"{level}-{side}" for level, side in labels],
-        color_map={f"{level}-{side}": colors[level] for level, side in labels},
-        linestyle_map={f"{level}-{side}": style.SIDE_LINESTYLES[side] for level, side in labels},
+        labels=[f"{level}-{line}" for level, line in labels],
+        color_map={f"{level}-{line}": colors[level] for level, line in labels},
+        linestyle_map={f"{level}-{line}": lines[line] for level, line in labels},
         show_markers=False,
         markers=events,
         markersize=5,
@@ -44,17 +52,44 @@ def _draw_paths(ax, paths: np.ndarray, colors, events, names: Sequence[str], **o
         ax=ax,
         **options,
     )
-    _draw_first_token(ax, *np.zeros((paths.shape[-1], 1)))
+    _draw_start(ax, *np.zeros((paths.shape[-1], 1)))
 
 
-def _draw_first_token(ax, *point) -> None:
-    """Square behind the paths, so that a path ending near its start stays visible."""
+def _draw_path_box(fig, position, paths: np.ndarray, colors, events, names, pads, **options):
+    """3D panel of ``paths`` with its floor at zero; returns its axes."""
+    box = fig.add_axes(position, projection="3d", computed_zorder=False)
+    for axis in (box.xaxis, box.yaxis, box.zaxis):
+        axis.set_pane_color(style.BOX_WALL_COLOR)
+    box.set_proj_type("ortho")
+    low, high = 1.03 * paths.min(axis=(0, 1, 2)), 1.03 * paths.max(axis=(0, 1, 2))
+    limits = dict(zip(("xlim", "ylim", "zlim"), zip(low, high), strict=True))
+    _draw_paths(box, paths, colors, events, names, plane_z=0.0, axes_kws=limits, **options)
+    box.grid(False)
+    box.tick_params(pad=-2)
+    for axis, pad in zip((box.xaxis, box.yaxis, box.zaxis), pads, strict=True):
+        axis.labelpad = pad
+        axis.set_major_locator(MaxNLocator(4, steps=[1, 2, 5, 10]))
+    for artist in box.get_children():
+        artist.set_clip_on(False)
+    return box
+
+
+def _draw_start(ax, *point) -> None:
+    """Square at the start, behind the paths, so that a path ending near its start stays visible."""
     ax.plot(*point, "s", ms=5, color=style.INK, zorder=1.5, clip_on=False)
 
 
-def _draw_path_key(fig, color: str, events, loc: str, levels=()) -> None:
-    """One-row key: ``levels``, the sides and their difference in ``color``, and the events."""
-    lines = {**style.SIDE_LINESTYLES, "side separation": style.SIDE_DIFFERENCE_LINESTYLE}
+def _draw_path_key(
+    fig,
+    color: str,
+    events,
+    loc: str,
+    levels=(),
+    lines=style.SIDE_LINESTYLES,
+    measure="side separation",
+) -> None:
+    """One-row key: ``levels``, ``lines`` and their difference ``measure`` in ``color``, and events."""
+    lines = {**lines, measure: style.DIFFERENCE_LINESTYLE}
     handles = [
         *levels,
         *(
@@ -76,6 +111,14 @@ def _draw_path_key(fig, color: str, events, loc: str, levels=()) -> None:
     )
 
 
+def _level_key(colors) -> list[Line2D]:
+    """Key entries of the coloured levels."""
+    return [
+        Line2D([], [], color=color, label=level.capitalize(), lw=style.PATH_LINE_WIDTH)
+        for level, color in colors.items()
+    ]
+
+
 def _path_tables(layout: Layout, naming, grouping: str):
     """Curves and clusters of ``grouping``, its components, and their axis names."""
     curves, clusters = (
@@ -89,10 +132,10 @@ def _path_tables(layout: Layout, naming, grouping: str):
     return curves, clusters, components, names
 
 
-def _draw_side_difference(
-    ax, curves, clusters, band: str, component: int, colors, events=None
+def _draw_difference(
+    ax, curves, clusters, band: str, component: int, colors, events=None, measure="side separation"
 ) -> None:
-    """Right - Left of a component against time by level, with the clusters against zero.
+    """Difference ``measure`` of a component against time by level, with the clusters against zero.
 
     ``events`` maps a marker to the sample where it is drawn.
     """
@@ -105,7 +148,7 @@ def _draw_side_difference(
             "time_s",
             "mean_diff",
             color=color,
-            linestyle=style.SIDE_DIFFERENCE_LINESTYLE,
+            linestyle=style.DIFFERENCE_LINESTYLE,
             linewidth=style.PATH_LINE_WIDTH,
             markers=events,
             markersize=5,
@@ -115,7 +158,7 @@ def _draw_side_difference(
     bars = ss_plot.filter_rows(clusters, **terms).rename(columns={"level": "contrast"})
     ss_plot.draw_cluster_bars(ax, bars, dict(reversed(colors.items())))
     ax.yaxis.set_major_locator(MaxNLocator(8, steps=[1, 2, 5, 10]))
-    ax.set_ylabel(f"{ss_plot.component_name(band, component)} side separation (a.u.)")
+    ax.set_ylabel(f"{ss_plot.component_name(band, component)} {measure} (a.u.)")
 
 
 def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors):
@@ -135,36 +178,24 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
     with style.meg_style():
         fig = plt.figure(figsize=size, layout="none")
         to_press = {"o": commitment, "D": press}
-        box = fig.add_axes((0.04, 0.285, 0.6, 0.652), projection="3d", computed_zorder=False)
-        for axis in (box.xaxis, box.yaxis, box.zaxis):
-            axis.set_pane_color(style.BOX_WALL_COLOR)
-        box.set_proj_type("ortho")
-        low, high = 1.03 * paths.min(axis=(0, 1, 2)), 1.03 * paths.max(axis=(0, 1, 2))
-        _draw_paths(
-            box,
+        box = _draw_path_box(
+            fig,
+            (0.04, 0.285, 0.6, 0.652),
             paths,
             colors,
             to_press,
             names,
-            plane_z=0.0,
+            (-6, -5, -7),
             view=(38, -110),
             box_aspect=(1.6, 1.6, 1.15),
             zoom=1.1,
-            axes_kws=dict(zip(("xlim", "ylim", "zlim"), zip(low, high), strict=True)),
         )
         # Average path up to estimated commitment, as a straight line from the first token.
         reach = np.array([0.0, box.get_xlim()[1]])
         line = stored["choice_per_urgency"][grouping] * reach
         box.plot(reach, line, 0 * reach, color=style.INK_MUTED, lw=0.7, zorder=1)
-        box.grid(False)
-        box.tick_params(pad=-2)
-        for axis, pad in zip((box.xaxis, box.yaxis, box.zaxis), (-6, -5, -7), strict=True):
-            axis.labelpad = pad
-            axis.set_major_locator(MaxNLocator(4, steps=[1, 2, 5, 10]))
         # A number at the front corner would touch the first one of the "urgency" axis.
         box.set_yticks((-6, -4, -2, 0))
-        for artist in box.get_children():
-            artist.set_clip_on(False)
         flat = [fig.add_axes((0.76, bottom, 0.21, 0.22)) for bottom in (0.7, 0.379)]
         for ax, axis, events in zip(flat, (1, 2), ({"o": commitment}, to_press), strict=True):
             shown = paths[:, :, : max(events.values()) + 1][..., [0, axis]]
@@ -174,8 +205,8 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             ax.yaxis.set_label_coords(-0.2, 0.5)
         lower = [fig.add_axes((left, 0.064, 0.365, 0.197)) for left in (0.075, 0.58)]
         for ax, (band, component) in zip(lower, components[1:], strict=True):
-            _draw_side_difference(ax, curves, clusters, band, component, colors, to_press)
-            _draw_first_token(ax, times[0], 0)
+            _draw_difference(ax, curves, clusters, band, component, colors, to_press)
+            _draw_start(ax, times[0], 0)
             plot_references(ax, 0.0, style=style.EVENT_LINE)
             ax.set(
                 xlim=(times[0] - 0.02, times[-1] + 0.02),
@@ -189,11 +220,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             ("d", 0.01, 0.273), ("e", 0.535, 0.273),
         ):  # fmt: skip
             fig.text(x, y, text, fontweight="bold")
-        levels = [
-            Line2D([], [], color=color, label=level.capitalize(), lw=style.PATH_LINE_WIDTH)
-            for level, color in colors.items()
-        ]
-        _draw_path_key(fig, style.INK, PATH_EVENT_MARKERS, "upper center", levels)
+        _draw_path_key(fig, style.INK, PATH_EVENT_MARKERS, "upper center", _level_key(colors))
         return style.save_panel(fig, out, f"trajectory_{grouping}")
 
 
@@ -218,7 +245,7 @@ def after_press_figure(layout: Layout, naming, out: Path):
         _draw_paths(ax, paths[:, :, press:], colors, {"D": 0, "^": -1}, names[::2])
         plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
         for ax, (band, component) in zip(lower, components[1:], strict=True):
-            _draw_side_difference(ax, curves, clusters, band, component, colors)
+            _draw_difference(ax, curves, clusters, band, component, colors)
             ax.set_xlabel("Time from press (s)")
         for ax, text in zip(axes[0], "abc", strict=True):
             ax.yaxis.set_major_locator(MaxNLocator(5, steps=[1, 2, 5, 10]))
@@ -227,7 +254,71 @@ def after_press_figure(layout: Layout, naming, out: Path):
         return style.save_panel(fig, out, "trajectory_after_press")
 
 
-# Regions with their own curve, from the back of the cortex to the front.
+def feedback_figure(layout: Layout, naming, out: Path):
+    """Error and correct trials after feedback, in Fast and Slow.
+
+    (a) Paths of the three components from feedback to 1 s after it; (b-d) error - correct of each
+    component around feedback, with the clusters against zero.
+    """
+    paths, curves, clusters = (
+        ss_plot.load_rows(layout.table("feedback", f"pc_error_vs_correct_{name}.tsv"))
+        for name in ("paths", "curves", "clusters")
+    )
+    if paths.empty:
+        return []
+    components, colors = list(const.FEEDBACK_COMPONENTS), style.SPEED_COLORS
+    names = [f"{ss_plot.component_label(naming, *pc)[0]} (a.u.)" for pc in components]
+    wide = paths.pivot(
+        index=["level", "outcome", "time_s"], columns=["band", "component"], values="mean_score"
+    )[components]
+    shown = np.stack(
+        [[wide.loc[level, outcome] for outcome in style.OUTCOME_LINESTYLES] for level in colors]
+    )
+    times = paths["time_s"].unique()
+    marks = {"^": int(np.abs(times - 0.5).argmin()), "v": times.size - 1}
+    measure = "error − correct"
+    with style.meg_style():
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 5.0), layout="none")
+        _draw_path_box(
+            fig,
+            (0.015, 0.07, 0.56, 0.84),
+            shown,
+            colors,
+            marks,
+            names,
+            (-4, -4, -6),
+            lines=style.OUTCOME_LINESTYLES,
+            view=(54, -50),
+            box_aspect=(1.5, 1.3, 1.1),
+            zoom=1.04,
+        )
+        grid = {"left": 0.72, "right": 0.985, "bottom": 0.095, "top": 0.915, "hspace": 0.14}
+        right = fig.subplots(len(components), 1, sharex=True, gridspec_kw=grid)
+        for ax, text, (band, component) in zip(right, "bcd", components, strict=True):
+            _draw_difference(ax, curves, clusters, band, component, colors, measure=measure)
+            plot_references(ax, 0.0, style=style.EVENT_LINE)
+            ax.yaxis.set_major_locator(MaxNLocator(5, steps=[1, 2, 5, 10]))
+            ax.yaxis.set_label_coords(-0.14, 0.5)
+            fig.text(0.645, ax.get_position().y1, text, fontweight="bold", va="top")
+        fig.text(0.01, grid["top"], "a", fontweight="bold", va="top")
+        ax.set(
+            xlim=const.FEEDBACK_CURVE_WINDOW_S,
+            xticks=(-0.5, 0, 0.5, 1),
+            xlabel="Time from feedback (s)",
+        )
+        events = {"s": "Feedback", "^": "0.5 s", "v": "1 s"}
+        _draw_path_key(
+            fig,
+            style.INK,
+            events,
+            "upper center",
+            _level_key(colors),
+            style.OUTCOME_LINESTYLES,
+            measure,
+        )
+        return style.save_panel(fig, out, "trajectory_feedback")
+
+
 def choice_lateralization_figure(
     layout: Layout,
     out: Path,

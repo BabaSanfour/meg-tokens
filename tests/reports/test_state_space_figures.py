@@ -29,9 +29,7 @@ EXPECTED_PDF_STEMS = {
     "trajectory_after_press",
     "choice_lateralization",
     "commit_power_vs_dt_maps",
-    "feedback_components",
-    "feedback_regional_maps",
-    "feedback_planned_rois",
+    "trajectory_feedback",
     "decisive_token_slow_errors",
 }
 
