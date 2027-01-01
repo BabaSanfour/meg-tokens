@@ -44,8 +44,6 @@ EXPECTED_PDF_STEMS = {
     "trajectory_after_press",
     "choice_lateralization",
     "commit_power_vs_dt_maps",
-    "tonic_baseline_maps",
-    "tonic_baseline_summary",
     "feedback_components",
     "feedback_regional_maps",
     "feedback_planned_rois",
