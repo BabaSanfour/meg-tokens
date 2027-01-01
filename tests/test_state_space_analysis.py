@@ -439,34 +439,35 @@ def _regional_power_fixture_tables(subs: list[str]) -> dict[str, Any]:
     comp = {"beta": np.array([[0.5, 0.5, 0.5, 0.5]])}
     t_in = (rb, comp, {"beta": srcs}, {"beta": [1]}, {("beta", 1): -1.0}, first, adj)
     out.update({f"tonic/{k}": v for k, v in reg.tonic_baseline_tables(*t_in).items()})
-    t_fb, t_dt = np.round(np.linspace(-0.5, 1.5, 21), 4), np.round(np.linspace(-1.0, 0.0, 11), 4)
+    t_fb, t_dt = np.round(np.linspace(-0.5, 1.0, 16), 4), np.round(np.linspace(-1.0, 0.0, 11), 4)
     n_cluster = int(((t_fb >= 0.0) & (t_fb <= 1.0)).sum())
     n_rf, n_re = len(reg.rois_360(srcs, frontal_theta=True)), len(reg.rois_360(srcs))
 
-    def planted(level: float, n_times: int, n_roi_times: int, n_rois: int) -> dict[str, Any]:
+    def planted(level: float, n_times: int, n_rois: int) -> dict[str, Any]:
         """Participant effects at ``level`` plus 0.1 per participant index."""
         spread = level + 0.1 * S
         return {
             "regions": np.broadcast_to(spread[:, None, None], (N_SUB, n_times, 4)),
-            "rois": np.broadcast_to(spread[:, None, None], (N_SUB, n_roi_times, n_rois)),
+            "rois": np.broadcast_to(spread[:, None, None], (N_SUB, n_times, n_rois)),
             "region_window": np.broadcast_to(spread[:, None], (N_SUB, 4)),
             "roi_window": np.broadcast_to(spread[:, None], (N_SUB, n_rois)),
         }
 
     b_fb = {
-        "error_minus_correct": planted(1.5, n_cluster, t_fb.size, n_rf),
-        "beta_spd": planted(0.8, n_cluster, t_fb.size, n_rf),
-        "pc_scores": np.stack([np.ones((N_SUB, t_fb.size, 3)), np.zeros((N_SUB, t_fb.size, 3))], 1),
+        "error_minus_correct": planted(1.5, n_cluster, n_rf),
+        "beta_spd": planted(0.8, n_cluster, n_rf),
+        "pc_scores": np.stack(
+            [np.ones((N_SUB, 2, t_fb.size, 4)), np.zeros((N_SUB, 2, t_fb.size, 4))], 2
+        ),
     }
     fb_s = {
         k: np.full((N_SUB, 4), 0.1) + 0.02 * S[:, None] for k in ("error_minus_correct", "beta_spd")
     }
-    signs = {("beta", c): 1.0 for c in (1, 2, 3)}
-    fb_t = reg.feedback_tables({"beta": b_fb}, fb_s, t_fb, srcs, REPLICATED, signs, adj, "dss")
+    shown = {band: [component] for band, component in C.FEEDBACK_COMPONENTS}
+    fb_t = reg.feedback_tables(dict.fromkeys(shown, b_fb), fb_s, t_fb, srcs, shown, {}, adj, "dss")
     out.update({f"feedback/{k}": v for k, v in fb_t.items()})
     dec_t = reg.regional_effect_tables(
-        {"beta": planted(2.0, t_dt.size, t_dt.size, n_re)},
-        t_dt,
+        {"beta": planted(2.0, t_dt.size, n_re)},
         t_dt,
         C.DECISIVE_TOKEN_SCALAR_WINDOW_S,
         {"contrast": "error_minus_correct"},
@@ -784,6 +785,9 @@ def test_feedback_and_decisive_designs_exact():
         1.5 + 0.8 * spd[is_err == 1].mean(), abs=0.15
     )
     assert np.nanmean(fb["beta_spd"]["regions"]) == pytest.approx(0.8, abs=1e-4)
+    error, correct = np.moveaxis(fb["pc_scores"], 1, 0)
+    assert error.shape == (len(C.TASK_CONDITIONS), prep["times"].size, 1)
+    assert np.allclose(error - correct, 1.5 + 0.8 * spd[is_err == 1].mean(), atol=0.15)
     t_en = np.round(np.linspace(-1.0, 1.0, 201), 4)
     tt = [[200.0 * k for k in range(1, 16)] for _ in range(len(tr))]
     sbeh = {

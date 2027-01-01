@@ -472,8 +472,6 @@ def pc_alignment_table(
     pc_curves: Mapping[tuple[str, str], np.ndarray],
     replicated: Mapping[str, Sequence[int]],
     display_signs: Mapping[tuple[str, int], float],
-    *,
-    lock: str = "decision+enter",
 ) -> pd.DataFrame:
     """Fisher-z Pearson r between each replicated component and each cortical-region curve."""
     rows = []
@@ -497,7 +495,7 @@ def pc_alignment_table(
                         "frame": frame,
                         "pc_band": band,
                         "component": comp,
-                        "lock": lock,
+                        "lock": "decision+enter",
                         "n_subjects": st["n_subjects"],
                         "mean_r": float(np.tanh(st["mean"])),
                         "ci95_low": float(np.tanh(st["ci95_low"])),
