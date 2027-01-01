@@ -179,6 +179,8 @@ SPLIT_HALF_MEDIAN_MIN: Final[float] = 0.80
 SPLIT_HALF_Q05_MIN: Final[float] = 0.60
 
 SCORE_SMOOTH_S: Final[float] = 0.025
+# Seconds from the press; tokens move at different speeds in Fast and Slow after it.
+SEPARATION_WINDOW_S: Final[tuple[float, float]] = (FIT_WINDOW_S[0], 0.0)
 SEPARATION_PAIR_SPECS: Final[tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]] = (
     ("fast_vs_slow", ("fast-right", "fast-left"), ("slow-right", "slow-left")),
     ("right_vs_left", ("fast-right", "slow-right"), ("fast-left", "slow-left")),
