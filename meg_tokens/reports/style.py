@@ -207,10 +207,7 @@ CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "right_minus_left": CHOICE_CONTRAST_COLOR,
     "q5_minus_q1_pooled": "#7a4419",  # brown, distinct from the grey fifths
 }
-OUTCOME_COLORS: Final[Mapping[str, str]] = {"error": "#6e0f2d", "correct": "#0090a8"}
-FIT_LINE_COLOR: Final[str] = "#b2182b"
 ROI_COLORS: Final[Mapping[str, str]] = {
-    "frontal_theta": "#b2182b",
     "M1_S1": "#0072b2",
     "PMd": "#009e73",
     "pre_SMA": "#d55e00",
@@ -234,21 +231,10 @@ ROI_LABELS: Final[Mapping[str, str]] = {
     "anterior_insula": "Anterior insula",
     "visual": "Visual cortex",
     "operculum_control": "Operculum control",
-    "frontal_theta": "Frontal theta",
 }
 LOCK_LABELS: Final[Mapping[str, str]] = {
     "decision": "Commitment",
     "enter": "Press",
-}
-SENTINEL_LABELS: Final[Mapping[str, str]] = {
-    "veog": "Vertical EOG",
-    "heog": "Horizontal EOG",
-    "rim_65_100": "Occipital rim 65–100 Hz",
-    "rim_110_140": "Occipital rim 110–140 Hz",
-}
-FEEDBACK_TEST_LABELS: Final[Mapping[str, str]] = {
-    "error_minus_correct": "Error − Correct",
-    "beta_spd": "Slope on success prob.",
 }
 EVENT_LINE: Final[Mapping[str, Any]] = {"color": INK_MUTED, "linestyle": ":", "linewidth": 0.7}
 COMMIT_TO_PRESS_SPAN: Final[Mapping[str, Any]] = {"color": INK_MUTED, "alpha": 0.15}
@@ -264,7 +250,10 @@ CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "pre_slow_minus_after_press_slow": "Before commitment −\nafter press (Slow)",
 }
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
-SIDE_DIFFERENCE_LINESTYLE: Final = (0, (6.0, 1.4, 1.2, 1.4))  # Right - Left
+OUTCOME_LINESTYLES: Final[Mapping[str, object]] = dict(
+    zip(("error", "correct"), SIDE_LINESTYLES.values(), strict=True)
+)
+DIFFERENCE_LINESTYLE: Final = (0, (6.0, 1.4, 1.2, 1.4))  # difference of two line styles
 PATH_LINE_WIDTH: Final[float] = 1.2
 PATH_BEFORE_PRESS_COLOR: Final[str] = "#c0bae0"  # the Slow colour, paler
 BOX_WALL_COLOR: Final[str] = "#fcfcfb"  # walls of a 3D panel

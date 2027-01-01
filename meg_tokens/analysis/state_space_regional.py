@@ -15,7 +15,6 @@ from meg_tokens.analysis.lateralization import (
     cluster_rows,
     curve_table,
     one_sample_table,
-    pc_alignment_table,
     roi_columns,
     roi_means,
 )
@@ -27,7 +26,6 @@ from meg_tokens.behavior.math.inference import (
     label_permutation_p,
     ols_beta,
     root_mean_square,
-    within_participant_ci95,
 )
 from meg_tokens.behavior.math.probability import decisive_token_index
 from meg_tokens.behavior.schema import parse_token_directions
@@ -50,8 +48,7 @@ def _region_roi_groups(sources: Sequence[str]) -> list[str]:
 
 def regional_effect_tables(
     by_band: Mapping[str, Mapping[str, np.ndarray]],
-    region_times: np.ndarray,
-    roi_times: np.ndarray,
+    times: np.ndarray,
     window_s: tuple[float, float],
     prefix: Mapping[str, Any],
     mean_col: str,
@@ -63,11 +60,11 @@ def regional_effect_tables(
 ) -> dict[str, pd.DataFrame]:
     """Group tables of one regional effect in every band.
 
-    Each band holds participant effects: ``regions`` (participants x ``region_times`` x 360),
-    ``rois`` (participants x ``roi_times`` x cortical regions), and their values over
-    ``window_s``, ``region_window`` and ``roi_window``. Returns spatiotemporal ``clusters`` (BH
-    across bands), window ``maps`` with each parcel's cluster p (BH over parcels within band),
-    window ``rois`` (BH over bands and cortical regions) and ``roi_curves``.
+    Each band holds participant effects: ``regions`` (participants x ``times`` x 360), their
+    values over ``window_s``, ``region_window`` and ``roi_window``, and optionally ``rois``
+    (participants x ``times`` x cortical regions). Returns spatiotemporal ``clusters`` (BH across
+    bands), window ``maps`` with each parcel's cluster p (BH over parcels within band), window
+    ``rois`` (BH over bands and cortical regions) and, from ``rois``, ``roi_curves``.
     """
     cluster_list: list[dict[str, Any]] = []
     frames: dict[str, list[pd.DataFrame]] = defaultdict(list)
@@ -76,7 +73,7 @@ def regional_effect_tables(
         head = {"band": band, **prefix}
         cluster_list += cluster_rows(
             effect["regions"],
-            region_times,
+            times,
             head,
             seed_seq,
             n_jobs,
@@ -90,10 +87,11 @@ def regional_effect_tables(
         frames["rois"].append(
             one_sample_table(effect["roi_window"], rois, {**head, **window}, mean_col, "roi_group")
         )
-        frames["roi_curves"] += [
-            curve_table(effect["rois"][..., i], roi_times, {**head, "roi_group": roi}, mean_col)
-            for i, roi in enumerate(rois)
-        ]
+        if "rois" in effect:
+            frames["roi_curves"] += [
+                curve_table(effect["rois"][..., i], times, {**head, "roi_group": roi}, mean_col)
+                for i, roi in enumerate(rois)
+            ]
     tables = {name: pd.concat(parts, ignore_index=True) for name, parts in frames.items()}
     clusters = pd.DataFrame(cluster_list).rename(columns={"mean_diff": mean_col})
     tables["clusters"] = adjust_p(clusters, unit=["band"], p_col="p_cluster")
@@ -193,11 +191,14 @@ def subject_feedback_prep(
     *,
     shift_s: float = 0.0,
 ) -> dict[str, Any]:
-    """Trial rows and eye-movement-adjusted designs of the feedback effects, and sentinel effects.
+    """Trial rows and designs of the feedback effects, and the same effects on the sentinels.
 
     ``effects`` maps each effect to its trial mask and design (effect first, then covariates):
-    ``error_minus_correct`` on all eligible trials (without ``shift_s``), and ``beta_spd``, the
-    slope on the chosen side's success probability at commitment on error trials.
+    ``error_minus_correct`` on all eligible trials, with log decision time, speed block and trial
+    type as covariates, and ``beta_spd``, the slope on the chosen side's success probability at
+    commitment on error trials, with log decision time and speed block. Both are adjusted for
+    the power of the two EOG channels. ``blocks`` holds the first effect in Fast and in Slow.
+    With ``shift_s``, only the slope is computed.
     """
     curve, cluster, scalar = (
         window_mask(times, window_s, tol=const.WINDOW_TOL_S)
@@ -208,30 +209,30 @@ def subject_feedback_prep(
         )
     )
     eye = [sentinels["veog"], sentinels["heog"]]
-    eye_power = root_mean_square(eye, cluster)
-    in_task = trials["condition"].isin(const.TASK_CONDITIONS).to_numpy(dtype=bool)
-    eligible = trials.eval(const.ELIGIBLE_QUERY).to_numpy(dtype=bool) & in_task
-    eligible &= trials["isCorrect"].notna().to_numpy(dtype=bool)
-    is_error = (~trials["isCorrect"].fillna(True).astype(bool)).to_numpy(dtype=bool)
     dt_s = trials["dt_ms"].to_numpy(dtype=float) / 1000.0
-    errors = eligible & is_error & (dt_s > 0) & np.isfinite(spd)
-    is_fast = trials["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=float)
-    designs = {
-        "beta_spd": (errors, np.column_stack([spd[errors], np.log(dt_s[errors]), is_fast[errors]]))
-    }
+    eligible = trials.eval(const.ELIGIBLE_QUERY) & trials["condition"].isin(const.TASK_CONDITIONS)
+    eligible = (eligible & trials["isCorrect"].notna()).to_numpy(dtype=bool) & (dt_s > 0)
+    is_error = trials["isCorrect"].eq(False).to_numpy(dtype=bool)
+    is_fast = trials["condition"].eq(const.FAST_CONDITION).to_numpy(dtype=bool)
+    log_dt = np.log(np.where(eligible, dt_s, np.nan))
+    types = pd.get_dummies(trials["trial_class_name"], drop_first=True, dtype=float)
+    designs = {"beta_spd": (eligible & is_error & np.isfinite(spd), [spd, log_dt, is_fast])}
     if not shift_s:
-        error_term = is_error[eligible].astype(float)[:, None]
-        designs = {"error_minus_correct": (eligible, error_term), **designs}
+        outcome = [is_error, log_dt, is_fast, types]
+        designs = {"error_minus_correct": (eligible, outcome), **designs}
+    designs = {name: (rows, np.column_stack(x)[rows]) for name, (rows, x) in designs.items()}
+    eye_power = root_mean_square(eye, cluster)
+    effects = {
+        name: (rows, np.column_stack([design, eye_power[rows]]))
+        for name, (rows, design) in designs.items()
+    }
     rim = [finite_mean(sentinels[name][:, scalar], axis=1) for name in const.SENTINEL_RIM_BANDS_HZ]
     sentinel_values = np.column_stack([root_mean_square(eye, scalar), *rim])
     return {
         "curve": curve,
         "times": times[curve],
-        "outcome_rows": {} if shift_s else (eligible & is_error, eligible & ~is_error),
-        "effects": {
-            name: (rows, np.column_stack([design, eye_power[rows]]))
-            for name, (rows, design) in designs.items()
-        },
+        "blocks": [] if shift_s else [is_fast[eligible], ~is_fast[eligible]],
+        "effects": effects,
         "sentinels": {
             name: ols_beta(sentinel_values[rows], design)
             for name, (rows, design) in designs.items()
@@ -239,31 +240,48 @@ def subject_feedback_prep(
     }
 
 
+def _outcome_scores(scores: np.ndarray, design: np.ndarray) -> np.ndarray:
+    """Error and correct scores (first axis) at the average covariates of the trials.
+
+    The fitted line passes through the average trial, so the correct score is the overall mean
+    minus the error effect times the share of errors.
+    """
+    complete = np.isfinite(scores).all(axis=(1, 2)) & np.isfinite(design).all(axis=1)
+    scores, design = scores[complete], design[complete]
+    effect = ols_beta(scores, design)
+    correct = scores.mean(axis=0) - design[:, 0].mean() * effect
+    return np.stack([correct + effect, correct])
+
+
 def subject_feedback_band(
     power: np.ndarray,
     prep: Mapping[str, Any],
     rois: Mapping[str, np.ndarray],
-    basis: tuple[np.ndarray, np.ndarray, Sequence[int]],
+    basis: tuple[np.ndarray, np.ndarray, Sequence[int]] | None,
 ) -> dict[str, Any]:
-    """One participant and band's feedback effects, and component scores on errors and correct."""
+    """One participant and band's feedback effects.
+
+    ``pc_scores`` (blocks x error and correct x times x components) is there without ``shift_s``.
+    """
     times, power = prep["times"], np.swapaxes(power[:, :, prep["curve"]], 1, 2)
     cluster = window_mask(times, const.FEEDBACK_CLUSTER_WINDOW_S, tol=const.WINDOW_TOL_S)
-    scalar = window_mask(times, const.FEEDBACK_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
-    roi_power = roi_means(power, rois)
+    scalar = window_mask(times[cluster], const.FEEDBACK_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
     out: dict[str, Any] = {}
     for name, (rows, design) in prep["effects"].items():
         regions = ols_beta(power[rows][:, cluster], design).astype(np.float32)
-        roi_effect = ols_beta(roi_power[rows], design).astype(np.float32)
+        window = finite_mean(regions[scalar])
         out[name] = {
             "regions": regions,
-            "rois": roi_effect,
-            "region_window": finite_mean(regions[scalar[cluster]]),
-            "roi_window": finite_mean(roi_effect[scalar]),
+            "region_window": window,
+            "roi_window": roi_means(window, rois),
         }
-    if prep["outcome_rows"]:
+    if prep["blocks"]:
         components, mean, columns = basis
-        means = [finite_mean(power[rows][..., columns]) for rows in prep["outcome_rows"]]
-        out["pc_scores"] = project_basis(np.stack(means), components, mean).astype(np.float32)
+        rows, design = prep["effects"]["error_minus_correct"]
+        scores = project_basis(power[rows][..., columns], components, mean)
+        out["pc_scores"] = np.stack(
+            [_outcome_scores(scores[block], design[block]) for block in prep["blocks"]]
+        ).astype(np.float32)
     return out
 
 
@@ -275,52 +293,43 @@ def _feedback_pc_tables(
     seed_seq: np.random.SeedSequence,
     n_jobs: int,
 ) -> dict[str, pd.DataFrame]:
-    """Error against correct scores of the replicated components, and their frontal-theta match."""
+    """Error and correct scores of the replicated components after feedback, by speed block.
+
+    ``paths`` holds both scores as the change from feedback, ``curves`` and ``clusters`` error
+    minus correct, and ``windows`` its mean over the two blocks in the scalar window.
+    """
     cluster = window_mask(times, const.FEEDBACK_CLUSTER_WINDOW_S, tol=const.WINDOW_TOL_S)
+    scalar = window_mask(times, const.FEEDBACK_SCALAR_WINDOW_S, tol=const.WINDOW_TOL_S)
+    after = times[cluster]
     cluster_list: list[dict[str, Any]] = []
-    curves: list[pd.DataFrame] = []
-    effect: dict[tuple[str, str], np.ndarray] = {}
-    for band, comps in replicated.items():
-        scores = by_band[band]["pc_scores"]
-        effect["error_minus_correct", band] = (scores[:, 0] - scores[:, 1])[:, cluster]
-        for comp in comps:
-            signed = display_signs.get((band, comp), 1.0) * scores[..., comp - 1]
-            diff = signed[:, 0] - signed[:, 1]
-            head = {"band": band, "component": comp}
-            cluster_list += cluster_rows(
-                diff[:, cluster],
-                times[cluster],
-                {**head, "contrast": "error_minus_correct"},
-                seed_seq,
-                n_jobs,
-            )
-            half = [*within_participant_ci95(signed), np.full(times.size, np.nan)]
-            values = {"error": signed[:, 0], "correct": signed[:, 1], "error_minus_correct": diff}
-            curves += [
-                curve_table(arr, times, {**head, "condition_label": label}, "mean_score").assign(
-                    within_ci95_half=ci_half
-                )
-                for (label, arr), ci_half in zip(values.items(), half, strict=True)
+    frames: dict[str, list[pd.DataFrame]] = defaultdict(list)
+    for band, component in ((band, comp) for band, comps in replicated.items() for comp in comps):
+        scores = by_band[band]["pc_scores"][..., component - 1]
+        scores = display_signs.get((band, component), 1.0) * scores
+        difference = scores[:, :, 0] - scores[:, :, 1]
+        path = scores[..., cluster].mean(axis=0)
+        path = path - path[..., :1]
+        head = {"band": band, "component": component}
+        for i, level in enumerate(const.TASK_CONDITIONS):
+            key = {**head, "level": level}
+            frames["curves"].append(curve_table(difference[:, i], times, key, "mean_diff"))
+            cluster_list += cluster_rows(difference[:, i][:, cluster], after, key, seed_seq, n_jobs)
+            frames["paths"] += [
+                pd.DataFrame({**key, "outcome": outcome, "time_s": after, "mean_score": values})
+                for outcome, values in zip(("error", "correct"), path[i], strict=True)
             ]
-    if not curves:
+        window = difference[..., scalar].mean(axis=(1, 2))[:, None]
+        frames["windows"].append(
+            one_sample_table(window, [component], {"band": band}, "mean_diff", "component")
+        )
+    if not frames:
         return {}
-    theta: dict[tuple[str, str, str], np.ndarray] = {}
-    if "theta" in by_band:
-        theta_rois = by_band["theta"]["error_minus_correct"]["rois"]
-        theta["error_minus_correct", "theta", "frontal_theta"] = theta_rois[:, cluster, 0]
-    return {
-        "pc_error_vs_correct_clusters": adjust_p(
-            pd.DataFrame(cluster_list), unit=["band", "component"], p_col="p_cluster"
-        ),
-        "pc_error_vs_correct_curves": pd.concat(curves, ignore_index=True),
-        "frontal_theta_vs_pc_corr": pc_alignment_table(
-            theta,
-            effect,
-            replicated,
-            display_signs,
-            lock="feedback",
-        ),
-    }
+    tables = {name: pd.concat(parts, ignore_index=True) for name, parts in frames.items()}
+    tables["windows"] = adjust_p(tables["windows"])
+    tables["clusters"] = adjust_p(
+        pd.DataFrame(cluster_list), unit=["band", "component", "level"], p_col="p_cluster"
+    )
+    return {f"pc_error_vs_correct_{name}": table for name, table in tables.items()}
 
 
 def feedback_tables(
@@ -335,10 +344,7 @@ def feedback_tables(
     seed: int = const.FEEDBACK_SEED,
     n_jobs: int = 1,
 ) -> dict[str, pd.DataFrame]:
-    """Feedback effects on parcels, cortical regions, sentinels and replicated components.
-
-    Every parcel and cortical-region effect is adjusted for eye movements (both EOG channels).
-    """
+    """Feedback effects on parcels, cortical regions, sentinels and replicated components."""
     seed_seq = np.random.SeedSequence(seed)
     cluster = window_mask(times, const.FEEDBACK_CLUSTER_WINDOW_S, tol=const.WINDOW_TOL_S)
     window_s = const.FEEDBACK_SCALAR_WINDOW_S
@@ -351,7 +357,6 @@ def feedback_tables(
         tables = regional_effect_tables(
             {band: data[name] for band, data in by_band.items()},
             times[cluster],
-            times,
             window_s,
             {"test_name": name},
             "mean_val",
