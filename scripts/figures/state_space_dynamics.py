@@ -214,11 +214,11 @@ def _draw_first_token(ax, *point) -> None:
 
 def _draw_path_key(fig, color: str, events, loc: str, levels=()) -> None:
     """One-row key: ``levels``, the sides and their difference in ``color``, and the events."""
-    lines = {**style.SIDE_LINESTYLES, "right − left": style.SIDE_DIFFERENCE_LINESTYLE}
+    lines = {**style.SIDE_LINESTYLES, "side separation": style.SIDE_DIFFERENCE_LINESTYLE}
     handles = [
         *levels,
         *(
-            Line2D([], [], color=color, lw=style.PATH_LINE_WIDTH, ls=ls, label=name.title())
+            Line2D([], [], color=color, lw=style.PATH_LINE_WIDTH, ls=ls, label=name.capitalize())
             for name, ls in lines.items()
         ),
         *(
@@ -268,7 +268,7 @@ def _draw_side_difference(ax, curves, clusters, band: str, component: int, color
     bars = ss_plot.filter_rows(clusters, **terms).rename(columns={"level": "contrast"})
     ss_plot.draw_cluster_bars(ax, bars, dict(reversed(colors.items())))
     ax.yaxis.set_major_locator(MaxNLocator(8, steps=[1, 2, 5, 10]))
-    ax.set_ylabel(f"{ss_plot.component_name(band, component)} Right − Left (a.u.)")
+    ax.set_ylabel(f"{ss_plot.component_name(band, component)} side separation (a.u.)")
 
 
 def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors):
