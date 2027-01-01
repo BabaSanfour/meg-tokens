@@ -15,7 +15,6 @@ from coco_pipe.viz.base import (
 )
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
 from matplotlib.ticker import FormatStrFormatter, MaxNLocator, MultipleLocator
 import numpy as np
 import pandas as pd
@@ -118,11 +117,6 @@ def draw_cluster_bars(ax: Axes, clusters_df: pd.DataFrame, colors: dict[str, str
         for contrast in colors
     ]
     plot_interval_bars(spans, list(colors.values()), ax)
-
-
-def cluster_bar_key(color: str, label: str) -> Line2D:
-    """Legend entry of the cluster bars of one contrast."""
-    return Line2D([], [], color=color, lw=3.5, solid_capstyle="butt", label=label)
 
 
 def plot_matched_bin_lines(ax: Axes, bins_df: pd.DataFrame) -> np.ndarray:
@@ -241,7 +235,6 @@ __all__ = [
     "cluster_map_rows",
     "component_label",
     "component_name",
-    "cluster_bar_key",
     "draw_cluster_bars",
     "filter_rows",
     "load_rows",

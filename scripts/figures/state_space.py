@@ -9,12 +9,13 @@ scores, evidence-signal fits and hemisphere lateralization. Each figure is saved
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 from coco_pipe.viz.base import (
+    key_row,
     panel_letter,
     plot_distribution_groups,
     plot_error_points,
@@ -52,7 +53,7 @@ def _component_grid(
     out_dir: Path,
     stem: str,
     draw: Any,
-    key: Sequence[Any],
+    key: Mapping[str, Mapping[str, Any]],
     *,
     event: str,
     xticks: Sequence[float],
@@ -98,7 +99,7 @@ def _component_grid(
             )
         fig.supxlabel(f"Time from {event} (s)")
         fig.supylabel("Score (a.u.)")
-        fig.legend(handles=key, loc="outside upper center", ncol=len(key))
+        key_row(fig, key)
         return style.save_panel(fig, out_dir, stem)
 
 
@@ -386,11 +387,8 @@ def timecourses_figure(
         bar_colors={contrast: style.CONTRAST_COLORS[contrast]},
         band_shown=True,
     )
-    key = [
-        Line2D([], [], label=group.replace("-", " ").capitalize(), **line)
-        for group, line in lines.items()
-    ]
-    key.append(ss_plot.cluster_bar_key(style.CONTRAST_COLORS[contrast], "Right − Left"))
+    key = {group.replace("-", " ").capitalize(): line for group, line in lines.items()}
+    key["Right − Left"] = {"color": style.CONTRAST_COLORS[contrast], **style.CLUSTER_BAR_KEY}
     return _component_grid(
         naming_df,
         out_dir,
@@ -425,11 +423,10 @@ def fifths_figure(
         bar_colors={contrast: bar_color},
         band_shown=False,
     )
-    key = [
-        Line2D([], [], label=f"Fifth {k}: {dt_s[group]:.2f} s", **line)
-        for k, (group, line) in enumerate(lines.items(), 1)
-    ]
-    key.append(ss_plot.cluster_bar_key(bar_color, f"Fifth {const.QUINTILE_COUNT} − Fifth 1"))
+    key = {
+        f"Fifth {k}: {dt_s[group]:.2f} s": line for k, (group, line) in enumerate(lines.items(), 1)
+    }
+    key[f"Fifth {const.QUINTILE_COUNT} − Fifth 1"] = {"color": bar_color, **style.CLUSTER_BAR_KEY}
     return _component_grid(
         naming_df,
         out_dir,

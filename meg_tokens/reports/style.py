@@ -255,6 +255,7 @@ OUTCOME_LINESTYLES: Final[Mapping[str, object]] = dict(
 )
 DIFFERENCE_LINESTYLE: Final = (0, (6.0, 1.4, 1.2, 1.4))  # difference of two line styles
 PATH_LINE_WIDTH: Final[float] = 1.2
+CLUSTER_BAR_KEY: Final[Mapping[str, Any]] = {"lw": 3.5, "solid_capstyle": "butt"}
 PATH_BEFORE_PRESS_COLOR: Final[str] = "#c0bae0"  # the Slow colour, paler
 BOX_WALL_COLOR: Final[str] = "#fcfcfb"  # walls of a 3D panel
 BAND_SYMBOLS: Final[Mapping[str, str]] = {
