@@ -207,6 +207,7 @@ CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "right_minus_left": CHOICE_CONTRAST_COLOR,
     "q5_minus_q1_pooled": "#7a4419",  # brown, distinct from the grey fifths
 }
+FIT_LINE_COLOR: Final[str] = "#b2182b"
 ROI_COLORS: Final[Mapping[str, str]] = {
     "M1_S1": "#0072b2",
     "PMd": "#009e73",
@@ -256,13 +257,16 @@ PRETRIAL_CONTRAST_LABELS: Final[Mapping[str, str]] = {
     "right_choice": "Right choice on the same trial",
 }
 PRETRIAL_CONTRAST_COLORS: Final[Mapping[str, str]] = {
-    "post_error": OUTCOME_COLORS["error"],
+    "post_error": "#6e0f2d",
     "error_neighbors": "#5c2d91",
     "prev_hand": "#0072b2",
     "right_choice": CHOICE_CONTRAST_COLOR,
 }
 PRETRIAL_SENTINEL_LABELS: Final[Mapping[str, str]] = {
-    **SENTINEL_LABELS,
+    "veog": "Vertical EOG",
+    "heog": "Horizontal EOG",
+    "rim_65_100": "Occipital rim 65–100 Hz",
+    "rim_110_140": "Occipital rim 110–140 Hz",
     "heog_signed": "Signed horizontal EOG",
 }
 CHOICE_SUBSET_LABELS: Final[Mapping[str, str]] = {
