@@ -443,7 +443,7 @@ SENTINEL_NAMES: Final[tuple[str, ...]] = ("veog", "heog", *SENTINEL_RIM_BANDS_HZ
 TOKEN_KERNEL_TRIAL_QUERY: Final[str] = (
     f"{ELIGIBLE_QUERY} and condition in {list(TASK_CONDITIONS)} "
     f"and choice_side in {list(SIDE_NAMES)} "
-    f"and design_time_alignment_valid == True and token_log_short == False "
+    f"and design_time_alignment_valid == True "
     f"and 0 <= motor_baseline_ms <= {sys.float_info.max}"
 )
 TOKEN_KERNEL_SEED: Final[int] = 20262309

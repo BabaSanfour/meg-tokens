@@ -728,7 +728,6 @@ def test_token_kernel_press_correction_and_eye_fixture_exact():
                         "choice_side": side,
                         "primary_analysis_eligible": True,
                         "design_time_alignment_valid": True,
-                        "token_log_short": False,
                         "motor_baseline_ms": 400.0,
                         "token_directions": str(d0) + "1" * 14,
                     }
@@ -862,7 +861,6 @@ def test_token_kernels_and_commitment_timing_tables_exact():
             "choice_side": [1, 1],
             "primary_analysis_eligible": [True, True],
             "design_time_alignment_valid": [True, True],
-            "token_log_short": [False, False],
             "motor_baseline_ms": [400.0, 400.0],
             "token_directions": ["111111111111111", "111111111111111"],
         }
@@ -882,6 +880,13 @@ def test_token_kernels_and_commitment_timing_tables_exact():
     assert ev0["design"][:, -1].max() == 9.0
     assert int(ev0["periods"]["pre"].sum()) == 6
     assert int(ev1["periods"]["pre"].sum()) == 8
+    # A Slow trial that ended before the 15th token keeps its 14 tokens.
+    short = {(C.SLOW_CONDITION, 1): beh_ev[C.SLOW_CONDITION, 1].assign(tTime=[t_slow[:14]])}
+    after = [
+        int(tk.prepare_token_events(tr_ev.iloc[[1]], beh, q)["periods"]["after_press_slow"].sum())
+        for beh in (beh_ev, short)
+    ]
+    assert after == [8, 8]
     t_bad = [1500.0 + 100.0 * k for k in range(15)]
     beh_bad = {
         (C.SLOW_CONDITION, 1): pd.DataFrame(
@@ -999,7 +1004,6 @@ def test_choice_versus_evidence_four_planted_types_exact():
                             "choice_side": side,
                             "primary_analysis_eligible": True,
                             "design_time_alignment_valid": True,
-                            "token_log_short": False,
                             "motor_baseline_ms": motor_ms,
                             "token_directions": "".join(str(d) for d in dirs),
                         }

@@ -18,7 +18,7 @@ from meg_tokens.analysis.lateralization import (
     roi_columns,
     roi_means,
 )
-from meg_tokens.analysis.trials import full_token_sequence, nearest_samples, token_event_trials
+from meg_tokens.analysis.trials import nearest_samples, shown_tokens, token_event_trials
 from meg_tokens.behavior.math.evidence import token_lead_profile
 from meg_tokens.behavior.math.inference import (
     adjust_p,
@@ -26,7 +26,6 @@ from meg_tokens.behavior.math.inference import (
     ols_beta,
     root_mean_square,
 )
-from meg_tokens.behavior.math.probability import TOTAL_TOKENS
 from meg_tokens.core import constants as const
 
 
@@ -54,7 +53,7 @@ def _following_columns(
     indiv: list[float] = []
     burst_net = 0.0
     limit = e_all[k] + end_s + const.WINDOW_TOL_S
-    for j in range(k + 1, TOTAL_TOKENS):
+    for j in range(k + 1, e_all.size):
         if e_all[j] > limit:
             break
         if is_fast and e_all[j] > 0.0:
@@ -92,10 +91,7 @@ def prepare_token_events(
     n_epoch_excluded = 0
     for row_idx in usable_rows:
         row = joined.iloc[row_idx]
-        seq = full_token_sequence(row)
-        if seq is None:
-            continue
-        dirs_raw, t_tok = seq
+        dirs_raw, t_tok = shown_tokens(row)
         profile = token_lead_profile(dirs_raw, target=1)
         lead_before = np.array([0, *profile[:-1]], dtype=float)
         d_signed = np.diff([0, *profile]).astype(float)
@@ -103,7 +99,7 @@ def prepare_token_events(
         is_fast = str(row["condition"]) == const.FAST_CONDITION
         hand_sign = 1.0 if int(row["choice_side"]) == 1 else -1.0
         commit_rel = -float(row["motor_baseline_ms"]) / 1000.0 + float(shift_s)
-        for k in range(TOTAL_TOKENS):
+        for k in range(e_all.size):
             e_k = float(e_all[k])
             if is_fast and e_k > 0.0:
                 continue
