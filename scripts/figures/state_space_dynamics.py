@@ -212,16 +212,28 @@ def _draw_first_token(ax, *point) -> None:
     ax.plot(*point, "s", ms=5, color=style.INK, zorder=1.5, clip_on=False)
 
 
-def _path_key(color: str, events) -> list[Line2D]:
-    """Legend entries of the two sides, in ``color``, and of the events (marker to label)."""
-    sides = [
-        Line2D([], [], color=color, lw=style.PATH_LINE_WIDTH, ls=ls, label=side.capitalize())
-        for side, ls in style.SIDE_LINESTYLES.items()
+def _draw_path_key(fig, color: str, events, loc: str, levels=()) -> None:
+    """One-row key: ``levels``, the sides and their difference in ``color``, and the events."""
+    lines = {**style.SIDE_LINESTYLES, "right − left": style.SIDE_DIFFERENCE_LINESTYLE}
+    handles = [
+        *levels,
+        *(
+            Line2D([], [], color=color, lw=style.PATH_LINE_WIDTH, ls=ls, label=name.title())
+            for name, ls in lines.items()
+        ),
+        *(
+            Line2D([], [], ls="", marker=marker, ms=5, color=style.INK, label=label)
+            for marker, label in events.items()
+        ),
     ]
-    return sides + [
-        Line2D([], [], ls="", marker=marker, ms=5, color=style.INK, label=label)
-        for marker, label in events.items()
-    ]
+    fig.legend(
+        handles=handles,
+        loc=loc,
+        ncols=len(handles),
+        columnspacing=1.1,
+        handletextpad=0.5,
+        handlelength=2.3,
+    )
 
 
 def _path_tables(layout: Layout, naming, grouping: str):
@@ -243,7 +255,13 @@ def _draw_side_difference(ax, curves, clusters, band: str, component: int, color
     for level, color in colors.items():
         rows = ss_plot.filter_rows(curves, level=level, **terms)
         ss_plot.plot_mean_curve(
-            ax, rows, "time_s", "mean_diff", color=color, linewidth=style.PATH_LINE_WIDTH
+            ax,
+            rows,
+            "time_s",
+            "mean_diff",
+            color=color,
+            linestyle=style.SIDE_DIFFERENCE_LINESTYLE,
+            linewidth=style.PATH_LINE_WIDTH,
         )
     plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
     ax.margins(y=0.1)  # room for the bars below the intervals
@@ -343,8 +361,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             Line2D([], [], color=color, label=level.capitalize(), lw=style.PATH_LINE_WIDTH)
             for level, color in colors.items()
         ]
-        key = [*levels, *_path_key(style.INK, PATH_EVENT_MARKERS)]
-        fig.legend(handles=key, loc="upper center", ncols=len(key))
+        _draw_path_key(fig, style.INK, PATH_EVENT_MARKERS, "upper center", levels)
         return style.save_panel(fig, out, f"trajectory_{grouping}")
 
 
@@ -374,7 +391,7 @@ def after_press_figure(layout: Layout, naming, out: Path):
         for ax, text in zip(axes[0], "abc", strict=True):
             ax.yaxis.set_major_locator(MaxNLocator(5, steps=[1, 2, 5, 10]))
             style.letter(ax, text)
-        fig.legend(handles=_path_key(colors[slow], events), loc="outside upper center", ncols=5)
+        _draw_path_key(fig, colors[slow], events, "outside upper center")
         return style.save_panel(fig, out, "trajectory_after_press")
 
 
