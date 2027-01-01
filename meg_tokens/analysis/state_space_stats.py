@@ -1207,7 +1207,9 @@ def compute_familywise_separation_auc(
     seed: int = const.FAMILYWISE_AUC_SEED,
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
 ) -> pd.DataFrame:
-    """Familywise permutation test of single-trial separation AUC across bands and contrasts.
+    """Familywise permutation test of single-trial separation AUC up to the press.
+
+    The family is every band and contrast.
 
     Fast vs Slow shuffles whole recorded runs (``condition-run``) within each participant
     (``strata=subject``, ``blocks=condition-run``); Right vs Left shuffles trial labels within
@@ -1224,7 +1226,7 @@ def compute_familywise_separation_auc(
         lbl = np.full(len(tr), "", dtype=object)
         for g_name, q in const.FIT_GROUP_QUERIES.items():
             lbl[tr.query(q).index.to_numpy()] = g_name
-        t_m = window_mask(t, const.FIT_WINDOW_S, tol=const.WINDOW_TOL_S)
+        t_m = window_mask(t, const.SEPARATION_WINDOW_S, tol=const.WINDOW_TOL_S)
         t_use = t[t_m]
         bpos = index_by_name(rec["bands"])
         sc = np.asarray(rec["scores"])
