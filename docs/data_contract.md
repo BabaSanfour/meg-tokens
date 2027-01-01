@@ -302,10 +302,10 @@ Configured by one TOML file (`config/state_space.toml.template`; default
 `output_root = /scratch/hamza97/meg-tokens/BIDS/derivatives/state_space`).
 Paths are built by `StateSpaceLayout` (`meg_tokens/io/layout.py`). Robustness
 check cells (`ica_sloreta`, `dss_lcmv`, `ica_lcmv`, `dss_induced`,
-`dss_sloreta_log10`) store their Steps 1–3 outputs under
+`dss_sloreta_log10`) store their Steps 1–2 outputs under
 `<output_root>/robustness/<cell>/` with the same layout and their own
 `config.toml` (resolved by `StateSpaceAnalysisLayout.steps_layout`). When
-`subjects` is omitted from the TOML file, Steps 1–3 discover participants with
+`subjects` is omitted from the TOML file, Steps 1–2 discover participants with
 staged MEG via `meg_bids.staged_subjects`, which delegates to
 `mne_bids.get_entity_vals(bids_root, "subject", ignore_subjects="emptyroom",`
 `ignore_datatypes=("beh", "anat"))` (returning all 32 staged participants
@@ -314,10 +314,10 @@ default `maxdepth=1`: MEG participants have `sub-XX_scans.tsv` one level down
 (written by `write_raw_bids`), which matches and stops the walk inside that
 participant directory, whereas behavior-only (`sub-XX/beh/`) and anatomy-only
 (`sub-XX/anat/`) folders have no scans file and their datatype directories are
-excluded by `ignore_datatypes`. Steps 1–3 stop with a missing-file error if a
+excluded by `ignore_datatypes`. Steps 1–2 stop with a missing-file error if a
 discovered participant lacks band power. Each step copies the TOML file to
-`config.toml` and writes `<step>_provenance.json` (`trial_tables`, `pca`,
-`geometry`) recording git and package provenance (including `coco-pipe`, pinned
+`config.toml` and writes `<step>_provenance.json` (`trial_tables`, `pca`)
+recording git and package provenance (including `coco-pipe`, pinned
 in `pyproject.toml`, and `mne-bids>=0.21`, required by `coco-pipe`) through
 `meg_tokens/io/provenance.py` (`coco_pipe.utils.get_environment_info`),
 timings, resolved settings, and run-health counts.
@@ -327,7 +327,7 @@ Fit, 12-class, and error groups are defined as MNE-style query strings in
 choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
 `ERROR_CHOSEN_SIDE_QUERIES`), each including
 `primary_analysis_eligible == True` and using the trial-table condition spelling
-(`Fast`/`Slow`). Steps 2–3 select groups with `trials.query` or
+(`Fast`/`Slow`). Step 2 selects groups with `trials.query` or
 `DataContainer.select`; decision-time quintiles are built by
 `build_quintile_groups` using `pd.qcut`.
 
@@ -342,10 +342,8 @@ choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
 <output_root>/pca/single_trials/sub-H01_lock-enter_scores.h5
 <output_root>/pca/summary.tsv
 <output_root>/pca/run_baselines.h5
-<output_root>/geometry/band-beta_geometry.h5
-<output_root>/geometry/summary.tsv
 <output_root>/robustness/<cell>/config.toml
-<output_root>/robustness/<cell>/{trial_tables,pca,geometry}/...
+<output_root>/robustness/<cell>/{trial_tables,pca}/...
 ```
 
 - **Step 1 (`state-space trial-tables`).** Joins each participant's per-lock
@@ -356,7 +354,7 @@ choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
   Stage 2b's `decision_variable_at_decision` (the model's filtered evidence) is
   renamed to `{model}_filtered_evidence_at_decision` (while Stage 2b behavioral
   files remain unchanged), so `decision_variable` consistently means filtered
-  evidence multiplied by urgency across Steps 1–3. `*_latents.h5` stores
+  evidence multiplied by urgency across Steps 1–2. `*_latents.h5` stores
   post-commitment-masked model time courses on the model clock (`times_s`,
   `model_time_at_lock_zero_s`, `{model}_filtered_evidence_{correct,chosen}`,
   `{model}_urgency`, `{model}_decision_variable_{correct,chosen}`,
@@ -392,26 +390,6 @@ choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
   least `split_half_q05_min` (0.60).
   `single_trials/*_scores.h5` stores centred 20-component
   single-trial scores in `float32` (`bands × trials × times × 20`).
-- **Step 3 (`state-space geometry`).** Computes per-participant trajectory
-  geometry in `top<k>` (`top_k`, default 4 → `top4`) and single-component
-  (`pc1`–`pc<k>`) spaces via `coco-pipe`. Condition means use every eligible
-  trial at each sample where it has data and are read directly from Step 2's
-  `projections/<lock>/fit_scores` (cropped to `fit_window_s` and sliced to
-  `top_k` components); single-trial measures use trials complete over the fit
-  window and read Step 2's `single_trials/*_scores.h5` filtered by
-  `FIT_GROUP_QUERIES` across all 6 fixed pairs in `GEOMETRY_PAIR_SPECS`.
-  `band-<band>_geometry.h5` writes Step 2's `fit_counts` as `condition_counts`
-  (matching the condition means) and records single-trial NaN exclusions in its
-  own dataset `condition_dropped_nan_counts`, with the per-band dropped-trial
-  total in `geometry_provenance.json`. Gaussian smoothing uses
-  `smooth_sigmas_ms = (25.0, 10.0, 50.0)`, with the first entry (25 ms) as the
-  primary sigma used for curvature (`mean_curvature`), turning angle
-  (`mean_turning_angle`), and tortuosity (`tortuosity`). Pairwise metrics use matched-trial-count
-  (equal-N) draws (`equalize_draws = 50`) plus cross-validated split-half
-  separation and speed (`cv_separation_sq`, `cv_speed_sq_a`, `cv_speed_sq_b`).
-  `geometry/summary.tsv` records NaN counts under `nan_speed` and
-  `nan_centroid_sep` (aggregated in `geometry_provenance.json` as
-  `total_nan_speed` and `total_nan_centroid_sep`).
 
 ## Stage 0: Raw BIDSification
 

@@ -587,7 +587,6 @@ def render_figures(
     *,
     subjects_dir: str | Path,
     cells: Sequence[str] | None = None,
-    smooth_s: float = const.CLASS_PATH_SMOOTH_S,
     exclude_components: Sequence[tuple[str, int]] = (),
 ) -> list[Path]:
     """Draw every figure of the requested cells and return the files written."""
@@ -610,7 +609,6 @@ def render_figures(
     surfaces = load_cortical_surfaces(subjects_dir, sources)
     if base in pool:
         naming = load_table(layout.table("components", "naming_criteria.tsv"))
-        steps = layout.steps_layout(base, base_steps_root=steps_root)
         out = layout.cell_dir(base) / "figures"
         curves = load_table(layout.table("timecourses", "lock-decision_curves.tsv"))
         press_s = curves["press_s"].iloc[0]
@@ -623,8 +621,6 @@ def render_figures(
             written += fifths_figure(layout, naming, out, lock)
         written += urgency_fast_slow_figure(layout, out)
         written += urgency_checks_figure(layout, out, pool)
-        written += dyn.separation_figure(layout, steps, naming, out, press_s)
-        written += dyn.class_paths_figure(layout, out, base, smooth_s=smooth_s)
         for grouping, colors in (
             ("trial_type", style.TRIAL_CLASS_COLORS),
             ("speed_block", style.SPEED_COLORS),
@@ -633,15 +629,12 @@ def render_figures(
         written += dyn.after_press_figure(layout, naming, out)
         written += dyn.choice_lateralization_figure(layout, out, surfaces, sources, press_s)
         written += dyn.commit_power_vs_dt_maps_figure(layout, out, surfaces, sources)
-        written += reg.render_regional_figures(
-            layout, steps, naming, out, surfaces, sources, press_s
-        )
+        written += reg.render_regional_figures(layout, naming, out, surfaces, sources)
     for cell in (c for c in pool if c != base):
         out = layout.cell_dir(cell) / "figures"
         if cell in const.FULL_STATE_SPACE_CELLS:
             naming = load_table(layout.table("components", "naming_criteria.tsv", cell))
             written += loading_maps_figure(layout, naming, out, surfaces, sources, cell=cell)
-            written += dyn.class_paths_figure(layout, out, cell, smooth_s=smooth_s)
     return written
 
 

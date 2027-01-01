@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from coco_pipe.io import DataContainer
 import h5py
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
@@ -10,7 +9,6 @@ import pandas as pd
 import pytest
 
 from meg_tokens.analysis import pca as pca_mod
-from meg_tokens.analysis.geometry import compute_band_geometry
 from meg_tokens.analysis.pca import fit_pca, pca_replication
 from meg_tokens.analysis.trials import join_trial_table
 from meg_tokens.core import StateSpaceConfig, constants as C
@@ -32,25 +30,6 @@ def _config(tmp_path, **overrides) -> StateSpaceConfig:
         output_root=bids / "derivatives" / "state_space",
         **overrides,
     )
-
-
-def _geometry_inputs(subjects, group_names, trajs, counts, times):
-    rows = [(s, g, i, trajs[g]) for s in subjects for g in group_names for i in range(counts[g])]
-    x = np.stack([r[3] for r in rows]).astype(np.float64)
-    container = DataContainer(
-        X=x,
-        dims=("obs", "time", "component"),
-        coords={
-            "time": times,
-            "component": np.array([f"pc{i + 1}" for i in range(x.shape[-1])], dtype=object),
-            "subject": np.array([r[0] for r in rows], dtype=object),
-            "group": np.array([r[1] for r in rows], dtype=object),
-        },
-        ids=np.array([f"{r[0]}_{r[1]}_{r[2]}" for r in rows], dtype=object),
-    )
-    per_group = np.stack([trajs[g] for g in group_names])
-    cond_means = np.broadcast_to(per_group[None], (len(subjects), *per_group.shape))
-    return cond_means.astype(np.float64, copy=True), container
 
 
 def _trials_df(n: int, **cols) -> pd.DataFrame:
@@ -95,49 +74,6 @@ def test_fit_pca_recovers_planted_component():
     assert_allclose(summary["explained_variance_ratio"][2:], 0.0, atol=1e-12)
     assert np.isclose(float(summary["participation_ratio"]), 109**2 / (100**2 + 9**2), atol=1e-10)
     assert fit_pca(means[..., :8], n_components=C.PCA_N_COMPONENTS)["components"].shape == (8, 8)
-
-
-def test_compute_band_geometry_returns_known_distance_and_speed(tmp_path):
-    subjects = ["H01", "H02"]
-    group_names = ["fast-right", "fast-left", "slow-right", "slow-left"]
-    counts = {"fast-right": 8, "fast-left": 6, "slow-right": 4, "slow-left": 6}
-    times = np.round(np.arange(-1.0, 0.40 + C.WINDOW_TOL_S, 0.01), 6)
-    speed_v = 2.5
-    sep_d = 4.0
-    direction = np.full(C.TOP_K_COMPONENTS, 0.5)
-    offsets = {
-        "fast-right": np.zeros(C.TOP_K_COMPONENTS),
-        "slow-right": sep_d * np.array([0.5, -0.5, 0.5, -0.5]),
-        "fast-left": sep_d * np.array([0.5, 0.5, -0.5, -0.5]),
-        "slow-left": sep_d * np.array([0.5, -0.5, -0.5, 0.5]),
-    }
-    trajs = {g: (speed_v * times[:, None]) * direction + offsets[g] for g in group_names}
-    cond_means, container = _geometry_inputs(subjects, group_names, trajs, counts, times)
-    cfg = _config(tmp_path, smooth_sigmas_ms=(25.0,), equalize_draws=5, equalize_seed=0)
-    geom = compute_band_geometry(cond_means, container, subjects, group_names, config=cfg)
-
-    assert set(geom["pair_metrics"]["top4"]) == {name for name, _, _ in C.GEOMETRY_PAIR_SPECS}
-    pair = geom["pair_metrics"]["top4"]["fast-right_vs_slow-right"]
-    for k, v in (("n_a", 8), ("n_b", 4), ("n_matched", 4)):
-        assert_array_equal(pair[k], [v, v])
-    assert_allclose(pair["centroid_separation"], np.full((2, times.size), sep_d), atol=1e-12)
-    assert_allclose(pair["cv_separation_sq"], sep_d**2, atol=1e-12)
-    assert_allclose(pair["centroid_peak"], sep_d, atol=1e-12)
-    assert_allclose(pair["centroid_auc"], sep_d * (times[-1] - times[0]), atol=1e-10)
-    interior = (geom["speed_times"] >= -0.7) & (geom["speed_times"] <= 0.1)
-    for key, val in (
-        ("equal_n_speed_a", speed_v),
-        ("equal_n_speed_b", speed_v),
-        ("cv_speed_sq_a", speed_v**2),
-        ("cv_speed_sq_b", speed_v**2),
-    ):
-        assert_allclose(pair[key][:, interior], val, atol=1e-10)
-    cm = geom["condition_metrics"]["top4"]
-    spd = cm["speed_timecourse_sigma25ms"]
-    assert_allclose(spd[:, :, interior], np.full((2, 4, int(interior.sum())), speed_v), atol=1e-10)
-    assert_allclose(cm["mean_curvature"], 0.0, atol=1e-6)
-    assert_allclose(cm["mean_turning_angle"], 0.0, atol=1e-6)
-    assert_allclose(cm["tortuosity"], 1.0, atol=1e-12)
 
 
 def test_join_trial_table_keeps_every_trial_once():
@@ -411,8 +347,6 @@ def test_state_space_config_validation(tmp_path):
         {"measure": "invalid"},
         {"top_k": 0},
         {"split_half_n": 0},
-        {"smooth_sigmas_ms": ()},
-        {"smooth_sigmas_ms": (-1.0,)},
     ):
         with pytest.raises(ValueError):
             _config(tmp_path, **bad)

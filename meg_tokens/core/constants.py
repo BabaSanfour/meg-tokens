@@ -165,7 +165,7 @@ POWER_MEANS_MEASURES: Final[tuple[str, ...]] = ("power", "log10", "db")
 STATE_SPACE_MEASURES: Final[tuple[str, ...]] = ("db_run", "log10")
 DEFAULT_STATE_SPACE_MEASURE: Final[str] = "db_run"
 
-# State-space PCA, replication, and trajectory geometry defaults
+# State-space PCA and replication defaults
 PCA_METHOD: Final[str] = "PCA"
 PCA_PARAMS: Final[dict[str, object]] = {"svd_solver": "covariance_eigh"}
 FIT_WINDOW_S: Final[tuple[float, float]] = (-1.25, 1.2)
@@ -178,19 +178,8 @@ SPLIT_HALF_SEED: Final[int] = 0
 SPLIT_HALF_MEDIAN_MIN: Final[float] = 0.80
 SPLIT_HALF_Q05_MIN: Final[float] = 0.60
 
-SMOOTH_SIGMAS_MS: Final[tuple[float, ...]] = (25.0, 10.0, 50.0)
-EQUALIZE_DRAWS: Final[int] = 50
-EQUALIZE_SEED: Final[int] = 0
-CURVATURE_METHOD: Final[str] = "cosine"
-GEOMETRY_CV_SPLIT_HALVES: Final[int] = 20
-GEOMETRY_PAIR_SEED_STRIDE: Final[int] = 1009
-GEOMETRY_SUBJECT_SEED_STRIDE: Final[int] = 37
-GEOMETRY_CV_SEED_OFFSET: Final[int] = 10_000_000
-GEOMETRY_PAIR_SPECS: Final[tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]] = (
-    ("fast-right_vs_slow-right", ("fast-right",), ("slow-right",)),
-    ("fast-left_vs_slow-left", ("fast-left",), ("slow-left",)),
-    ("fast-right_vs_fast-left", ("fast-right",), ("fast-left",)),
-    ("slow-right_vs_slow-left", ("slow-right",), ("slow-left",)),
+SCORE_SMOOTH_S: Final[float] = 0.025
+SEPARATION_PAIR_SPECS: Final[tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]] = (
     ("fast_vs_slow", ("fast-right", "fast-left"), ("slow-right", "slow-left")),
     ("right_vs_left", ("fast-right", "slow-right"), ("fast-left", "slow-left")),
 )
@@ -330,7 +319,6 @@ LEVEL_WINDOW: Final[str] = "pre_500ms"
 COMMITMENT_SHIFT_S: Final[float] = 0.1
 COMMITMENT_SHIFT_WINDOW_S: Final[tuple[float, float]] = (-1.4, 1.9)
 FIRST_TOKEN_S: Final[float] = 0.214
-CLASS_PATH_SMOOTH_S: Final[float] = 0.2
 # Single trials followed from the first token to estimated commitment and the press: time of the
 # first token before estimated commitment (s), path samples, and Gaussian smoothing of the scores.
 PATH_FIRST_TOKEN_S: Final[tuple[float, float]] = (0.3, 1.4)
@@ -421,12 +409,7 @@ COMMIT_LATENTS: Final[dict[str, tuple[str, str]]] = {
     "e_logodds": ("urgency_logodds_filtered_evidence_correct", "urgency_logodds_commit_index"),
 }
 
-# Trajectory geometry, run-level tonic baselines, and feedback responses.
-GEOMETRY_SEPARATION_CONTRASTS: Final[tuple[tuple[str, str, str], ...]] = (
-    ("fast_choice_minus_slow_choice", "fast-right_vs_fast-left", "slow-right_vs_slow-left"),
-    ("fast_vs_slow_minus_right_vs_left", "fast_vs_slow", "right_vs_left"),
-)
-GEOMETRY_STATS_SEED: Final[int] = 20261609
+# Single-trial separation, run-level tonic baselines, and feedback responses.
 FAMILYWISE_AUC_SEED: Final[int] = 20261659
 TONIC_SEED: Final[int] = 20261809
 FEEDBACK_SEED: Final[int] = 20262009

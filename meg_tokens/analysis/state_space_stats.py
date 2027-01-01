@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -29,7 +28,6 @@ from meg_tokens.behavior.math.inference import (
     group_adjusted_mean,
     one_sample_array_statistics,
     one_sample_statistics,
-    paired_subject_statistics,
     subject_summary_row,
     t_confidence_interval,
     within_participant_ci95,
@@ -740,7 +738,7 @@ def compute_lock_curves(
             names, scores = list(proj["fit_names"]), proj["fit_scores"]
             mean_dt_s = np.full(len(names), np.nan)
         if band in ("gamma", "highgamma"):
-            scores = smooth_trajectory(scores, const.SMOOTH_SIGMAS_MS[0] / 1000, time=times)
+            scores = smooth_trajectory(scores, const.SCORE_SMOOTH_S, time=times)
         keep = window_mask(times, window_s, tol=const.WINDOW_TOL_S)
         for comp in comps:
             values = signs[band, comp] * scores[:, :, keep, comp - 1]
@@ -1366,78 +1364,6 @@ def compute_separation_scaling(
     return adjust_p(pd.DataFrame(rows)) if rows else pd.DataFrame()
 
 
-def build_class_paths_3d(
-    cell: str,
-    decision: Mapping[str, Mapping[str, Any]],
-    trials: Sequence[pd.DataFrame],
-    naming: pd.DataFrame,
-    clusters: pd.DataFrame,
-) -> tuple[dict[str, dict[str, np.ndarray]], pd.DataFrame]:
-    """Pool the six class paths over blocks for a band with three distinct axes."""
-    piv = naming.query("gate_status == 'primary'").pivot(
-        index="band", columns="candidate_label", values="component"
-    )
-    axes = piv.reindex(columns=["urgency", "choice"]).dropna().query("urgency != choice")
-    if axes.empty:
-        return {}, pd.DataFrame()
-    cls_n = [f"{c}-{s}" for c in const.TRIAL_CLASSES for s in const.SIDE_LABELS]
-    keys = ["condition", "trial_class_name", "choice_side"]
-    order = pd.MultiIndex.from_product(
-        [const.TASK_CONDITIONS, const.TRIAL_CLASSES, const.SIDE_NAMES]
-    )
-    shape = (len(const.TASK_CONDITIONS), len(cls_n), 2)
-    dur = []
-    for t in trials:
-        m = t.query(const.ELIGIBLE_QUERY).groupby(keys)[["dt_ms", "motor_baseline_ms"]].mean()
-        dur.append(m.reindex(order).to_numpy().reshape(shape).mean(0))
-    dt, press = finite_mean(np.stack(dur), 0).T / 1000
-    first = const.FIRST_TOKEN_S - dt
-    start, stop = np.nanmin(first), np.nanmax(press)
-    data, rows = {}, []
-    for band, urg, ch in axes.astype(int).itertuples():
-        rep = naming.query("band == @band and replicated and candidate_label == 'urgency'")
-        other = sorted(set(rep["component"]) - {urg, ch})
-        if not other:
-            continue
-        q = "band == @band and contrast in ('fast_minus_slow', 'right_minus_left')"
-        sig = clusters.loc[clusters["passed"]].query(q).sort_values("t_start_s")
-        durs = {}
-        for comp in other:
-            sub = sig.loc[sig["component"].eq(comp), ["t_start_s", "t_end_s"]]
-            lo, hi = sub.clip(start, stop).to_numpy().T
-            cov = np.maximum.accumulate(np.r_[start, hi])[:-1]
-            durs[comp] = np.maximum(hi - np.maximum(lo, cov), 0).sum()
-        third = max(other, key=durs.__getitem__)
-        comps = np.array([urg, ch, third], dtype=int)
-        proj = decision[band]
-        times, idx = proj["times"], index_by_name(proj["class12_names"])
-        ord_i = [[idx[f"{sp}-{c}"] for c in cls_n] for sp in const.TASK_CONDITION_KEYS]
-        cnt = (proj["class12_counts"][:, ord_i] > 0).all(1)
-        n_sub = cnt.sum(0)
-        vals = proj["class12_scores"][:, ord_i][..., comps - 1].mean(1)
-        denom = np.where(n_sub > 0, n_sub, np.nan)[:, None, None]
-        paths = np.where(cnt[..., None, None], vals, 0).sum(0) / denom
-        paths *= rep.set_index("component").loc[comps, "display_sign"].to_numpy()
-        c_ax = paths[..., 1].reshape(len(const.TRIAL_CLASSES), 2, times.size)
-        paths[..., 1] = (c_ax - c_ax.mean(1, keepdims=True)).reshape(len(cls_n), -1)
-        item = {"times": times, "class_names": np.array(cls_n, dtype="S"), "components": comps}
-        item.update(n_subjects=n_sub, t_first_token_s=first, t_press_s=press)
-        data[band] = {**item, "first_token_clipped": first < times[0], "paths": paths}
-        rows.append(
-            {
-                "cell": cell,
-                "band": band,
-                "urgency_component": urg,
-                "choice_component": ch,
-                "third_component": third,
-                "third_cluster_time_s": durs[third],
-                "window_start_s": start,
-                "window_end_s": stop,
-            }
-        )
-    return data, pd.DataFrame(rows)
-
-
 def summarize_projected_variance(
     cell: str,
     summary: pd.DataFrame,
@@ -1470,135 +1396,6 @@ def summarize_projected_variance(
             }
         )
     return pd.DataFrame(rows)
-
-
-def _paired_row(values_a: np.ndarray, values_b: np.ndarray) -> dict[str, Any]:
-    """Both means and the paired difference with its 95% interval and test."""
-    stat = paired_subject_statistics(values_a, values_b)
-    stat["mean_diff"] = stat["mean_difference"]
-    names = ("n_subjects", "mean_a", "mean_b", "mean_diff", "ci95_low", "ci95_high")
-    return {key: stat[key] for key in (*names, "t", "p", "cohens_dz")}
-
-
-def _geometry_speed_stats(
-    base: Mapping[str, Any],
-    cm: Mapping[str, np.ndarray],
-    band_geom: Mapping[str, Any],
-    arms_map: Mapping[str, tuple[list[int], list[int]]],
-    sigmas: Sequence[float],
-    cluster_settings: Mapping[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Clusters of the trajectory-speed contrasts over time, and their scalar summaries."""
-    sigma = sigmas[0]
-    contrasts = fit_contrasts(cm[f"speed_timecourse_sigma{sigma:.0f}ms"], band_geom["groups"])
-    clusters: list[dict[str, Any]] = []
-    for name in arms_map:
-        prefix = {**base, "contrast": name, "sigma_ms": sigma}
-        clusters += cluster_rows(
-            contrasts[name], band_geom["speed_times"], prefix, **cluster_settings
-        )
-    scalars = [
-        {
-            **base,
-            "scalar_metric": metric,
-            "sigma_ms": sigma_ms,
-            "contrast": name,
-            **_paired_row(
-                *(cm[f"speed_{metric}_sigma{sigma_ms:.0f}ms"][:, c].mean(1) for c in arms)
-            ),
-        }
-        for sigma_ms in sigmas
-        for metric in ("mean", "peak", "peak_time", "auc")
-        for name, arms in arms_map.items()
-    ]
-    return clusters, scalars
-
-
-def _geometry_separation_stats(
-    base: Mapping[str, Any],
-    pm: Mapping[str, Mapping[str, np.ndarray]],
-    times: np.ndarray,
-    cluster_settings: Mapping[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Clusters of the cross-validated separations and their contrasts, and scalar contrasts."""
-    clusters: list[dict[str, Any]] = []
-    scalars: list[dict[str, Any]] = []
-    for pair, _, _ in const.GEOMETRY_PAIR_SPECS:
-        prefix = {**base, "pair": pair, "metric": "cv_separation_sq", "tail": 1}
-        separation = pm[pair]["cv_separation_sq"]
-        clusters += cluster_rows(separation, times, prefix, tail=1, **cluster_settings)
-    for name, pair_a, pair_b in const.GEOMETRY_SEPARATION_CONTRASTS:
-        cv_a, cv_b = pm[pair_a]["cv_separation_sq"], pm[pair_b]["cv_separation_sq"]
-        prefix = {**base, "pair": name, "metric": "cv_separation_sq_diff", "tail": 0}
-        clusters += cluster_rows(cv_a - cv_b, times, prefix, **cluster_settings)
-        auc = (np.trapezoid(cv, times, axis=-1) for cv in (cv_a, cv_b))
-        scalars.append(
-            {
-                **base,
-                "comparison": name,
-                "scalar_metric": "cv_separation_sq_auc",
-                **_paired_row(*auc),
-            }
-        )
-    return clusters, scalars
-
-
-def _adjusted_geometry_tables(
-    rows: Mapping[str, list[Any]],
-) -> dict[str, pd.DataFrame]:
-    """Geometry tables with ``q_fdr`` within each family of bands and component spaces."""
-    tables = {name: pd.DataFrame(values) for name, values in rows.items() if values}
-    families = {
-        "speed_scalars": ["scalar_metric", "sigma_ms", "contrast"],
-        "separation_scalars": ["comparison", "scalar_metric"],
-    }
-    for name, family in families.items():
-        tables[name] = adjust_p(tables[name], family)
-    cluster_families = {
-        "speed_clusters": ["contrast", "sigma_ms"],
-        "separation_clusters": ["pair", "metric", "tail"],
-    }
-    for name, family in cluster_families.items():
-        tables[name] = adjust_p(tables[name], family, ["band", "space"], p_col="p_cluster")
-    return tables
-
-
-def compute_geometry_stats(
-    geom: Mapping[str, Mapping[str, Any]],
-    replicated: Mapping[str, Sequence[int]],
-    *,
-    seed: int = const.GEOMETRY_STATS_SEED,
-    n_permutations: int = const.CLUSTER_N_PERMUTATIONS,
-    n_jobs: int = 1,
-) -> dict[str, pd.DataFrame]:
-    """Group statistics on Step 3 trajectory speed and pairwise separation."""
-    cluster_settings = {
-        "seed_seq": np.random.SeedSequence(seed),
-        "n_jobs": n_jobs,
-        "n_permutations": n_permutations,
-    }
-    first_band = next(iter(geom.values()))
-    sigmas = tuple(float(s) for s in first_band.get("smooth_sigmas_ms", const.SMOOTH_SIGMAS_MS))
-
-    rows: dict[str, list[Any]] = defaultdict(list)
-    for band, band_geom in geom.items():
-        metrics, reps = band_geom["condition_metrics"], replicated.get(band, ())
-        arms_map = _fit_contrast_arms(band_geom["groups"])
-        spaces = [s for s in metrics if s.startswith("top")] + [f"pc{comp}" for comp in reps]
-        for space in spaces:
-            cm, pm = metrics[space], band_geom["pair_metrics"][space]
-            head = {"band": band, "space": space, "n_replicated": len(reps)}
-            clusters, scalars = _geometry_speed_stats(
-                head, cm, band_geom, arms_map, sigmas, cluster_settings
-            )
-            rows["speed_clusters"] += clusters
-            rows["speed_scalars"] += scalars
-            clusters, scalars = _geometry_separation_stats(
-                head, pm, band_geom["times"], cluster_settings
-            )
-            rows["separation_clusters"] += clusters
-            rows["separation_scalars"] += scalars
-    return _adjusted_geometry_tables(rows)
 
 
 def compute_familywise_separation_auc(
@@ -1644,7 +1441,7 @@ def compute_familywise_separation_auc(
     run_a = np.concatenate(runs)
     cond_a = np.concatenate(conds)
     results = {b: TrajectoryResult(all_x[i], t_use, sub_a, cond_a) for i, b in enumerate(bands)}
-    specs = [s for s in const.GEOMETRY_PAIR_SPECS if s[0] in ("fast_vs_slow", "right_vs_left")]
+    specs = const.SEPARATION_PAIR_SPECS
     sub_run = np.array([f"{s}|{r}" for s, r in zip(sub_a, run_a, strict=True)], dtype=object)
     strata_rows: list[np.ndarray] = []
     blocks_rows: list[np.ndarray | None] = []
@@ -1677,7 +1474,6 @@ def compute_familywise_separation_auc(
 
 
 __all__ = [
-    "build_class_paths_3d",
     "build_naming_criteria",
     "components_by_band",
     "compute_anatomical_loadings",
@@ -1686,7 +1482,6 @@ __all__ = [
     "compute_familywise_separation_auc",
     "compute_fast_slow_bins",
     "compute_fast_slow_checks",
-    "compute_geometry_stats",
     "compute_lock_timecourse_clusters",
     "compute_separation_scaling",
     "compute_shared_quintile_fast_vs_slow",

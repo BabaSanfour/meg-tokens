@@ -48,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     # --- state-space (TOML-driven state-space analysis pipeline) -------------
     state_space = domains.add_parser(
         "state-space",
-        help="State-space analysis pipeline (trial-tables, pca, geometry from TOML).",
+        help="State-space analysis pipeline (trial-tables, pca from TOML).",
     )
     state_space_commands = state_space.add_subparsers(dest="state_space_command", required=True)
     trial_tables = state_space_commands.add_parser(
@@ -62,17 +62,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Step 2: fit shared press-locked PCA, project locks/splits, and run replication.",
     )
     pca_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
-    geometry_cmd = state_space_commands.add_parser(
-        "geometry",
-        help=(
-            "Step 3: per-participant trajectory speed, separation, turn time, "
-            "curvature, and tortuosity."
-        ),
-    )
-    geometry_cmd.add_argument("--n-jobs", dest="n_jobs", type=int, default=1)
     analyze_cmd = state_space_commands.add_parser(
         "analyze",
-        help="Run state-space statistical analyses on completed Steps 1-3 outputs.",
+        help="Run state-space statistical analyses on completed Steps 1-2 outputs.",
     )
     analyze_cmd.add_argument("--cell", dest="cells", nargs="+", choices=STATE_SPACE_CELLS)
     analyze_cmd.add_argument("--shift-s", dest="shift_s", type=float)
@@ -436,12 +428,6 @@ def _state_space_pca(config: StateSpaceConfig, args: argparse.Namespace) -> obje
     from meg_tokens.workflows.state_space import fit_state_space_pca
 
     return fit_state_space_pca(config, config_path=args.config, n_jobs=args.n_jobs)
-
-
-def _state_space_geometry(config: StateSpaceConfig, args: argparse.Namespace) -> object:
-    from meg_tokens.workflows.geometry import compute_state_space_geometry
-
-    return compute_state_space_geometry(config, config_path=args.config, n_jobs=args.n_jobs)
 
 
 def _state_space_analyze(config: StateSpaceAnalysisConfig, args: argparse.Namespace) -> object:
@@ -860,7 +846,6 @@ def _report_coreg(project: ProjectConfig, args: argparse.Namespace) -> object:
 _HANDLERS: dict[tuple[str, str], Handler] = {
     ("state-space", "trial-tables"): _state_space_trial_tables,
     ("state-space", "pca"): _state_space_pca,
-    ("state-space", "geometry"): _state_space_geometry,
     ("state-space", "analyze"): _state_space_analyze,
     ("state-space", "sentinels"): _state_space_sentinels,
     ("behavior", "ingest"): _behavior_ingest,

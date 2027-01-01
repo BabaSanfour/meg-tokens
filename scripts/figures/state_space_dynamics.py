@@ -5,181 +5,21 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from coco_pipe.dim_reduction import apply_pca_score_baseline
 from coco_pipe.viz.base import plot_references
 from coco_pipe.viz.dim_reduction import plot_trajectory
 from coco_pipe.viz.surface import CorticalSurfaces, color_regions, plot_cortical_view
-from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
-from mpl_toolkits.mplot3d.art3d import Line3DCollection
 import numpy as np
-import pandas as pd
-from scipy.ndimage import uniform_filter1d
 
 from meg_tokens.core import constants as const
 from meg_tokens.io import (
     StateSpaceAnalysisLayout as Layout,
-    StateSpaceLayout as Steps,
-    index_by_name,
     load_table,
-    read_class_paths_3d,
-    read_pca_band,
     read_trial_paths,
 )
 from meg_tokens.reports import state_space as ss_plot, style, surface
-
-
-def separation_figure(
-    layout: Layout, steps: Steps, naming: pd.DataFrame, out: Path, press_s: float
-):
-    table = load_table(layout.table("timecourses", "separation_scaling.tsv"))
-    pairs = ss_plot.replicated_pairs(naming)
-    if not pairs:
-        return []
-    titles = [ss_plot.component_label(naming, b, c)[0] for b, c in pairs]
-    levels = ["level_band", "level_component"]
-    gaps = ["separation_band", "separation_component"]
-    wide = table.pivot(index=levels, columns=gaps)
-    slopes, qs = (
-        wide[col].reindex(index=pairs, columns=pairs).to_numpy() for col in ("mean_slope", "q_fdr")
-    )
-    primary = ss_plot.filter_rows(naming, gate_status="primary")[
-        ["band", "component", "candidate_label"]
-    ]
-    urg = ss_plot.filter_rows(primary, candidate_label="urgency")
-    named = table
-    for keys, name in ((levels, "urgency"), (gaps, "choice")):
-        keep = ss_plot.filter_rows(primary, candidate_label=name)[["band", "component"]]
-        named = named.merge(keep.set_axis(keys, axis=1), on=keys)
-    with style.meg_style():
-        fig, axes = style.figure_grid(
-            1, 1 + (not urg.empty) + (not named.empty), panel_height_in=2.9
-        )
-        panels = iter(axes[0])
-        if not urg.empty:
-            row = urg.iloc[0]
-            band, comp = str(row["band"]), int(row["component"])
-            title, sign = ss_plot.component_label(naming, band, comp)
-            grp = read_pca_band(steps, band, locks=("decision",), load_basis=False)["projections"][
-                "decision"
-            ]
-            times, idx = grp["times"], index_by_name(grp["class12_names"])
-            scores = sign * grp["class12_scores"][:, :, :, comp - 1]
-            ax = next(panels)
-            ax.axvspan(0, press_s, lw=0, **style.COMMIT_TO_PRESS_SPAN)
-            curves = []
-            for cls in const.TRIAL_CLASSES:
-                for sd in const.SIDE_LABELS:
-                    m = scores[
-                        :, [idx[f"{sp}-{cls}-{sd}"] for sp in const.TASK_CONDITION_KEYS]
-                    ].mean(1)
-                    line_style = {
-                        "color": style.TRIAL_CLASS_COLORS[cls],
-                        "linestyle": style.SIDE_LINESTYLES[sd],
-                        "label": f"{cls.capitalize()} · {sd.capitalize()}",
-                    }
-                    curves.append((m, line_style))
-            ss_plot.plot_condition_curves(ax, times, curves)
-            ax.set(title=title, xlabel="Time (s)", ylabel="Score (a.u.)")
-            ax.legend(ncols=2)
-        ax = next(panels)
-        finite = np.abs(slopes[np.isfinite(slopes)])
-        lim = (np.percentile(finite, 98) if finite.size else 0.0) or 1.0
-        im = ax.imshow(slopes, cmap=style.LOADING_CMAP, vmin=-lim, vmax=lim)
-        row_i, col_i = np.nonzero(qs < const.FDR_ALPHA)
-        ax.scatter(col_i, row_i, s=4, color=style.INK, lw=0)
-        ax.set(xlabel="Separation (Right − Left)", ylabel="Level (mean of Right and Left)")
-        ax.set_xticks(range(len(titles)), titles, rotation=90)
-        ax.set_yticks(range(len(titles)), titles)
-        fig.colorbar(im, ax=ax, label="Slope of separation on level", shrink=0.65, extend="both")
-        if not named.empty:
-            ax = next(panels)
-            pair_labels = [
-                f"{ss_plot.component_label(naming, b, c)[0]}"
-                f" → {ss_plot.component_label(naming, d, e)[0]}"
-                for b, c, d, e in named[[*levels, *gaps]].itertuples(index=False, name=None)
-            ]
-            ss_plot.plot_forest(ax, named, pair_labels, "mean_slope")
-            ax.set_xlabel("Slope (95% CI)")
-        return style.save_panel(fig, out, "separation_vs_level")
-
-
-def class_paths_figure(
-    layout: Layout, out: Path, cell: str, *, smooth_s: float = const.CLASS_PATH_SMOOTH_S
-) -> list[Path]:
-    if not (path := layout.table("trajectories", "class_paths_3d_axes.tsv", cell)).is_file():
-        return []
-    axes = load_table(path)
-    written = []
-    paths_by_band = read_class_paths_3d(layout.table("trajectories", "class_paths_3d.h5", cell))
-    for row in axes.itertuples(index=False):
-        grp = paths_by_band[row.band]
-        times, paths = grp["times"], grp["paths"][..., [0, 2, 1]]
-        span = int(round(smooth_s / np.median(np.diff(times))))
-        if span > 1:
-            paths = uniform_filter1d(paths, span, axis=1, mode="nearest")
-        with style.meg_style():
-            fig = plt.figure(figsize=(4.7, 4.2), layout="none")
-            ax = fig.add_axes((0.02, 0.16, 0.92, 0.80), projection="3d", computed_zorder=False)
-            limits = [np.zeros((1, 3))]
-            z = zip(
-                grp["class_names"],
-                paths,
-                grp["t_first_token_s"],
-                grp["t_press_s"],
-                grp["first_token_clipped"],
-                strict=True,
-            )
-            for name, path, first, press, clipped in z:
-                if not np.isfinite(path).any() or not np.isfinite(first + press):
-                    continue
-                cls, side = name.split("-")
-                lo = 0 if clipped else np.argmin(np.abs(times - first))
-                hi = np.argmin(np.abs(times - press))
-                t = times[lo : hi + 1]
-                xy = apply_pca_score_baseline(t, pd.DataFrame(path[lo : hi + 1].T), n_points=1)
-                xy = xy.to_numpy().T
-                limits.append(xy)
-                rgb = to_rgb(style.TRIAL_CLASS_COLORS[cls])
-                segments = np.stack([xy[:-1], xy[1:]], axis=1)
-                alpha = np.linspace(0.25, 1, len(segments)) ** 1.2
-                keep = ((t[:-1] - t[0]) // 0.04) % 2 == 0 if side == "left" else slice(None)
-                cols = [(*rgb, a) for a in alpha[keep]]
-                ax.add_collection3d(Line3DCollection(segments[keep], colors=cols, lw=1.2))
-                marks = [(xy[-1], "D")]
-                if t[0] <= 0 <= t[-1]:
-                    marks.append((xy[np.argmin(np.abs(t))], "o"))
-                for pos, marker in marks:
-                    ax.scatter(*pos, marker=marker, s=13, c=[rgb], depthshade=False, zorder=5)
-            ax.scatter(0, 0, 0, marker="s", s=13, color=style.INK, depthshade=False)
-            sym = style.BAND_SYMBOLS[row.band]
-            ax.set(
-                xlabel=f'{sym} PC{row.urgency_component} "urgency"',
-                ylabel=f"{sym} PC{row.third_component}",
-                zlabel=f'{sym} PC{row.choice_component} "choice"',
-            )
-            ax.auto_scale_xyz(*np.concatenate(limits).T)
-            ax.view_init(elev=12, azim=-72)
-            ax.grid(False)
-            for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
-                axis.set_pane_color((1, 1, 1, 0))
-                axis.set_major_locator(MaxNLocator(nbins=3))
-            cls_k = [({"color": co}, c.capitalize()) for c, co in style.TRIAL_CLASS_COLORS.items()]
-            sd_k = [
-                ({"ls": ls, "color": style.INK}, s.title())
-                for s, ls in style.SIDE_LINESTYLES.items()
-            ]
-            ev_k = [
-                ({"lw": 0, "marker": m, "color": style.INK}, n)
-                for m, n in (("s", "Origin"), ("o", "Commitment"), ("D", "Press"))
-            ]
-            style.legend_row(fig, [("", cls_k), ("", sd_k)], y=0.08)
-            style.legend_row(fig, [("", ev_k)], y=0.04)
-            stem = "class_paths_3d" + (f"_{row.band}" if len(axes) > 1 else "")
-            written.extend(style.save_panel(fig, out, stem))
-    return written
 
 
 PATH_EVENT_MARKERS = {"s": "First token", "o": "Commitment", "D": "Press"}
