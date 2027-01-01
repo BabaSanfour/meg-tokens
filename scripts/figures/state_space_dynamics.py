@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from coco_pipe.viz.base import plot_references
+from coco_pipe.viz.base import key_row, plot_references
 from coco_pipe.viz.dim_reduction import plot_trajectory
 from coco_pipe.viz.surface import CorticalSurfaces, color_regions, plot_cortical_view
-from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
 import numpy as np
@@ -55,22 +54,14 @@ def _draw_paths(
     _draw_start(ax, *np.zeros((paths.shape[-1], 1)))
 
 
-def _draw_path_box(fig, position, paths: np.ndarray, colors, events, names, pads, **options):
+def _draw_path_box(fig, position, paths: np.ndarray, colors, events, names, **options):
     """3D panel of ``paths`` with its floor at zero; returns its axes."""
-    box = fig.add_axes(position, projection="3d", computed_zorder=False)
-    for axis in (box.xaxis, box.yaxis, box.zaxis):
-        axis.set_pane_color(style.BOX_WALL_COLOR)
-    box.set_proj_type("ortho")
+    box = fig.add_axes(position, projection="3d")
     low, high = 1.03 * paths.min(axis=(0, 1, 2)), 1.03 * paths.max(axis=(0, 1, 2))
     limits = dict(zip(("xlim", "ylim", "zlim"), zip(low, high), strict=True))
-    _draw_paths(box, paths, colors, events, names, plane_z=0.0, axes_kws=limits, **options)
-    box.grid(False)
-    box.tick_params(pad=-2)
-    for axis, pad in zip((box.xaxis, box.yaxis, box.zaxis), pads, strict=True):
-        axis.labelpad = pad
-        axis.set_major_locator(MaxNLocator(4, steps=[1, 2, 5, 10]))
-    for artist in box.get_children():
-        artist.set_clip_on(False)
+    ticks = {"locator_params": {"nbins": 4, "steps": [1, 2, 5, 10]}}
+    look = {"plane_z": 0.0, "wall_color": style.BOX_WALL_COLOR, "axes_kws": {**limits, **ticks}}
+    _draw_paths(box, paths, colors, events, names, **look, **options)
     return box
 
 
@@ -84,39 +75,22 @@ def _draw_path_key(
     color: str,
     events,
     loc: str,
-    levels=(),
+    levels: Mapping[str, str] | None = None,
     lines=style.SIDE_LINESTYLES,
     measure="side separation",
 ) -> None:
-    """One-row key: ``levels``, ``lines`` and their difference ``measure`` in ``color``, and events."""
+    """One-row key: coloured ``levels``, ``lines`` and their difference in ``color``, and events."""
+    width = {"lw": style.PATH_LINE_WIDTH}
     lines = {**lines, measure: style.DIFFERENCE_LINESTYLE}
-    handles = [
-        *levels,
-        *(
-            Line2D([], [], color=color, lw=style.PATH_LINE_WIDTH, ls=ls, label=name.capitalize())
-            for name, ls in lines.items()
-        ),
-        *(
-            Line2D([], [], ls="", marker=marker, ms=5, color=style.INK, label=label)
-            for marker, label in events.items()
-        ),
-    ]
-    fig.legend(
-        handles=handles,
-        loc=loc,
-        ncols=len(handles),
-        columnspacing=1.1,
-        handletextpad=0.5,
-        handlelength=2.3,
-    )
-
-
-def _level_key(colors) -> list[Line2D]:
-    """Key entries of the coloured levels."""
-    return [
-        Line2D([], [], color=color, label=level.capitalize(), lw=style.PATH_LINE_WIDTH)
-        for level, color in colors.items()
-    ]
+    entries = {
+        **{level: {"color": shade, **width} for level, shade in (levels or {}).items()},
+        **{name: {"color": color, "ls": line, **width} for name, line in lines.items()},
+    }
+    entries = {name.capitalize(): line for name, line in entries.items()} | {
+        label: {"ls": "", "marker": marker, "ms": 5, "color": style.INK}
+        for marker, label in events.items()
+    }
+    key_row(fig, entries, loc=loc, columnspacing=1.1, handletextpad=0.5, handlelength=2.3)
 
 
 def _path_tables(layout: Layout, naming, grouping: str):
@@ -185,7 +159,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             colors,
             to_press,
             names,
-            (-6, -5, -7),
+            axis_pads=(-6, -5, -7),
             view=(38, -110),
             box_aspect=(1.6, 1.6, 1.15),
             zoom=1.1,
@@ -220,7 +194,7 @@ def trial_paths_figure(layout: Layout, naming, out: Path, grouping: str, colors)
             ("d", 0.01, 0.273), ("e", 0.535, 0.273),
         ):  # fmt: skip
             fig.text(x, y, text, fontweight="bold")
-        _draw_path_key(fig, style.INK, PATH_EVENT_MARKERS, "upper center", _level_key(colors))
+        _draw_path_key(fig, style.INK, PATH_EVENT_MARKERS, "upper center", colors)
         return style.save_panel(fig, out, f"trajectory_{grouping}")
 
 
@@ -286,7 +260,7 @@ def feedback_figure(layout: Layout, naming, out: Path):
             colors,
             marks,
             names,
-            (-4, -4, -6),
+            axis_pads=(-4, -4, -6),
             lines=style.OUTCOME_LINESTYLES,
             view=(54, -50),
             box_aspect=(1.5, 1.3, 1.1),
@@ -312,7 +286,7 @@ def feedback_figure(layout: Layout, naming, out: Path):
             style.INK,
             events,
             "upper center",
-            _level_key(colors),
+            colors,
             style.OUTCOME_LINESTYLES,
             measure,
         )
