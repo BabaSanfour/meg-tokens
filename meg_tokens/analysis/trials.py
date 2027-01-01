@@ -21,7 +21,7 @@ from meg_tokens.behavior.features import (
     evidence_side_at_decision,
     side_label,
 )
-from meg_tokens.behavior.math.probability import TOTAL_TOKENS, tokens_seen_at_decision
+from meg_tokens.behavior.math.probability import tokens_seen_at_decision
 from meg_tokens.behavior.schema import parse_token_directions
 from meg_tokens.behavior.trials import scorable_mask
 from meg_tokens.core.constants import (
@@ -291,13 +291,13 @@ def token_event_trials(
     return joined, np.flatnonzero(usable)
 
 
-def full_token_sequence(row: Any) -> tuple[list[int], np.ndarray] | None:
-    """Token directions and logged token times (ms) of one joined row, if all tokens are logged."""
-    dirs = parse_token_directions(row["token_directions"])
-    times = row["tTime"]
-    if len(dirs) != TOTAL_TOKENS or len(times) != TOTAL_TOKENS:
-        return None
-    return dirs, np.asarray(times, dtype=float)
+def shown_tokens(row: Any) -> tuple[list[int], np.ndarray]:
+    """Directions and times (ms) of the tokens that moved in one joined trial.
+
+    A trial can end before the 15th token; its log then has the first 14 designed tokens.
+    """
+    times = np.asarray(row["tTime"], dtype=float)
+    return parse_token_directions(row["token_directions"])[: times.size], times
 
 
 def shift_time_window(
@@ -317,11 +317,11 @@ def shift_time_window(
 
 
 __all__ = [
-    "full_token_sequence",
     "join_stage1_token_times",
     "join_trial_table",
     "nearest_samples",
     "shift_time_window",
+    "shown_tokens",
     "spd_at_shift",
     "token_event_trials",
     "trial_latent_time_courses",

@@ -16,9 +16,9 @@ from scipy import stats
 
 from meg_tokens.analysis.lateralization import cluster_rows, fit_log_dt_slope
 from meg_tokens.analysis.trials import (
-    full_token_sequence,
     nearest_samples,
     shift_time_window,
+    shown_tokens,
     token_event_trials,
 )
 from meg_tokens.behavior.math.evidence import token_lead_profile
@@ -859,10 +859,7 @@ def _crossing_token_times_s(
     min_margin = const.CROSSING_MIN_LEAD_MARGIN_S - const.WINDOW_TOL_S
     for pos, row_idx in enumerate(el_rows):
         row = joined.iloc[row_idx]
-        seq = full_token_sequence(row)
-        if seq is None:
-            continue
-        dirs_raw, t_tok = seq
+        dirs_raw, t_tok = shown_tokens(row)
         enter_ms = float(row["tEnterTarget"])
         motor_ms = float(row["motor_baseline_ms"])
         commit_ms = enter_ms - motor_ms + shift_ms
