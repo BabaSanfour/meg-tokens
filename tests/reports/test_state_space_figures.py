@@ -38,7 +38,6 @@ EXPECTED_PDF_STEMS = {
     "choice_lateralization",
     "commit_power_vs_dt_maps",
     "trajectory_feedback",
-    "decisive_token_slow_errors",
     "token_response",
     "token_response_eye_check",
     "choice_evidence_periods",

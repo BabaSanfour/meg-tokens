@@ -207,18 +207,6 @@ CONTRAST_COLORS: Final[Mapping[str, str]] = {
     "right_minus_left": CHOICE_CONTRAST_COLOR,
     "q5_minus_q1_pooled": "#7a4419",  # brown, distinct from the grey fifths
 }
-ROI_COLORS: Final[Mapping[str, str]] = {
-    "M1_S1": "#0072b2",
-    "PMd": "#009e73",
-    "pre_SMA": "#d55e00",
-    "mid_cingulate": "#cc79a7",
-    "ACC": "#e34948",
-    "anterior_insula": "#5c2d91",
-    "visual": "#c98500",
-    "operculum_control": "#52514e",
-    # Regions without a colour of their own yet.
-    **dict.fromkeys(("superior_parietal", "inferior_parietal", "dlPFC"), INK_MUTED),
-}
 ROI_LABELS: Final[Mapping[str, str]] = {
     "M1_S1": "M1/S1",
     "PMd": "PMd",
