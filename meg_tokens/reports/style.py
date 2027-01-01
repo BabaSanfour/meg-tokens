@@ -316,6 +316,7 @@ INDIVIDUAL_UNAVAILABLE_LABELS: Final[Mapping[str, str]] = {
     "insufficient_valid_subjects": "Too few subjects",
 }
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
+SIDE_DIFFERENCE_LINESTYLE: Final = (0, (6.0, 1.4, 1.2, 1.4))  # Right - Left
 PATH_LINE_WIDTH: Final[float] = 1.2
 PATH_BEFORE_PRESS_COLOR: Final[str] = "#c0bae0"  # the Slow colour, paler
 BOX_WALL_COLOR: Final[str] = "#fcfcfb"  # walls of a 3D panel
