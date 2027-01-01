@@ -209,7 +209,6 @@ CONTRAST_COLORS: Final[Mapping[str, str]] = {
 }
 OUTCOME_COLORS: Final[Mapping[str, str]] = {"error": "#6e0f2d", "correct": "#0090a8"}
 FIT_LINE_COLOR: Final[str] = "#b2182b"
-BLOCK_ORDER_COLOR: Final[str] = "#b2182b"
 ROI_COLORS: Final[Mapping[str, str]] = {
     "frontal_theta": "#b2182b",
     "M1_S1": "#0072b2",

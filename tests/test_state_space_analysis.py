@@ -600,8 +600,8 @@ def test_separation_and_tonic_tables_exact():
         set(fw["contrast"]) == {"fast_vs_slow", "right_vs_left"} and (fw["n_replicated"] == 3).all()
     )
     r_op = tbls["tonic/rois"].query("roi_group == 'operculum_control'").iloc[0]
-    assert r_op["mean_diff_log10"] == pytest.approx(0.30, abs=1e-9)
-    assert r_op["order_adj_mean"] == pytest.approx(0.40, abs=1e-9)
+    assert r_op["mean_diff_db"] == pytest.approx(3.0, abs=1e-9)
+    assert r_op["order_adj_mean"] == pytest.approx(4.0, abs=1e-9)
     pc = tbls["tonic/pcs"].query("component == 1").iloc[0]
     assert pc["order_adj_mean"] == pytest.approx(-8.0, abs=1e-6)
     assert decisive_token_index([1] * 8 + [2] * 7) == 8
