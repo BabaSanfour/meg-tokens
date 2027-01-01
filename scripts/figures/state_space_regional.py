@@ -1,4 +1,4 @@
-"""State-space figures for tonic baselines, feedback, and decisive tokens."""
+"""State-space figures for feedback and decisive tokens."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from pathlib import Path
 
 from coco_pipe.viz.base import plot_line
 from coco_pipe.viz.surface import CORTICAL_VIEWS
-from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -62,46 +61,6 @@ def _roi_curves_by_band(
         if col == 0:
             ax.set_ylabel(ylabel)
             ax.legend(ncol=2)
-
-
-def tonic_baseline_figures(layout: Layout, out: Path, surfaces, sources) -> list[Path]:
-    """Tonic Fast − Slow cortical maps and the cortical-region and component summary."""
-    regions = ss_plot.load_rows(layout.table("tonic", "regions.tsv"))
-    rows = ss_plot.cluster_map_rows(regions, "region_name", "mean_diff_log10", _band_groups())
-    label = "Tonic Fast − Slow (log10)"
-    written = list(
-        surface.save_surface_map(out, "tonic_baseline_maps", rows, surfaces, sources, label)
-    )
-    rois = ss_plot.load_rows(layout.table("tonic", "rois.tsv"))
-    pcs = ss_plot.load_rows(layout.table("tonic", "pcs.tsv"))
-    order = {"marker": "D", "s": 10, "color": style.BLOCK_ORDER_COLOR, "zorder": 4}
-    with style.meg_style():
-        fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.6), gridspec_kw={"wspace": 0.55})
-        ss_plot.plot_forest(axes[0], rois, _band_roi_labels(rois), "mean_diff_log10")
-        axes[0].scatter(rois["order_adj_mean"], np.arange(len(rois)), **order)
-        legend_handles = [
-            Line2D([], [], marker="o", ls="none", ms=3.5, color=style.INK, label="Unadjusted"),
-            Line2D(
-                [],
-                [],
-                marker="D",
-                ls="none",
-                ms=3.5,
-                color=style.BLOCK_ORDER_COLOR,
-                label="Block-order adjusted",
-            ),
-        ]
-        axes[0].legend(handles=legend_handles, loc="best")
-        axes[0].set(xlabel="Fast − Slow (log10)", title="Planned regions")
-        style.letter(axes[0], "a")
-        if not pcs.empty:
-            labels = [ss_plot.component_name(r.band, int(r.component)) for r in pcs.itertuples()]
-            ss_plot.plot_forest(axes[1], pcs, labels, "mean_diff_db")
-            axes[1].scatter(pcs["order_adj_mean"], np.arange(len(pcs)), **order)
-        axes[1].set(xlabel="Fast − Slow (dB)", title="Replicated PCs")
-        style.letter(axes[1], "b")
-        written += list(style.save_panel(fig, out, "tonic_baseline_summary"))
-    return written
 
 
 def _feedback_components_figure(layout: Layout, naming: pd.DataFrame, out: Path) -> list[Path]:
@@ -270,10 +229,8 @@ def decisive_token_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
 def render_regional_figures(
     layout: Layout, naming: pd.DataFrame, out: Path, surfaces, sources
 ) -> list[Path]:
-    """Render tonic baseline, feedback, and decisive-token figures."""
+    """Render feedback and decisive-token figures."""
     written: list[Path] = []
-    if layout.table("tonic", "regions.tsv").exists():
-        written += tonic_baseline_figures(layout, out, surfaces, sources)
     if layout.table("feedback", "regional_feedback_maps.tsv").exists():
         written += feedback_figures(layout, naming, out, surfaces, sources)
     if layout.table("decisive_token", "decisive_token_slow_errors_maps.tsv").exists():

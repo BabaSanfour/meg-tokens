@@ -107,24 +107,17 @@ def regional_effect_tables(
     return tables
 
 
-def _tonic_effects(
-    values: np.ndarray,
-    names: Sequence[Any],
-    prefix: Mapping[str, Any],
-    mean_col: str,
-    name_col: str,
-    splits: Sequence[tuple[np.ndarray, np.ndarray]],
-    fast_first: np.ndarray,
-    seed_seq: np.random.SeedSequence,
-) -> tuple[np.ndarray, pd.DataFrame]:
-    """Participant Fast minus Slow run means of ``values``, and their group table."""
-    diffs = np.stack([values[fast].mean(0) - values[slow].mean(0) for fast, slow in splits])
-    table = one_sample_table(diffs, names, prefix, mean_col, name_col).drop(columns=["t", "p"])
-    table["p_run_perm"] = label_permutation_p(
-        values, splits, const.CLUSTER_N_PERMUTATIONS, seed_seq
-    )
-    adjusted = pd.DataFrame([group_adjusted_mean(diff, fast_first) for diff in diffs.T])
-    return diffs, table.join(adjusted.drop(columns="n_subjects").add_prefix("order_adj_"))
+def log_run_baselines(
+    run_baselines: Mapping[str, Any],
+) -> tuple[np.ndarray, dict[str, tuple[np.ndarray, np.ndarray]]]:
+    """Log10 baseline power (runs x bands x parcels) and each participant's Fast and Slow rows."""
+    runs = pd.DataFrame({key: run_baselines[key] for key in ("subject", "condition")})
+    rows = runs.groupby(["subject", "condition"]).indices
+    splits = {
+        subject: tuple(rows[subject, condition] for condition in const.TASK_CONDITIONS)
+        for subject in runs["subject"].unique()
+    }
+    return np.log10(run_baselines["b_run_linear"]), splits
 
 
 def tonic_baseline_tables(
@@ -138,64 +131,61 @@ def tonic_baseline_tables(
     seed: int = const.TONIC_SEED,
     n_jobs: int = 1,
 ) -> dict[str, pd.DataFrame]:
-    """Fast minus Slow of log10 baseline power per run, on parcels, cortical regions and PCs.
+    """Fast minus Slow of baseline power per run (dB), on parcels, cortical regions and PCs.
 
     The test shuffles the speed labels of the runs within each participant (``p_run_perm``,
-    adjusted as ``q_fdr``). ``order_adj_*`` is the same difference adjusted for which speed
-    the participant did first. BH runs within band for parcels and cortical regions, and over
-    all bands for the components.
+    adjusted as ``q_fdr``); ``clusters`` tests neighbouring parcels together. ``order_adj_*`` is
+    the same difference adjusted for which speed the participant did first. BH runs within band
+    for parcels and cortical regions, and over all bands for the components.
     """
-    power = np.asarray(run_baselines["b_run_linear"], dtype=float)
-    log_power = np.log10(np.where(power > 0, power, np.nan))
-    subject, condition = (np.asarray(run_baselines[key]) for key in ("subject", "condition"))
-    runs = {
-        sub: tuple(
-            np.flatnonzero((subject == sub) & (condition == c)) for c in const.TASK_CONDITIONS
-        )
-        for sub in dict.fromkeys(run_baselines["subject"])
-    }
-    runs = {sub: rows for sub, rows in runs.items() if all(r.size for r in rows)}
+    log_power, runs = log_run_baselines(run_baselines)
     splits = list(runs.values())
     fast_key = const.CONDITION_KEYS[const.FAST_CONDITION]
-    fast_first = np.array([first_condition[sub] == fast_key for sub in runs])
+    fast_first = np.array([first_condition[subject] == fast_key for subject in runs])
     sources = list(run_baselines["sources"])
     rois, source_pos = rois_360(sources), index_by_name(sources)
     seed_seq = np.random.SeedSequence(seed)
     cluster_list: list[dict[str, Any]] = []
     frames: dict[str, list[pd.DataFrame]] = defaultdict(list)
     for band_i, band in enumerate(run_baselines["bands"]):
-        head, values = {"band": band}, log_power[:, band_i]
-        shared = (splits, fast_first, seed_seq)
-        diffs, regions = _tonic_effects(
-            values, sources, head, "mean_diff_log10", "region_name", *shared
-        )
-        frames["regions"].append(regions.assign(roi_group=_region_roi_groups(sources)))
-        cluster_list += cluster_rows(
-            diffs, None, head, seed_seq, n_jobs, adjacency=adj_360, space_labels=sources
-        )
-        roi_values = roi_means(values, rois)
-        frames["rois"].append(
-            _tonic_effects(roi_values, list(rois), head, "mean_diff_log10", "roi_group", *shared)[1]
-        )
+        power_db = 10.0 * log_power[:, band_i]
+        levels = {
+            "regions": ("region_name", sources, power_db),
+            "rois": ("roi_group", list(rois), roi_means(power_db, rois)),
+        }
         if comps := list(replicated.get(band, ())):
             columns = [source_pos[source] for source in sources_by_band[band]]
-            weights = np.asarray(components[band], dtype=float)[[comp - 1 for comp in comps]]
-            signs = np.array([display_signs.get((band, comp), 1.0) for comp in comps])
-            scores = project_basis(10.0 * values[:, columns], weights, np.zeros(len(columns)))
-            frames["pcs"].append(
-                _tonic_effects(scores * signs, comps, head, "mean_diff_db", "component", *shared)[1]
+            weights = components[band][[comp - 1 for comp in comps]]
+            signs = [display_signs[band, comp] for comp in comps]
+            scores = project_basis(power_db[:, columns], weights, np.zeros(len(columns)))
+            levels["pcs"] = ("component", comps, scores * signs)
+        for level, (name_col, names, values) in levels.items():
+            diffs = np.stack([values[fast].mean(0) - values[slow].mean(0) for fast, slow in splits])
+            table = one_sample_table(diffs, names, {"band": band}, "mean_diff_db", name_col)
+            table = table.drop(columns=["t", "p"])
+            table["p_run_perm"] = label_permutation_p(
+                values, splits, const.CLUSTER_N_PERMUTATIONS, seed_seq
             )
+            adjusted = pd.DataFrame([group_adjusted_mean(diff, fast_first) for diff in diffs.T])
+            adjusted = adjusted.drop(columns="n_subjects").add_prefix("order_adj_")
+            frames[level].append(table.join(adjusted))
+            if level == "regions":
+                cluster_list += cluster_rows(
+                    diffs,
+                    None,
+                    {"band": band},
+                    seed_seq,
+                    n_jobs,
+                    adjacency=adj_360,
+                    space_labels=sources,
+                )
     tables = {}
-    for name, parts in frames.items():
-        family = () if name == "pcs" else ("band",)
-        table = pd.concat(parts, ignore_index=True)
-        table = adjust_p(table, family, p_col="p_run_perm")
-        tables[name] = adjust_p(table, family, p_col="order_adj_p", q_col="order_adj_q_fdr")
-    clusters = pd.DataFrame(cluster_list).rename(columns={"mean_diff": "mean_diff_log10"})
+    for level, parts in frames.items():
+        family = () if level == "pcs" else ("band",)
+        table = adjust_p(pd.concat(parts, ignore_index=True), family, p_col="p_run_perm")
+        tables[level] = adjust_p(table, family, p_col="order_adj_p", q_col="order_adj_q_fdr")
+    clusters = pd.DataFrame(cluster_list).rename(columns={"mean_diff": "mean_diff_db"})
     tables["clusters"] = adjust_p(clusters, unit=["band"], p_col="p_cluster")
-    tables["regions"] = attach_cluster_p(
-        tables["regions"], tables["clusters"], "region_name", ["band"]
-    )
     return tables
 
 
@@ -481,6 +471,7 @@ def subject_decisive_band(
 
 
 __all__ = [
+    "log_run_baselines",
     "feedback_tables",
     "regional_effect_tables",
     "rois_360",
