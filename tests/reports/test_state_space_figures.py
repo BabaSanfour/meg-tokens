@@ -24,15 +24,11 @@ EXPECTED_PDF_STEMS = {
     "fifths_press",
     "urgency_fast_slow",
     "urgency_checks",
-    "separation_vs_level",
-    "class_paths_3d",
     "trajectory_trial_type",
     "trajectory_speed_block",
     "trajectory_after_press",
     "choice_lateralization",
     "commit_power_vs_dt_maps",
-    "trajectory_speed",
-    "trajectory_separation",
     "tonic_baseline_maps",
     "tonic_baseline_summary",
     "feedback_components",
@@ -61,17 +57,6 @@ def _write_synthetic_steps(
     groups["fit_groups"] = np.array(list(C.FIT_GROUP_QUERIES), "S")
     for band in ("beta", C.BAND_NAMES[0]):
         write_h5(steps.pca_band(band=band), groups, {"band": band})
-    g_t, g_st = np.linspace(-0.5, 0.2, 8), np.linspace(-0.45, 0.15, 7)
-    g_h5 = {
-        "subjects": np.array(["H01", "H02", "H03", "H04"], "S"),
-        "groups": np.array(list(C.FIT_GROUP_QUERIES), "S"),
-        "times": g_t,
-        "speed_times": g_st,
-        "condition_metrics/top4/speed_timecourse_sigma25ms": np.ones((4, 4, g_st.size)),
-        "pair_metrics/top4/fast_vs_slow/cv_separation_sq": np.ones((4, g_t.size)),
-        "pair_metrics/top4/right_vs_left/cv_separation_sq": np.full((4, g_t.size), 0.5),
-    }
-    write_h5(steps.geometry_band(band="beta"), g_h5, {"band": "beta"})
     comps, signs = {"beta": [1, 2, 3]}, {("beta", c): 1.0 for c in (1, 2, 3)}
     for lk in ("decision", *C.QUINTILE_LOCKS):
         curves = ss.compute_lock_curves(

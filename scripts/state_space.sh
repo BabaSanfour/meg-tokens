@@ -1,11 +1,11 @@
 #!/bin/bash
-# Run state-space steps (trial-tables, pca, geometry) from one TOML spec.
+# Run state-space steps (trial-tables, pca) from one TOML spec.
 # Never run on a login node; submit via sbatch from a clean git checkout:
 #   mkdir -p logs
 #   EXPECTED_COMMIT=<meg-sha> COCO_PIPE_EXPECTED_COMMIT=<coco-sha> \
-#     sbatch scripts/state_space.sh <config.toml> [all|trial-tables|pca|geometry]
+#     sbatch scripts/state_space.sh <config.toml> [all|trial-tables|pca]
 
-# Steps pca and geometry completed at 64G on fir; resize from batch-step sacct MaxRSS x 1.5.
+# Step pca completed at 64G on fir; resize from batch-step sacct MaxRSS x 1.5.
 
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --job-name=state-space
@@ -15,7 +15,7 @@
 #SBATCH --output=logs/state-space-%j.out
 
 set -euo pipefail
-CONFIG="${1:?usage: sbatch scripts/state_space.sh <config.toml> [all|trial-tables|pca|geometry]}"
+CONFIG="${1:?usage: sbatch scripts/state_space.sh <config.toml> [all|trial-tables|pca]}"
 STAGE="${2:-all}"
 VENV="${MEG_TOKENS_VENV:-./.venv}"
 EXPECTED_COMMIT="${EXPECTED_COMMIT:?set EXPECTED_COMMIT to the meg-tokens commit hash}"
@@ -55,7 +55,7 @@ echo "config=${CONFIG} stage=${STAGE} venv=${VENV} n_jobs=${N_JOBS} ${COMMIT_SUM
 
 run_step() {
     case "$1" in
-        trial-tables|pca|geometry)
+        trial-tables|pca)
             echo "=== step=$1 started=$(date -Iseconds) ==="
             /usr/bin/time -v "${VENV}/bin/meg-tokens" \
                 --config "$CONFIG" state-space "$1" --n-jobs "$N_JOBS"
@@ -64,7 +64,7 @@ run_step() {
     esac
 }
 case "$STAGE" in
-    all) for s in trial-tables pca geometry; do run_step "$s"; done ;;
+    all) for s in trial-tables pca; do run_step "$s"; done ;;
     *) run_step "$STAGE" ;;
 esac
 echo "finished=$(date -Iseconds)"

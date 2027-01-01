@@ -1,5 +1,5 @@
 #!/bin/bash
-# Submit Steps 1-3 for the 5 robustness cells into state_space/robustness/<cell>/.
+# Submit Steps 1-2 for the 5 robustness cells into state_space/robustness/<cell>/.
 # Refuses to overwrite an existing cell. scripts/state_space.sh checks both commits in every job.
 # Usage: EXPECTED_COMMIT=<meg-sha> COCO_PIPE_EXPECTED_COMMIT=<coco-sha> \
 #   bash scripts/state_space_robustness_steps.sh
@@ -13,7 +13,6 @@ R="${S}/robustness"
 STEP1_MEM="${STEP1_MEM:-16G}"
 # Step 2 uses up to 96 GiB on DSS x sLORETA; LCMV and induced use more.
 STEP2_MEM="${STEP2_MEM:-128G}"
-STEP3_MEM="${STEP3_MEM:-64G}"
 : "${EXPECTED_COMMIT:?set EXPECTED_COMMIT}" "${COCO_PIPE_EXPECTED_COMMIT:?set COCO_PIPE_EXPECTED_COMMIT}"
 for cell in ica_sloreta dss_lcmv ica_lcmv dss_induced dss_sloreta_log10; do
     if [ -e "${R}/${cell}" ]; then
@@ -47,9 +46,7 @@ submit_cell() {  # cell stream source_method measure [trial_tables_source] [depe
     else
         ln -s "$5" "${dir}/trial_tables"
     fi
-    local s2
-    s2="$(submit_step "${cell}" step2 pca "${STEP2_MEM}" "${dep}")"
-    echo "${cell}: step2=${s2} step3=$(submit_step "${cell}" step3 geometry "${STEP3_MEM}" "${s2}")"
+    echo "${cell}: step2=$(submit_step "${cell}" step2 pca "${STEP2_MEM}" "${dep}")"
 }
 
 mkdir -p "${R}/logs"

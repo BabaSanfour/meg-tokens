@@ -39,7 +39,6 @@ from meg_tokens.io import (
     load_table,
     read_band_power,
     read_band_power_meta,
-    read_geometry_band,
     read_pca_band,
     read_run_baselines,
     read_sentinel_signals,
@@ -767,7 +766,7 @@ def _cell_evidence_and_naming(
     return naming_df
 
 
-def _cell_lock_clusters_and_paths(
+def _cell_lock_clusters_and_curves(
     ctx: _CellContext,
     naming_df: pd.DataFrame,
     replicated: dict[str, list[int]],
@@ -775,9 +774,8 @@ def _cell_lock_clusters_and_paths(
     results: list[dict[str, Any]],
     emitter: _TableEmitter,
 ) -> None:
-    """Emit lock timecourse clusters, separation scaling, 3D class paths, and commit power DT."""
+    """Emit lock timecourse clusters, separation scaling, and commit power DT."""
     projs = ctx.bundle["projections"]
-    decision_clusters = pd.DataFrame()
     press_s = ctx.test_ends["decision"]
     curve_ends = {
         "go": const.WINDOWS["go"][1],
@@ -797,8 +795,6 @@ def _cell_lock_clusters_and_paths(
             n_jobs=ctx.workers,
         )
         emitter.emit("timecourses", f"lock-{lock}_clusters.tsv", clusters)
-        if lock == "decision":
-            decision_clusters = clusters
         if ctx.full and not ctx.shift_s and lock in curve_ends:
             curves = stats.compute_lock_curves(
                 projs[lock],
@@ -813,16 +809,6 @@ def _cell_lock_clusters_and_paths(
         "separation_scaling.tsv",
         stats.compute_separation_scaling(projs["decision"], naming_df, time_shift_s=ctx.shift_s),
     )
-    if ctx.full and not ctx.shift_s:
-        paths, axes = stats.build_class_paths_3d(
-            ctx.cell,
-            projs["decision"],
-            [read_trial_table(ctx.steps, s, "decision") for s in ctx.subjects],
-            naming_df,
-            decision_clusters,
-        )
-        emitter.emit("trajectories", "class_paths_3d_axes.tsv", axes)
-        emitter.emit_h5("trajectories", "class_paths_3d.h5", paths, {"cell": ctx.cell})
     power_tables = lateralization.commit_dt_tables(
         _stack_results(results, "slopes"),
         {
@@ -912,7 +898,7 @@ def _cell_trial_paths(
     emitter.emit_h5("trajectories", "trial_paths.h5", paths, {"cell": ctx.cell})
 
 
-def _cell_geometry_and_regional(
+def _cell_separation_and_regional(
     ctx: _CellContext,
     replicated: dict[str, list[int]],
     signs: dict[tuple[str, int], float],
@@ -920,17 +906,12 @@ def _cell_geometry_and_regional(
     results: list[dict[str, Any]],
     emitter: _TableEmitter,
 ) -> None:
-    """Emit geometry, familywise AUC, tonic baseline and feedback tables."""
+    """Emit familywise separation AUC, tonic baseline and feedback tables."""
     times = results[0]["times"]
-    if not ctx.shift_s:
-        geom = {band: read_geometry_band(ctx.steps, band) for band in ctx.bands}
-        geom_tables = stats.compute_geometry_stats(geom, replicated, n_jobs=ctx.workers)
-        for name, df in geom_tables.items():
-            emitter.emit("geometry_stats", f"{name}.tsv", df)
-        if ctx.full:
-            ent_it = _iter_subject_locks(ctx.steps, ctx.subjects, ("enter",), ctx.ss.top_k)
-            fw = stats.compute_familywise_separation_auc(ent_it, ctx.bands, replicated)
-            emitter.emit("geometry_stats", "familywise_separation_auc.tsv", fw)
+    if ctx.full and not ctx.shift_s:
+        ent_it = _iter_subject_locks(ctx.steps, ctx.subjects, ("enter",), ctx.ss.top_k)
+        fw = stats.compute_familywise_separation_auc(ent_it, ctx.bands, replicated)
+        emitter.emit("trajectories", "familywise_separation_auc.tsv", fw)
     if not ctx.shift_s and ctx.ss.measure == "db_run":
         tonic_tables = regional.tonic_baseline_tables(
             run_baselines=read_run_baselines(ctx.steps),
@@ -1049,13 +1030,13 @@ def _run_cell(
     dropped_summary = _emit_dropped_trials(results, emitter)
     alignment = _cell_lateralization(ctx, gates, results, emitter)
     naming_df = _cell_evidence_and_naming(ctx, gates, alignment, results, emitter)
-    _cell_lock_clusters_and_paths(
+    _cell_lock_clusters_and_curves(
         ctx, naming_df, gates["replicated"], gates["signs"], results, emitter
     )
     primary, first_condition = _cell_commitment_dt(ctx, naming_df, gates["signs"], emitter)
     if full and not shift_s:
         _cell_trial_paths(ctx, naming_df, gates["signs"], emitter)
-    _cell_geometry_and_regional(
+    _cell_separation_and_regional(
         ctx,
         gates["replicated"],
         gates["signs"],
@@ -1133,7 +1114,7 @@ def run_state_space_analysis(
                         "evidence_slopes": const.EVIDENCE_SLOPE_SEED,
                         "lateralization": const.LATERALIZATION_SEED,
                         "lateralization_dt": const.LATERALIZATION_DT_SEED,
-                        "geometry_stats": const.GEOMETRY_STATS_SEED,
+                        "familywise_separation_auc": const.FAMILYWISE_AUC_SEED,
                         "trial_paths": const.PATH_SEED,
                         "familywise_auc": const.FAMILYWISE_AUC_SEED,
                         "tonic": const.TONIC_SEED,

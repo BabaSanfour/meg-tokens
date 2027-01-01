@@ -10,8 +10,8 @@ Analysis library for decision-making dynamics on the **Tokens Task** with MEG. `
     *   `behavior/`: TDMS parsing, behavioral metrics.
     *   `meg/`: raw staging, coregistration, two-stream preprocessing (DSS and ICA),
         epoching, source localization, band-power extraction.
-    *   `analysis/`: trial-table/model-latent joining, PCA (`coco-pipe`), trajectory
-        geometry (`coco-pipe`), band-choice spectral analysis.
+    *   `analysis/`: trial-table/model-latent joining, PCA and single-trial paths
+        (`coco-pipe`), band-choice spectral analysis.
     *   `workflows/`: filesystem-aware processing and state-space analysis stages.
     *   `reports/`: MEG-check, coregistration, and band-choice figures.
     *   `cli/`: the `meg-tokens` command.
@@ -43,7 +43,7 @@ Module map, in pipeline order. Stage numbers live only under
 | **Epoch Extraction & Event Alignment** | [`epoching.py`](meg_tokens/meg/epoching.py) | Pairs go cues with behavioral trials and cuts padded epochs around four locks. |
 | **Neural Source Localization** | [`sources.py`](meg_tokens/meg/sources.py) | Computes noise covariance, BEM models, sets up source spaces, and applies minimum-norm inverses. |
 | **Source-Space Time-Frequency Power** | [`band_power.py`](meg_tokens/meg/band_power.py), [`workflows/band_power.py`](meg_tokens/workflows/band_power.py) | Extracts Hilbert band-power envelopes in HCP-MMP1 regions and fsaverage surface space. |
-| **State-Space Group Analyses** | [`analysis/`](meg_tokens/analysis), [`workflows/trial_tables.py`](meg_tokens/workflows/trial_tables.py), [`workflows/state_space.py`](meg_tokens/workflows/state_space.py), [`workflows/geometry.py`](meg_tokens/workflows/geometry.py) | Joins trial tables with behavioral model signals, fits shared-basis PCA, and computes per-participant trajectory geometry via `coco-pipe`. |
+| **State-Space Group Analyses** | [`analysis/`](meg_tokens/analysis), [`workflows/trial_tables.py`](meg_tokens/workflows/trial_tables.py), [`workflows/state_space.py`](meg_tokens/workflows/state_space.py) | Joins trial tables with behavioral model signals, and fits shared-basis PCA via `coco-pipe`. |
 
 ## 💾 Data Locations
 
@@ -258,24 +258,18 @@ in `meg_tokens/core/constants.py` (`FIT_GROUP_QUERIES` for the 4 speed ×
 choice-side fit groups, `TWELVE_CONDITION_QUERIES`, and
 `ERROR_CHOSEN_SIDE_QUERIES`, each including
 `primary_analysis_eligible == True` and using `Fast`/`Slow` condition labels).
-Steps 2–3 evaluate them with `trials.query` or `DataContainer.select`, and build
+Step 2 evaluates them with `trials.query` or `DataContainer.select`, and builds
 decision-time quintiles with `build_quintile_groups` (`pd.qcut`). Step 2
 (`state-space pca`) computes pre-go `db_run` linear baselines once per
 participant with `DataContainer.aggregate` by `(condition, run)`, reads each
 band once into a `DataContainer`, aggregates split means directly in xarray
 (`float64`), stores projected split scores (`*_scores`) in `float64` while
-keeping `single_trials` in `float32`, and checks split-half stability on the leading `top_k` (default `4`) components. Step 3
-(`state-space geometry`) reads condition means directly from Step 2's
-`projections/<lock>/fit_scores`, smooths with
-`smooth_sigmas_ms = (25.0, 10.0, 50.0)` (first value primary), and writes
-curvature, turning angle, and tortuosity under `mean_curvature`,
-`mean_turning_angle`, and `tortuosity`.
+keeping `single_trials` in `float32`, and checks split-half stability on the leading `top_k` (default `4`) components.
 
 ### Default specification (DSS × total sLORETA, 4 groups, `db_run`, 20 PCs, HCP-MMP1 regions)
 
 Create `state_space.toml` with the three paths (all analysis settings default to
-this specification, including `n_components = 20`, `top_k = 4`, and
-`smooth_sigmas_ms = [25.0, 10.0, 50.0]`):
+this specification, including `n_components = 20` and `top_k = 4`):
 
 ```toml
 [paths]
@@ -284,7 +278,7 @@ behavior_root = "/scratch/hamza97/meg-tokens/BIDS"
 output_root = "/scratch/hamza97/meg-tokens/BIDS/derivatives/state_space"
 ```
 
-Run steps 1–3 on the cluster via Slurm (`scripts/state_space.sh`, sized to
+Run steps 1–2 on the cluster via Slurm (`scripts/state_space.sh`, sized to
 `--mem=64G`, verifies that the `meg-tokens` and `coco-pipe` packages installed
 in the venv match the expected clean commits):
 
@@ -300,7 +294,6 @@ Or run one step at a time (each command takes the same TOML file):
 ```bash
 meg-tokens --config state_space.toml state-space trial-tables
 meg-tokens --config state_space.toml state-space pca
-meg-tokens --config state_space.toml state-space geometry
 ```
 
 ### Example variant (ICA stream with `log10` power)
@@ -319,9 +312,6 @@ stream = "ica"
 [pca]
 measure = "log10"
 top_k = 6
-
-[geometry]
-smooth_sigmas_ms = [10.0, 25.0, 50.0]
 ```
 
 Then submit the same launcher:

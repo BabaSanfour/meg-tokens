@@ -1,4 +1,4 @@
-"""State-space figures for trajectory geometry, tonic baselines, feedback, and decisive tokens."""
+"""State-space figures for tonic baselines, feedback, and decisive tokens."""
 
 from __future__ import annotations
 
@@ -15,9 +15,6 @@ import pandas as pd
 from meg_tokens.core import constants as const
 from meg_tokens.io import (
     StateSpaceAnalysisLayout as Layout,
-    StateSpaceLayout as Steps,
-    index_by_name,
-    read_geometry_band,
 )
 from meg_tokens.reports import state_space as ss_plot, style, surface
 
@@ -65,161 +62,6 @@ def _roi_curves_by_band(
         if col == 0:
             ax.set_ylabel(ylabel)
             ax.legend(ncol=2)
-
-
-def trajectory_speed_figure(
-    layout: Layout, steps: Steps, out: Path, press_s: float
-) -> tuple[Path, Path]:
-    """Press-locked top-4 trajectory speed time courses and scalar speed contrasts."""
-    main = {"space": "top4", "sigma_ms": const.SMOOTH_SIGMAS_MS[0]}
-    clusters = ss_plot.load_rows(layout.table("geometry_stats", "speed_clusters.tsv"), **main)
-    all_scalars = ss_plot.load_rows(layout.table("geometry_stats", "speed_scalars.tsv"), **main)
-    scalars = ss_plot.filter_rows(all_scalars, scalar_metric="auc")
-    peaks = ss_plot.filter_rows(all_scalars, scalar_metric="peak_time", contrast="fast_minus_slow")
-    bands = [band for band in const.BAND_NAMES if steps.geometry_band(band=band).exists()]
-    with style.meg_style():
-        fig = plt.figure(figsize=(7.2, 3.6))
-        gs = fig.add_gridspec(2, len(bands), height_ratios=[1.1, 1.0], hspace=0.55, wspace=0.3)
-        bars = {key: style.CONTRAST_COLORS[key] for key in ("fast_minus_slow", "right_minus_left")}
-        speed_key = f"speed_timecourse_sigma{round(const.SMOOTH_SIGMAS_MS[0])}ms"
-        for col, band in enumerate(bands):
-            ax = fig.add_subplot(gs[0, col])
-            geometry = read_geometry_band(steps, band)
-            groups = index_by_name(geometry["groups"])
-            speed = geometry["condition_metrics"]["top4"][speed_key]
-            curves = [
-                (
-                    speed[
-                        :,
-                        [
-                            groups[f"{const.CONDITION_KEYS[condition]}-{side}"]
-                            for side in ("right", "left")
-                        ],
-                    ].mean(axis=1),
-                    {
-                        "color": style.SPEED_COLORS[condition],
-                        "label": condition.capitalize() if col == 0 else None,
-                    },
-                )
-                for condition in const.TASK_CONDITIONS
-            ]
-            ss_plot.plot_condition_curves(ax, geometry["speed_times"], curves)
-            ax.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
-            ss_plot.draw_cluster_bars(ax, ss_plot.filter_rows(clusters, band=band), bars)
-            ax.set(title=style.BAND_SYMBOLS[band], xlabel="Time from press (s)")
-            if col == 0:
-                ax.set_ylabel("Speed (a.u./s)")
-                ax.legend()
-                style.letter(ax, "a")
-        bottom = gs[1, :].subgridspec(1, 2, width_ratios=[2.0, 1.0], wspace=0.45)
-        ax_forest = fig.add_subplot(bottom[0, 0])
-        labels = [
-            f"{style.BAND_SYMBOLS[r.band]} {r.contrast.replace('_', ' ')}"
-            for r in scalars.itertuples()
-        ]
-        ss_plot.plot_forest(ax_forest, scalars, labels, "mean_diff")
-        ax_forest.set_xlabel("Speed AUC contrast (a.u.)")
-        style.letter(ax_forest, "b")
-        ax_peak = fig.add_subplot(bottom[0, 1])
-        _speed_peak_vs_commitment(ax_peak, peaks, press_s)
-        style.letter(ax_peak, "c")
-        return style.save_panel(fig, out, "trajectory_speed")
-
-
-def _speed_peak_vs_commitment(ax, peaks: pd.DataFrame, press_s: float) -> None:
-    """Group mean time of peak trajectory speed in each speed block, and estimated commitment."""
-    bands = [band for band in const.BAND_NAMES if band in set(peaks.get("band", ()))]
-    y = np.arange(len(bands))
-    peaks = peaks.set_index("band").reindex(bands)
-    for column, condition in (("mean_a", const.FAST_CONDITION), ("mean_b", const.SLOW_CONDITION)):
-        color = style.SPEED_COLORS[condition]
-        ax.scatter(peaks[column], y, s=12, color=color, label=f"Speed peak · {condition}")
-    ax.scatter(
-        np.full(len(bands), -press_s),
-        y,
-        s=24,
-        marker="|",
-        color=style.INK,
-        label="Estimated commitment",
-    )
-    ax.set(yticks=y, yticklabels=[style.BAND_SYMBOLS[band] for band in bands])
-    ax.set_xlabel("Time from press (s)")
-    ax.legend()
-
-
-def trajectory_separation_figure(layout: Layout, steps: Steps, out: Path) -> tuple[Path, Path]:
-    """Cross-validated squared separation time courses, scalar contrasts, and familywise AUC."""
-    clusters = ss_plot.load_rows(
-        layout.table("geometry_stats", "separation_clusters.tsv"), space="top4"
-    )
-    scalars = ss_plot.load_rows(
-        layout.table("geometry_stats", "separation_scalars.tsv"),
-        space="top4",
-        scalar_metric="cv_separation_sq_auc",
-    )
-    familywise = ss_plot.load_rows(layout.table("geometry_stats", "familywise_separation_auc.tsv"))
-    bands = [band for band in const.BAND_NAMES if steps.geometry_band(band=band).exists()]
-    pairs = {"fast_vs_slow": "Fast vs Slow", "right_vs_left": "Right vs Left"}
-    with style.meg_style():
-        fig = plt.figure(figsize=(7.2, 3.8))
-        gs = fig.add_gridspec(2, len(bands), height_ratios=[1.1, 1.0], hspace=0.55, wspace=0.3)
-        bars = {pair: style.CONTRAST_COLORS[pair] for pair in pairs}
-        for col, band in enumerate(bands):
-            ax = fig.add_subplot(gs[0, col])
-            geometry = read_geometry_band(steps, band)
-            pair_metrics = geometry["pair_metrics"]["top4"]
-            curves = [
-                (
-                    pair_metrics[pair]["cv_separation_sq"],
-                    {
-                        "color": style.CONTRAST_COLORS[pair],
-                        "label": label if col == 0 else None,
-                    },
-                )
-                for pair, label in pairs.items()
-            ]
-            ss_plot.plot_condition_curves(ax, geometry["times"], curves)
-            ax.axhline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
-            ax.axvline(0.0, color=style.INK_GREY, ls="--", lw=0.7)
-            band_clusters = ss_plot.filter_rows(clusters, band=band)
-            ss_plot.draw_cluster_bars(ax, band_clusters.rename(columns={"pair": "contrast"}), bars)
-            ax.set(title=style.BAND_SYMBOLS[band], xlabel="Time from press (s)")
-            if col == 0:
-                ax.set_ylabel("Cross-validated squared distance (a.u.²)")
-                ax.legend()
-                style.letter(ax, "a")
-        bottom = gs[1, :].subgridspec(1, 2, wspace=0.4)
-        ax_scalars = fig.add_subplot(bottom[0])
-        labels = [
-            f"{style.BAND_SYMBOLS[r.band]} {r.comparison.replace('_', ' ')}"
-            for r in scalars.itertuples()
-        ]
-        ss_plot.plot_forest(ax_scalars, scalars, labels, "mean_diff")
-        ax_scalars.set_xlabel("Cross-validated squared distance AUC diff (a.u.²·s)")
-        style.letter(ax_scalars, "b")
-        ax_auc = fig.add_subplot(bottom[1])
-        if not familywise.empty:
-            x = np.arange(len(bands))
-            for pair, offset in (("fast_vs_slow", -0.18), ("right_vs_left", 0.18)):
-                rows = (
-                    ss_plot.filter_rows(familywise, contrast=pair).set_index("band").reindex(bands)
-                )
-                auc = rows["observed_auc"].to_numpy(dtype=float)
-                ax_auc.bar(
-                    x + offset, auc, 0.34, color=style.CONTRAST_COLORS[pair], label=pairs[pair]
-                )
-                p_fwer = rows["p_fwer"].to_numpy(dtype=float)
-                for col in np.flatnonzero(np.isfinite(auc) & (p_fwer < const.FDR_ALPHA)):
-                    marker = style.significance_marker(p_fwer[col])
-                    ax_auc.text(col + offset, auc[col], marker, ha="center", va="bottom")
-            ax_auc.set(
-                xticks=x,
-                xticklabels=[style.BAND_SYMBOLS[band] for band in bands],
-                ylabel="Single-trial separation AUC",
-            )
-            ax_auc.legend()
-        style.letter(ax_auc, "c")
-        return style.save_panel(fig, out, "trajectory_separation")
 
 
 def tonic_baseline_figures(layout: Layout, out: Path, surfaces, sources) -> list[Path]:
@@ -426,13 +268,10 @@ def decisive_token_figure(layout: Layout, out: Path, surfaces, sources) -> tuple
 
 
 def render_regional_figures(
-    layout: Layout, steps: Steps, naming: pd.DataFrame, out: Path, surfaces, sources, press_s: float
+    layout: Layout, naming: pd.DataFrame, out: Path, surfaces, sources
 ) -> list[Path]:
-    """Render trajectory geometry, tonic baseline, feedback, and decisive-token figures."""
+    """Render tonic baseline, feedback, and decisive-token figures."""
     written: list[Path] = []
-    if layout.table("geometry_stats", "speed_clusters.tsv").exists():
-        written += list(trajectory_speed_figure(layout, steps, out, press_s))
-        written += list(trajectory_separation_figure(layout, steps, out))
     if layout.table("tonic", "regions.tsv").exists():
         written += tonic_baseline_figures(layout, out, surfaces, sources)
     if layout.table("feedback", "regional_feedback_maps.tsv").exists():
