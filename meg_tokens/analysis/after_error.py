@@ -33,15 +33,29 @@ def trial_pairs(feedback: pd.DataFrame, go: pd.DataFrame) -> pd.DataFrame:
     """Eligible trials followed by another trial of their run.
 
     The columns ``feedback_row`` and ``go_row`` hold the row of the trial in ``feedback`` and the
-    row of the next trial in ``go``.
+    row of the next trial in ``go``; ``feedback_to_go_s`` is the time between the two events.
     """
     keys = ["condition", "run", "run_trial_index"]
     use = feedback.eval(const.ELIGIBLE_QUERY) & feedback["condition"].isin(const.TASK_CONDITIONS)
     use &= feedback["isCorrect"].notna() & feedback["dt_ms"].gt(0)
-    following = go[keys].assign(go_row=np.arange(len(go)))
+    following = go[keys].assign(go_row=np.arange(len(go)), next_go_s=go["go_onset_s"])
     following["run_trial_index"] -= 1
     current = feedback.assign(feedback_row=np.arange(len(feedback))).loc[use]
-    return current.merge(following, on=keys, validate="one_to_one")
+    pairs = current.merge(following, on=keys, validate="one_to_one")
+    return pairs.assign(feedback_to_go_s=pairs["next_go_s"] - pairs["lock_onset_s"])
+
+
+def pair_summary(pairs: Sequence[pd.DataFrame]) -> pd.DataFrame:
+    """Numbers of trials and errors, and median time to the next go cue: participant means."""
+    rows = [
+        {
+            "n_pairs": len(table),
+            "n_errors": table["isCorrect"].eq(False).sum(),
+            "feedback_to_go_s": table["feedback_to_go_s"].median(),
+        }
+        for table in pairs
+    ]
+    return pd.DataFrame(rows).mean().to_frame().T.assign(n_subjects=len(rows))
 
 
 def outcome_design(
@@ -187,6 +201,7 @@ def region_tables(
 __all__ = [
     "component_tables",
     "outcome_design",
+    "pair_summary",
     "region_tables",
     "subject_outcome_scores",
     "subject_region_effects",

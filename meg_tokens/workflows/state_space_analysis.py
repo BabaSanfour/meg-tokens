@@ -1024,8 +1024,10 @@ def _cell_after_error(
     sentinels = StateSpaceLayout(ctx.base_steps_root)
     scores: dict[str, list[np.ndarray]] = {lock: [] for lock in locks}
     times: dict[str, np.ndarray] = {}
+    all_pairs = []
     for record in _iter_subject_locks(ctx.steps, ctx.subjects, locks, ctx.ss.top_k):
         pairs = after_error.trial_pairs(record["feedback_trials"], record["go_trials"])
+        all_pairs.append(pairs)
         path = sentinels.sentinels(subject=record["subject"], stream=ctx.ss.stream)
         band = index_by_name(record["bands"])
         for lock in locks:
@@ -1047,6 +1049,7 @@ def _cell_after_error(
     tables = after_error.component_tables(
         {lock: np.stack(values) for lock, values in scores.items()}, times, components, ctx.workers
     )
+    tables["pairs"] = after_error.pair_summary(all_pairs)
     tables |= after_error.region_tables(_stack_results(results, "after_error"), ctx.sources)
     for name, df in tables.items():
         emitter.emit("after_error", f"{name}.tsv", df)

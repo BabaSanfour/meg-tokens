@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,6 @@ from coco_pipe.viz.base import (
     plot_heatmap,
     plot_line,
     plot_references,
-    split_axes,
 )
 from coco_pipe.viz.surface import CORTICAL_VIEWS
 from matplotlib.ticker import MaxNLocator
@@ -278,17 +277,28 @@ def choice_evidence_periods_figure(
         return style.save_panel(fig, out, "choice_evidence_periods")
 
 
-def _after_error_axes(ax, feedback_start_s: float | None = None) -> dict[str, Any]:
-    """Parts of ``ax`` around the feedback and the next go cue, by lock."""
-    windows = dict(const.AFTER_ERROR_CURVE_WINDOWS_S)
-    if feedback_start_s is not None:
-        windows["feedback"] = (feedback_start_s, windows["feedback"][1])
-    labels = {style.AFTER_ERROR_X_LABELS[lock]: window for lock, window in windows.items()}
-    parts = dict(zip(windows, split_axes(ax, labels), strict=True))
-    # The end of the first part and the start of the second would overlap.
-    start, end = windows["feedback"]
-    parts["feedback"].set_xticks(np.arange(start, end, 0.5))
-    return parts
+def _after_error_tables(
+    layout: Layout, names: Sequence[str], **rows: Any
+) -> tuple[dict[str, pd.DataFrame], float]:
+    """Rows of the after-error tables on one axis, and the time of the next go cue on it.
+
+    The axis is the time from the feedback. Samples and clusters around the next go cue are placed
+    at the median time between the two events.
+    """
+    pairs = ss_plot.load_rows(layout.table("after_error", "pairs.tsv"))
+    go_s = round(float(pairs["feedback_to_go_s"].iloc[0]), 2)
+    tables = {}
+    for name in names:
+        table = ss_plot.load_rows(layout.table("after_error", f"{name}.tsv"), **rows)
+        at = table.columns.intersection(["time_s", "t_start_s", "t_end_s"])
+        table.loc[table["lock"].eq("go"), at] += go_s
+        tables[name] = table
+    return tables, go_s
+
+
+def _label_after_error_axis(ax, go_s: float) -> None:
+    ax.set_xticks([*np.arange(0, 2.1, 0.5), go_s], ["0", "0.5", "1", "1.5", "2", "Next\ngo cue"])
+    ax.set_xlabel("Time from feedback (s)")
 
 
 def theta_after_error_figure(layout: Layout, out: Path, surfaces, sources) -> tuple[Path, Path]:
@@ -298,15 +308,12 @@ def theta_after_error_figure(layout: Layout, out: Path, surfaces, sources) -> tu
     its clusters; (c) the difference of power in every parcel, in two windows after the feedback.
     """
     band, component = const.AFTER_ERROR_COMPONENT
-    scores, differences, clusters = (
-        ss_plot.load_rows(
-            layout.table("after_error", f"{name}.tsv"), band=band, component=component
-        )
-        for name in ("scores", "differences", "clusters")
+    tables, go_s = _after_error_tables(
+        layout, ("scores", "differences", "clusters"), band=band, component=component
     )
     maps = ss_plot.load_rows(layout.table("after_error", "maps.tsv"))
     name, outcomes = ss_plot.component_name(band, component), style.OUTCOME_LINESTYLES
-    shared = {"linewidth": style.PATH_LINE_WIDTH, **style.CI_BAND, **style.EVENT_AND_ZERO}
+    shared = {"linewidth": style.PATH_LINE_WIDTH, **style.CI_BAND}
     with style.meg_style():
         fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 137 / 25.4), layout="none")
         top = fig.subplots(
@@ -314,35 +321,41 @@ def theta_after_error_figure(layout: Layout, out: Path, surfaces, sources) -> tu
             2,
             gridspec_kw={"left": 0.07, "right": 0.985, "bottom": 0.47, "top": 0.91, "wspace": 0.24},
         )
-        panels = [_after_error_axes(ax) for ax in top]
-        for (lock, left), right in zip(panels[0].items(), panels[1].values(), strict=True):
+        for ax, measure in zip(top, ("", "error − correct "), strict=True):
+            plot_references(ax, 0.0, 0.0, style=style.EVENT_LINE, y_style=style.ZERO_LINE)
+            plot_references(ax, go_s, style=style.EVENT_LINE)
+            ax.set_ylabel(f"{name} {measure}(a.u.)")
+        # One call per event, so that no line crosses the time without data between them.
+        for lock in const.AFTER_ERROR_WINDOWS_S:
             for speed, color in style.SPEED_COLORS.items():
                 plot_curves(
-                    ss_plot.filter_rows(scores, lock=lock, level=speed),
+                    ss_plot.filter_rows(tables["scores"], lock=lock, level=speed),
                     "time_s",
                     "mean_score",
                     {k: {"color": color, "linestyle": dash} for k, dash in outcomes.items()},
                     by="outcome",
-                    ax=left,
+                    ax=top[0],
                     **shared,
                 )
             plot_curves(
-                ss_plot.filter_rows(differences, lock=lock),
+                ss_plot.filter_rows(tables["differences"], lock=lock),
                 "time_s",
                 "mean_diff",
                 {speed: {"color": color} for speed, color in style.SPEED_COLORS.items()},
                 by="level",
                 intervals=ss_plot.cluster_intervals(
-                    ss_plot.filter_rows(clusters, lock=lock), reversed(style.SPEED_COLORS), "level"
+                    ss_plot.filter_rows(tables["clusters"], lock=lock),
+                    reversed(style.SPEED_COLORS),
+                    "level",
                 ),
                 linestyle=style.DIFFERENCE_LINESTYLE,
-                ax=right,
+                ax=top[1],
                 **shared,
             )
-        for parts, measure in zip(panels, ("", "error − correct "), strict=True):
-            parts["feedback"].margins(y=0.1)
-            parts["feedback"].yaxis.set_major_locator(MaxNLocator(6, steps=[1, 2, 5, 10]))
-            parts["feedback"].set_ylabel(f"{name} {measure}(a.u.)")
+        for ax in top:
+            ax.margins(x=0, y=0.1)
+            ax.yaxis.set_major_locator(MaxNLocator(6, steps=[1, 2, 5, 10]))
+            _label_after_error_axis(ax, go_s)
         views = fig.subplots(
             2,
             len(CORTICAL_VIEWS),
@@ -359,7 +372,7 @@ def theta_after_error_figure(layout: Layout, out: Path, surfaces, sources) -> tu
         }
         label = f"{style.BAND_SYMBOLS[band]} error − correct (dB)"
         surface.plot_parcel_maps(views, rows, surfaces, sources, label)
-        for ax, letter in zip((*(p["feedback"] for p in panels), views[0, 0]), "abc", strict=True):
+        for ax, letter in zip((*top, views[0, 0]), "abc", strict=True):
             style.letter(ax, letter)
         ink = {"color": style.INK, "lw": style.PATH_LINE_WIDTH}
         dashes = {**outcomes, "error − correct": style.DIFFERENCE_LINESTYLE}
@@ -375,48 +388,42 @@ def theta_after_error_figure(layout: Layout, out: Path, surfaces, sources) -> tu
 
 def components_after_error_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
     """Error minus correct of every replicated component up to the next go cue, both blocks."""
-    differences, clusters = (
-        ss_plot.load_rows(layout.table("after_error", f"{name}.tsv"), level=const.BOTH_BLOCKS)
-        for name in ("differences", "clusters")
+    tables, go_s = _after_error_tables(layout, ("differences", "clusters"), level=const.BOTH_BLOCKS)
+    effects = tables["differences"].pivot(
+        index=["band", "component"], columns="time_s", values="cohens_dz"
     )
-    differences = differences.loc[
-        differences["time_s"].ge(differences["lock"].map(const.AFTER_ERROR_TEST_START_S))
-    ]
-    limit = differences["cohens_dz"].abs().max()
+    # A regular time axis leaves the time without data between the two events blank.
+    effects.columns = effects.columns.to_numpy().round(2)
+    step = effects.columns.to_series().diff().min()
+    times = np.arange(0.0, go_s + step / 2, step).round(2)
+    effects = effects.reindex(const.BAND_NAMES, level="band").reindex(columns=times)
+    clusters = ss_plot.filter_rows(tables["clusters"], passed=True)
+    limit = effects.abs().max(axis=None)
     with style.meg_style():
         fig, ax = plt.subplots(
             figsize=(4.7, 3.9),
             gridspec_kw={"left": 0.14, "right": 0.85, "bottom": 0.13, "top": 0.98},
             layout="none",
         )
-        parts = _after_error_axes(ax, feedback_start_s=const.AFTER_ERROR_TEST_START_S["feedback"])
-        for lock, part in parts.items():
-            tests = ss_plot.filter_rows(clusters, lock=lock, passed=True)
-            table = ss_plot.filter_rows(differences, lock=lock).pivot(
-                index=["band", "component"], columns="time_s", values="cohens_dz"
-            )
-            table = table.reindex(const.BAND_NAMES, level="band")
-            plot_heatmap(
-                table,
-                y_labels=[ss_plot.component_name(*pair) for pair in table.index],
-                x_range=part.get_xlim(),
-                row_intervals=[
-                    ss_plot.filter_rows(tests, band=band, component=component)[
-                        ["t_start_s", "t_end_s"]
-                    ].to_numpy()
-                    for band, component in table.index
-                ],
-                cmap=style.LOADING_CMAP,
-                vmin=-limit,
-                vmax=limit,
-                colorbar=False,
-                xlabel=part.get_xlabel(),
-                ax=part,
-            )
-        parts["go"].tick_params(axis="y", left=False, labelleft=False)
-        parts["go"].set_xticks((-0.5, 0.0))
+        plot_heatmap(
+            effects,
+            y_labels=[ss_plot.component_name(*pair) for pair in effects.index],
+            x_range=(0.0, go_s),
+            row_intervals=[
+                ss_plot.filter_rows(clusters, band=band, component=component)[
+                    ["t_start_s", "t_end_s"]
+                ].to_numpy()
+                for band, component in effects.index
+            ],
+            cmap=style.LOADING_CMAP,
+            vmin=-limit,
+            vmax=limit,
+            colorbar=False,
+            ax=ax,
+        )
+        _label_after_error_axis(ax, go_s)
         cax = fig.add_axes((0.87, 0.3, 0.018, 0.5))
-        fig.colorbar(parts["feedback"].images[0], cax=cax, label="Error − correct ($d_z$)")
+        fig.colorbar(ax.images[0], cax=cax, label="Error − correct ($d_z$)")
         return style.save_panel(fig, out, "components_after_error")
 
 

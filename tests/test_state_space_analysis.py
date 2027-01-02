@@ -710,6 +710,7 @@ def after_error_tables() -> dict[str, Any]:
     }
     tables = ae.component_tables(scores, times, components, n_permutations=200)
     tables |= ae.region_tables(effects, SOURCES["beta"])
+    tables["pairs"] = pd.DataFrame({"feedback_to_go_s": [2.7]})
     return {f"after_error/{name}": table for name, table in tables.items()}
 
 
@@ -1356,6 +1357,8 @@ def _synthetic_pretrial_features() -> pd.DataFrame:
                     "trial_class": cls,
                     "trial_class_name": C.CLASS_NAMES.get(cls, "unclassified"),
                     "initial_time_ms": float(1000.0 * idx),
+                    "go_onset_s": 6.0 * idx,
+                    "lock_onset_s": 6.0 * idx + 3.3,
                     "token_directions": tok,
                 }
             )
@@ -1371,6 +1374,9 @@ def test_after_error_recovers_the_planted_effect():
     assert len(pairs) == 43
     following = go.loc[pairs["go_row"], "run_trial_index"].to_numpy()
     np.testing.assert_array_equal(following, pairs["run_trial_index"] + 1)
+    summary = ae.pair_summary([pairs, pairs]).iloc[0]
+    assert (summary["n_pairs"], summary["n_subjects"]) == (43, 2)
+    assert summary["feedback_to_go_s"] == pytest.approx(2.7)
     times, rng = np.round(np.arange(-0.5, 2.01, 0.05), 4), np.random.default_rng(3)
     eye = {name: rng.normal(0, 1e-5, (len(feats), times.size)) for name in ("veog", "heog")}
     design = ae.outcome_design(pairs, eye, times, "feedback")
