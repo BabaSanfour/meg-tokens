@@ -10,17 +10,16 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
-from functools import partial
 from pathlib import Path
 from typing import Any
 
 from coco_pipe.viz.base import (
     key_row,
     panel_letter,
+    plot_curves,
     plot_distribution_groups,
     plot_error_points,
     plot_heatmap,
-    plot_line,
     plot_references,
 )
 from coco_pipe.viz.surface import (
@@ -52,7 +51,10 @@ def _component_grid(
     naming_df: pd.DataFrame,
     out_dir: Path,
     stem: str,
-    draw: Any,
+    curves: pd.DataFrame,
+    lines: Mapping[str, Mapping[str, Any]],
+    clusters: pd.DataFrame,
+    contrast: str,
     key: Mapping[str, Mapping[str, Any]],
     *,
     event: str,
@@ -60,9 +62,11 @@ def _component_grid(
     press_s: float | None = None,
     first_token_s: float | None = None,
     xlim: tuple[float, float] | None = None,
+    **curve_kws: Any,
 ) -> tuple[Path, Path]:
     """One small plot per replicated component, 5 per row, dotted line at time 0 (``event``).
 
+    One curve per entry of ``lines``, with the bars of the clusters of ``contrast``.
     press_s, when given, shades commitment to press (time 0 at estimated commitment);
     first_token_s adds a solid line at the first token.
     """
@@ -90,7 +94,21 @@ def _component_grid(
                     first_token_s,
                     style={"color": style.INK_MUTED, "linestyle": "-", "linewidth": 0.5},
                 )
-            draw(ax, band, comp)
+            terms = {"band": band, "component": comp}
+            plot_curves(
+                ss_plot.filter_rows(curves, **terms),
+                "time_s",
+                "mean_score",
+                lines,
+                by="group",
+                intervals=ss_plot.cluster_intervals(
+                    ss_plot.filter_rows(clusters, **terms), [contrast]
+                ),
+                interval_colors=style.CONTRAST_COLORS,
+                linewidth=None,
+                ax=ax,
+                **curve_kws,
+            )
             ax.set_title(ss_plot.component_label(naming_df, band, comp)[0])
             ax.set(xticks=xticks, xlim=xlim)
             # Whole-number y ticks in steps of 1, 2, 5 or 10, three to five per panel.
@@ -342,30 +360,6 @@ def loading_maps_figure(
         return list(style.save_panel(fig, out_dir, "loading_maps"))
 
 
-def _draw_curves_panel(
-    ax: Axes,
-    band: str,
-    comp: int,
-    *,
-    curves: pd.DataFrame,
-    lines: dict[str, dict[str, Any]],
-    clusters: pd.DataFrame,
-    bar_colors: dict[str, str],
-    band_shown: bool,
-) -> None:
-    """Curves of one component, one per entry of ``lines``, with the bars of its clusters."""
-    rows = ss_plot.filter_rows(curves, band=band, component=comp)
-    for group, line in lines.items():
-        curve = ss_plot.filter_rows(rows, group=group)
-        if band_shown:
-            ss_plot.plot_mean_curve(ax, curve, "time_s", "mean_score", linewidth=None, **line)
-        else:
-            plot_line(curve["time_s"], curve["mean_score"], linewidth=None, ax=ax, **line)
-    ss_plot.draw_cluster_bars(
-        ax, ss_plot.filter_rows(clusters, band=band, component=comp), bar_colors
-    )
-
-
 def timecourses_figure(
     layout: Layout, naming_df: pd.DataFrame, out_dir: Path, curves: pd.DataFrame
 ) -> tuple[Path, Path]:
@@ -379,25 +373,21 @@ def timecourses_figure(
         for key in const.TASK_CONDITION_KEYS
         for side in const.SIDE_LABELS
     }
-    draw = partial(
-        _draw_curves_panel,
-        curves=curves,
-        lines=lines,
-        clusters=load_table(layout.table("timecourses", "lock-decision_clusters.tsv")),
-        bar_colors={contrast: style.CONTRAST_COLORS[contrast]},
-        band_shown=True,
-    )
     key = {group.replace("-", " ").capitalize(): line for group, line in lines.items()}
     key["Right − Left"] = {"color": style.CONTRAST_COLORS[contrast], **style.CLUSTER_BAR_KEY}
     return _component_grid(
         naming_df,
         out_dir,
         "timecourses",
-        draw,
+        curves,
+        lines,
+        load_table(layout.table("timecourses", "lock-decision_clusters.tsv")),
+        contrast,
         key,
         event="commitment",
         xticks=(-1.0, -0.5, 0.0, 0.5),
         press_s=curves["press_s"].iloc[0],
+        **style.CI_BAND,
     )
 
 
@@ -415,14 +405,6 @@ def fifths_figure(
     dt_s = curves.groupby("group")["mean_dt_s"].first()
     greys = matplotlib.colormaps["Greys"](np.linspace(0.3, 0.8, len(dt_s)))
     lines = {group: {"color": color} for group, color in zip(dt_s.index, greys, strict=True)}
-    draw = partial(
-        _draw_curves_panel,
-        curves=curves,
-        lines=lines,
-        clusters=load_table(layout.table("timecourses", f"lock-{lock}_clusters.tsv")),
-        bar_colors={contrast: bar_color},
-        band_shown=False,
-    )
     key = {
         f"Fifth {k}: {dt_s[group]:.2f} s": line for k, (group, line) in enumerate(lines.items(), 1)
     }
@@ -431,7 +413,10 @@ def fifths_figure(
         naming_df,
         out_dir,
         stem,
-        draw,
+        curves,
+        lines,
+        load_table(layout.table("timecourses", f"lock-{lock}_clusters.tsv")),
+        contrast,
         key,
         event=event,
         xticks=xticks,

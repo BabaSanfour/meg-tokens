@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from coco_pipe.viz.base import key_row, plot_references
+from coco_pipe.viz.base import key_row, plot_curves, plot_references
 from coco_pipe.viz.dim_reduction import plot_trajectory
 from coco_pipe.viz.surface import CorticalSurfaces, color_regions, plot_cortical_view
 from matplotlib.ticker import MaxNLocator
@@ -114,23 +114,25 @@ def _draw_difference(
     ``events`` maps a marker to the sample where it is drawn.
     """
     terms = {"band": band, "component": component}
-    for level, color in colors.items():
-        rows = ss_plot.filter_rows(curves, level=level, **terms)
-        ss_plot.plot_mean_curve(
-            ax,
-            rows,
-            "time_s",
-            "mean_diff",
-            color=color,
-            linestyle=style.DIFFERENCE_LINESTYLE,
-            linewidth=style.PATH_LINE_WIDTH,
-            markers=events,
-            markersize=5,
-        )
-    plot_references(ax, None, 0.0, y_style=style.ZERO_LINE)
-    ax.margins(y=0.1)  # room for the bars below the intervals
-    bars = ss_plot.filter_rows(clusters, **terms).rename(columns={"level": "contrast"})
-    ss_plot.draw_cluster_bars(ax, bars, dict(reversed(colors.items())))
+    plot_curves(
+        ss_plot.filter_rows(curves, **terms),
+        "time_s",
+        "mean_diff",
+        {level: {"color": color} for level, color in colors.items()},
+        by="level",
+        intervals=ss_plot.cluster_intervals(
+            ss_plot.filter_rows(clusters, **terms), reversed(colors), "level"
+        ),
+        reference_y=0.0,
+        reference_y_style=style.ZERO_LINE,
+        linestyle=style.DIFFERENCE_LINESTYLE,
+        linewidth=style.PATH_LINE_WIDTH,
+        markers=events,
+        markersize=5,
+        ax=ax,
+        **style.CI_BAND,
+    )
+    ax.margins(y=0.14)  # room for the bars below the intervals
     ax.yaxis.set_major_locator(MaxNLocator(8, steps=[1, 2, 5, 10]))
     ax.set_ylabel(f"{ss_plot.component_name(band, component)} {measure} (a.u.)")
 
@@ -356,21 +358,23 @@ def choice_lateralization_figure(
             for ax, roi in zip(row, ss_plot.CURVE_ROIS, strict=True)
         ]
         for ax, terms in panels:
-            ss_plot.plot_mean_curve(
-                ax,
+            plot_curves(
                 ss_plot.filter_rows(curves, **terms),
                 "time_s",
                 "mean_diff_db",
-                reference_lines=True,
-                color=style.CHOICE_CONTRAST_COLOR,
+                {"decision": {"color": style.CHOICE_CONTRAST_COLOR}},
+                by="lock",
+                intervals=ss_plot.cluster_intervals(
+                    ss_plot.filter_rows(clusters, **terms), ["balanced_vs_zero"]
+                ),
+                interval_colors={"balanced_vs_zero": style.INK},
                 linewidth=1.2,
                 span_x=(0.0, press_s),
                 span_style=style.COMMIT_TO_PRESS_SPAN,
+                ax=ax,
+                **style.CI_BAND,
+                **style.EVENT_AND_ZERO,
             )
-        # The bars sit at the bottom of the shared y axis, final once every curve is drawn.
-        for ax, terms in panels:
-            rows = ss_plot.filter_rows(clusters, **terms)
-            ss_plot.draw_cluster_bars(ax, rows, {"balanced_vs_zero": style.INK})
         for ax in grid[-1]:
             ax.set_xlabel("Time from commitment (s)")
         style.letter(views[0][0], "a", grid[0, 0])

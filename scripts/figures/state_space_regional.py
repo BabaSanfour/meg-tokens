@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from coco_pipe.viz.base import plot_error_points, plot_heatmap, plot_line, plot_references
+from coco_pipe.viz.base import (
+    plot_curves,
+    plot_error_points,
+    plot_heatmap,
+    plot_line,
+    plot_references,
+)
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
 import numpy as np
@@ -53,19 +59,21 @@ def token_response_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
             for ax, roi in zip(row, ss_plot.CURVE_ROIS, strict=True)
         ]
         for ax, terms in panels:
-            ss_plot.plot_mean_curve(
-                ax,
-                ss_plot.filter_rows(curves, period="pre", **terms),
+            plot_curves(
+                ss_plot.filter_rows(curves, **terms),
                 "lag_s",
                 "mean_beta",
-                reference_lines=True,
-                color=style.CURVE_COLOR,
+                {"pre": {"color": style.CURVE_COLOR}},
+                by="period",
+                intervals=ss_plot.cluster_intervals(
+                    ss_plot.filter_rows(clusters, **terms), ["pre"]
+                ),
+                interval_colors={"pre": style.INK},
                 linewidth=1.2,
+                ax=ax,
+                **style.CI_BAND,
+                **style.EVENT_AND_ZERO,
             )
-        # The bars sit at the bottom of the shared y axis, final once every curve is drawn.
-        for ax, terms in panels:
-            rows = ss_plot.filter_rows(clusters, **terms)
-            ss_plot.draw_cluster_bars(ax, rows, {"pre": style.INK})
         for ax in grid[-1]:
             ax.set_xlabel("Time from token (s)")
         lower = fig.subplots(
@@ -124,32 +132,34 @@ def token_response_eye_check_figure(layout: Layout, out: Path) -> tuple[Path, Pa
             gridspec_kw={"left": 0.085, "right": 0.245, "bottom": 0.16, "top": 0.9, "hspace": 0.16},
         )
         for ax, name, label in zip(eyes, ("heog", "veog"), ("Horizontal", "Vertical"), strict=True):
-            curve = ss_plot.filter_rows(signals, sentinel=name).sort_values("lag_s")
             values = ["mean_beta", "ci95_low", "ci95_high"]
-            ss_plot.plot_mean_curve(
-                ax,
-                curve.assign(**(curve[values] * 1e6)),
+            plot_curves(
+                signals.assign(**(signals[values] * 1e6)),
                 "lag_s",
                 "mean_beta",
-                reference_lines=True,
-                color=style.CURVE_COLOR,
+                {name: {"color": style.CURVE_COLOR}},
+                by="sentinel",
                 linewidth=1.2,
                 ylabel=f"{label} eye\ntoken slope (µV)",
+                ax=ax,
+                **style.CI_BAND,
+                **style.EVENT_AND_ZERO,
             )
         grid = ss_plot.band_region_axes(
             fig, "token slope", left=0.36, right=0.985, bottom=0.16, top=0.9
         )
         for row, band in zip(grid, ss_plot.CURVE_BANDS, strict=True):
             for ax, roi in zip(row, ss_plot.CURVE_ROIS, strict=True):
-                ss_plot.plot_mean_curve(
-                    ax,
-                    ss_plot.filter_rows(with_eye, band=band, target=roi),
+                plot_curves(
+                    ss_plot.filter_rows(with_eye, band=band),
                     "lag_s",
                     "mean_beta",
-                    reference_lines=True,
-                    color=style.CURVE_COLOR,
+                    {roi: {"color": style.CURVE_COLOR, "label": "With eye signals"}},
+                    by="target",
                     linewidth=1.2,
-                    label="With eye signals",
+                    ax=ax,
+                    **style.CI_BAND,
+                    **style.EVENT_AND_ZERO,
                 )
                 rows = ss_plot.filter_rows(without_eye, band=band, target=roi)
                 plot_line(
@@ -210,20 +220,20 @@ def choice_evidence_periods_figure(
             terms = {"band": band, "component": comp}
             for ax, period in zip(row, columns):
                 ax.sharey(row[0])
-                curve = ss_plot.filter_rows(curves, period=period, **terms).sort_values("lag_s")
-                ss_plot.plot_mean_curve(
-                    ax,
-                    curve,
+                plot_curves(
+                    ss_plot.filter_rows(curves, **terms),
                     "lag_s",
                     "mean_beta",
-                    reference_lines=True,
-                    color=style.CURVE_COLOR,
+                    {period: {"color": style.CURVE_COLOR}},
+                    by="period",
+                    intervals=ss_plot.cluster_intervals(
+                        ss_plot.filter_rows(clusters, **terms), [period]
+                    ),
+                    interval_colors={period: style.INK},
                     linewidth=None,
-                )
-            # After every curve of the row, so that the bars share one height.
-            for ax, period in zip(row, columns):
-                ss_plot.draw_cluster_bars(
-                    ax, ss_plot.filter_rows(clusters, **terms), {period: style.INK}
+                    ax=ax,
+                    **style.CI_BAND,
+                    **style.EVENT_AND_ZERO,
                 )
             for ax in row[1 : len(columns)]:
                 ax.tick_params(labelleft=False)
