@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from coco_pipe.viz.base import (
     plot_error_points,
-    plot_interval_bars,
     plot_line,
     plot_paired_points,
     plot_references,
@@ -89,34 +88,17 @@ def ci_errors(table: pd.DataFrame, mean: str) -> np.ndarray:
     return errors.round(12)
 
 
-def plot_mean_curve(
-    ax: Axes, table: pd.DataFrame, x: str, mean: str, *, reference_lines: bool = False, **line: Any
-) -> None:
-    """Curve of the column ``mean`` over ``x`` with its 95% CI band; ``line`` goes to ``plot_line``.
-
-    ``reference_lines`` adds the lines at time 0 and at the value 0.
-    """
-    if reference_lines:
-        line |= {
-            "reference_x": 0.0,
-            "reference_y": 0.0,
-            "reference_style": style.EVENT_LINE,
-            "reference_y_style": style.ZERO_LINE,
-        }
-    errors = ci_errors(table, mean)
-    plot_line(table[x], table[mean], errors, band_alpha=style.CI_BAND_ALPHA, ax=ax, **line)
-
-
-def draw_cluster_bars(ax: Axes, clusters_df: pd.DataFrame, colors: dict[str, str]) -> None:
-    """Draw horizontal significance bars along the axes bottom for FDR-passing clusters."""
-    if clusters_df.empty:
-        return
-    sig = clusters_df.loc[clusters_df["passed"]]
-    spans = [
-        sig.loc[sig["contrast"] == contrast, ["t_start_s", "t_end_s"]].to_numpy()
-        for contrast in colors
-    ]
-    plot_interval_bars(spans, list(colors.values()), ax)
+def cluster_intervals(
+    clusters: pd.DataFrame, names: Iterable[str], column: str = "contrast"
+) -> dict[str, np.ndarray]:
+    """Start and end of the clusters that pass, for each of ``names`` in ``column``."""
+    if clusters.empty:
+        return {}
+    passed = filter_rows(clusters, passed=True)
+    return {
+        name: filter_rows(passed, **{column: name})[["t_start_s", "t_end_s"]].to_numpy()
+        for name in names
+    }
 
 
 def plot_matched_bin_lines(ax: Axes, bins_df: pd.DataFrame) -> np.ndarray:
@@ -232,15 +214,14 @@ __all__ = [
     "CURVE_ROIS",
     "band_region_axes",
     "ci_errors",
+    "cluster_intervals",
     "cluster_map_rows",
     "component_label",
     "component_name",
-    "draw_cluster_bars",
     "filter_rows",
     "load_rows",
     "plot_forest",
     "plot_matched_bin_lines",
-    "plot_mean_curve",
     "plot_paired_levels",
     "replicated_pairs",
     "speed_legend_entries",
