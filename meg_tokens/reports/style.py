@@ -89,6 +89,11 @@ COMMIT_SPAN_SHADE: Final[str] = "#e6e5e1"
 SURFACE: Final[str] = "#ffffff"
 PARTICIPANT_COLOR: Final[str] = INK_LIGHT
 CI_BAND_ALPHA: Final[float] = 0.15
+# 95% CI band of ``plot_curves``.
+CI_BAND: Final[Mapping[str, Any]] = {
+    "bounds": ("ci95_low", "ci95_high"),
+    "band_alpha": CI_BAND_ALPHA,
+}
 LOADING_CMAP: Final = colormaps["RdBu_r"]
 
 WIDTH_SINGLE_IN: Final[float] = 3.42  # 87 mm, single column
@@ -229,6 +234,13 @@ ZERO_LINE: Final[Mapping[str, Any]] = {
     "color": ZERO_LINE_COLOR,
     "linestyle": "-",
     "linewidth": 0.6,
+}
+# Lines at time 0 and at the value 0 of ``plot_curves``.
+EVENT_AND_ZERO: Final[Mapping[str, Any]] = {
+    "reference_x": 0.0,
+    "reference_y": 0.0,
+    "reference_style": EVENT_LINE,
+    "reference_y_style": ZERO_LINE,
 }
 SIDE_LINESTYLES: Final[Mapping[str, object]] = {"right": "-", "left": (0, (3.0, 1.8))}
 OUTCOME_LINESTYLES: Final[Mapping[str, object]] = dict(
