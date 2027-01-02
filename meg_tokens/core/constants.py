@@ -478,7 +478,29 @@ COMMITMENT_TIMING_NULL_SLOPES: Final[dict[str, tuple[float, ...]]] = {
     "decision": (0.0, 1.0),
 }
 
-# Post-error pretrial power, previous-hand carryover, choice model, and individual differences.
+# Error minus correct from the feedback to the go cue of the next trial, by lock: the samples
+# kept and where the tests start, the eye-movement covariate, and the windows of parcel power.
+# The two windows after the feedback are the clusters of AFTER_ERROR_COMPONENT.
+AFTER_ERROR_SEED: Final[int] = 20262809
+AFTER_ERROR_CURVE_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
+    "feedback": (-0.5, 2.0),
+    "go": (-0.5, 0.0),
+}
+AFTER_ERROR_TEST_START_S: Final[dict[str, float]] = {"feedback": 0.0, "go": -0.5}
+AFTER_ERROR_EYE_WINDOWS_S: Final[dict[str, tuple[float, float]]] = {
+    "feedback": (0.0, 1.0),
+    "go": (-0.5, 0.0),
+}
+AFTER_ERROR_WINDOWS_S: Final[dict[str, tuple[tuple[float, float], ...]]] = {
+    "feedback": ((0.16, 0.61), (0.76, 2.0)),
+    "go": ((-0.5, -0.2),),
+}
+# Component of the figure: its error - correct difference lasts longest after the feedback. The
+# supplement shows every replicated component.
+AFTER_ERROR_COMPONENT: Final[tuple[str, int]] = ("theta", 1)
+BOTH_BLOCKS: Final[str] = "both"
+
+# Previous-hand carryover, choice model, and individual differences.
 PRETRIAL_HISTORY_SEED: Final[int] = 20262609
 PRETRIAL_PRIMARY_WINDOW_S: Final[tuple[float, float]] = (-0.5, -0.2)
 PRETRIAL_SUPP_WINDOW_S: Final[tuple[float, float]] = (-0.5, 0.0)

@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from coco_pipe.viz.base import (
+    key_row,
     plot_curves,
     plot_error_points,
     plot_heatmap,
     plot_line,
     plot_references,
+    split_axes,
 )
 from coco_pipe.viz.surface import CORTICAL_VIEWS
-from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 import matplotlib.pyplot as plt
 import numpy as np
@@ -277,255 +278,229 @@ def choice_evidence_periods_figure(
         return style.save_panel(fig, out, "choice_evidence_periods")
 
 
-def _primary_pretrial_window(df: pd.DataFrame) -> pd.DataFrame:
-    """Filter a pretrial-history table to the primary -0.5..-0.2 s window."""
-    if df.empty:
-        return df
-    w0, w1 = const.PRETRIAL_PRIMARY_WINDOW_S
-    return df.loc[
-        np.isclose(df["window_start_s"].astype(float), w0)
-        & np.isclose(df["window_end_s"].astype(float), w1)
+def _after_error_axes(ax, feedback_start_s: float | None = None) -> dict[str, Any]:
+    """Parts of ``ax`` around the feedback and the next go cue, by lock."""
+    windows = dict(const.AFTER_ERROR_CURVE_WINDOWS_S)
+    if feedback_start_s is not None:
+        windows["feedback"] = (feedback_start_s, windows["feedback"][1])
+    labels = {style.AFTER_ERROR_X_LABELS[lock]: window for lock, window in windows.items()}
+    parts = dict(zip(windows, split_axes(ax, labels), strict=True))
+    # The end of the first part and the start of the second would overlap.
+    start, end = windows["feedback"]
+    parts["feedback"].set_xticks(np.arange(start, end, 0.5))
+    return parts
+
+
+def theta_after_error_figure(layout: Layout, out: Path, surfaces, sources) -> tuple[Path, Path]:
+    """One component and its cortical map after errors, up to the go cue of the next trial.
+
+    (a) Scores after errors and after correct trials in Fast and in Slow; (b) their difference with
+    its clusters; (c) the difference of power in every parcel, in two windows after the feedback.
+    """
+    band, component = const.AFTER_ERROR_COMPONENT
+    scores, differences, clusters = (
+        ss_plot.load_rows(
+            layout.table("after_error", f"{name}.tsv"), band=band, component=component
+        )
+        for name in ("scores", "differences", "clusters")
+    )
+    maps = ss_plot.load_rows(layout.table("after_error", "maps.tsv"))
+    name, outcomes = ss_plot.component_name(band, component), style.OUTCOME_LINESTYLES
+    shared = {"linewidth": style.PATH_LINE_WIDTH, **style.CI_BAND, **style.EVENT_AND_ZERO}
+    with style.meg_style():
+        fig = plt.figure(figsize=(style.NATURE_WIDTH_IN, 137 / 25.4), layout="none")
+        top = fig.subplots(
+            1,
+            2,
+            gridspec_kw={"left": 0.07, "right": 0.985, "bottom": 0.47, "top": 0.91, "wspace": 0.24},
+        )
+        panels = [_after_error_axes(ax) for ax in top]
+        for (lock, left), right in zip(panels[0].items(), panels[1].values(), strict=True):
+            for speed, color in style.SPEED_COLORS.items():
+                plot_curves(
+                    ss_plot.filter_rows(scores, lock=lock, level=speed),
+                    "time_s",
+                    "mean_score",
+                    {k: {"color": color, "linestyle": dash} for k, dash in outcomes.items()},
+                    by="outcome",
+                    ax=left,
+                    **shared,
+                )
+            plot_curves(
+                ss_plot.filter_rows(differences, lock=lock),
+                "time_s",
+                "mean_diff",
+                {speed: {"color": color} for speed, color in style.SPEED_COLORS.items()},
+                by="level",
+                intervals=ss_plot.cluster_intervals(
+                    ss_plot.filter_rows(clusters, lock=lock), reversed(style.SPEED_COLORS), "level"
+                ),
+                linestyle=style.DIFFERENCE_LINESTYLE,
+                ax=right,
+                **shared,
+            )
+        for parts, measure in zip(panels, ("", "error − correct "), strict=True):
+            parts["feedback"].margins(y=0.1)
+            parts["feedback"].yaxis.set_major_locator(MaxNLocator(6, steps=[1, 2, 5, 10]))
+            parts["feedback"].set_ylabel(f"{name} {measure}(a.u.)")
+        views = fig.subplots(
+            2,
+            len(CORTICAL_VIEWS),
+            gridspec_kw={
+                "left": 0.11, "right": 0.88, "bottom": 0.01, "top": 0.34,
+                "wspace": 0.03, "hspace": 0.03,
+            },
+        )  # fmt: skip
+        rows = {
+            f"{start:g}–{end:g} s": ss_plot.filter_rows(
+                maps, window_start_s=start, window_end_s=end
+            ).set_index("target")["mean_diff_db"]
+            for start, end in const.AFTER_ERROR_WINDOWS_S["feedback"]
+        }
+        label = f"{style.BAND_SYMBOLS[band]} error − correct (dB)"
+        surface.plot_parcel_maps(views, rows, surfaces, sources, label)
+        for ax, letter in zip((*(p["feedback"] for p in panels), views[0, 0]), "abc", strict=True):
+            style.letter(ax, letter)
+        ink = {"color": style.INK, "lw": style.PATH_LINE_WIDTH}
+        dashes = {**outcomes, "error − correct": style.DIFFERENCE_LINESTYLE}
+        key_row(
+            fig,
+            {speed: {**ink, "color": color} for speed, color in style.SPEED_COLORS.items()}
+            | {k.capitalize(): {**ink, "ls": dash} for k, dash in dashes.items()},
+            loc="upper center",
+            handlelength=2.5,
+        )
+        return style.save_panel(fig, out, "theta_after_error")
+
+
+def components_after_error_figure(layout: Layout, out: Path) -> tuple[Path, Path]:
+    """Error minus correct of every replicated component up to the next go cue, both blocks."""
+    differences, clusters = (
+        ss_plot.load_rows(layout.table("after_error", f"{name}.tsv"), level=const.BOTH_BLOCKS)
+        for name in ("differences", "clusters")
+    )
+    differences = differences.loc[
+        differences["time_s"].ge(differences["lock"].map(const.AFTER_ERROR_TEST_START_S))
     ]
+    limit = differences["cohens_dz"].abs().max()
+    with style.meg_style():
+        fig, ax = plt.subplots(
+            figsize=(4.7, 3.9),
+            gridspec_kw={"left": 0.14, "right": 0.85, "bottom": 0.13, "top": 0.98},
+            layout="none",
+        )
+        parts = _after_error_axes(ax, feedback_start_s=const.AFTER_ERROR_TEST_START_S["feedback"])
+        for lock, part in parts.items():
+            tests = ss_plot.filter_rows(clusters, lock=lock, passed=True)
+            table = ss_plot.filter_rows(differences, lock=lock).pivot(
+                index=["band", "component"], columns="time_s", values="cohens_dz"
+            )
+            table = table.reindex(const.BAND_NAMES, level="band")
+            plot_heatmap(
+                table,
+                y_labels=[ss_plot.component_name(*pair) for pair in table.index],
+                x_range=part.get_xlim(),
+                row_intervals=[
+                    ss_plot.filter_rows(tests, band=band, component=component)[
+                        ["t_start_s", "t_end_s"]
+                    ].to_numpy()
+                    for band, component in table.index
+                ],
+                cmap=style.LOADING_CMAP,
+                vmin=-limit,
+                vmax=limit,
+                colorbar=False,
+                xlabel=part.get_xlabel(),
+                ax=part,
+            )
+        parts["go"].tick_params(axis="y", left=False, labelleft=False)
+        parts["go"].set_xticks((-0.5, 0.0))
+        cax = fig.add_axes((0.87, 0.3, 0.018, 0.5))
+        fig.colorbar(parts["feedback"].images[0], cax=cax, label="Error − correct ($d_z$)")
+        return style.save_panel(fig, out, "components_after_error")
 
 
-def _plot_grouped_forest(
+def _plot_forest(
     ax,
     df: pd.DataFrame,
-    y_keys: Sequence[str],
-    y_labels: Sequence[str],
+    labels: Mapping[str, str],
     key_col: str,
-    contrasts: Sequence[str],
+    color: str,
     *,
     val_col: str = "mean_beta",
     ci: bool = True,
-    show_ylabels: bool = True,
 ) -> None:
-    """Plot horizontal dot/whisker (or Cohen's dz stem) rows grouped by contrast color."""
+    """One dot per row of ``labels``, with its interval or a line from zero; filled if q < 0.05."""
     ax.axvline(0.0, color=style.INK_GREY, ls=":", lw=0.6)
-    offsets = np.linspace(-0.16, 0.16, len(contrasts)) if len(contrasts) > 1 else [0.0]
-    for contrast, off in zip(contrasts, offsets, strict=True):
-        color = style.PRETRIAL_CONTRAST_COLORS[contrast]
-        sub = ss_plot.filter_rows(df, contrast=contrast) if "contrast" in df else df
-        by_key = sub.set_index(key_col) if not sub.empty else pd.DataFrame()
-        for idx, key in enumerate(y_keys):
-            if key not in by_key.index:
-                continue
-            row = by_key.loc[key]
-            if isinstance(row, pd.DataFrame):
-                row = row.iloc[0]
-            val = float(row[val_col])
-            if not np.isfinite(val):
-                continue
-            y = idx + off
-            if ci:
-                ax.hlines(y, float(row["ci95_low"]), float(row["ci95_high"]), color=color, lw=0.9)
-            else:
-                ax.hlines(y, 0.0, val, color=color, lw=0.9, alpha=0.65)
-            sig = np.isfinite(row["q_fdr"]) and float(row["q_fdr"]) < 0.05
-            ax.scatter(
-                [val],
-                [y],
-                s=14,
-                facecolors=color if sig else "white",
-                edgecolors=color,
-                lw=0.8,
-                zorder=3,
-            )
-    ax.set_yticks(range(len(y_keys)))
-    if show_ylabels:
-        ax.set_yticklabels(list(y_labels))
+    rows = df.set_index(key_col).reindex(list(labels))
+    y, values = np.arange(len(rows)), rows[val_col]
+    if ci:
+        ax.hlines(y, rows["ci95_low"], rows["ci95_high"], color=color, lw=0.9)
     else:
-        ax.tick_params(axis="y", labelleft=False)
-    ax.set_ylim(-0.55, max(len(y_keys) - 0.45, 0.55))
-    ax.invert_yaxis()
-
-
-def _band_forest_row(
-    fig,
-    gs,
-    row: int,
-    df: pd.DataFrame,
-    keys: Sequence[str | int],
-    labels: Sequence[str],
-    key_col: str,
-    contrasts: Sequence[str],
-    xlabel: str,
-    letter: str,
-) -> None:
-    """One forest column per frequency band with shared row labels."""
-    axes = [fig.add_subplot(gs[row, 4 * i : 4 * i + 4]) for i in range(len(const.BAND_NAMES))]
-    for ax, band in zip(axes, const.BAND_NAMES, strict=True):
-        rows = ss_plot.filter_rows(df, band=band)
-        _plot_grouped_forest(ax, rows, keys, labels, key_col, contrasts, show_ylabels=ax is axes[0])
-        ax.set_title(style.BAND_SYMBOLS[band])
-    axes[len(axes) // 2].set_xlabel(xlabel)
-    style.letter(axes[0], letter)
-
-
-def _pretrial_composite_figure(
-    maps: pd.DataFrame,
-    rois: pd.DataFrame,
-    mid_df: pd.DataFrame,
-    sent: pd.DataFrame,
-    *,
-    map_label: str,
-    contrasts: Sequence[str],
-    roi_xlabel: str,
-    mid_spec: tuple[Sequence[Any], Sequence[str], str, str, Sequence[str]],
-    mid_by_band: bool,
-    out: Path,
-    stem: str,
-    surfaces,
-    sources,
-) -> tuple[Path, Path]:
-    """One-GridSpec pretrial figure: 5-band maps, region x band grid, mid forest, dz sentinels."""
-    n_bands, n_views = len(const.BAND_NAMES), len(CORTICAL_VIEWS)
-    roi_keys, sent_keys = list(const.REGIONAL_ROI_STEMS), list(const.PRETRIAL_SENTINEL_NAMES)
-    mid_keys, mid_labels, mid_key_col, mid_xlabel, mid_contrasts = mid_spec
-    ratios = [*([0.62] * n_bands), 0.2, 2.8, 0.2 * len(mid_keys) + 0.75, 1.85]
-    with style.meg_style():
-        fig = plt.figure(figsize=(7.2, sum(ratios)))
-        gs = fig.add_gridspec(len(ratios), 20, height_ratios=ratios)
-        views = np.array(
-            [
-                [fig.add_subplot(gs[r, 5 * c : 5 * c + 5]) for c in range(n_views)]
-                for r in range(n_bands)
-            ]
-        )
-        rows = ss_plot.cluster_map_rows(maps, "target", "mean_beta", _band_groups())
-        surface.plot_parcel_maps(views, rows, surfaces, sources, map_label)
-        style.letter(views[0, 0], "a")
-        ax_key = fig.add_subplot(gs[n_bands, :])
-        ax_key.axis("off")
-        key = [
-            Line2D(
-                [],
-                [],
-                color=style.PRETRIAL_CONTRAST_COLORS[c],
-                marker="o",
-                ms=3.5,
-                lw=0.9,
-                label=style.PRETRIAL_CONTRAST_LABELS[c],
-            )
-            for c in contrasts
-        ]
-        ax_key.legend(handles=key, ncols=len(key), loc="center")
-        _band_forest_row(
-            fig,
-            gs,
-            n_bands + 1,
-            rois,
-            roi_keys,
-            [style.ROI_LABELS[r] for r in roi_keys],
-            "target",
-            contrasts,
-            roi_xlabel,
-            "b",
-        )
-        mid_args = (mid_df, mid_keys, mid_labels, mid_key_col, mid_contrasts)
-        if mid_by_band:
-            _band_forest_row(fig, gs, n_bands + 2, *mid_args, mid_xlabel, "c")
-        else:
-            ax_mid = fig.add_subplot(gs[n_bands + 2, :])
-            _plot_grouped_forest(ax_mid, *mid_args)
-            ax_mid.set_xlabel(mid_xlabel)
-            style.letter(ax_mid, "c")
-        ax_sent = fig.add_subplot(gs[n_bands + 3, :])
-        _plot_grouped_forest(
-            ax_sent,
-            sent,
-            sent_keys,
-            [style.PRETRIAL_SENTINEL_LABELS[s] for s in sent_keys],
-            "sentinel",
-            contrasts,
-            val_col="cohens_dz",
-            ci=False,
-        )
-        ax_sent.set(xlabel=r"Effect size (Cohen's $d_z$)", title="Eye and muscle signals")
-        style.letter(ax_sent, "d")
-        return style.save_panel(fig, out, stem)
-
-
-def post_error_pretrial_figure(layout: Layout, out: Path, surfaces, sources) -> tuple[Path, Path]:
-    """Post-error pretrial cortical maps, region/PC contrasts, and ocular/rim sentinels."""
-    reg = _primary_pretrial_window(
-        ss_plot.load_rows(layout.table("post_error_pretrial", "post_error_pretrial_regions.tsv"))
-    )
-    pcs = _primary_pretrial_window(
-        ss_plot.load_rows(layout.table("post_error_pretrial", "post_error_pretrial_pcs.tsv"))
-    )
-    sent = _primary_pretrial_window(
-        ss_plot.load_rows(layout.table("post_error_pretrial", "post_error_pretrial_sentinels.tsv"))
-    )
-    contrasts = ("post_error", "error_neighbors")
-    maps = reg.loc[reg["representation"].eq("region_360") & reg["contrast"].eq("post_error")]
-    rois = reg.loc[reg["representation"].eq("roi_360") & reg["contrast"].isin(contrasts)]
-    sent_pe = sent.loc[sent["contrast"].isin(contrasts)]
-    comps = [] if pcs.empty else sorted(int(c) for c in pcs["component"].unique())
-    mid_spec = (
-        comps,
-        [f"PC{c}" for c in comps],
-        "component",
-        "Replicated component score difference (a.u.)",
-        contrasts,
-    )
-    return _pretrial_composite_figure(
-        maps,
-        rois,
-        pcs,
-        sent_pe,
-        map_label="Post-error power (dB)",
-        contrasts=contrasts,
-        roi_xlabel="Pretrial power difference, −0.5 to −0.2 s (dB)",
-        mid_spec=mid_spec,
-        mid_by_band=True,
-        out=out,
-        stem="post_error_pretrial",
-        surfaces=surfaces,
-        sources=sources,
-    )
+        ax.hlines(y, 0.0, values, color=color, lw=0.9, alpha=0.65)
+    faces = np.where(rows["q_fdr"].lt(const.FDR_ALPHA), color, "white")
+    ax.scatter(values, y, s=14, facecolors=faces, edgecolors=color, lw=0.8, zorder=3)
+    ax.set(yticks=y, yticklabels=labels.values())
+    ax.set_ylim(max(len(rows) - 0.45, 0.55), -0.55)
 
 
 def previous_hand_carryover_figure(
     layout: Layout, out: Path, surfaces, sources
 ) -> tuple[Path, Path]:
-    """Previous-hand hemispheric carryover maps, ROI slopes, Firth choice model, and sentinels."""
-    tbl = _primary_pretrial_window(
-        ss_plot.load_rows(layout.table("post_error_pretrial", "prev_hand_carryover_and_choice.tsv"))
-    )
-    sent = _primary_pretrial_window(
+    """Power before the go cue after a right minus a left press, by hemisphere.
+
+    (a) Maps of left minus right power, (b) the same by region, (c) the relation of M1/S1 beta
+    lateralization with the next choice, (d) eye and muscle signals.
+    """
+    start, end = const.PRETRIAL_PRIMARY_WINDOW_S
+    table, sentinels = (
         ss_plot.load_rows(
-            layout.table("post_error_pretrial", "post_error_pretrial_sentinels.tsv"),
-            contrast="prev_hand",
+            layout.table("previous_hand", f"{name}.tsv"), window_start_s=start, window_end_s=end
         )
+        for name in ("carryover_and_choice", "sentinels")
     )
-    maps = tbl.loc[tbl["representation"].eq("pair_180")]
-    rois = tbl.loc[tbl["representation"].eq("roi_pair")]
-    choice = tbl.loc[tbl["representation"].eq("choice_firth")]
-    sub_keys = list(const.PRETRIAL_CHOICE_SUBSETS)
-    sub_labels = [style.CHOICE_SUBSET_LABELS[s] for s in sub_keys]
-    mid_spec = (
-        sub_keys,
-        sub_labels,
-        "subset",
-        "Right choice on the same trial: log-odds per SD of M1/S1 β power (left − right)",
-        ("right_choice",),
-    )
-    return _pretrial_composite_figure(
-        maps,
-        rois,
-        choice,
-        sent,
-        map_label="Previous-hand carryover (dB)",
-        contrasts=("prev_hand",),
-        roi_xlabel="Previous Right − Left hand, L − R power (dB)",
-        mid_spec=mid_spec,
-        mid_by_band=False,
-        out=out,
-        stem="previous_hand_carryover",
-        surfaces=surfaces,
-        sources=sources,
-    )
+    by_kind = dict(tuple(table.groupby("representation")))
+    colors, n_bands = style.PRETRIAL_CONTRAST_COLORS, len(const.BAND_NAMES)
+    ratios = [*([0.62] * n_bands), 0.2, 2.8, 1.15, 1.85]
+    with style.meg_style():
+        fig = plt.figure(figsize=(7.2, sum(ratios)))
+        gs = fig.add_gridspec(len(ratios), 20, height_ratios=ratios)
+        views = np.array(
+            [
+                [fig.add_subplot(gs[row, 5 * column : 5 * column + 5]) for column in range(4)]
+                for row in range(n_bands)
+            ]
+        )
+        maps = ss_plot.cluster_map_rows(by_kind["pair_180"], "target", "mean_beta", _band_groups())
+        surface.plot_parcel_maps(views, maps, surfaces, sources, "Previous-hand carryover (dB)")
+        forests = [fig.add_subplot(gs[n_bands + 1, 4 * i : 4 * i + 4]) for i in range(n_bands)]
+        labels = {roi: style.ROI_LABELS[roi] for roi in const.REGIONAL_ROI_STEMS}
+        for ax, band in zip(forests, const.BAND_NAMES, strict=True):
+            rows = ss_plot.filter_rows(by_kind["roi_pair"], band=band)
+            _plot_forest(ax, rows, labels, "target", colors["prev_hand"])
+            ax.set_title(style.BAND_SYMBOLS[band])
+            ax.tick_params(axis="y", labelleft=ax is forests[0])
+        forests[n_bands // 2].set_xlabel("Previous Right − Left hand, L − R power (dB)")
+        choice = fig.add_subplot(gs[n_bands + 2, :])
+        rows = by_kind["choice_firth"]
+        _plot_forest(choice, rows, style.CHOICE_SUBSET_LABELS, "subset", colors["right_choice"])
+        choice.set_xlabel(
+            "Right choice on the same trial: log-odds per SD of M1/S1 β power (left − right)"
+        )
+        signals = fig.add_subplot(gs[n_bands + 3, :])
+        _plot_forest(
+            signals,
+            sentinels,
+            style.PRETRIAL_SENTINEL_LABELS,
+            "sentinel",
+            colors["prev_hand"],
+            val_col="cohens_dz",
+            ci=False,
+        )
+        signals.set(xlabel=r"Effect size (Cohen's $d_z$)", title="Eye and muscle signals")
+        for ax, letter in zip((views[0, 0], forests[0], choice, signals), "abcd", strict=True):
+            style.letter(ax, letter)
+        return style.save_panel(fig, out, "previous_hand_carryover")
 
 
 def _overlay_expanded_bounds(
@@ -687,9 +662,10 @@ def render_regional_figures(
         written += list(token_response_eye_check_figure(layout, out))
     if layout.table("token_kernels", "pc_lead_slopes.tsv").exists():
         written += list(choice_evidence_periods_figure(layout, naming, out))
-    if layout.table("post_error_pretrial", "post_error_pretrial_regions.tsv").exists():
-        written += list(post_error_pretrial_figure(layout, out, surfaces, sources))
-    if layout.table("post_error_pretrial", "prev_hand_carryover_and_choice.tsv").exists():
+    if layout.table("after_error", "differences.tsv").exists():
+        written += list(theta_after_error_figure(layout, out, surfaces, sources))
+        written += list(components_after_error_figure(layout, out))
+    if layout.table("previous_hand", "carryover_and_choice.tsv").exists():
         written += list(previous_hand_carryover_figure(layout, out, surfaces, sources))
     if layout.table("individual_diffs", "confirmatory_correlations.tsv").exists():
         written += list(responder_associations_figure(layout, out))

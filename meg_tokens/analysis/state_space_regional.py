@@ -231,7 +231,7 @@ def subject_feedback_prep(
     }
 
 
-def _outcome_scores(scores: np.ndarray, design: np.ndarray) -> np.ndarray:
+def outcome_scores(scores: np.ndarray, design: np.ndarray) -> np.ndarray:
     """Error and correct scores (first axis) at the average covariates of the trials.
 
     The fitted line passes through the average trial, so the correct score is the overall mean
@@ -271,7 +271,7 @@ def subject_feedback_band(
         rows, design = prep["effects"]["error_minus_correct"]
         scores = project_basis(power[rows][..., columns], components, mean)
         out["pc_scores"] = np.stack(
-            [_outcome_scores(scores[block], design[block]) for block in prep["blocks"]]
+            [outcome_scores(scores[block], design[block]) for block in prep["blocks"]]
         ).astype(np.float32)
     return out
 
@@ -360,6 +360,7 @@ def feedback_tables(
 __all__ = [
     "log_run_baselines",
     "feedback_tables",
+    "outcome_scores",
     "rois_360",
     "subject_feedback_band",
     "subject_feedback_prep",

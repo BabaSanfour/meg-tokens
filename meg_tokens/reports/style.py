@@ -243,15 +243,11 @@ CHOICE_EVIDENCE_PERIOD_LABELS: Final[Mapping[str, str]] = {
     "after_press_slow": "After press\n(Slow)",
     "pre_slow_minus_after_press_slow": "Before commitment −\nafter press (Slow)",
 }
-PRETRIAL_CONTRAST_LABELS: Final[Mapping[str, str]] = {
-    "post_error": "Post-error − post-correct",
-    "error_neighbors": "Trial after − trial before error",
-    "prev_hand": "Previous Right − Left hand",
-    "right_choice": "Right choice on the same trial",
+AFTER_ERROR_X_LABELS: Final[Mapping[str, str]] = {
+    "feedback": "Time from feedback (s)",
+    "go": "Time from next\ngo cue (s)",
 }
 PRETRIAL_CONTRAST_COLORS: Final[Mapping[str, str]] = {
-    "post_error": "#6e0f2d",
-    "error_neighbors": "#5c2d91",
     "prev_hand": "#0072b2",
     "right_choice": CHOICE_CONTRAST_COLOR,
 }

@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from meg_tokens.analysis import (
+    after_error,
     commitment_timing as timing,
     evidence_regressors as evidence,
     individual_diffs as ind,
@@ -290,6 +291,14 @@ def _prepare_lock_context(
         pt_eye, acc["pretrial_sentinels"] = pretrial.subject_pretrial_sentinels(
             s_go, pt_hist, dec_times, ctx.pretrial_windows
         )
+    after_error_fit = None
+    if ctx.pretrial_windows and lock in const.AFTER_ERROR_WINDOWS_S:
+        signals = read_sentinel_signals(inputs["sent_path"], lock, tr["trial_id"].astype(str))
+        pairs = after_error.trial_pairs(inputs["trials"]["feedback"], inputs["trials"]["go"])
+        after_error_fit = {
+            "design": after_error.outcome_design(pairs, signals, dec_times, lock),
+            "rows": pairs[f"{lock}_row"].to_numpy(),
+        }
     if lock == "feedback":
         spd = (
             spd_at_shift(tr, inputs["beh_by_run"], shift_s=ctx.shift_s)
@@ -332,6 +341,7 @@ def _prepare_lock_context(
         "tk_eye": tk_eye,
         "pt_hist": pt_hist,
         "pt_eye": pt_eye,
+        "after_error": after_error_fit,
     }
 
 
@@ -339,11 +349,17 @@ def _subject_band_regional(
     power: np.ndarray,
     band: str,
     lock: str,
+    dec_times: np.ndarray,
     lk: dict[str, Any],
     ctx: _SubjectContext,
     acc: dict[str, Any],
 ) -> None:
-    """One band's feedback and token-kernel effects."""
+    """One band's feedback, after-error and token-kernel effects."""
+    # The maps after the feedback show the band of the component of the figure only.
+    if lk["after_error"] and (lock == "go" or band == const.AFTER_ERROR_COMPONENT[0]):
+        acc["after_error"].setdefault(lock, {})[band] = after_error.subject_region_effects(
+            power, times=dec_times, windows=const.AFTER_ERROR_WINDOWS_S[lock], **lk["after_error"]
+        )
     if lock == "feedback":
         basis = ctx.feedback_basis.get(band) if ctx.feedback_basis else None
         acc["feedback"][band] = regional.subject_feedback_band(
@@ -373,7 +389,7 @@ def _subject_band_pretrial(
     ctx: _SubjectContext,
     acc: dict[str, Any],
 ) -> None:
-    """Compute raw 10*log10(power) pretrial post-error, carryover, and choice fits for one band."""
+    """Previous-hand carryover and choice fits of one band's raw power (10 log10)."""
     raw_c, _ = band_measure(
         linear,
         lk["tr"]["trial_id"],
@@ -384,7 +400,6 @@ def _subject_band_pretrial(
     del raw_c
     raw_db = (10.0 * raw_dec).astype(np.float32)
     del raw_dec
-    weights, _, col_order = ctx.feedback_basis[band]
     acc["pretrial"][band] = pretrial.subject_pretrial_band(
         raw_db,
         lk["pt_hist"],
@@ -392,8 +407,6 @@ def _subject_band_pretrial(
         dec_times,
         ctx.pretrial_windows,
         ctx.rois,
-        pca_weights=weights,
-        pca_col_order=col_order,
         fit_choice=(band == "beta"),
     )
 
@@ -443,7 +456,7 @@ def _subject_band_power(
             "n_score_trials_dropped": score_dropped,
         }
     )
-    _subject_band_regional(power, band, lock, lk, ctx, acc)
+    _subject_band_regional(power, band, lock, dec_times, lk, ctx, acc)
     if not lk["in_locks"]:
         return
     diff = lateralization.pair_difference(power)
@@ -580,6 +593,7 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "crossing": {},
         "pretrial": {},
         "pretrial_sentinels": {},
+        "after_error": {},
         "dropped_trials": [],
         "targets": [],
         "evidence_scores": [],
@@ -608,6 +622,7 @@ def _subject_power(subject: str, *, ctx: _SubjectContext) -> dict[str, Any]:
         "crossing": acc["crossing"],
         "pretrial": acc["pretrial"],
         "pretrial_sentinels": acc["pretrial_sentinels"],
+        "after_error": acc["after_error"],
         "dropped_trials": acc["dropped_trials"],
     }
 
@@ -1000,6 +1015,43 @@ def _cell_trial_paths(
     emitter.emit_h5("trajectories", "trial_paths.h5", paths, {"cell": ctx.cell})
 
 
+def _cell_after_error(
+    ctx: _CellContext, gates: dict[str, Any], results: list[dict[str, Any]], emitter: _TableEmitter
+) -> None:
+    """Emit error minus correct from the feedback to the next go cue: components and regions."""
+    locks = tuple(const.AFTER_ERROR_WINDOWS_S)
+    components = [(band, comp) for band, comps in gates["replicated"].items() for comp in comps]
+    sentinels = StateSpaceLayout(ctx.base_steps_root)
+    scores: dict[str, list[np.ndarray]] = {lock: [] for lock in locks}
+    times: dict[str, np.ndarray] = {}
+    for record in _iter_subject_locks(ctx.steps, ctx.subjects, locks, ctx.ss.top_k):
+        pairs = after_error.trial_pairs(record["feedback_trials"], record["go_trials"])
+        path = sentinels.sentinels(subject=record["subject"], stream=ctx.ss.stream)
+        band = index_by_name(record["bands"])
+        for lock in locks:
+            selected = [
+                gates["signs"].get((name, comp), 1.0)
+                * record[f"{lock}_scores"][band[name], pairs[f"{lock}_row"], :, comp - 1]
+                for name, comp in components
+            ]
+            values, _ = decimate_complete(np.stack(selected, axis=-1), axis=1)
+            at = record[f"{lock}_times"][:: const.LATERALIZATION_DECIMATE_FACTOR]
+            shown = window_mask(at, const.AFTER_ERROR_CURVE_WINDOWS_S[lock], tol=const.WINDOW_TOL_S)
+            times[lock] = at[shown]
+            trial_ids = record[f"{lock}_trials"]["trial_id"].astype(str)
+            signals = read_sentinel_signals(path, lock, trial_ids)
+            design = after_error.outcome_design(pairs, signals, at, lock)
+            scores[lock].append(
+                after_error.subject_outcome_scores(values[:, shown], design, pairs["condition"])
+            )
+    tables = after_error.component_tables(
+        {lock: np.stack(values) for lock, values in scores.items()}, times, components, ctx.workers
+    )
+    tables |= after_error.region_tables(_stack_results(results, "after_error"), ctx.sources)
+    for name, df in tables.items():
+        emitter.emit("after_error", f"{name}.tsv", df)
+
+
 def _cell_separation_and_regional(
     ctx: _CellContext,
     replicated: dict[str, list[int]],
@@ -1110,20 +1162,15 @@ def _cell_kernels_and_timing(
 def _cell_pretrial_and_individual_diffs(
     ctx: _CellContext,
     naming_df: pd.DataFrame,
-    gates: dict[str, Any],
     results: list[dict[str, Any]],
     emitter: _TableEmitter,
 ) -> None:
-    """Emit pretrial post-error/carryover/choice tables and individual-difference tables."""
+    """Emit previous-hand carryover and choice tables, and individual-difference tables."""
     if ctx.pretrial_windows:
         pt_inputs = pretrial.PretrialInputs(
-            sources=ctx.sources,
             stems=ctx.stems,
-            adj_360=ctx.adj_360,
             adj_180=ctx.adj_180,
             windows=ctx.pretrial_windows,
-            replicated=gates["replicated"],
-            display_signs=gates["signs"],
             n_jobs=ctx.workers,
         )
         by_band = {band: [r["pretrial"][band] for r in results] for band in ctx.bands}
@@ -1131,7 +1178,7 @@ def _cell_pretrial_and_individual_diffs(
             by_band, [r["pretrial_sentinels"] for r in results], pt_inputs
         )
         for name, df in pt_tables.items():
-            emitter.emit("post_error_pretrial", f"{name}.tsv", df)
+            emitter.emit("previous_hand", f"{name}.tsv", df)
 
     beh = DerivativeLayout(ctx.ss.behavior_root, task=ctx.ss.task)
     profile_beh = read_individual_profile(beh)
@@ -1256,7 +1303,9 @@ def _run_cell(
         emitter,
     )
     _cell_kernels_and_timing(ctx, gates, results, emitter)
-    _cell_pretrial_and_individual_diffs(ctx, naming_df, gates, results, emitter)
+    if pretrial_windows:
+        _cell_after_error(ctx, gates, results, emitter)
+    _cell_pretrial_and_individual_diffs(ctx, naming_df, results, emitter)
     return emitter.outputs, {
         "n_replicated": sum(len(v) for v in gates["replicated"].values()),
         "n_primary_by_label": primary["candidate_label"].value_counts().to_dict(),
@@ -1332,6 +1381,7 @@ def run_state_space_analysis(
                         "feedback": const.FEEDBACK_SEED,
                         "token_kernels": const.TOKEN_KERNEL_SEED,
                         "crossing": const.CROSSING_SEED,
+                        "after_error": const.AFTER_ERROR_SEED,
                         "pretrial_history": const.PRETRIAL_HISTORY_SEED,
                         "individual_diffs": const.INDIVIDUAL_DIFFS_SEED,
                     },

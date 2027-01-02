@@ -12,6 +12,7 @@ import pytest
 from scipy import sparse, stats
 
 from meg_tokens.analysis import (
+    after_error as ae,
     commitment_timing as ct,
     evidence_regressors as ev,
     individual_diffs as ind,
@@ -655,20 +656,11 @@ def _synthetic_individual_diffs_inputs(
 
 def _pretrial_and_individual_diffs_fixture_tables(subs: list[str]) -> dict[str, Any]:
     """Planted pretrial history and individual-difference tables for figure and group tests."""
-    srcs, stems = SOURCES["beta"], ["4", "V1"]
-    adj4, adj2 = sparse.eye(4, format="csr"), sparse.eye(2, format="csr")
+    stems, adj2 = ["4", "V1"], sparse.eye(2, format="csr")
     w_prim = C.PRETRIAL_PRIMARY_WINDOW_S
     pt_subs = [
         {
-            "windows": {
-                w_prim: {
-                    "post_error_360": np.array([1.2, -0.4, 1.2, -0.4]) + 0.05 * s,
-                    "error_neighbors_360": np.array([0.8, -0.2, 0.8, -0.2]) + 0.04 * s,
-                    "prev_hand_180": np.array([0.9, -0.3]) + 0.03 * s,
-                    "post_error_pc": np.array([1.0, -0.5, 0.2]) + 0.05 * s,
-                    "error_neighbors_pc": np.array([0.6, -0.3, 0.1]) + 0.03 * s,
-                }
-            },
+            "windows": {w_prim: np.array([0.9, -0.3]) + 0.03 * s},
             "choice": {
                 w_prim: {
                     "all": {"beta": 0.4 + 0.02 * s, "converged": True, "n_trials": 400},
@@ -680,34 +672,12 @@ def _pretrial_and_individual_diffs_fixture_tables(subs: list[str]) -> dict[str, 
     ]
     pt_sents = [
         {
-            "effects": {
-                (w_prim, c): np.linspace(0.1, 0.5, len(C.PRETRIAL_SENTINEL_NAMES)) + 0.01 * s
-                for c in ("post_error", "error_neighbors", "prev_hand")
-            },
-            "counts": {
-                "n_linked": 400,
-                "n_post_error": 70,
-                "n_post_correct": 330,
-                "local_candidates": 68,
-                "local_run_start": 1,
-                "local_e2_error": 10,
-                "local_e2_invalid": 0,
-                "local_retained": 57,
-                "local_meg_usable": 55,
-            },
+            "effects": {w_prim: np.linspace(0.1, 0.5, len(C.PRETRIAL_SENTINEL_NAMES)) + 0.01 * s},
+            "n_linked": 400,
         }
         for s in S
     ]
-    pt_in = pt.PretrialInputs(
-        sources=srcs,
-        stems=stems,
-        adj_360=adj4,
-        adj_180=adj2,
-        windows=(w_prim,),
-        replicated=REPLICATED,
-        display_signs={("beta", c): 1.0 for c in (1, 2, 3)},
-        n_permutations=40,
-    )
+    pt_in = pt.PretrialInputs(stems=stems, adj_180=adj2, windows=(w_prim,), n_permutations=40)
     pt_tbls = pt.pretrial_history_tables({"beta": pt_subs}, pt_sents, pt_in)
     _, _, prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ind_in = (
         _synthetic_individual_diffs_inputs(subs)
@@ -716,9 +686,31 @@ def _pretrial_and_individual_diffs_fixture_tables(subs: list[str]) -> dict[str, 
         prof_beh, ssm_orig, ssm_exp, naming, projs, run_base, k_df, ["beta"], ind_in
     )
     return {
-        **{f"post_error_pretrial/{k}": v for k, v in pt_tbls.items()},
+        **{f"previous_hand/{k}": v for k, v in pt_tbls.items()},
         **{f"individual_diffs/{k}": v for k, v in ind_tbls.items()},
     }
+
+
+def after_error_tables() -> dict[str, Any]:
+    """After an error, scores higher by 1 after the feedback and equal before the next go cue."""
+    components = [C.AFTER_ERROR_COMPONENT, ("beta", 1)]
+    times = {
+        "feedback": np.round(np.arange(-0.5, 2.01, 0.1), 4),
+        "go": np.round(np.arange(-0.5, 0.01, 0.1), 4),
+    }
+    scores = {lock: np.zeros((N_SUB, 3, 2, t.size, 2)) for lock, t in times.items()}
+    scores["feedback"][:, :, 0] = 1.0 + 0.1 * S[:, None, None, None]
+    scores["go"][:, :, 0] = 0.1 * ((-1.0) ** S)[:, None, None, None]
+    effects = {
+        lock: {
+            band: np.broadcast_to(0.5 + 0.1 * S[:, None, None], (N_SUB, len(windows), 4))
+            for band in (C.BAND_NAMES if lock == "go" else (C.AFTER_ERROR_COMPONENT[0],))
+        }
+        for lock, windows in C.AFTER_ERROR_WINDOWS_S.items()
+    }
+    tables = ae.component_tables(scores, times, components, n_permutations=200)
+    tables |= ae.region_tables(effects, SOURCES["beta"])
+    return {f"after_error/{name}": table for name, table in tables.items()}
 
 
 def regional_tables() -> dict[str, Any]:
@@ -732,6 +724,7 @@ def regional_tables() -> dict[str, Any]:
         **_regional_power_fixture_tables(subs),
         **_kernels_and_timing_fixture_tables(subs),
         **_pretrial_and_individual_diffs_fixture_tables(subs),
+        **after_error_tables(),
     }
 
 
@@ -1334,21 +1327,19 @@ def test_choice_versus_evidence_four_planted_types_exact():
 
 
 def _synthetic_pretrial_features() -> pd.DataFrame:
-    """Two-run synthetic raw trial features covering all four classes and exact local exclusions."""
+    """Two runs of 24 trials with all four classes; one Fast trial has no decision time."""
     rng = np.random.default_rng(19)
     rows: list[dict[str, Any]] = []
-    # Fast run 1 (24 trials): error at idx=2 (run-start E-2), idx=4/6 (E-2 error),
-    # idx=10 (E-2=idx8 invalid dt), and clean errors at idx=14, 18, 22 -> 3 retained triplets.
     fast_err = {2, 4, 6, 10, 14, 18, 22}
     slow_err = {5, 11, 17, 21}
     tid = 0
     for cond, err_set in ((C.FAST_CONDITION, fast_err), (C.SLOW_CONDITION, slow_err)):
         for idx in range(1, 25):
             is_err = idx in err_set
-            invalid_e2 = cond == C.FAST_CONDITION and idx == 8
+            no_dt = cond == C.FAST_CONDITION and idx == 8
             cls = 2 if idx % 3 == 0 else (idx % 4)
             side = 1 if (idx + idx // 3 + (1 if cond == C.SLOW_CONDITION else 0)) % 2 == 0 else 2
-            dt = np.nan if invalid_e2 else float(600.0 + 35.0 * idx + rng.uniform(-20.0, 20.0))
+            dt = np.nan if no_dt else float(600.0 + 35.0 * idx + rng.uniform(-20.0, 20.0))
             tok = "1" * 10 + "2" * 5 if (idx // 2) % 2 == 0 else "2" * 10 + "1" * 5
             rows.append(
                 {
@@ -1358,11 +1349,12 @@ def _synthetic_pretrial_features() -> pd.DataFrame:
                     "run": 1,
                     "run_trial_index": idx,
                     "is_started": True,
-                    "primary_analysis_eligible": not invalid_e2,
+                    "primary_analysis_eligible": not no_dt,
                     "isCorrect": not is_err,
                     "choice_side": side,
                     "dt_ms": dt,
                     "trial_class": cls,
+                    "trial_class_name": C.CLASS_NAMES.get(cls, "unclassified"),
                     "initial_time_ms": float(1000.0 * idx),
                     "token_directions": tok,
                 }
@@ -1371,16 +1363,50 @@ def _synthetic_pretrial_features() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def test_after_error_recovers_the_planted_effect():
+    feats = _synthetic_pretrial_features()
+    go = feats.loc[feats["run_trial_index"].ne(7)].reset_index(drop=True)
+    pairs = ae.trial_pairs(feats, go)
+    # 48 trials less the last of each run, the one without decision time and the two before trial 7.
+    assert len(pairs) == 43
+    following = go.loc[pairs["go_row"], "run_trial_index"].to_numpy()
+    np.testing.assert_array_equal(following, pairs["run_trial_index"] + 1)
+    times, rng = np.round(np.arange(-0.5, 2.01, 0.05), 4), np.random.default_rng(3)
+    eye = {name: rng.normal(0, 1e-5, (len(feats), times.size)) for name in ("veog", "heog")}
+    design = ae.outcome_design(pairs, eye, times, "feedback")
+    rows, error = pairs["feedback_row"].to_numpy(), pairs["isCorrect"].eq(False).to_numpy(float)
+    np.testing.assert_array_equal(design[:, 0], error)
+    nuisance = design[:, 1:] @ rng.normal(0, 1, design.shape[1] - 1)
+    values = 2.0 * error + nuisance
+    scores = np.broadcast_to(values[:, None, None], (len(pairs), times.size, 2))
+    by_level = ae.subject_outcome_scores(scores, design, pairs["condition"])
+    assert by_level.shape == (3, 2, times.size, 2)
+    np.testing.assert_allclose(by_level[:, 0] - by_level[:, 1], 2.0, atol=1e-8)
+    power = np.zeros((len(feats), 4, times.size))
+    power[rows] = values[:, None, None]
+    windows = C.AFTER_ERROR_WINDOWS_S["feedback"]
+    effects = ae.subject_region_effects(power, design, rows, times, windows)
+    np.testing.assert_allclose(effects, np.full((2, 4), 2.0), atol=1e-8)
+
+
+def test_after_error_tables_exact():
+    tables = after_error_tables()
+    differences = tables["after_error/differences"].query("lock == 'feedback'")
+    np.testing.assert_allclose(differences["mean_diff"], 1.0 + 0.1 * S.mean(), atol=1e-9)
+    clusters = tables["after_error/clusters"]
+    after = clusters.query("lock == 'feedback'")
+    assert after["passed"].all() and (after["t_start_s"] == 0.0).all()
+    assert not clusters.query("lock == 'go'")["passed"].any()
+    regions = tables["after_error/regions"]
+    assert set(regions["band"]) == set(C.BAND_NAMES) and regions["window_start_s"].eq(-0.5).all()
+    np.testing.assert_allclose(regions["mean_diff_db"], 0.5 + 0.1 * S.mean(), atol=1e-9)
+
+
 def test_pretrial_history_designs_and_firth_exact():
     feats = _synthetic_pretrial_features()
     hist = pt.prepare_pretrial_history(feats[["trial_id"]].copy(), feats, "H01")
-    # Fast errors: 2 (run-start), 4/6 (E-2 err), 10 (E-2 invalid), 14/18/22 + Slow 5/11/17/21 clean.
-    assert [
-        hist["counts"][k] for k in ("local_candidates", "local_run_start", "local_e2_error")
-    ] == [11, 1, 2]
-    assert [
-        hist["counts"][k] for k in ("local_e2_invalid", "local_retained", "local_meg_usable")
-    ] == [1, 7, 7]
+    # 48 trials less the first of each run, the one without decision time and the one after it.
+    assert hist["n_linked"] == 44
 
     times, win = np.round(np.arange(-0.5, 0.01, 0.05), 4), C.PRETRIAL_PRIMARY_WINDOW_S
     n_tr, rng, reg_rows = len(feats), np.random.default_rng(23), hist["reg_rows"]
@@ -1407,13 +1433,6 @@ def test_pretrial_history_designs_and_firth_exact():
     y_360 = np.zeros((n_tr, 4), dtype=float)
     y_360[:, 0] = 1.5 * prev_err + 1.2 * prev_right + eye_conf + 3.0e5 * h_eff + z_indep
     y_360[:, 2] = 1.5 * prev_err + eye_conf
-    p_r, n_r = hist["local_prev_rows"], hist["local_next_rows"]
-    y_360[n_r, 1] = (
-        y_360[p_r, 1]
-        + 0.8
-        + 1.5e5 * (eye_rms[n_r, 0] - eye_rms[p_r, 0])
-        - 1.0e5 * (eye_rms[n_r, 1] - eye_rms[p_r, 1])
-    )
     band_out = pt.subject_pretrial_band(
         np.broadcast_to(y_360[:, :, None], (n_tr, 4, times.size)).copy(),
         hist,
@@ -1421,15 +1440,9 @@ def test_pretrial_history_designs_and_firth_exact():
         times,
         (win,),
         {"M1_S1": np.array([0]), "operculum_control": np.array([1])},
-        pca_weights=np.array([[1.0, 0.0, 0.0, 0.0]]),
-        pca_col_order=[0, 1, 2, 3],
         fit_choice=True,
     )
-    w_out = band_out["windows"][win]
-    assert w_out["post_error_360"][[0, 2]] == pytest.approx([1.5, 1.5], abs=1e-5)
-    assert w_out["post_error_pc"][0] == pytest.approx(1.5, abs=1e-5)
-    assert w_out["error_neighbors_360"][1] == pytest.approx(0.8, abs=1e-5)
-    assert w_out["prev_hand_180"][0] == pytest.approx(1.2, abs=1e-5)
+    assert band_out["windows"][win][0] == pytest.approx(1.2, abs=1e-5)
     f_rows = hist["firth_rows"]
     p_f = (y_360[:, 0] - y_360[:, 2])[f_rows]
     z_p = (p_f - p_f.mean()) / p_f.std(ddof=0)
@@ -1444,7 +1457,7 @@ def test_pretrial_history_designs_and_firth_exact():
     assert band_out["choice"][win]["all"]["converged"]
     assert band_out["choice"][win]["all"]["beta"] == pytest.approx(exp_all["params"][1], abs=1e-9)
     assert band_out["choice"][win]["ambiguous"]["converged"]
-    assert sent_res["effects"][win, "prev_hand"].shape == (len(C.PRETRIAL_SENTINEL_NAMES),)
+    assert sent_res["effects"][win].shape == (len(C.PRETRIAL_SENTINEL_NAMES),)
 
 
 def test_individual_diffs_tables_exact():

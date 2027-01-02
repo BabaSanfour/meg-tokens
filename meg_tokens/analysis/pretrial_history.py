@@ -1,15 +1,15 @@
-"""Post-error pretrial power, local-control pairs, previous-hand carryover, and choice model."""
+"""Previous-hand carryover of power before the go cue, and its relation to the next choice."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from itertools import product
 from typing import Any
 
-from coco_pipe.dim_reduction import project_basis, window_mask
+from coco_pipe.dim_reduction import window_mask
 import numpy as np
 import pandas as pd
-import statsmodels.api as sm
 
 from meg_tokens.analysis.lateralization import (
     attach_cluster_p,
@@ -19,7 +19,6 @@ from meg_tokens.analysis.lateralization import (
     roi_columns,
     roi_means,
 )
-from meg_tokens.analysis.state_space_regional import rois_360
 from meg_tokens.behavior.analyses.sequential import ordered_task_runs
 from meg_tokens.behavior.math.inference import (
     adjust_p,
@@ -38,13 +37,9 @@ from meg_tokens.io import index_by_name
 class PretrialInputs:
     """Shared spatial metadata and settings for pretrial-history group summaries."""
 
-    sources: Sequence[str]
     stems: Sequence[str]
-    adj_360: Any
     adj_180: Any
     windows: Sequence[tuple[float, float]]
-    replicated: Mapping[str, Sequence[int]] = field(default_factory=dict)
-    display_signs: Mapping[tuple[str, int], float] = field(default_factory=dict)
     seed: int = const.PRETRIAL_HISTORY_SEED
     n_permutations: int = const.CLUSTER_N_PERMUTATIONS
     n_jobs: int = 1
@@ -86,26 +81,6 @@ def _majority_token_right(directions: Sequence[Any]) -> np.ndarray:
         if len(parsed) == TOTAL_TOKENS:
             out[idx] = 1.0 if sum(d == 1 for d in parsed) > TOTAL_TOKENS // 2 else -1.0
     return out
-
-
-def _ols_intercept(y: np.ndarray, x: np.ndarray | None = None) -> np.ndarray:
-    """Statsmodels OLS intercept of ``y`` ``(n, K)`` adjusted for non-constant columns of ``x``."""
-    arr = np.asarray(y, dtype=float)
-    ok = np.isfinite(arr).all(axis=1)
-    x_cols = np.empty((len(arr), 0), dtype=float)
-    if x is not None:
-        x_arr = np.asarray(x, dtype=float)
-        ok &= np.isfinite(x_arr).all(axis=1)
-        if ok.any():
-            keep = [j for j in range(x_arr.shape[1]) if np.ptp(x_arr[ok, j]) > 0.0]
-            x_cols = x_arr[:, keep]
-    n_ok = int(ok.sum())
-    if n_ok <= x_cols.shape[1] + 1:
-        return np.full(arr.shape[1], np.nan, dtype=float)
-    exog = np.column_stack([np.ones(n_ok, dtype=float), x_cols[ok]])
-    if np.linalg.matrix_rank(exog) < exog.shape[1]:
-        return np.full(arr.shape[1], np.nan, dtype=float)
-    return np.asarray(sm.OLS(arr[ok], exog).fit().params[0], dtype=float)
 
 
 def _full_rank_nuisance(core: np.ndarray, nuisance: np.ndarray) -> np.ndarray:
@@ -161,57 +136,6 @@ def _fit_firth_choice(
     return {"beta": beta, "n_trials": n_ok, "converged": converged}
 
 
-def _local_control_triplets(
-    ordered: pd.DataFrame,
-    prev_ok: pd.Series,
-    next_ok: pd.Series,
-    meg_pos: Mapping[str, int],
-) -> tuple[np.ndarray, np.ndarray, dict[str, int]]:
-    """Build E-1 and E+1 MEG row pairs for valid E-2..E+1 triplets and count exclusions."""
-    grouped = ordered.groupby(["subject", "condition", "run"], sort=False)
-    pos = ordered["run_trial_index"].astype(float)
-    prev2_ok = (pos - grouped["run_trial_index"].shift(2).astype(float)).abs().eq(2)
-    prev_id = grouped["trial_id"].shift(1).where(prev_ok)
-    next_id = grouped["trial_id"].shift(-1).where(next_ok)
-    prev2_cor = grouped["is_correct"].shift(2).where(prev2_ok)
-    prev2_side = grouped["side"].shift(2).where(prev2_ok)
-    prev2_dt = grouped["dt"].shift(2).where(prev2_ok)
-    valid_err = (
-        ordered["is_correct"].eq(False).fillna(False)
-        & ordered["side"].isin((1, 2))
-        & np.isfinite(ordered["dt"])
-        & ordered["dt"].gt(0)
-    )
-    cand = valid_err & prev_ok & next_ok
-    run_start = cand & ordered["run_trial_index"].le(2)
-    e2_err = cand & prev2_ok & prev2_cor.eq(False).fillna(False)
-    e2_valid = (
-        cand
-        & prev2_ok
-        & prev2_cor.eq(True).fillna(False)
-        & prev2_side.isin((1, 2))
-        & np.isfinite(prev2_dt)
-        & prev2_dt.gt(0)
-    )
-    e2_invalid = cand & (~run_start) & (~e2_err) & (~e2_valid)
-    prev_meg = prev_id.loc[e2_valid].astype(str).map(meg_pos)
-    next_meg = next_id.loc[e2_valid].astype(str).map(meg_pos)
-    both_in_meg = prev_meg.notna() & next_meg.notna()
-    counts = {
-        "local_candidates": int(cand.sum()),
-        "local_run_start": int(run_start.sum()),
-        "local_e2_error": int(e2_err.sum()),
-        "local_e2_invalid": int(e2_invalid.sum()),
-        "local_retained": int(e2_valid.sum()),
-        "local_meg_usable": int(both_in_meg.sum()),
-    }
-    return (
-        prev_meg.loc[both_in_meg].to_numpy(dtype=int),
-        next_meg.loc[both_in_meg].to_numpy(dtype=int),
-        counts,
-    )
-
-
 def _firth_history_design(
     ordered: pd.DataFrame,
     elig_cur: pd.Series,
@@ -251,13 +175,12 @@ def _firth_history_design(
 def prepare_pretrial_history(
     meg_trials: pd.DataFrame, features: pd.DataFrame, subject: str
 ) -> dict[str, Any]:
-    """Build contiguous E-2..E+1 history on full behavioural features before MEG exclusions."""
+    """Link each trial to the one before it, on all behavioural trials before MEG exclusions."""
     sub_feat = features.loc[features["subject"].astype(str).eq(str(subject))]
     ordered = ordered_task_runs(sub_feat).reset_index(drop=True)
     grouped = ordered.groupby(["subject", "condition", "run"], sort=False)
     pos = ordered["run_trial_index"].astype(float)
     prev_ok = (pos - grouped["run_trial_index"].shift(1).astype(float)).abs().eq(1)
-    next_ok = (pos - grouped["run_trial_index"].shift(-1).astype(float)).abs().eq(1)
 
     meg_pos = index_by_name(meg_trials["trial_id"].astype(str))
     meg_idx = ordered["trial_id"].astype(str).map(meg_pos)
@@ -292,21 +215,11 @@ def prepare_pretrial_history(
     reg_base = np.column_stack(
         [reg_prev_err, reg_prev_right, reg_z_dt, reg_pclass, reg_time, reg_runs]
     )
-    local_prev, local_next, local_counts = _local_control_triplets(
-        ordered, prev_ok, next_ok, meg_pos
-    )
     return {
         "reg_rows": meg_idx.loc[reg_mask].to_numpy(dtype=int),
         "reg_base": reg_base,
-        "local_prev_rows": local_prev,
-        "local_next_rows": local_next,
         **_firth_history_design(ordered, elig_cur, prev_ok, class_code, init_ms, meg_idx),
-        "counts": {
-            "n_linked": int(reg_mask.sum()),
-            "n_post_error": int(reg_prev_err.sum()),
-            "n_post_correct": int((1.0 - reg_prev_err).sum()),
-            **local_counts,
-        },
+        "n_linked": int(reg_mask.sum()),
     }
 
 
@@ -316,12 +229,10 @@ def subject_pretrial_sentinels(
     times: np.ndarray,
     windows: Sequence[tuple[float, float]],
 ) -> tuple[dict[tuple[float, float], dict[str, np.ndarray]], dict[str, Any]]:
-    """Compute pre-go eye covariates and standalone sentinel history effects per window."""
+    """Eye covariates before the go cue, and the previous-hand effect on each sentinel."""
     eye_by_win: dict[tuple[float, float], dict[str, np.ndarray]] = {}
-    effects: dict[tuple[tuple[float, float], str], np.ndarray] = {}
+    effects: dict[tuple[float, float], np.ndarray] = {}
     reg_rows = history["reg_rows"]
-    prev_rows = history["local_prev_rows"]
-    next_rows = history["local_next_rows"]
     for win in windows:
         w_mask = window_mask(times, win, tol=const.WINDOW_TOL_S)
         eye_rms = root_mean_square([sentinels["veog"], sentinels["heog"]], w_mask)
@@ -331,10 +242,8 @@ def subject_pretrial_sentinels(
         )
         y_sent = np.column_stack([eye_rms, rim, heog_signed])
         eye_by_win[win] = {"rms": eye_rms, "heog_signed": heog_signed}
-        effects[win, "post_error"] = ols_beta(y_sent[reg_rows], history["reg_base"], column=0)
-        effects[win, "prev_hand"] = ols_beta(y_sent[reg_rows], history["reg_base"], column=1)
-        effects[win, "error_neighbors"] = _ols_intercept(y_sent[next_rows] - y_sent[prev_rows])
-    return eye_by_win, {"effects": effects, "counts": history["counts"]}
+        effects[win] = ols_beta(y_sent[reg_rows], history["reg_base"], column=1)
+    return eye_by_win, {"effects": effects, "n_linked": history["n_linked"]}
 
 
 def subject_pretrial_band(
@@ -345,14 +254,10 @@ def subject_pretrial_band(
     windows: Sequence[tuple[float, float]],
     rois_180: Mapping[str, np.ndarray],
     *,
-    pca_weights: np.ndarray,
-    pca_col_order: Sequence[int],
     fit_choice: bool = False,
 ) -> dict[str, Any]:
-    """One participant and band's eye-adjusted pretrial post-error, carryover, and choice fits."""
+    """One participant and band's eye-adjusted previous-hand carryover and choice fits."""
     reg_rows = history["reg_rows"]
-    prev_rows = history["local_prev_rows"]
-    next_rows = history["local_next_rows"]
     out: dict[str, Any] = {"windows": {}, "choice": {}}
     for win in windows:
         w_mask = window_mask(times, win, tol=const.WINDOW_TOL_S)
@@ -360,25 +265,8 @@ def subject_pretrial_band(
         y_180 = pair_difference(y_360, axis=-1)
         eye_rms = eye_by_window[win]["rms"]
         heog_signed = eye_by_window[win]["heog_signed"]
-        x_post_error = np.column_stack([history["reg_base"], eye_rms[reg_rows]])
-        x_prev_hand = np.column_stack([x_post_error, heog_signed[reg_rows]])
-        diff_eye = eye_rms[next_rows] - eye_rms[prev_rows]
-        pc_y = project_basis(
-            y_360[:, list(pca_col_order)],
-            np.asarray(pca_weights, dtype=float),
-            np.zeros(len(pca_col_order), dtype=float),
-        )
-        out["windows"][win] = {
-            "post_error_360": ols_beta(y_360[reg_rows], x_post_error, column=0).astype(np.float32),
-            "error_neighbors_360": _ols_intercept(
-                y_360[next_rows] - y_360[prev_rows], diff_eye
-            ).astype(np.float32),
-            "prev_hand_180": ols_beta(y_180[reg_rows], x_prev_hand, column=1).astype(np.float32),
-            "post_error_pc": ols_beta(pc_y[reg_rows], x_post_error, column=0).astype(np.float32),
-            "error_neighbors_pc": _ols_intercept(
-                pc_y[next_rows] - pc_y[prev_rows], diff_eye
-            ).astype(np.float32),
-        }
+        x = np.column_stack([history["reg_base"], eye_rms[reg_rows], heog_signed[reg_rows]])
+        out["windows"][win] = ols_beta(y_180[reg_rows], x, column=1).astype(np.float32)
         if fit_choice:
             m1_lr = roi_means(y_180, {"M1_S1": rois_180["M1_S1"]})[:, 0]
             out["choice"][win] = {
@@ -386,22 +274,6 @@ def subject_pretrial_band(
                 for subset in const.PRETRIAL_CHOICE_SUBSETS
             }
     return out
-
-
-def _count_summary(counts_list: Sequence[Mapping[str, int]]) -> dict[str, float]:
-    """Group summary of participant linked-trial and local-control triplet counts."""
-    if not counts_list:
-        return {}
-    return {
-        "mean_n_linked": float(np.mean([c["n_linked"] for c in counts_list])),
-        "mean_n_post_error": float(np.mean([c["n_post_error"] for c in counts_list])),
-        "total_local_candidates": int(sum(c["local_candidates"] for c in counts_list)),
-        "total_local_run_start": int(sum(c["local_run_start"] for c in counts_list)),
-        "total_local_e2_error": int(sum(c["local_e2_error"] for c in counts_list)),
-        "total_local_e2_invalid": int(sum(c["local_e2_invalid"] for c in counts_list)),
-        "total_local_retained": int(sum(c["local_retained"] for c in counts_list)),
-        "total_local_meg_usable": int(sum(c["local_meg_usable"] for c in counts_list)),
-    }
 
 
 def _choice_summary_rows(
@@ -434,163 +306,21 @@ def _choice_summary_rows(
 
 
 def _sentinel_summary_table(
-    sentinel_results: Sequence[Mapping[str, Any]],
-    windows: Sequence[tuple[float, float]],
-    count_cols: Mapping[str, float],
+    sentinel_results: Sequence[Mapping[str, Any]], windows: Sequence[tuple[float, float]]
 ) -> pd.DataFrame:
-    """Group standalone sentinel summary across contrasts and pre-go windows."""
-    frames: list[pd.DataFrame] = []
-    for win in windows:
-        w_head = {"window_start_s": win[0], "window_end_s": win[1]}
-        for contrast in ("post_error", "error_neighbors", "prev_hand"):
-            arr = np.stack([r["effects"][win, contrast] for r in sentinel_results], axis=0)
-            head = {"contrast": contrast, **w_head}
-            df = one_sample_table(arr, const.PRETRIAL_SENTINEL_NAMES, head, "mean_beta", "sentinel")
-            frames.append(df.assign(**count_cols))
-    if not frames:
-        return pd.DataFrame()
-    return adjust_p(
-        pd.concat(frames, ignore_index=True), ["contrast", "window_start_s", "window_end_s"]
-    )
-
-
-def _adjust_pretrial_outputs(
-    reg_frames: list[pd.DataFrame],
-    pc_frames: list[pd.DataFrame],
-    hand_frames: list[pd.DataFrame],
-    cluster_rows_all: list[dict[str, Any]],
-    choice_by_win: Mapping[tuple[float, float], Sequence[Mapping[str, Any]]],
-    sentinel_results: Sequence[Mapping[str, Any]],
-    count_cols: Mapping[str, float],
-    windows: Sequence[tuple[float, float]],
-) -> dict[str, pd.DataFrame]:
-    """Apply BH families and attach spatial cluster p-values across pretrial-history tables."""
-    clusters_df = adjust_p(
-        pd.DataFrame(cluster_rows_all).rename(columns={"mean_diff": "mean_beta"}),
-        ["representation", "contrast", "window_start_s", "window_end_s"],
-        ["band"],
-        p_col="p_cluster",
-    )
-    reg_df = pd.concat(reg_frames, ignore_index=True)
-    is_360 = reg_df["representation"].eq("region_360")
-    reg_360 = adjust_p(reg_df.loc[is_360], ["band", "contrast", "window_start_s", "window_end_s"])
-    reg_360 = attach_cluster_p(
-        reg_360,
-        clusters_df.loc[clusters_df["representation"].eq("region_360")],
-        "target",
-        ["band", "contrast", "window_start_s", "window_end_s"],
-    )
-    reg_roi = adjust_p(reg_df.loc[~is_360], ["contrast", "window_start_s", "window_end_s"]).assign(
-        cluster_p=np.nan, cluster_q_fdr=np.nan
-    )
-    regions_out = pd.concat([reg_360, reg_roi], ignore_index=True).assign(**count_cols)
-    pcs_out = (
-        adjust_p(
-            pd.concat(pc_frames, ignore_index=True),
-            ["contrast", "window_start_s", "window_end_s"],
+    """Group previous-hand effect on each sentinel, by window before the go cue."""
+    n_linked = float(np.mean([r["n_linked"] for r in sentinel_results]))
+    frames = [
+        one_sample_table(
+            np.stack([r["effects"][win] for r in sentinel_results]),
+            const.PRETRIAL_SENTINEL_NAMES,
+            {"window_start_s": win[0], "window_end_s": win[1], "mean_n_linked": n_linked},
+            "mean_beta",
+            "sentinel",
         )
-        if pc_frames
-        else pd.DataFrame()
-    )
-    hand_df = pd.concat(hand_frames, ignore_index=True)
-    is_180 = hand_df["representation"].eq("pair_180")
-    h_180 = adjust_p(hand_df.loc[is_180], ["band", "window_start_s", "window_end_s"])
-    h_180 = attach_cluster_p(
-        h_180,
-        clusters_df.loc[clusters_df["representation"].eq("pair_180")],
-        "target",
-        ["band", "window_start_s", "window_end_s"],
-    )
-    h_roi = adjust_p(hand_df.loc[~is_180], ["window_start_s", "window_end_s"]).assign(
-        cluster_p=np.nan, cluster_q_fdr=np.nan
-    )
-    choice_df = _choice_summary_rows(choice_by_win, windows)
-    carryover_out = pd.concat(
-        [part for part in (h_180, h_roi, choice_df) if not part.empty], ignore_index=True
-    )
-    return {
-        "post_error_pretrial_regions": regions_out,
-        "post_error_pretrial_clusters": clusters_df,
-        "post_error_pretrial_pcs": pcs_out,
-        "prev_hand_carryover_and_choice": carryover_out,
-        "post_error_pretrial_sentinels": _sentinel_summary_table(
-            sentinel_results, windows, count_cols
-        ),
-    }
-
-
-def _collect_band_window_rows(
-    band: str,
-    win: tuple[float, float],
-    sub_list: Sequence[Mapping[str, Any]],
-    rois_bi: Mapping[str, np.ndarray],
-    rois_pr: Mapping[str, np.ndarray],
-    count_cols: Mapping[str, float],
-    inputs: PretrialInputs,
-    seed_seq: np.random.SeedSequence,
-) -> tuple[list[pd.DataFrame], list[pd.DataFrame], list[pd.DataFrame], list[dict[str, Any]]]:
-    """Collect region, PC, carryover, and spatial cluster rows for one band and pre-go window."""
-    comps = list(inputs.replicated.get(band, ()))
-    signs = np.array([inputs.display_signs.get((band, c), 1.0) for c in comps], dtype=float)
-    w_head = {"band": band, "window_start_s": win[0], "window_end_s": win[1]}
-    reg_f: list[pd.DataFrame] = []
-    pc_f: list[pd.DataFrame] = []
-    hand_f: list[pd.DataFrame] = []
-    cl_r: list[dict[str, Any]] = []
-    for contrast in ("post_error", "error_neighbors"):
-        arr_360 = np.stack([r["windows"][win][f"{contrast}_360"] for r in sub_list])
-        head_360 = {**w_head, "representation": "region_360", "contrast": contrast}
-        cl_r += cluster_rows(
-            arr_360,
-            None,
-            head_360,
-            seed_seq,
-            inputs.n_jobs,
-            n_permutations=inputs.n_permutations,
-            adjacency=inputs.adj_360,
-            space_labels=inputs.sources,
-        )
-        reg_f.append(one_sample_table(arr_360, inputs.sources, head_360, "mean_beta", "target"))
-        if rois_bi:
-            head_roi = {**w_head, "representation": "roi_360", "contrast": contrast}
-            reg_f.append(
-                one_sample_table(
-                    roi_means(arr_360, rois_bi), list(rois_bi), head_roi, "mean_beta", "target"
-                )
-            )
-        if comps:
-            arr_pc = (
-                np.stack([r["windows"][win][f"{contrast}_pc"] for r in sub_list])[
-                    :, [c - 1 for c in comps]
-                ]
-                * signs
-            )
-            pc_f.append(
-                one_sample_table(
-                    arr_pc, comps, {**w_head, "contrast": contrast}, "mean_beta", "component"
-                ).assign(**count_cols)
-            )
-    arr_180 = np.stack([r["windows"][win]["prev_hand_180"] for r in sub_list])
-    head_180 = {**w_head, "representation": "pair_180", "contrast": "prev_hand"}
-    cl_r += cluster_rows(
-        arr_180,
-        None,
-        head_180,
-        seed_seq,
-        inputs.n_jobs,
-        n_permutations=inputs.n_permutations,
-        adjacency=inputs.adj_180,
-        space_labels=inputs.stems,
-    )
-    hand_f.append(one_sample_table(arr_180, inputs.stems, head_180, "mean_beta", "target"))
-    if rois_pr:
-        head_proi = {**w_head, "representation": "roi_pair", "contrast": "prev_hand"}
-        hand_f.append(
-            one_sample_table(
-                roi_means(arr_180, rois_pr), list(rois_pr), head_proi, "mean_beta", "target"
-            )
-        )
-    return reg_f, pc_f, hand_f, cl_r
+        for win in windows
+    ]
+    return adjust_p(pd.concat(frames, ignore_index=True), ["window_start_s", "window_end_s"])
 
 
 def pretrial_history_tables(
@@ -598,40 +328,57 @@ def pretrial_history_tables(
     sentinel_results: Sequence[Mapping[str, Any]],
     inputs: PretrialInputs,
 ) -> dict[str, pd.DataFrame]:
-    """Assemble group pretrial region, cluster, PC, carryover/choice, and sentinel tables."""
+    """Group tables of the previous-hand carryover, the choice model and the sentinels.
+
+    Parcel-pair p values are adjusted within band and window, and carry the p of the spatial
+    cluster holding the pair; region p values are adjusted over bands and regions.
+    """
     seed_seq = np.random.SeedSequence(inputs.seed)
-    rois_bi = {k: v for k, v in rois_360(inputs.sources).items() if v.size}
-    rois_pr = {
-        k: v for k, v in roi_columns(inputs.stems, const.REGIONAL_ROI_STEMS).items() if v.size
-    }
-    count_cols = _count_summary([r["counts"] for r in sentinel_results])
-    cluster_rows_all: list[dict[str, Any]] = []
-    reg_frames: list[pd.DataFrame] = []
-    pc_frames: list[pd.DataFrame] = []
-    hand_frames: list[pd.DataFrame] = []
-    choice_by_win: dict[tuple[float, float], list[Mapping[str, Any]]] = {
-        win: [] for win in inputs.windows
-    }
-    for band, sub_list in by_band.items():
-        for win in inputs.windows:
-            rf, pf, hf, cr = _collect_band_window_rows(
-                band, win, sub_list, rois_bi, rois_pr, count_cols, inputs, seed_seq
-            )
-            reg_frames += rf
-            pc_frames += pf
-            hand_frames += hf
-            cluster_rows_all += cr
-            choice_by_win[win].extend(r["choice"][win] for r in sub_list if win in r["choice"])
-    return _adjust_pretrial_outputs(
-        reg_frames,
-        pc_frames,
-        hand_frames,
-        cluster_rows_all,
-        choice_by_win,
-        sentinel_results,
-        count_cols,
-        inputs.windows,
+    window_cols = ["window_start_s", "window_end_s"]
+    rois = {k: v for k, v in roi_columns(inputs.stems, const.REGIONAL_ROI_STEMS).items() if v.size}
+    clusters: list[dict[str, Any]] = []
+    pairs: list[pd.DataFrame] = []
+    regions: list[pd.DataFrame] = []
+    choices: dict[tuple[float, float], list[Mapping[str, Any]]] = {}
+    for (band, subjects), win in product(by_band.items(), inputs.windows):
+        values = np.stack([r["windows"][win] for r in subjects])
+        head = {"band": band, "window_start_s": win[0], "window_end_s": win[1]}
+        head |= {"representation": "pair_180", "contrast": "prev_hand"}
+        clusters += cluster_rows(
+            values,
+            None,
+            head,
+            seed_seq,
+            inputs.n_jobs,
+            n_permutations=inputs.n_permutations,
+            adjacency=inputs.adj_180,
+            space_labels=inputs.stems,
+        )
+        pairs.append(one_sample_table(values, inputs.stems, head, "mean_beta", "target"))
+        head |= {"representation": "roi_pair"}
+        regions.append(
+            one_sample_table(roi_means(values, rois), list(rois), head, "mean_beta", "target")
+        )
+        choices.setdefault(win, []).extend(r["choice"][win] for r in subjects if r["choice"])
+    clusters_df = adjust_p(
+        pd.DataFrame(clusters).rename(columns={"mean_diff": "mean_beta"}),
+        window_cols,
+        ["band"],
+        p_col="p_cluster",
     )
+    family = ["band", *window_cols]
+    pairs_df = attach_cluster_p(
+        adjust_p(pd.concat(pairs, ignore_index=True), family), clusters_df, "target", family
+    )
+    regions_df = adjust_p(pd.concat(regions, ignore_index=True), window_cols)
+    return {
+        "carryover_and_choice": pd.concat(
+            [pairs_df, regions_df, _choice_summary_rows(choices, inputs.windows)],
+            ignore_index=True,
+        ),
+        "clusters": clusters_df,
+        "sentinels": _sentinel_summary_table(sentinel_results, inputs.windows),
+    }
 
 
 __all__ = [
